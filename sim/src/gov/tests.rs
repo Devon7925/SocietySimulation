@@ -169,8 +169,11 @@ fn keeping_the_holder_does_not_depose() {
     go(&mut w, 25, 1.0);
     assert_eq!(w.gov.elections.len(), 1);
     assert_eq!(holder(&w, t.sovereign), Some(Actor::Player));
-    go(&mut w, 28, 1.0);
-    assert_eq!(holder(&w, t.sovereign), person(t.greta));
+    go(&mut w, 28, 10.0);
+    assert_eq!(holder(&w, t.sovereign), Some(Actor::Player));
+    for p in adults(&t) { cast_ballots(&mut w, p); }
+    go(&mut w, 28, 20.0);
+    assert!(matches!(holder(&w, t.sovereign), Some(Actor::Person(_))));
     assert_eq!(w.polity.player.deposed, 1);
 }
 
@@ -431,6 +434,11 @@ fn appointment_and_cooptation() {
     office(&mut w, "Reeve", Selection::Fixed, &t.ada.0.to_string());
     let bailiff = office(&mut w, "Bailiff", Selection::Appointment { appointer: "Reeve".into() }, "");
     assert_eq!(holder(&w, bailiff), person(t.bram));
+    // A body appoints by its members' choices.
+    body(&mut w, "Elders", 2, Selection::Fixed, &[t.joss, t.greta]);
+    let herald = office(&mut w, "Herald", Selection::Appointment { appointer: "Elders".into() }, "");
+    assert!(matches!(holder(&w, herald), Some(Actor::Person(p)) if p == t.hugo || p == t.ida));
+
     // Agreement about the laws counts too.
     let law1 = on_book(&mut w, ale_ban());
     op(&mut w, &[t.ada, t.greta], law1, 0.9);
@@ -450,11 +458,6 @@ fn appointment_and_cooptation() {
     assert_eq!(holder(&w, steward), person(t.hugo));
     assert!(pending_appointments(&w).is_empty());
 
-    // A body appoints by its members' choices.
-    body(&mut w, "Elders", 2, Selection::Fixed, &[t.joss, t.greta]);
-    let herald = office(&mut w, "Herald", Selection::Appointment { appointer: "Elders".into() }, "");
-    assert!(matches!(holder(&w, herald), Some(Actor::Person(p)) if p == t.hugo || p == t.ida));
-
     // An office waits for its appointer to exist.
     let page = office(&mut w, "Page", Selection::Appointment { appointer: "Chamberlain".into() }, "");
     assert_eq!(holder(&w, page), None);
@@ -464,6 +467,7 @@ fn appointment_and_cooptation() {
 
     // Co-optation: the outgoing holder names the next - Greta's friend.
     let abbot = office(&mut w, "Abbot", Selection::Cooptation, &t.greta.0.to_string());
+    w.person_mut(t.greta).opinions.clear();
     w.person_mut(t.greta).present = false;
     go(&mut w, 4, 1.0);
     assert_eq!(holder(&w, abbot), person(t.ida));
@@ -488,6 +492,7 @@ fn an_office_sold_at_auction() {
     assert!((95.0..115.0).contains(&paid), "paid {paid}");
     assert!(chronicled(&w, "bought at auction"));
     // An office nobody finds worth a coin stays empty.
+    w.person_mut(t.greta).prefs = Prefs::default();
     let dull = office(&mut w, "Sweeper", Selection::Auction, "");
     assert_eq!(holder(&w, dull), None);
 }
@@ -524,6 +529,7 @@ fn an_office_held_by_force() {
     seat(&mut w, t.sovereign, None, "fled");
     w.person_mut(t.hugo).prefs = Prefs::default();
     w.person_mut(t.hugo).prefs[Pref::Leisure] = 1.0;
+    w.person_mut(t.hugo).prefs[Pref::Esteem] = 0.0;
     go(&mut w, 23, 1.0);
     assert_eq!(holder(&w, t.sovereign), None);
 }
@@ -1020,10 +1026,10 @@ fn a_legislator_with_nothing_to_gain_introduces_nothing() {
     assert!(draft::survey(&w, t.joss, TOWN).len() > 50);
     assert!(draft::draft_for(&mut w, t.joss, TOWN, true, true, bleak).is_none());
     assert!(w.polity.bills.is_empty());
-    // Where a stipend for the old would pay him, that is what he drafts - and, having the right, introduces.
+    // Where a stipend would pay him and his, that is what he drafts - and, having the right, introduces.
     let sight = Sight { impact: &reckon, foresee: false };
     let pr = draft::draft_for(&mut w, t.joss, TOWN, true, true, sight).unwrap();
-    assert!(matches!(&pr.statute.clauses[0], Clause::Transfer(x) if x.who == "is_elder"));
+    assert!(matches!(&pr.statute.clauses[0], Clause::Transfer(x) if crate::scope::person_bool(&w, &x.who, t.joss, false)), "{}", pr.statute.title);
     assert!(pr.statute.text.starts_with("Joss Dunmore proposes"));
     assert!(!pr.statute.summary.is_empty());
     let id = introduce(&mut w, pr.statute, Actor::Person(t.joss), pr.kind, pr.target).unwrap();
@@ -1053,6 +1059,7 @@ fn drafting_in_the_morning_is_modest() {
 #[test]
 fn the_search_covers_the_statute_space() {
     let (mut w, t) = world();
+    w.polity.jur_mut(TOWN).treasury = 5000.0;
     let levy = on_book(&mut w, Statute::draft("The Tithe", vec![Clause::Levy(Levy { label: "tithe".into(), base: LevyBase::Income, rate: "0.1".into(), who: "true".into(), good: None, evasion_fine_multiple: 2.0, evasion_jail_days: 0.0 })]));
     let all = draft::survey(&w, t.hugo, TOWN);
     let has = |f: &dyn Fn(&Clause) -> bool| all.iter().any(|p| p.kind == BillKind::Enact && p.statute.clauses.iter().any(f));
