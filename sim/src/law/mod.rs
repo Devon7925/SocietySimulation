@@ -51,7 +51,7 @@ pub use impact::{direct_impact, status_value};
 pub use index::{applies_at, rebuild, Index, Ref};
 pub use manual::{manual, manual_examples, Example};
 pub use property::{execute_transfer, TransferOutcome};
-pub use status::{pending_appointments, resolve_appointment, set_status};
+pub use status::{buy_licence, licence_for, pending_appointments, resolve_appointment, set_status, Licence};
 pub use validate::validate;
 
 /// A status that the player, as holder of the appointing office, has yet to confer.

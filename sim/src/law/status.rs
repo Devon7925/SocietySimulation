@@ -146,6 +146,53 @@ fn purchases(w: &mut World, r: &Ref, rule: &StatusRule, ix: usize, fee: &str, wh
     }
 }
 
+/// A status someone could buy in order to do one particular thing.
+#[derive(Clone, Debug)]
+pub struct Licence {
+    pub statute: StatuteId,
+    pub jur: JurId,
+    pub status: String,
+    pub fee: f32,
+}
+
+/// The cheapest status on sale to `p` that would make `act` lawful for them, if the act is forbidden to
+/// them as they stand. For decisions where a person knows what they mean to do and reckons the fee into
+/// it (setting up in a trade); the morning's `purchases` covers the things people have merely been wanting.
+pub fn licence_for(w: &mut World, p: PersonId, act: &Act) -> Option<Licence> {
+    if p.ix() >= w.persons.len() || conduct::permitted(w, p, act) { return None; }
+    let mut best: Option<Licence> = None;
+    for i in 0..w.law.index.statuses.len() {
+        let r = w.law.index.statuses[i];
+        let Some(rule) = r.status(w).cloned() else { continue };
+        let Some(ix) = w.status_ix(&rule.name) else { continue };
+        if ix >= 64 || w.person(p).has_status(ix) || !residents(w, r.jur).contains(&p) { continue; }
+        for g in &rule.gain {
+            let StatusGain::Purchase { fee, who } = g else { continue };
+            if !person_truth(w, who, p) { continue; }
+            let fee = person_num(w, fee, p, &[], 0.0).max(0.0);
+            if best.as_ref().is_some_and(|b| b.fee <= fee) { continue; }
+            // Would it do? Try the act as someone who holds it.
+            w.persons[p.ix()].set_status(ix, true);
+            let lawful = conduct::permitted(w, p, act);
+            w.persons[p.ix()].set_status(ix, false);
+            if lawful { best = Some(Licence { statute: r.statute, jur: r.jur, status: rule.name.clone(), fee }); }
+        }
+    }
+    best
+}
+
+/// `p` pays the fee and holds the status. False (and nothing paid) if the household cannot find the coin.
+pub fn buy_licence(w: &mut World, p: PersonId, l: &Licence) -> bool {
+    let Some(ix) = w.status_ix(&l.status) else { return false };
+    if w.hh_of(p).money < l.fee { return false; }
+    w.hh_of_mut(p).money -= l.fee;
+    treasury_collect(w, l.jur, l.fee, Some(l.statute));
+    fiscal::record_impact(w, p, l.statute, -l.fee);
+    set_ix(w, p, ix, true);
+    w.note(p, "law", format!("Paid {} coins to be registered as {}.", coins(l.fee), words(&l.status)));
+    true
+}
+
 fn lottery(w: &mut World, r: &Ref, ix: usize, pool: &str, count: u32, replace: bool) {
     let mut cands: Vec<PersonId> = residents(w, r.jur).into_iter().filter(|p| person_truth(w, pool, *p)).collect();
     if replace {

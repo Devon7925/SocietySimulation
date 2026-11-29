@@ -108,11 +108,12 @@ fn prospect(w: &World, t: &Trade, p: PersonId, spare: f32) -> (f32, u32) {
 }
 
 /// How the venture would change the wellbeing of `p` as they reckon it, and what it would cost them to start.
-fn appeal(w: &World, t: &Trade, p: PersonId) -> Option<(f32, f32, u32)> {
+fn appeal(w: &World, t: &Trade, p: PersonId, fee: f32) -> Option<(f32, f32, u32)> {
     let per = w.person(p);
     let h = w.household(per.household);
     // They do not stake the roof over their heads or next week's bread.
-    let premises = t.to_let.map(|x| x.1).unwrap_or(t.build).min(t.build) + STAKE;
+    // (A licence the law asks for is part of the price of starting.)
+    let premises = t.to_let.map(|x| x.1).unwrap_or(t.build).min(t.build) + STAKE + fee;
     let spare = h.money - premises - crate::decide::cushion(w, h);
     if spare < 0.0 { return None; }
     let (clear, hands) = prospect(w, t, p, spare);
@@ -163,7 +164,14 @@ pub(crate) fn weekly(w: &mut World) {
         for i in 0..w.persons.len() {
             if !may_found(w, &w.persons[i], day) { continue; }
             let p = PersonId(i as u32);
-            let Some((delta, _, hands)) = appeal(w, &t, p) else { continue };
+            let Some((mut delta, _, mut hands)) = appeal(w, &t, p, 0.0) else { continue };
+            if delta <= WORTH_IT { continue; }
+            // Where the law sells the right to trade, they reckon again with the fee in the price.
+            let act = taking(w, p, &t);
+            if let Some(l) = law::licence_for(w, p, &act) {
+                let Some((d, _, n)) = appeal(w, &t, p, l.fee) else { continue };
+                (delta, hands) = (d, n);
+            }
             if delta > WORTH_IT && best.map(|b| delta > b.1).unwrap_or(true) { best = Some((p, delta, hands)); }
         }
         let Some((p, delta, hands)) = best else { continue };
@@ -190,16 +198,23 @@ fn install(w: &mut World, fid: FirmId, p: PersonId) {
     f.manager = Some(p);
 }
 
+/// The act of taking premises for the trade, as the law sees it.
+fn taking(w: &World, p: PersonId, t: &Trade) -> Act {
+    let like = t.to_let.map(|(f, _)| w.firms[f.ix()].place).or_else(|| w.place_of_kind(premises(t.kind)));
+    let mut act = Act::new(Action::OwnProperty, w.person(p).loc, t.build.max(20.0));
+    act.property = like;
+    act.properties_owned = w.properties_of(w.person(p).household).len() as u32 + 1;
+    act
+}
+
 /// `p` sets up in a trade: buys a shut business of the kind if one is to be had, otherwise builds.
 fn set_up(w: &mut World, p: PersonId, t: &Trade, hands: u32) {
     let float = STAKE + hands as f32 * w.stats.median_wage.max(1.0) * 7.0;
     let h = w.person(p).household;
     let kind = t.kind;
     // Taking a building is something the law may have a view on.
-    let like = t.to_let.map(|(f, _)| w.firms[f.ix()].place).or_else(|| w.place_of_kind(premises(kind)));
-    let mut act = Act::new(Action::OwnProperty, w.person(p).loc, t.build.max(20.0));
-    act.property = like;
-    act.properties_owned = w.properties_of(h).len() as u32 + 1;
+    let act = taking(w, p, t);
+    if let Some(l) = law::licence_for(w, p, &act) { if !law::buy_licence(w, p, &l) { return; } }
     // (And unlike a cup drunk behind a closed door, premises cannot be taken on the quiet: a deed the law
     // will not recognise gives nobody a business. The attempt is still theirs to make - it is remembered as
     // something they wanted, and answered for if they pressed it - but nothing is built or bought.)

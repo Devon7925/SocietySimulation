@@ -15,7 +15,7 @@
 //! * `seeds=a-b` run seeds a..=b and print one summary line each (no daily table)
 //! * `starve` / `triple`  on day 57 strike out the tithe / add two more tenths to it (does the town respond?)
 //! * `minwage`  on day 57 a minimum wage of 13 coins; `shock` on day 57 the brewery and a workshop are abandoned
-//! * `ban` / `fee`  from day 1 nobody may take business premises / only holders of a 400-coin licence may
+//! * `ban` / `fee` / `fee=N`  from day 1 nobody may take business premises / only holders of a 400-coin (N-coin) licence may
 //! * `detect`   who keeps the books and walks the beat, and what a tax evader reckons their chances are
 use society::statute::*;
 use society::types::*;
@@ -198,7 +198,8 @@ fn main() {
         // a minimum wage and the loss of two firms two months in.
         let decree = |w: &mut World, json: &str| { let s: Statute = serde_json::from_str(json).expect("a statute"); law::enact(w, s, "decree"); };
         if flag("ban") { decree(&mut w, r#"{"title":"No New Trades","summary":"Nobody may take business premises.","jurisdiction":"","clauses":[{"type":"conduct","mode":"forbid","action":"own_property","who":"true","when":"property_type != 'home'","sanction":{"fine":"400","jail_days":14,"confiscate":true}},{"type":"instrument","kind":"registry","of":"property"},{"type":"clerks","count":2,"wage":12}]}"#); }
-        if flag("fee") { decree(&mut w, r#"{"title":"The Trade Licence","summary":"Business premises only for those who buy a licence.","jurisdiction":"","clauses":[{"type":"status","name":"trade_licence","description":"May take business premises","gain":[{"by":"purchase","fee":"400","who":"is_adult"}]},{"type":"conduct","mode":"forbid","action":"own_property","who":"!has('trade_licence')","when":"property_type != 'home'","sanction":{"fine":"200"}}]}"#); }
+        let fee = args.iter().find_map(|a| a.strip_prefix("fee=")).map(|x| x.to_string()).or_else(|| flag("fee").then(|| "400".to_string()));
+        if let Some(fee) = fee { decree(&mut w, &r#"{"title":"The Trade Licence","summary":"Business premises only for those who buy a licence.","jurisdiction":"","clauses":[{"type":"status","name":"trade_licence","description":"May take business premises","gain":[{"by":"purchase","fee":"FEE","who":"is_adult"}]},{"type":"conduct","mode":"forbid","action":"own_property","who":"!has('trade_licence')","when":"property_type != 'home'","sanction":{"fine":"200"}}]}"#.replace("FEE", &fee)); }
         for d in 0..days {
             if d == 56 && flag("minwage") { decree(&mut w, r#"{"title":"A High Floor","summary":"Nobody may be paid less than 13 coins a day.","jurisdiction":"","clauses":[{"type":"price","target":"wage","min":"13","max":"","who":"is_adult","sanction":{"fine":"30"}}]}"#); }
             if d == 56 && flag("shock") {

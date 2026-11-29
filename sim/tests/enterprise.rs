@@ -82,3 +82,29 @@ fn a_wage_floor_far_above_the_market_still_costs_work() {
     assert!(free < 0.16, "without the floor {:.0}% are out of work", free * 100.0);
     assert!(floored > free + 0.08, "a floor of 13 put only {:.0}% out of work against {:.0}% without it", floored * 100.0, free * 100.0);
 }
+
+#[test]
+fn a_cheap_trade_licence_is_bought_and_a_dear_one_shuts_the_trade() {
+    // Where the law sells the right to take business premises, a would-be founder reckons the fee into
+    // the venture: a small fee is paid and the business opens; a large one is a ban by another name.
+    let founded_under = |fee: u32| {
+        call(json!({"cmd": "new", "seed": 3}));
+        let s = json!({"title": "The Trade Licence", "summary": "Business premises only for those who buy a licence.", "jurisdiction": "", "clauses": [
+            {"type": "status", "name": "trade_licence", "description": "May take business premises", "gain": [{"by": "purchase", "fee": fee.to_string(), "who": "is_adult"}]},
+            {"type": "conduct", "mode": "forbid", "action": "own_property", "who": "!has('trade_licence')", "when": "property_type != 'home'", "sanction": {"fine": "200"}}]});
+        assert_eq!(call(json!({"cmd": "validate", "statute": s}))["errors"], json!([]));
+        assert_eq!(call(json!({"cmd": "propose", "statute": s}))["enacted"], json!(true));
+        days(56);
+        with_world(abandon_two).unwrap();
+        days(280);
+        with_world(|w| {
+            let ix = w.status_ix("trade_licence").expect("the status is registered");
+            let licensed = w.persons.iter().filter(|p| p.has_status(ix)).count();
+            (w.econ.founded, licensed)
+        }).unwrap()
+    };
+    let (founded, licensed) = founded_under(30);
+    assert!(founded >= 1 && licensed >= founded as usize, "under a 30-coin licence {founded} set up and {licensed} hold it");
+    let (founded, _) = founded_under(400);
+    assert_eq!(founded, 0, "a 400-coin licence did not keep anyone out");
+}
