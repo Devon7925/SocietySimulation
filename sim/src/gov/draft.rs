@@ -45,6 +45,8 @@ const DRAFTS_A_DAY: usize = 1;
 const FINALISTS: usize = 2;
 /// Days for which a draft someone weighed and found wanting is not weighed by them again, and a fallen bill is held against its sponsor.
 const REMEMBERED: i32 = 28;
+/// Days for which a statute that was struck is remembered when the same matter comes up again.
+const TRIED: i32 = 168;
 /// How far a crowd in the plaza against a statute weighs with whoever could strike it.
 const CROWD_WEIGHS: f32 = 0.2;
 
@@ -569,13 +571,20 @@ impl<'a> Gen<'a> {
                         _ => {}
                     }
                 }
+                // Whether they look to carry it further or to draw it back goes by how they have found living under it.
+                let view = decide::opinion(w, self.p, s.id);
                 for (clause, what, cost) in variants {
+                    let further = match (&clause, &s.clauses[i]) {
+                        (Clause::Price(n), Clause::Price(o)) => match (lit(&n.max), lit(&o.max), lit(&n.min), lit(&o.min)) { (Some(a), Some(b), _, _) if a != b => a < b, (_, _, Some(a), Some(b)) => a > b, _ => true },
+                        _ => what.contains("higher") || cost > 0.0,
+                    };
+                    let lean = 0.3 * view * if further { 1.0 } else { -1.0 };
                     let mut clauses = s.clauses.clone();
                     clauses[i] = clause;
                     // The repeal goes last, so that whatever the new clauses set up is in place before the old statute goes.
                     clauses.push(Clause::Repeal { statutes: vec![s.id] });
                     let base = s.title.trim_end_matches(" (amended)");
-                    self.add(&format!("{base} (amended)"), format!("\"{}\" reissued with {what}.", s.title), clauses, &[], cost, 0.0);
+                    self.add(&format!("{base} (amended)"), format!("\"{}\" reissued with {what}.", s.title), clauses, &[], cost, lean);
                     if let Some(c) = self.out.last_mut() { c.amends = Some(s.id); }
                 }
             }
@@ -740,6 +749,16 @@ fn search(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bo
     let pending = w.polity.bills.iter().filter(|b| b.kind == BillKind::Enact && b.jur == jur && !matches!(b.state, BillState::Passed | BillState::Failed { .. })).map(|b| &b.statute);
     let treated: Vec<String> = w.statutes.iter().filter(|s| s.is_active() && s.jur == jur).chain(pending).flat_map(|s| s.clauses.iter().filter_map(subject)).collect();
     cands.retain(|c| c.pr.kind != BillKind::Enact || c.amends.is_some() || !c.pr.statute.clauses.iter().filter_map(subject).any(|s| treated.contains(&s)));
+    // What was tried not long ago and struck is remembered as the town thought of it at the end.
+    let day = w.day();
+    let tried: Vec<(String, f32)> = w.statutes.iter().filter(|s| !s.is_active() && s.jur == jur && s.repealed_day.map(|d| day - d < TRIED).unwrap_or(false))
+        .flat_map(|s| s.clauses.iter().filter_map(subject).map(move |x| (x, s.stats.approval))).collect();
+    if !tried.is_empty() {
+        for c in cands.iter_mut().filter(|c| c.pr.kind == BillKind::Enact && c.amends.is_none()) {
+            let was: f32 = c.pr.statute.clauses.iter().filter_map(subject).filter_map(|s| tried.iter().rev().find(|(t, _)| *t == s).map(|(_, a)| *a)).fold(0.0, f32::min);
+            c.extra += was;
+        }
+    }
     let load = burden(w, p, care);
     for c in cands.iter_mut() {
         let sign = if c.pr.kind == BillKind::Repeal { -1.0 } else { 1.0 };

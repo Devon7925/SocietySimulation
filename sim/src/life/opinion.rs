@@ -14,6 +14,10 @@ const FORESIGHT: f32 = 8.0;
 const DIRECT: f32 = 2.5;
 /// Nightly step of an opinion toward lived experience.
 const DRIFT: f32 = 0.12;
+/// Days over which what has happened to someone since a statute came in is still half laid at its door. Some harms
+/// are slow - a shop that closes two months after its prices were fixed - and no forecast of a few weeks shows them:
+/// it is by holding a change to account for the life that followed it that people come to undo their mistakes.
+const BLAMED: f32 = 56.0;
 /// Days in force after which a statute is judged by what it has done to them rather than what it says.
 const SETTLED: i32 = 7;
 /// How much of a burden still weighs on someone who has slipped out from under it.
@@ -115,7 +119,7 @@ pub(super) fn nightly(w: &mut World) {
             let l = w.persons[i].mind.lived[li];
             // How their life has gone since it took effect counts for most while the change is fresh. (A statute
             // the town was founded with is no change: there is no time before it to set their life against.)
-            let fresh = if founding[k] { 0.0 } else { 1.0 / (1.0 + (day - l.since.min(w.statutes[ix].enacted_day.unwrap_or(l.since))).max(0) as f32 / 14.0) };
+            let fresh = if founding[k] { 0.0 } else { 1.0 / (1.0 + (day - l.since.min(w.statutes[ix].enacted_day.unwrap_or(l.since))).max(0) as f32 / BLAMED) };
             let lived = (DIRECT * l.direct + l.hit + 6.0 * (total - l.wb_at) * fresh).tanh();
             let op = match w.persons[i].opinion(sid) {
                 Some(o) => o + DRIFT * (lived - o),
