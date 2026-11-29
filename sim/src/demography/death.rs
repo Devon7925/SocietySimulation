@@ -111,11 +111,12 @@ fn succeed_manager(w: &mut World, f: FirmId) {
 /// hold on them, their marriage, their place in others' friendships.
 fn settle_ties(w: &mut World, p: PersonId, how: &str) {
     // Work.
+    let managed: Vec<usize> = (0..w.firms.len()).filter(|f| w.firms[*f].manager == Some(p)).collect();
     economy::leave_job(w, p, "");
     w.persons[p.ix()].job = None;
     for f in 0..w.firms.len() {
         w.firms[f].workers.retain(|x| *x != p);
-        if w.firms[f].manager == Some(p) { succeed_manager(w, FirmId(f as u32)); }
+        if managed.contains(&f) || w.firms[f].manager == Some(p) { succeed_manager(w, FirmId(f as u32)); }
     }
     // Office: the seat falls vacant, and filling it is the government's business.
     let actor = Actor::Person(p);
