@@ -47,6 +47,7 @@ export class TownView {
     this.activities = statics.activities || [];
     this.perDay = statics.slots_per_day || 96;
     this._buildLayers();
+    this._wardCentres = null;
     this.people.clear();
     if (!keepCamera) this.fit();
   }
@@ -147,7 +148,8 @@ export class TownView {
     const prevSlot = this.frame ? this.frame.slot : frame.slot;
     if (Math.abs(frame.slot - prevSlot) > 2) snap = true;
     this.frame = frame;
-    if (snap || !this.animate) this.time = frame.slot;
+    if (!this.animate) this.time = frame.slot;
+    else if (snap) this.time = frame.slot - 1;
     const town = this.town;
     const seen = new Set();
     const occupied = new Set();
@@ -188,7 +190,7 @@ export class TownView {
       const epoch = this._epoch(place, zone, p.act, frame.slot, id);
       const job = { p, place, zone, epoch, fresh };
       // Those who already hold a spot keep it; newcomers choose among what is left.
-      if (town._claims.get(place.id + ':' + zone)?.get(id)?.epoch === epoch) this._settle(job, occupied, snap);
+      if (town.holds(id, place, zone, epoch)) this._settle(job, occupied, snap);
       else waiting.push(job);
     }
     for (const job of waiting) this._settle(job, occupied, snap);
@@ -353,9 +355,7 @@ export class TownView {
         acc.set(id, a);
       }
       this._wardCentres = this.town.wards.map((wd) => { const a = acc.get(wd.id); return a ? { name: wd.name, x: a.x / a.n, y: a.y / a.n } : null; }).filter(Boolean);
-      this._wardCentresFor = this.town;
     }
-    if (this._wardCentresFor !== this.town) { this._wardCentres = null; return; }
     ctx.save();
     ctx.font = `600 ${clamp(z * 1.5, 12, 26)}px system-ui, sans-serif`;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -421,7 +421,14 @@ export class TownView {
   _placeLabels(ctx, ox, oy, z) {
     const selId = this.selected && this.selected.type === 'place' ? this.selected.id : -1;
     const hovId = this.hover && this.hover.type === 'place' ? this.hover.id : -1;
-    for (const p of this.town.placeList) {
+    // Labels that would run into one already drawn are left out; the chosen place and the larger places go first.
+    if (!this._labelOrder || this._labelOrderFor !== this.town) {
+      this._labelOrder = this.town.placeList.slice().sort((a, b) => (a.kind === 'home') - (b.kind === 'home') || b.w * b.h - a.w * a.h);
+      this._labelOrderFor = this.town;
+    }
+    const order = this._labelOrder.slice().sort((a, b) => (b.id === selId || b.id === hovId) - (a.id === selId || a.id === hovId));
+    const placed = [];
+    for (const p of order) {
       const special = p.id === selId || p.id === hovId;
       if (p.kind === 'street') { if (!special) continue; }
       else if (p.kind === 'home') { if (z < 22 && !special) continue; }
@@ -432,6 +439,11 @@ export class TownView {
       if (p.kind === 'gate' || p.kind === 'street') y = oy + p.door.y * z - 10;
       if (x < -80 || y < -20 || x > this.cssW + 80 || y > this.cssH + 20) continue;
       const size = p.kind === 'home' ? 10.5 : 11.5;
+      ctx.font = `${special ? 700 : 600} ${size}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+      const half = ctx.measureText(p.name).width / 2 + 4;
+      const box = [x - half, y - 8, x + half, y + 8];
+      if (!special && placed.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
+      placed.push(box);
       this._text(ctx, p.name, x, y, size, special ? 700 : 600, p.kind === 'home' ? 'rgba(246,243,234,0.85)' : '#f6f3ea');
       if (p.field && z >= 14) this._text(ctx, 'its fields', ox + (p.field.x + p.field.w / 2) * z, oy + (p.field.y + p.field.h / 2) * z, 10, 500, 'rgba(246,243,234,0.7)');
     }

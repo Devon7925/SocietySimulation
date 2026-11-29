@@ -98,30 +98,31 @@ export class TownMap {
     return { x: cx, y: cy, side };
   }
 
-  /** Each tile takes the ward of the nearest place, which is how the town itself reckons a new site. */
+  /**
+   * The simulation says which ward each place is in, not where the lines run.
+   * Here each tile joins the ward whose places are, taken together, nearest:
+   * the middle of each ward's buildings is found, and the ground divided between them.
+   */
   _wardTiles() {
     const out = new Int16Array(this.w * this.h).fill(-1);
-    const anchors = [];
+    const acc = new Map();
     for (const p of this.placeList) {
-      if (p.kind === 'forest' || p.kind === 'plaza') continue;
-      anchors.push([p.x + p.w / 2, p.y + p.h / 2, p.ward]);
-      if (p.field) anchors.push([p.field.x + p.field.w / 2, p.field.y + p.field.h / 2, p.ward]);
+      if (p.kind === 'forest' || p.kind === 'plaza' || p.kind === 'street' || p.kind === 'gate') continue;
+      const a = acc.get(p.ward) || { x: 0, y: 0, n: 0 };
+      a.x += p.x + p.w / 2; a.y += p.y + p.h / 2; a.n++;
+      acc.set(p.ward, a);
     }
-    if (!anchors.length) return out;
+    const centres = Array.from(acc, ([ward, a]) => [a.x / a.n, a.y / a.n, ward]);
+    if (!centres.length) return out;
     for (let y = 0; y < this.h; y++) {
       for (let x = 0; x < this.w; x++) {
         let best = Infinity, ward = -1;
-        for (const a of anchors) {
-          const d = (a[0] - x - 0.5) ** 2 + (a[1] - y - 0.5) ** 2;
-          if (d < best) { best = d; ward = a[2]; }
+        for (const c of centres) {
+          const d = (c[0] - x - 0.5) ** 2 + (c[1] - y - 0.5) ** 2;
+          if (d < best) { best = d; ward = c[2]; }
         }
         out[y * this.w + x] = ward;
       }
-    }
-    // A place's own footprint always carries its own ward.
-    for (const p of this.placeList) {
-      if (p.kind === 'forest') continue;
-      for (let y = p.y; y < p.y + p.h; y++) for (let x = p.x; x < p.x + p.w; x++) if (this.inside(x, y)) out[y * this.w + x] = p.ward;
     }
     return out;
   }
@@ -223,6 +224,13 @@ export class TownMap {
     return list;
   }
 
+  /** Does this person already hold a spot here for this epoch? */
+  holds(personId, place, zone, epoch) {
+    const claims = this._claims.get(place.id + ':' + zone);
+    const claim = claims && claims.get(personId);
+    return Boolean(claim && claim.epoch === epoch);
+  }
+
   /**
    * The spot a person keeps at a place. Stable for as long as they are known
    * there; two people never share one while both are present.
@@ -234,8 +242,11 @@ export class TownMap {
     let claims = this._claims.get(key);
     if (!claims) { claims = new Map(); this._claims.set(key, claims); }
     const claim = claims.get(personId);
-    if (claim && claim.epoch === epoch) return list[claim.ix];
     const n = list.length;
+    if (claim && claim.epoch === epoch && !(occupied && occupied.has(key + ':' + claim.ix))) {
+      if (occupied) occupied.add(key + ':' + claim.ix);
+      return list[claim.ix];
+    }
     let ix = hash32(personId, place.id, epoch) % n;
     if (epoch !== 0 && claim) {
       // Drifting: prefer a spot near the last one, so strolls are short.

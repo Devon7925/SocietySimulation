@@ -73,6 +73,7 @@ export function tabs(defs, { onShow, initial } = {}) {
   const panes = new Map();
   const buttons = new Map();
   let current = null;
+  let ready = false; // the first tab is shown while the caller is still being built: no callback for that one
   const show = (id) => {
     if (!defs.some((d) => d.id === id)) return;
     current = id;
@@ -85,7 +86,7 @@ export function tabs(defs, { onShow, initial } = {}) {
       if (def.build) def.build(pane);
     }
     for (const [k, p] of panes) p.hidden = k !== id;
-    if (onShow) onShow(id, panes.get(id));
+    if (onShow && ready) onShow(id, panes.get(id));
   };
   for (const d of defs) {
     const b = h('button', { class: 'tab', type: 'button', role: 'tab', onclick: () => show(d.id) }, d.label, d.count ? h('span', { class: 'count' }) : null);
@@ -104,7 +105,8 @@ export function tabs(defs, { onShow, initial } = {}) {
       setText(c, n ? String(n) : '');
     },
   };
-  show(initial || defs[0].id);
+  show(defs.some((d) => d.id === initial) ? initial : defs[0].id);
+  ready = true;
   return api;
 }
 

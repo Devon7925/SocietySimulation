@@ -303,7 +303,10 @@ class App {
         }
       }
     }
-    if (this.view.animate) this.view.time = this.frame.slot + clamp(this.acc, 0, 0.999);
+    // A frame describes the town at the end of the slot before `frame.slot`: a walk that
+    // set out during that slot is first seen now. So the picture runs one slot behind the
+    // frame and catches up to it just as the next one arrives.
+    if (this.view.animate) this.view.time = this.frame.slot - 1 + clamp(this.acc, 0, 0.999);
     else this.view.time = this.frame.slot;
 
     if (this._frameDirty) {
@@ -642,11 +645,11 @@ class App {
 
   /** Tell the canvas how much of it is covered, so "centre" means the visible middle. */
   _layout() {
-    const sheetW = this.dom.sheet.hidden ? 0 : this.dom.sheet.offsetWidth;
     const inspW = this.dom.inspector.hidden ? 0 : this.dom.inspector.offsetWidth;
-    this.view.insets = { left: sheetW, right: inspW };
-    this.dom.stage.style.setProperty('--left-inset', `${sheetW}px`);
     this.dom.stage.style.setProperty('--right-inset', `${inspW}px`);
+    const sheetW = this.dom.sheet.hidden ? 0 : this.dom.sheet.offsetWidth;
+    this.dom.stage.style.setProperty('--left-inset', `${sheetW}px`);
+    this.view.insets = { left: sheetW, right: inspW };
   }
 
   _hover(hit, x, y) {
