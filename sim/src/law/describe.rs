@@ -6,6 +6,8 @@ use super::*;
 
 fn who(e: &str) -> String { if is_everyone(e) { "everyone".to_string() } else { format!("everyone for whom [{}]", e.trim()) } }
 fn those(e: &str) -> String { if is_everyone(e) { "everyone".to_string() } else { format!("those for whom [{}]", e.trim()) } }
+/// " among those for whom [...]", or nothing when the rule is for everyone.
+fn among(e: &str) -> String { if is_everyone(e) { String::new() } else { format!(" among those for whom [{}]", e.trim()) } }
 
 /// A fraction for prose: constants as a percentage, anything else verbatim.
 fn share(e: &str) -> String {
@@ -17,6 +19,7 @@ fn share(e: &str) -> String {
 /// An amount of coins for prose.
 fn amount(e: &str) -> String {
     match constant(e) {
+        Some(v) if (v - 1.0).abs() < 1e-6 => "1 coin".to_string(),
         Some(v) => format!("{} coins", coins(v)),
         None => format!("[{}] coins", e.trim()),
     }
@@ -81,21 +84,25 @@ fn levy(l: &Levy, jur: &str, ward: bool) -> String {
             let what = match l.base { LevyBase::Income => "all income from wages, profit and rent", LevyBase::Wage => "wages", LevyBase::Profit => "business profit", _ => "rent received" };
             format!("Takes {} of {what} from {}{residents}, withheld each time it is paid, into the treasury of {jur}. People may hide income; hidden amounts are audited weekly. {evasion}", share(&l.rate), who(&l.who))
         }
-        LevyBase::Wealth => format!("Each week takes {} of net worth (household money plus property, per adult) from each adult among {}{residents}, into the treasury of {jur}. {evasion}", share(&l.rate), who(&l.who)),
-        LevyBase::Property => format!("Each week takes {} of the value of the buildings in {jur} that a household owns, where its head is among {}, into the treasury of {jur}. {evasion}", share(&l.rate), who(&l.who)),
-        LevyBase::Head => format!("Each week charges {} for each person among {}{residents}, paid by their household into the treasury of {jur}. {evasion}", amount(&l.rate), who(&l.who)),
+        LevyBase::Wealth => format!("Each week takes {} of net worth (household money plus property, per adult) from each adult{}{residents}, into the treasury of {jur}. {evasion}", share(&l.rate), among(&l.who)),
+        LevyBase::Property => format!("Each week takes {} of the value of the buildings in {jur} that a household owns{}, into the treasury of {jur}. {evasion}", share(&l.rate), if is_everyone(&l.who) { String::new() } else { format!(", where its head is among {}", those(&l.who)) }),
+        LevyBase::Head => format!("Each week charges {} for each person{}{residents}, paid by their household into the treasury of {jur}. {evasion}", amount(&l.rate), among(&l.who)),
         LevyBase::Sale => format!("Takes {} of every sale of {good} made in {jur} from the seller{}, into the treasury of {jur}. Sellers may keep sales off the books; these are audited weekly. {evasion}", share(&l.rate), if is_everyone(&l.who) { String::new() } else { format!(" (where the seller's manager is among {})", those(&l.who)) }),
         LevyBase::Import => format!("Charges a duty of {} on {good} bought from the travelling trader{}, into the treasury of {jur}.", share(&l.rate), if is_everyone(&l.who) { String::new() } else { format!(" whenever [{}]", l.who.trim()) }),
         LevyBase::Export => format!("Charges a duty of {} on {good} sold to the travelling trader{}, into the treasury of {jur}.", share(&l.rate), if is_everyone(&l.who) { String::new() } else { format!(" whenever [{}]", l.who.trim()) }),
-        LevyBase::Inheritance => format!("Takes {} of the estate of anyone who dies among {}{residents}, into the treasury of {jur}, before the heirs receive it.", share(&l.rate), who(&l.who)),
+        LevyBase::Inheritance => format!("Takes {} of the estate of anyone who dies{}{residents}, into the treasury of {jur}, before the heirs receive it.", share(&l.rate), among(&l.who)),
     }
 }
 
 fn priced(t: Priced) -> &'static str {
     match t {
-        Priced::Food => "a unit of food", Priced::Wood => "a unit of wood", Priced::Wares => "a unit of wares", Priced::Ale => "a unit of ale",
-        Priced::Healthcare => "a visit to the clinic", Priced::Education => "a day of school for one child", Priced::Rent => "a day's rent of a home", Priced::Wage => "a day's wage",
+        Priced::Food => "the price of a unit of food", Priced::Wood => "the price of a unit of wood", Priced::Wares => "the price of a unit of wares", Priced::Ale => "the price of a unit of ale",
+        Priced::Healthcare => "the price of a visit to the clinic", Priced::Education => "the price of a day of school for one child", Priced::Rent => "the rent of a home for a day", Priced::Wage => "a day's wage",
     }
+}
+fn capital(s: &str) -> String {
+    let mut ch = s.chars();
+    match ch.next() { Some(c) => c.to_uppercase().collect::<String>() + ch.as_str(), None => String::new() }
 }
 
 fn selector(s: &Selector) -> String {
@@ -103,8 +110,11 @@ fn selector(s: &Selector) -> String {
     match s.pick {
         Pick::Subject => "the subject".to_string(),
         Pick::All => who(&s.filter),
-        Pick::Random => format!("{n} chosen at random from {}", those(&s.filter)),
+        Pick::Random if n == 1 => format!("one person chosen at random from {}", those(&s.filter)),
+        Pick::Random => format!("{n} people chosen at random from {}", those(&s.filter)),
+        Pick::Top if n == 1 => format!("the one highest by [{}] among {}", s.by.trim(), those(&s.filter)),
         Pick::Top => format!("the {n} highest by [{}] among {}", s.by.trim(), those(&s.filter)),
+        Pick::Bottom if n == 1 => format!("the one lowest by [{}] among {}", s.by.trim(), those(&s.filter)),
         Pick::Bottom => format!("the {n} lowest by [{}] among {}", s.by.trim(), those(&s.filter)),
     }
 }
@@ -113,7 +123,10 @@ fn party(p: &Party) -> String {
     match p {
         Party::Treasury => "the treasury".to_string(),
         Party::Subject => "the subject".to_string(),
-        Party::People(s) => selector(s),
+        Party::People(s) if s.pick == Pick::Subject => "the subject".to_string(),
+        Party::People(s) if s.pick == Pick::All => if is_everyone(&s.filter) { "every person".to_string() } else { format!("each of those for whom [{}]", s.filter.trim()) },
+        Party::People(s) if s.n <= 1 => selector(s),
+        Party::People(s) => format!("each of {}", selector(s)),
         Party::Holder { office } => format!("the holder of the office of {office}"),
     }
 }
@@ -138,13 +151,13 @@ fn effect(w: &World, e: &Effect, jur: &str) -> String {
     match e {
         Effect::Pay { from, to, amount: a } => {
             let basis = if matches!(from, Party::Treasury) { "reckoned on each payee; paid pro rata if the treasury is short" } else { "reckoned on each payer, who pays what they can" };
-            format!("{} pays {} to {} ({basis})", party(from), amount(a), party(to))
+            format!("a payment of {} from {} to {} ({basis})", amount(a), party(from), party(to))
         }
-        Effect::SetStatus { whom, status, on } => format!("{} {} the status \"{}\"", selector(whom), if *on { "is given" } else { "loses" }, status.trim()),
-        Effect::Punish { whom, sanction: s, reason } => format!("{} is punished without trial{}: {}", selector(whom), if reason.trim().is_empty() { String::new() } else { format!(" for \"{}\"", reason.trim()) }, sanction(s)),
+        Effect::SetStatus { whom, status, on } => format!("the status \"{}\" is {} {}", status.trim(), if *on { "given to" } else { "taken from" }, selector(whom)),
+        Effect::Punish { whom, sanction: s, reason } => format!("punishment without trial of {}{}: {}", selector(whom), if reason.trim().is_empty() { String::new() } else { format!(" for \"{}\"", reason.trim()) }, sanction(s)),
         Effect::MoveProperty { select, to, compensation } => property(w, select, to, *compensation, jur),
-        Effect::Seat { office, whom } => format!("the first of {} is installed in the office of {office}", selector(whom)),
-        Effect::SwapHomes { a, b } => format!("the household of the first of {} and the household of the first of {} exchange homes (an owned home changes owner with it)", selector(a), selector(b)),
+        Effect::Seat { office, whom } => format!("{} (the first, if several) is installed in the office of {office}", selector(whom)),
+        Effect::SwapHomes { a, b } => format!("the household of {} and the household of {} (the first of each, if several) exchange homes; a home its household owned changes owner with it", selector(a), selector(b)),
         Effect::Give { whom, good, quantity } => {
             let q = match constant(quantity) { Some(v) => coins(v), None => format!("[{}]", quantity.trim()) };
             format!("the treasury buys {q} of {} at market for {} (as much as the market and the treasury can supply)", good.name(), selector(whom))
@@ -227,7 +240,7 @@ fn clause(w: &World, c: &Clause, jur: &str, ward: bool) -> String {
         Clause::Transfer(t) => format!("Pays {} {} from the treasury of {jur} to {}{}; a child's payment goes to the head of their household. If the treasury is short everyone is paid in proportion and the shortfall is recorded.", amount(&t.amount), every(t.period), who(&t.who), if ward { format!(" living in {jur}") } else { String::new() }),
         Clause::Subsidy(x) => match x.target {
             Priced::Wage => format!("The treasury of {jur} pays employers {} of the wage of each worker among {}{}, as far as it has the coins.", share(&x.fraction), those(&x.who), if ward { format!(" living in {jur}") } else { String::new() }),
-            t => format!("The treasury of {jur} pays {} of the price of {} for {}{}, as far as it has the coins.", share(&x.fraction), priced(t), who(&x.who), if ward { format!(" living in {jur}") } else { String::new() }),
+            t => format!("The treasury of {jur} pays {} of {} for {}{}, as far as it has the coins.", share(&x.fraction), priced(t), who(&x.who), if ward { format!(" living in {jur}") } else { String::new() }),
         },
         Clause::Price(p) => {
             let party = match p.target { Priced::Wage => "worker", Priced::Rent => "tenant", _ => "buyer" };
@@ -237,7 +250,7 @@ fn clause(w: &World, c: &Clause, jur: &str, ward: bool) -> String {
                 (true, false) => format!("must be at most {}", amount(&p.max)),
                 (true, true) => "has no limit (this rule does nothing)".to_string(),
             };
-            format!("The price of {} {bound}{}{here}. Sellers, landlords and employers may break the limit off the books. Penalty: {}.", priced(p.target), if is_everyone(&p.who) { String::new() } else { format!(" where the {party} is among {}", those(&p.who)) }, sanction(&p.sanction))
+            format!("{} {bound}{}{here}. Sellers, landlords and employers may break the limit off the books. Penalty: {}.", capital(priced(p.target)), if is_everyone(&p.who) { String::new() } else { format!(" where the {party} is among {}", those(&p.who)) }, sanction(&p.sanction))
         }
         Clause::Status(r) => {
             let gains: Vec<String> = r.gain.iter().map(|g| match g {
@@ -277,9 +290,9 @@ fn clause(w: &World, c: &Clause, jur: &str, ward: bool) -> String {
                 "keep" => "whoever holds it now stays".to_string(),
                 id => id.parse::<usize>().ok().and_then(|i| w.persons.get(i)).map(|p| format!("{} holds it first", p.full_name())).unwrap_or_else(|| format!("person {id} holds it first")),
             };
-            format!("Creates or replaces the office of {} in {jur}, with {powers}. It is filled {}, held {}, pays {} coins a day from the treasury, and is open to {}; {holder}.", o.name, selection(&o.selection), term(o.term_days), coins(o.salary), those(&o.eligibility))
+            format!("Creates or replaces the office of {} in {jur}, with {powers}. It is filled {}. It is held {}, pays {} coins a day from the treasury, and is open to {}; {holder}.", o.name, selection(&o.selection), term(o.term_days), coins(o.salary), those(&o.eligibility))
         }
-        Clause::Body(b) => format!("Creates or replaces the body called the {} in {jur}, with {}. Members are chosen {}{}, sit {}, are paid {} coins a day each, and must be among {}.", b.name, plural(b.seats, "seat", "seats"), selection(&b.selection), if b.by_ward { ", one for each ward" } else { ", from the whole town" }, term(b.term_days), coins(b.salary), those(&b.eligibility)),
+        Clause::Body(b) => format!("Creates or replaces the body called the {} in {jur}, with {}. Members are chosen, {}, {}. They sit {}, are paid {} coins a day each, and must be among {}.", b.name, plural(b.seats, "seat", "seats"), if b.by_ward { "one for each ward" } else { "from the whole town" }, selection(&b.selection), term(b.term_days), coins(b.salary), those(&b.eligibility)),
         Clause::Procedure(p) => procedure(p, jur),
         Clause::Unit(u) => {
             let mut pay = format!("{} coins a day", coins(u.wage));
@@ -289,7 +302,7 @@ fn clause(w: &World, c: &Clause, jur: &str, ward: bool) -> String {
             let shift = match u.shift { Shift::Split => "split between day and evening", Shift::Day => "by day", Shift::Evening => "in the evening", Shift::Night => "by night" };
             let mandate = if u.mandate.is_empty() { format!("all the statutes of {jur}") } else { format!("only {}", u.mandate.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(", ")) };
             let commander = if u.commander.trim().is_empty() { "They answer to nobody and uphold the statutes as each sees fit".to_string() } else { format!("They are commanded by the {}", u.commander) };
-            format!("Creates or replaces the enforcement unit \"{}\" in {jur}: {} {} enforcers hired from {}, each paid {pay} from the treasury. They patrol the places for which [{}], {shift}, and enforce {mandate}. {commander}.", u.name, u.staff, if u.armed { "armed" } else { "unarmed" }, those(&u.eligibility), u.posts.trim())
+            format!("Creates or replaces the enforcement unit \"{}\" in {jur}: {} {} enforcers hired from {}, each paid from the treasury {pay}. They patrol the places for which [{}], {shift}, and enforce {mandate}. {commander}.", u.name, u.staff, if u.armed { "armed" } else { "unarmed" }, those(&u.eligibility), u.posts.trim())
         }
         Clause::Instrument(i) => {
             let on = i.on;
@@ -300,7 +313,7 @@ fn clause(w: &World, c: &Clause, jur: &str, ward: bool) -> String {
                     let name = match of { Register::Births => "births", Register::Property => "property", Register::Income => "income", Register::Trade => "trade", Register::Residence => "residence" };
                     if on { format!("The clerks of {jur} keep a register of {name}; offences that leave a trace in it are far likelier to surface (it needs clerks to keep it).") } else { format!("The register of {name} in {jur} is closed.") }
                 }
-                InstrumentKind::Search { who: e, per_week } => if on { format!("The homes of {} in {jur} are searched about {} times a week.", those(e), coins(*per_week)) } else { format!("Ends the searches of the homes of {} in {jur}.", those(e)) },
+                InstrumentKind::Search { who: e, per_week } => if on { format!("The homes of {} in {jur} are searched about {} a week.", those(e), if (*per_week - 1.0).abs() < 1e-6 { "once".to_string() } else { format!("{} times", coins(*per_week)) }) } else { format!("Ends the searches of the homes of {} in {jur}.", those(e)) },
                 InstrumentKind::Watchpost { places } => if on { format!("A fixed post watches, day and night, the places in {jur} for which [{}].", places.trim()) } else { format!("Removes the watchposts at the places in {jur} for which [{}].", places.trim()) },
                 InstrumentKind::Inspectors { count, wage } => if on { format!("{jur} employs {} at {} coins a day to watch the enforcers themselves.", plural(*count, "inspector", "inspectors"), coins(*wage)) } else { format!("Dismisses the inspectors of {jur}.") },
             }
@@ -324,7 +337,7 @@ fn clause(w: &World, c: &Clause, jur: &str, ward: bool) -> String {
         }
         Clause::Declaration { text, rename_town } => {
             let mut out = String::new();
-            if !text.trim().is_empty() { out.push_str(&format!("Declares: \"{}\". This is symbolic and changes nothing by itself.", text.trim())); }
+            if !text.trim().is_empty() { out.push_str(&format!("Declares: \"{}\" This is symbolic and changes nothing by itself.", text.trim())); }
             if !rename_town.trim().is_empty() {
                 if !out.is_empty() { out.push(' '); }
                 out.push_str(&format!("Renames the town to {}.", rename_town.trim()));

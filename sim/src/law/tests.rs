@@ -802,19 +802,9 @@ fn describe_says_what_will_happen() {
     assert!(d[0].starts_with("Takes 15% of all income from wages, profit and rent from everyone, withheld each time it is paid, into the treasury of Testford."), "{}", d[0]);
     assert!(d[1].starts_with("Forbids everyone to consume whenever [good == 'ale']."), "{}", d[1]);
     assert!(d[1].ends_with("Penalty: a fine of 5 coins, 2 days in jail."), "{}", d[1]);
-    assert!(d[2].starts_with("Every Marketday at 12:00, if [treasury > 50]: the treasury pays 20 coins to 1 chosen at random from those for whom [is_adult]"), "{}", d[2]);
+    assert!(d[2].starts_with("Every Marketday at 12:00, if [treasury > 50]: a payment of 20 coins from the treasury to one person chosen at random from those for whom [is_adult]"), "{}", d[2]);
     s.jurisdiction = "South".into();
     let d = describe(&w, &s);
     assert!(d[0].contains("everyone living in South") && d[0].contains("treasury of South"), "{}", d[0]);
     assert!(d[1].contains("(in South only)"), "{}", d[1]);
-}
-
-#[test]
-fn zz_dump() {
-    let (w, _) = manual_world();
-    for e in manual_examples() {
-        let s = example_statute(&e);
-        for l in describe(&w, &s) { println!("[{}] {}", e.kind, l); }
-    }
-    println!("=====MANUAL=====\n{}", manual());
 }
