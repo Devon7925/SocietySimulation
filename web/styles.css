@@ -88,7 +88,7 @@ ul, ol { padding: 0; list-style: none; }
 #map.dragging { cursor: grabbing !important; }
 #map-ui { position: absolute; inset: 0; pointer-events: none; }
 #map-ui > * { pointer-events: auto; }
-#follow-chip { position: absolute; top: 12px; left: calc(var(--left-inset, 0px) + 12px); max-width: calc(100% - var(--left-inset, 0px) - var(--right-inset, 0px) - 24px); white-space: nowrap; overflow: hidden; display: flex; align-items: center; gap: 8px; background: rgba(26, 26, 25, 0.92); border: 1px solid var(--line-2); border-radius: 999px; padding: 5px 6px 5px 12px; font-size: 12px; }
+#follow-chip { position: absolute; top: 48px; left: calc(var(--left-inset, 0px) + 12px); max-width: calc(100% - var(--left-inset, 0px) - var(--right-inset, 0px) - 24px); white-space: nowrap; overflow: hidden; display: flex; align-items: center; gap: 8px; background: rgba(26, 26, 25, 0.92); border: 1px solid var(--line-2); border-radius: 999px; padding: 5px 6px 5px 12px; font-size: 12px; }
 .follow-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 3px rgba(240, 239, 236, 0.2); }
 .chip-btn { background: var(--hover); border: 0; border-radius: 999px; padding: 3px 10px; cursor: pointer; font-size: 11.5px; }
 .chip-btn:hover { background: var(--line-2); }
@@ -106,7 +106,7 @@ ul, ol { padding: 0; list-style: none; }
 .legend-row { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .legend-row canvas { width: 30px; height: 30px; background: #6c8256; border-radius: 4px; flex: none; }
 .legend-note { grid-column: 1 / -1; color: var(--ink-3); font-size: 11.5px; margin-top: 4px; }
-#fast-note { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); background: rgba(26, 26, 25, 0.92); border: 1px solid var(--line-2); border-radius: 999px; padding: 5px 12px; font-size: 12px; color: var(--ink-2); white-space: nowrap; }
+#fast-note { position: absolute; top: 12px; left: calc(var(--left-inset, 0px) + (100% - var(--left-inset, 0px) - var(--right-inset, 0px)) / 2); transform: translateX(-50%); background: rgba(26, 26, 25, 0.92); border: 1px solid var(--line-2); border-radius: 999px; padding: 5px 12px; font-size: 12px; color: var(--ink-2); white-space: nowrap; }
 
 /* -------------------------------------------------------------- sheet */
 #sheet { position: absolute; top: 0; bottom: 0; left: 0; width: min(var(--sheet-w, 620px), calc(100% - var(--right-inset, 0px))); min-width: min(430px, 100%); background: var(--surface); border-right: 1px solid var(--line); display: flex; flex-direction: column; box-shadow: 12px 0 28px rgba(0, 0, 0, 0.35); z-index: 4; }
@@ -234,11 +234,14 @@ code.rule { font-family: var(--mono); font-size: 11.5px; background: var(--plane
 .doing { font-size: 15px; font-weight: 600; min-height: 22px; }
 .thought { color: var(--ink-2); font-style: italic; margin-top: 2px; min-height: 19px; }
 .where { color: var(--ink-3); font-size: 12px; margin-top: 3px; min-height: 18px; }
+.where.with, .where.purse { margin-top: 0; }
+.where .link { color: var(--ink-2); }
 .needs { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 10px; }
 .need-label { display: block; font-size: 10.5px; color: var(--ink-3); margin-bottom: 3px; }
 .insp-actions { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
 .gone { background: var(--raised); border-radius: 6px; padding: 6px 9px; margin-bottom: 8px; color: var(--ink-2); }
-.person-panel.away .needs, .person-panel.away .where { opacity: 0.4; }
+.person-panel.away .needs { opacity: 0.4; }
+.person-panel.away .where { display: none; }
 .person-panel .tabset { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .person-panel .tabs { padding: 0 6px; }
 .person-panel .tab-body { flex: 1; overflow-y: auto; padding: 0 14px 18px; min-height: 0; }
@@ -254,6 +257,8 @@ code.rule { font-family: var(--mono); font-size: 11.5px; background: var(--plane
 .diary-item.civic .diary-dot { background: var(--pos); }
 .diary-item.dark .diary-dot { background: var(--neg); }
 .diary-item.dark .diary-text { color: #f2c9c9; }
+.diary-item.fresh { animation: fresh 2.4s ease-out; }
+@keyframes fresh { from { background: rgba(216, 178, 92, 0.22); } to { background: transparent; } }
 
 .total-row { display: grid; grid-template-columns: 1fr 52px; gap: 10px; align-items: center; }
 .total-row .dmeter { height: 12px; }
@@ -329,7 +334,7 @@ details.raw p { margin-top: 6px; color: var(--ink-2); }
 .spread-axis { display: flex; justify-content: space-between; color: var(--ink-3); font-size: 11px; margin-top: 3px; }
 .spread-who { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .order .row { margin: 4px 0; }
-#pending-chip { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; background: rgba(34, 30, 20, 0.96); border: 1px solid rgba(250, 178, 25, 0.6); border-radius: 999px; padding: 5px 6px 5px 14px; font-size: 12.5px; white-space: nowrap; z-index: 2; }
+#pending-chip { position: absolute; top: 12px; left: calc(var(--left-inset, 0px) + (100% - var(--left-inset, 0px) - var(--right-inset, 0px)) / 2); transform: translateX(-50%); display: flex; align-items: center; gap: 8px; background: rgba(34, 30, 20, 0.96); border: 1px solid rgba(250, 178, 25, 0.6); border-radius: 999px; padding: 5px 6px 5px 14px; font-size: 12.5px; white-space: nowrap; z-index: 2; }
 #fast-note { top: 48px !important; }
 
 /* ----------------------------------------------------------------- law */
@@ -442,7 +447,7 @@ details.raw p { margin-top: 6px; color: var(--ink-2); }
 .row-link.you td.name { color: var(--accent); }
 
 /* -------------------------------------------------- toasts, busy, boot */
-#toasts { position: fixed; left: 50%; transform: translateX(-50%); bottom: 54px; display: flex; flex-direction: column; gap: 8px; z-index: 30; width: max-content; max-width: min(520px, calc(100vw - 32px)); }
+#toasts { position: fixed; left: calc(var(--rail-w) + var(--left-inset, 0px) + (100vw - var(--rail-w) - var(--left-inset, 0px) - var(--right-inset, 0px)) / 2); transform: translateX(-50%); bottom: 54px; display: flex; flex-direction: column; gap: 8px; z-index: 30; width: max-content; max-width: min(520px, calc(100vw - 32px)); }
 .toast { display: flex; align-items: center; gap: 10px; background: var(--raised); border: 1px solid var(--line-2); border-left: 3px solid var(--ink-3); border-radius: 8px; padding: 9px 8px 9px 12px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45); }
 .toast.good { border-left-color: var(--good); } .toast.warn { border-left-color: var(--warn); } .toast.bad { border-left-color: var(--crit); }
 .toast-text { flex: 1; }

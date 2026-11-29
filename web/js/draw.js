@@ -386,10 +386,12 @@ export function drawFigure(ctx, x, y, S, who) {
     ctx.fill(); ctx.stroke();
     ctx.fillStyle = skin;
     ctx.beginPath(); ctx.arc(bodyH * 0.6, 0, headR, 0, 7); ctx.fill(); ctx.stroke();
-    ctx.globalAlpha = 0.9;
-    ctx.fillStyle = '#e9eef7';
-    ctx.font = `600 ${Math.max(7, H * 0.42)}px system-ui, sans-serif`;
-    ctx.fillText('z', bodyH * 0.75, -bodyW * 0.55 - Math.sin(who.phase * 2 + who.id) * H * 0.05);
+    if (S >= 18) {
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = '#e9eef7';
+      ctx.font = `600 ${Math.max(7, H * 0.42)}px system-ui, sans-serif`;
+      ctx.fillText('z', bodyH * 0.75, -bodyW * 0.55 - Math.sin(who.phase * 2 + who.id) * H * 0.05);
+    }
     ctx.restore();
     return;
   }

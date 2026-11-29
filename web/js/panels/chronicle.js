@@ -45,6 +45,10 @@ export class ChronicleSheet {
       }));
     }
     const shown = all.filter((e) => !this.filter.has(e.kind)).slice(-SHOWN).reverse();
+    // Nothing new to show: leave the list alone, so a link being clicked is not pulled from under the pointer.
+    const sig = `${app.chron.serial}:${shown.length}:${shown.length ? shown[0].slot + shown[0].text : ''}:${app.frame ? app.frame.day : 0}:${Array.from(this.filter).join()}`;
+    if (sig === this._sig) return;
+    this._sig = sig;
     if (!shown.length) { fill(this.list, empty(all.length ? 'Nothing of the kinds chosen has happened yet.' : 'Nothing has been recorded yet.')); return; }
     const today = app.frame ? app.frame.day : 0;
     const out = [];

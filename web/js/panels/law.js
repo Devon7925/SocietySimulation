@@ -47,7 +47,8 @@ export function draftCard(app, { statute, validation, words }) {
     const r = await app.busy('Forecasting…', () => app.ask({ cmd: 'forecast', statute }));
     forecastBtn.disabled = false;
     if (!r.ok) { fill(forecastEl, note('bad', `The forecast could not be made: ${r.error}`)); return; }
-    fill(forecastEl, forecastView(r.summary, 'What the forecast says'));
+    fill(forecastEl, forecastView(r.summary, 'What the forecast says'),
+      h('p', { class: 'hint', text: 'Who in particular would be for it and against it is known once it is put before the town: enact or propose it and their views appear here.' }));
     setText(forecastBtn, 'Forecast again');
   }, '', 'Run the town forward with and without this law and compare');
 

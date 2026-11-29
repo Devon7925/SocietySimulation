@@ -185,6 +185,11 @@ export class TownMap {
     if (zone === 'field' && place.field) {
       const f = place.field;
       for (let y = f.y; y < f.y + f.h; y++) for (let x = f.x; x < f.x + f.w; x++) if (this.tile(x, y) === T.FIELD) list.push({ x: x + 0.5, y: y + 0.5 });
+    } else if (zone === 'cell') {
+      // The cells drawn behind the bars: the right-hand third of the building.
+      for (let j = 0; j < 4; j++) for (let i = 0; i < 2; i++) {
+        list.push({ x: place.x + place.w * 0.72 + i * place.w * 0.14, y: place.y + 0.7 + (j * (place.h - 1.4)) / 3 });
+      }
     } else if (place.kind === 'street') {
       // Anywhere on the roads of the street's ward, nearest the middle of the ward first.
       for (let y = 0; y < this.h; y++) for (let x = 0; x < this.w; x++) {

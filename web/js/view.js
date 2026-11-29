@@ -31,6 +31,7 @@ export class TownView {
     this.selected = null;   // { type: 'person' | 'place', id }
     this.playerId = null;   // the townsperson the player lives as
     this.hover = null;
+    this.bubble = null;     // { id, text, until }: a thought shown over someone's head
     this.insets = { left: 0, right: 0 };
     this.cssW = 0; this.cssH = 0; this.dpr = 1;
     this.activities = [];
@@ -132,7 +133,12 @@ export class TownView {
 
   actName(ix) { return this.activities[ix] || 'idle'; }
 
-  _zone(place, act) { return place.field && act === 'work' ? 'field' : 'main'; }
+  _zone(place, act) {
+    if (place.field && act === 'work') return 'field';
+    // Prisoners are kept in the cells at the far end of the watch house.
+    if (place.kind === 'watchhouse' && act === 'jailed') return 'cell';
+    return 'main';
+  }
   _epoch(place, zone, act, slot, id) {
     const table = zone === 'field' ? WANDER.field : place.kind === 'street' ? WANDER.street : place.open ? WANDER.open : null;
     const every = table && table[act];
@@ -472,6 +478,43 @@ export class TownView {
   }
   _personLabels(ctx, ox, oy, z) {
     for (const l of this._personLabelList(ox, oy, z)) this._text(ctx, l.text, l.x, l.y, 12, 700, l.you ? '#f0d38a' : '#ffffff');
+    this._bubble(ctx, ox, oy, z);
+  }
+
+  /** A passing thought, shown over the head of the person it belongs to. */
+  _bubble(ctx, ox, oy, z) {
+    const b = this.bubble;
+    if (!b) return;
+    const left = b.until - performance.now();
+    const p = this.people.get(b.id);
+    if (left <= 0 || !p || z < 14) { if (left <= 0) this.bubble = null; return; }
+    // Wrap to two lines at most.
+    ctx.font = 'italic 500 12px system-ui, -apple-system, "Segoe UI", sans-serif';
+    const words = `“${b.text}”`.split(' ');
+    const lines = [''];
+    for (const w of words) {
+      const t = lines[lines.length - 1] ? `${lines[lines.length - 1]} ${w}` : w;
+      if (ctx.measureText(t).width > 230 && lines[lines.length - 1]) { if (lines.length === 2) { lines[1] = `${lines[1].replace(/[.,;]?$/, '')}…`; break; } lines.push(w); } else lines[lines.length - 1] = t;
+    }
+    const w = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 18;
+    const hgt = lines.length * 16 + 10;
+    const tall = z * 0.78 * (p.flags & FLAG.CHILD ? 0.66 : 1) * (p.flags & (FLAG.PROTEST | FLAG.REBEL) ? 1.5 : 1);
+    const x = ox + p.x * z, y = oy + p.y * z - tall - 26 - hgt;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, left / 600);
+    ctx.fillStyle = 'rgba(20,19,17,0.92)';
+    ctx.strokeStyle = 'rgba(240,239,236,0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    const r = 8, x0 = x - w / 2;
+    ctx.moveTo(x0 + r, y); ctx.arcTo(x0 + w, y, x0 + w, y + hgt, r); ctx.arcTo(x0 + w, y + hgt, x0, y + hgt, r);
+    ctx.lineTo(x + 6, y + hgt); ctx.lineTo(x, y + hgt + 6); ctx.lineTo(x - 6, y + hgt);
+    ctx.arcTo(x0, y + hgt, x0, y, r); ctx.arcTo(x0, y, x0 + w, y, r);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#f0efec';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    lines.forEach((l, i) => ctx.fillText(l, x, y + 13 + i * 16));
+    ctx.restore();
   }
 
   // -------------------------------------------------------------- input

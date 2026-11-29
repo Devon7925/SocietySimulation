@@ -237,6 +237,7 @@ class App {
     this.following = false;
     this.acc = 0;
     this.gov = null;
+    this._seenWaiting = null;
     this.chron = { entries: [], lastSlot: 0, seenAtLast: 0, serial: this.chron.serial + 1 };
     this._last = { day: -1, tickSlot: -1, tickAt: 0, govAt: 0, namesAt: 0, staticsAt: performance.now(), chronAt: 0, chronKey: '' };
     this._staticsSig = signature(statics);
@@ -290,8 +291,10 @@ class App {
     const before = this.frame;
     if (before && before.town === frame.town && before.slot <= frame.slot && before.in_office !== frame.in_office) {
       const go = { label: 'See where you stand', run: () => this.openSheet('government', { tab: 'you' }) };
-      if (!frame.in_office) this.toast('You no longer hold any office. The town’s laws are out of your hands.', 'warn', { sticky: true, action: go });
-      else this.toast('You hold office again.', 'good', { ms: 12000, action: go });
+      if (!frame.in_office) {
+        if (this.speed >= 2 && !this.paused) { this.paused = true; this._syncSpeeds(); }
+        this.toast('You no longer hold any office. The town’s laws are out of your hands.', 'warn', { sticky: true, action: go });
+      } else this.toast('You hold office again.', 'good', { ms: 12000, action: go });
       this._last.govAt = 0;
     }
     this.frame = frame;
@@ -308,7 +311,22 @@ class App {
       if (!this.broken) { this.paused = true; this._syncSpeeds(); this.toast(`Time has stopped: ${f.error}`, 'bad'); }
       return null;
     }
+    // While time races and bills are moving, look in on them after every step, so that one
+    // which comes to wait on the player is not swept past.
+    if (this.speed >= 2 && f.bills_open > 0 && (f.in_office || f.possessing != null)) this.refreshGov(true, f.slot);
     return f;
+  }
+
+  /** Stop the clock for something the player must see, if it is running too fast to notice. */
+  _halt(text, tab) {
+    const action = { label: 'See', run: () => this.openSheet('government', { tab }) };
+    if (this.speed >= 2 && !this.paused) {
+      this.paused = true;
+      this._syncSpeeds();
+      this.toast(`Time is paused: ${text}`, 'warn', { ms: 15000, action });
+    } else {
+      this.toast(text[0].toUpperCase() + text.slice(1), 'info', { ms: 10000, action });
+    }
   }
 
   // --------------------------------------------------------------- clock
@@ -330,8 +348,12 @@ class App {
           const g = this._step(this.chunk);
           if (!g) break;
           f = g; calls++;
+          if (this.paused) break;
+          // Aim for a few milliseconds a call. Some mornings the town thinks hard (a forecast);
+          // one slow call only halves the next, so the pace recovers at once.
           const ms = performance.now() - c0;
-          this.chunk = clamp(Math.round(this.chunk * (ms > 0.25 ? 4 / ms : 2)), 4, this.cal.perDay);
+          if (ms > 10) this.chunk = Math.max(4, this.chunk >> 1);
+          else if (ms < 4) this.chunk = Math.min(this.cal.perDay, this.chunk * 2);
         }
         this.acc = 0;
         if (f) this._takeFrame(f, true);
@@ -355,6 +377,12 @@ class App {
       this._frameDirty = false;
       this._paintTop();
       this.events.emit('frame', this.frame);
+      const fo = this.frame.follow;
+      if (fo && fo.present && fo.thought && (this._thoughtOf !== fo.id || this._thought !== fo.thought)) {
+        // A new thought shows over their head for a few seconds (not the stale one when first selected).
+        if (this._thoughtOf === fo.id && this.view.animate) this.view.bubble = { id: fo.id, text: fo.thought, until: now + 7000 };
+        this._thoughtOf = fo.id; this._thought = fo.thought;
+      }
       if (this.frame.day !== this._last.day) {
         this._last.day = this.frame.day;
         this.refreshNames();
@@ -565,14 +593,32 @@ class App {
     this.roster = r.people;
   }
 
-  refreshGov(force) {
+  refreshGov(force, slot) {
     const now = performance.now();
-    if (!force && this.gov && this.frame && this._govSlot === this.frame.slot) return;
+    if (slot == null) slot = this.frame ? this.frame.slot : -1;
+    if (!force && this.gov && this._govSlot === slot) return;
     this._last.govAt = now;
     const g = this.ask({ cmd: 'government' });
     if (!g.ok) return;
+    const first = !this.gov;
     this.gov = g;
-    this._govSlot = this.frame ? this.frame.slot : -1;
+    this._govSlot = slot;
+    // Anything newly waiting on the player is announced, and stops a racing clock.
+    const seen = this._seenWaiting || (this._seenWaiting = new Set());
+    const now_ = new Set();
+    let newAssent = 0, newVote = 0, newGift = 0;
+    for (const b of g.bills || []) {
+      if (b.awaiting_you) { now_.add(`a${b.id}`); if (!seen.has(`a${b.id}`)) newAssent++; }
+      else if (b.you_may_vote) { now_.add(`v${b.id}`); if (!seen.has(`v${b.id}`)) newVote++; }
+    }
+    for (const a of (g.appointments && g.appointments.seats) || []) { const k = `s${a.kind}${a.id}`; now_.add(k); if (!seen.has(k)) newGift++; }
+    for (const a of (g.appointments && g.appointments.statuses) || []) { const k = `t${a.statute}:${a.clause}`; now_.add(k); if (!seen.has(k)) newGift++; }
+    this._seenWaiting = now_;
+    if (!first) {
+      if (newGift) this._halt(newGift === 1 ? 'an appointment is yours to make' : `${newGift} appointments are yours to make`, 'you');
+      else if (newAssent) this._halt(newAssent === 1 ? 'a bill awaits your assent or veto' : `${newAssent} bills await your assent or veto`, 'bills');
+      else if (newVote) this._halt(newVote === 1 ? 'a bill is open that you may vote on' : `${newVote} bills are open that you may vote on`, 'bills');
+    }
     // What waits on the player: bills to assent to or vote on, and seats or standings that are theirs to give.
     const assent = (g.bills || []).filter((b) => b.awaiting_you).length;
     const votes = (g.bills || []).filter((b) => b.you_may_vote && !b.awaiting_you).length;
@@ -724,7 +770,11 @@ class App {
     const sheetW = this.dom.sheet.hidden ? 0 : this.dom.sheet.offsetWidth;
     this.dom.stage.style.setProperty('--left-inset', `${sheetW}px`);
     this.view.insets = { left: sheetW, right: inspW };
-    this.dom.stage.classList.toggle('cramped', this.dom.stage.clientWidth - sheetW - inspW < 520);
+    const cramped = this.dom.stage.clientWidth - sheetW - inspW < 520;
+    this.dom.stage.classList.toggle('cramped', cramped);
+    // Messages sit over the visible map where there is room, else in the middle of the window.
+    this.dom.toasts.style.setProperty('--left-inset', cramped ? '0px' : `${sheetW}px`);
+    this.dom.toasts.style.setProperty('--right-inset', cramped ? '0px' : `${inspW}px`);
   }
 
   _hover(hit, x, y) {
@@ -779,13 +829,14 @@ class App {
 
   // -------------------------------------------------- feedback to player
 
-  toast(text, kind = 'info', { action, sticky, ms = 6500 } = {}) {
+  toast(text, kind = 'info', { action, sticky, ms = 5500 } = {}) {
+    for (const old of Array.from(this.dom.toasts.children)) if (old.firstChild && old.firstChild.textContent === text) old.remove();
     const el = h('div', { class: `toast ${kind}`, role: kind === 'bad' ? 'alert' : 'status' }, h('span', { class: 'toast-text', text }));
     const close = () => el.remove();
     if (action) el.append(h('button', { class: 'btn small', type: 'button', onclick: () => { close(); action.run(); } }, action.label));
     el.append(h('button', { class: 'icon-btn small', type: 'button', 'aria-label': 'Dismiss', onclick: close }, '✕'));
     this.dom.toasts.append(el);
-    while (this.dom.toasts.children.length > 4) this.dom.toasts.firstChild.remove();
+    while (this.dom.toasts.children.length > 3) this.dom.toasts.firstChild.remove();
     if (!sticky) setTimeout(close, ms);
     return el;
   }

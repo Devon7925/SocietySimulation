@@ -242,7 +242,8 @@ export class GovernmentSheet {
           ['Enforces', (d.mandate || []).length ? d.mandate.join(', ') : 'Every statute of its jurisdiction'],
           ['Answers to', d.commander ? `The ${d.commander}` : 'Nobody: they follow the statute book as they see fit'],
         ]),
-        (u.staff || []).length ? h('ul', { class: 'people-list cols' }, u.staff.map((m) => h('li', null, app.personLink(m.id, m.name)))) : empty('Nobody is serving: none has been hired, or they have left.'),
+        h('div', { class: 'sub-title', text: 'Serving now' }),
+        (u.staff || []).length ? h('ul', { class: 'people-list cols' }, u.staff.map((m) => h('li', null, app.personLink(m.id, m.name)))) : empty('Nobody: none has been hired, or they have left.'),
         commanded.has(u.name) ? h('div', null, h('div', { class: 'sub-title', text: 'Your orders: they answer to you' }), directOrder(app, { unit: u })) : null);
     });
     const instruments = (g.instruments || []).map((i) => h('li', null, h('strong', { text: `${i.jurisdiction}: ` }), instrumentText(i.def),
@@ -313,7 +314,7 @@ export class GovernmentSheet {
         const meta = [];
         if (s.enacted_day != null) meta.push(`In force since day ${s.enacted_day + 1}`);
         if (s.passed_by) meta.push(`made law by ${s.passed_by}`);
-        if (s.sponsor) meta.push(`put forward by ${s.sponsor.name}`);
+        if (s.sponsor) meta.push(`put forward by ${s.sponsor.player ? 'you' : s.sponsor.name}`);
         if (s.repealed_day != null) meta.push(`repealed on day ${s.repealed_day + 1}`);
         fill(dyn,
           meta.length ? h('p', { class: 'muted meta', text: `${meta.join(' · ')}.` }) : null,
@@ -373,7 +374,10 @@ export class GovernmentSheet {
       this.sig.billNote = key;
       fill(this.billNote, bills.length ? null : empty('No bills have been put forward. When you or a townsperson in office proposes a law that must pass a vote or win assent, it appears here.'));
     }
-    syncList(this.billList, bills, (b) => b.id, (b) => this._billCard(b), (node, b) => node.update(b, g));
+    // What waits on the player first, then what is still moving, then what is settled; newest first within each.
+    const rank = (b) => (b.awaiting_you ? 0 : b.you_may_vote ? 1 : b.state && b.state.state !== 'passed' && b.state.state !== 'failed' ? 2 : 3);
+    const ordered = bills.slice().sort((a, b) => rank(a) - rank(b) || b.id - a.id);
+    syncList(this.billList, ordered, (b) => b.id, (b) => this._billCard(b), (node, b) => node.update(b, g));
   }
 
   _billCard(b0) {
@@ -405,11 +409,11 @@ export class GovernmentSheet {
             h('span', { class: 'badge plain', text: b.kind === 'repeal' ? 'To repeal a law' : 'A new law' }),
             h('span', { class: 'badge plain', text: b.jurisdiction }),
             b.constitutional ? h('span', { class: 'badge office', text: 'Changes the constitution' }) : null),
-          h('p', { class: 'muted meta', text: `Put forward by ${b.sponsor ? b.sponsor.name : 'nobody'} on day ${b.introduced_day + 1}.` }),
+          h('p', { class: 'muted meta', text: `Put forward by ${b.sponsor ? (b.sponsor.player ? 'you' : b.sponsor.name) : 'nobody'} on day ${b.introduced_day + 1}.` }),
           h('p', { class: `bill-state ${st.state === 'passed' ? 'text-good' : st.state === 'failed' ? 'text-bad' : ''}`, text: `${billStateText(st, app.cal, app.frame ? app.frame.slot : 0, office && office.name)}.` }),
           st.state === 'voting' ? (total > 0 ? shareBar((st.yes || 0) / total, (st.no || 0) / total, ['for', 'against', '']) : h('p', { class: 'hint', text: 'No votes have been cast yet.' })) : null,
-          b.summary ? h('p', { class: 'draft-summary', text: b.summary }) : null,
-          (b.lines || []).length ? h('details', { class: 'raw', open: live }, h('summary', { text: 'What it would do' }), h('ol', { class: 'clauses' }, b.lines.map((l) => h('li', null, withRules(l))))) : null,
+          b.summary && b.summary !== (b.lines || []).join(' ') ? h('p', { class: 'draft-summary' }, withRules(b.summary)) : null,
+          (b.lines || []).length ? h('details', { class: 'raw', open: live }, h('summary', { text: b.kind === 'repeal' ? 'What the law it would strike does' : 'What it would do' }), h('ol', { class: 'clauses' }, b.lines.map((l) => h('li', null, withRules(l))))) : null,
           b.forecast ? forecastView(b.forecast, 'The forecast the town is reading') : null,
           (b.history || []).length ? h('div', null, h('div', { class: 'sub-title', text: 'Its passage so far' }), h('ol', { class: 'history' }, b.history.map((x) => h('li', { text: x })))) : null);
       }

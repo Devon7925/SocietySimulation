@@ -44,6 +44,8 @@ export class PersonPanel {
     this.doingEl = h('div', { class: 'doing' });
     this.thoughtEl = h('blockquote', { class: 'thought' });
     this.whereEl = h('div', { class: 'where' });
+    this.withEl = h('div', { class: 'where with' });
+    this.purseEl = h('div', { class: 'where purse' });
     this.needEls = NEEDS.map(([key, label]) => {
       const m = meter(0, 'good');
       return { key, m, el: h('div', { class: 'need', title: label }, h('span', { class: 'need-label', text: label }), m) };
@@ -56,7 +58,7 @@ export class PersonPanel {
     const now = h('div', { class: 'now' },
       this.gone,
       h('div', { class: 'now-label', text: 'Right now' }),
-      this.doingEl, this.thoughtEl, this.whereEl,
+      this.doingEl, this.thoughtEl, this.whereEl, this.withEl, this.purseEl,
       h('div', { class: 'needs' }, this.needEls.map((n) => n.el)),
       h('div', { class: 'insp-actions' }, this.followBtn, this.liveBtn));
 
@@ -86,10 +88,45 @@ export class PersonPanel {
   _live(frame) {
     const f = frame && frame.follow;
     if (!f || f.id !== this.id || !this.data || !f.alive || !f.present) return;
-    this._now(f.doing, f.thought, f.place, f.needs);
+    this._now(f.doing, f.thought, f.place, f.needs, f.money);
   }
 
-  _now(doing, thought, placeName, needs) {
+  /**
+   * Where they are, or where they are bound; who is with them; what is in the purse.
+   * Read from the map itself, so it keeps step with what the player sees.
+   */
+  _around(placeName, money) {
+    const app = this.app, view = app.view;
+    const me = view.people.get(this.id);
+    const walkingTo = me && me.walk ? view.town.places.get(me.walk.to) : null;
+    const key = walkingTo ? `to:${walkingTo.id}` : `at:${placeName}`;
+    if (key !== this._whereKey) {
+      this._whereKey = key;
+      if (walkingTo) fill(this.whereEl, 'On the way to ', app.placeLink(walkingTo.id, walkingTo.name));
+      else {
+        const d = this.data;
+        const pl = d && d.place && d.place.name === placeName ? d.place : app.placeNamed(placeName);
+        fill(this.whereEl, placeName ? 'At ' : '', pl ? app.placeLink(pl.id, placeName) : placeName || '');
+      }
+    }
+    // Company: others standing in the same place.
+    const with_ = [];
+    if (me && !me.walk) for (const p of view.order) if (p.id !== this.id && !p.walk && p.at === me.at) with_.push(p.id);
+    with_.sort((a, b) => a - b);
+    const wkey = (me ? (me.walk ? 'w' : 'h') : 'x') + with_.join(',');
+    if (wkey !== this._withKey) {
+      this._withKey = wkey;
+      if (!me || me.walk) fill(this.withEl, me ? 'Walking.' : '');
+      else if (!with_.length) fill(this.withEl, 'Alone here.');
+      else {
+        const shown = with_.slice(0, 5);
+        fill(this.withEl, 'With ', shown.map((id, i) => [i ? ', ' : '', app.personLink(id)]), with_.length > shown.length ? ` and ${with_.length - shown.length} more` : '');
+      }
+    }
+    if (money != null) setText(this.purseEl, `Household purse: ${fmt.coins(money)}`);
+  }
+
+  _now(doing, thought, placeName, needs, money) {
     setText(this.doingEl, doing || '…');
     setText(this.thoughtEl, thought ? `“${thought}”` : '');
     this.thoughtEl.hidden = !thought;
@@ -101,13 +138,7 @@ export class PersonPanel {
         n.el.title = `${def[1]}: ${Math.round(x * 100)} out of 100`;
       }
     }
-    if (placeName != null && this._placeName !== placeName) {
-      this._placeName = placeName;
-      const d = this.data;
-      const pl = d && d.place && d.place.name === placeName ? d.place : this.app.placeNamed(placeName);
-      this._hereId = pl ? pl.id : null;
-      fill(this.whereEl, 'At ', pl ? this.app.placeLink(pl.id, placeName) : placeName);
-    }
+    this._around(placeName, money);
   }
 
   _syncFollow() {
@@ -145,8 +176,8 @@ export class PersonPanel {
     this.gone.hidden = !away;
     if (away) setText(this.gone, !d.alive ? `${d.first_name || d.name} has died.` : `${d.first_name || d.name} has left the town.`);
     this.el.classList.toggle('away', away);
-    this._placeName = null;
-    this._now(away ? (d.alive ? 'Gone from the town' : 'Dead') : d.doing, away ? '' : d.thought, d.place ? d.place.name : '', d.needs);
+    if (away) { this._whereKey = ''; this._withKey = ''; }
+    this._now(away ? (d.alive ? 'Gone from the town' : 'Dead') : d.doing, away ? '' : d.thought, away ? '' : d.place ? d.place.name : '', d.needs, d.household ? d.household.money : null);
     this._syncFollow();
     this.liveBtn.hidden = !(app.frame && !app.frame.in_office && !me && !d.is_child && !away);
 
@@ -208,11 +239,12 @@ export class PersonPanel {
       () => h('section', { class: 'diary-day' }, h('h4', { class: 'diary-date' }), h('ol', { class: 'diary-list' })),
       (node, g) => {
         setText(node.firstChild, cal.relDay(g.day, today));
-        syncList(node.lastChild, g.items, (e) => `${e.slot}:${e.text}`, (e) => h('li', { class: `diary-item ${diaryTone(e.kind)}` },
+        syncList(node.lastChild, g.items, (e) => `${e.slot}:${e.text}`, (e) => h('li', { class: `diary-item ${diaryTone(e.kind)}${this._diaryShown ? ' fresh' : ''}` },
           h('time', { class: 'diary-time', text: cal.clock(e.slot) }),
           h('span', { class: 'diary-dot', title: e.kind }),
           h('span', { class: 'diary-text', text: e.text })));
       });
+    this._diaryShown = true;
   }
 
   // -------------------------------------------------------- wellbeing
