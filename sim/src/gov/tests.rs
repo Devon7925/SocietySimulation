@@ -66,6 +66,24 @@ fn by_body(name: &str) -> Proposer { Proposer::Body { name: name.into() } }
 fn assent(name: &str) -> Step { Step::Assent { office: name.into() } }
 fn vote_of(name: &str, threshold: f32) -> Step { Step::Body { name: name.into(), threshold } }
 
+/// A watch unit made by hand: its firm, its men on the payroll, and the office that commands it.
+fn watch(w: &mut World, men: &[PersonId], commander: &str) {
+    let mut firm = w.firms[0].clone();
+    firm.id = FirmId(w.firms.len() as u32);
+    firm.kind = FirmKind::Watch;
+    firm.name = "Town Watch".into();
+    firm.owner = Owner::State(TOWN);
+    firm.manager = None;
+    firm.workers = men.to_vec();
+    let fid = firm.id;
+    w.firms.push(firm);
+    for m in men { w.person_mut(*m).job = Some(Job { firm: fid, wage: 10.0, role: Role::Enforcer, since_day: 0, owner: false }); }
+    w.polity.units.push(Unit {
+        id: UnitId(w.polity.units.len() as u32), jur: TOWN, firm: fid, disbanded: false, created_by: None,
+        def: UnitDef { name: "Town Watch".into(), staff: men.len() as u32, wage: 10.0, fine_share: 0.0, bounty: 0.0, quota_per_week: 0.0, quota_penalty: 0.0, posts: "true".into(), shift: Shift::Split, mandate: vec![], commander: commander.into(), armed: true, eligibility: "is_adult".into() },
+    });
+}
+
 // ------------------------------------------------------------ constitution
 
 #[test]
@@ -502,16 +520,7 @@ fn an_office_held_by_force() {
     let (mut w, t) = world();
     w.polity.office_mut(t.sovereign).def.selection = Selection::Force;
     office(&mut w, "Captain", Selection::Fixed, &t.hugo.0.to_string());
-    let mut firm = w.firms[0].clone();
-    firm.id = FirmId(w.firms.len() as u32);
-    firm.kind = FirmKind::Watch;
-    firm.workers = vec![t.edith, t.finn];
-    let fid = firm.id;
-    w.firms.push(firm);
-    w.polity.units.push(Unit {
-        id: UnitId(0), jur: TOWN, firm: fid, disbanded: false, created_by: None,
-        def: UnitDef { name: "Watch".into(), staff: 2, wage: 10.0, fine_share: 0.0, bounty: 0.0, quota_per_week: 0.0, quota_penalty: 0.0, posts: "true".into(), shift: Shift::Split, mandate: vec![], commander: "Captain".into(), armed: true, eligibility: "is_adult".into() },
-    });
+    watch(&mut w, &[t.edith, t.finn], "Captain");
     w.person_mut(t.hugo).prefs[Pref::Esteem] = 1.0;
     w.person_mut(t.hugo).prefs[Pref::Leisure] = 0.0;
     w.person_mut(t.hugo).prefs[Pref::Risk] = 1.0;
@@ -558,7 +567,7 @@ fn who_may_propose() {
     s.jurisdiction = "Atlantis".into();
     assert!(introduce(&mut w, s, Actor::Player, BillKind::Enact, None).unwrap_err().contains("Atlantis"));
     assert!(repeal(&mut w, t.ada, StatuteId(77)).is_err());
-    assert!(may_vote(&w, t.bram, BillId(5)) == false && !w.polity.body(council).members.is_empty());
+    assert!(!may_vote(&w, t.bram, BillId(5)) && !w.polity.body(council).members.is_empty());
     w.depth = 1;
     assert!(introduce(&mut w, ale_ban(), Actor::Player, BillKind::Enact, None).is_err());
 }
@@ -1173,9 +1182,9 @@ fn risen(watch_trust: f32, watch_view: f32) -> (World, Tiny, StatuteId) {
         w.person_mut(p).set_opinion(x, -0.8);
         if p != t.ada { w.person_mut(p).befriend(t.ada, 0.9); }
     }
+    watch(&mut w, &[t.greta, t.joss], "Sovereign");
     for p in [t.greta, t.joss] {
         let per = w.person_mut(p);
-        per.job = Some(Job { firm: t.farm, wage: 10.0, role: Role::Enforcer, since_day: 0, owner: false });
         per.trust = watch_trust;
         per.prefs[Pref::Conformity] = watch_trust;
         per.set_opinion(x, watch_view);
