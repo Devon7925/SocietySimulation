@@ -66,6 +66,7 @@ use crate::types::*;
 use serde::{Deserialize, Serialize};
 
 mod conduct;
+mod enterprise;
 mod firms;
 mod housing;
 mod labour;
@@ -105,15 +106,25 @@ pub struct EconState {
     /// meeting the demand: this is what tells a manager that more would sell.
     pub imported_today: [f32; N_GOODS],
     pub import_rate: [f32; N_GOODS],
+    /// Businesses set up or bought and reopened by townspeople since the founding (`enterprise`).
+    pub founded: u32,
+    /// The day someone last wanted to build premises and found no ground free.
+    pub no_room_day: i32,
 }
 impl Default for EconState {
-    fn default() -> Self { EconState { trader_mult: [1.0; N_GOODS], trader_sold: 0.0, trader_bought: 0.0, imported_today: [0.0; N_GOODS], import_rate: [0.0; N_GOODS] } }
+    fn default() -> Self { EconState { trader_mult: [1.0; N_GOODS], trader_sold: 0.0, trader_bought: 0.0, imported_today: [0.0; N_GOODS], import_rate: [0.0; N_GOODS], founded: 0, no_room_day: -10_000 } }
 }
 
 /// Per-firm state private to this module.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FirmEcon {
+    /// Weeks running in which an owner working alone has cleared less than half a hand's wage.
+    pub lean_weeks: u32,
+    /// Shut by an owner who found it not worth their while (they will not reopen it; another may buy it).
+    pub given_up: bool,
+    /// The day a townsperson set it up or bought it shut (None for the founding firms).
+    pub founded_day: Option<i32>,
     /// Days running at a loss (falls by one for each day without).
     pub loss_days: u32,
     /// Days the current vacancy has stayed open.
@@ -181,6 +192,7 @@ pub struct WorkState {
 /// it. Refreshes `w.stats.price` and the service prices.
 pub fn start_of_day(w: &mut World) {
     firms::plan_firms(w);
+    if w.weekday() == 1 { enterprise::weekly(w); }
     labour::review_jobs(w);
     market::refresh_prices(w);
 }

@@ -284,6 +284,15 @@ pub fn wellbeing_now(w: &World, p: PersonId) -> Wellbeing {
     wellbeing::now(w, p)
 }
 
+/// The wealth part of wellbeing as it would stand for a household with
+/// `per_adult` coins and property for each adult (for anyone weighing a
+/// course that would change what they hold: see `economy::enterprise`).
+pub fn wealth_part(per_adult: f32, cost_of_living: f32) -> f32 { wellbeing::wealth_of(per_adult, cost_of_living) }
+
+/// Wellbeing from its parts as this person weighs them: for reckoning how a
+/// change in some of the parts would leave them.
+pub fn reweigh(prefs: &Prefs, parts: [f32; N_WANTS]) -> Wellbeing { wellbeing::assemble(prefs, parts) }
+
 /// Recompute everyone's opinion of one statute or bill now (used when a bill is introduced).
 pub fn form_opinions(w: &mut World, sid: StatuteId) {
     opinion::form(w, sid);

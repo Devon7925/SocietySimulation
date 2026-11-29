@@ -180,7 +180,7 @@ fn household_builds(w: &mut World, h: HouseholdId) {
 // ----------------------------------------------------------------- building
 
 /// Timber, wares and builders' pay for one house; research in building makes all three go further.
-fn materials(w: &World) -> (f32, f32, f32) {
+pub(super) fn materials(w: &World) -> (f32, f32, f32) {
     let k = 1.0 / w.tech[Field::Building].max(0.25);
     (12.0 * k, 5.0 * k, 60.0 * k)
 }

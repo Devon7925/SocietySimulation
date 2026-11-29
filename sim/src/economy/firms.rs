@@ -32,19 +32,25 @@ fn places(f: &Firm) -> usize {
 const TREND: f32 = 0.1;
 
 /// The market for one good as its makers can all see it.
-struct MarketView {
+pub(super) struct MarketView {
     /// What they usually sell in a day between them, and what their present hands can make in a day (averaged over the week).
-    sales: f32,
-    can_make: f32,
+    pub(super) sales: f32,
+    pub(super) can_make: f32,
     /// How much has lately stood in their sheds, and how much they like to keep there.
-    shed: f32,
-    target: f32,
+    pub(super) shed: f32,
+    pub(super) target: f32,
     /// The smallest crew among those with room for another hand, and the largest crew.
-    fewest: usize,
-    most: usize,
+    pub(super) fewest: usize,
+    pub(super) most: usize,
 }
 
-fn market_view(w: &World, good: Good) -> MarketView {
+/// What would sell in a day if it were made: what does sell, what townspeople have lately
+/// bought from the trader instead, and enough to bring low sheds back up over a week.
+pub(super) fn wanted_of(w: &World, good: Good, m: &MarketView) -> f32 {
+    m.sales + w.econ.import_rate[good as usize] + (0.6 * m.target - m.shed).max(0.0) / DAYS_PER_WEEK as f32
+}
+
+pub(super) fn market_view(w: &World, good: Good) -> MarketView {
     let mut m = MarketView { sales: 0.0, can_make: 0.0, shed: 0.0, target: 0.0, fewest: usize::MAX, most: 0 };
     for f in &w.firms {
         if f.kind.output() != Some(good) || !f.open || f.suspended { continue; }
@@ -304,8 +310,7 @@ fn plan_firm(w: &mut World, fid: FirmId) {
         // without this firm's last hand - and this is the firm with the most hands.
         let week = 6.0 / DAYS_PER_WEEK as f32;
         let m = market_view(w, good);
-        // Calibrates share of the target stock makers want back in their sheds before they call the market served.
-        let wanted = m.sales + w.econ.import_rate[good as usize] + (0.6 * m.target - m.shed).max(0.0) / DAYS_PER_WEEK as f32;
+        let wanted = wanted_of(w, good, &m);
         let _ = made;
         // Calibrates how much of one more hand's output must be wanted before a place is opened.
         let short = settled && n == m.fewest && wanted - m.can_make > 0.5 * (out(n + 1) - out(n)) * week;
@@ -407,7 +412,8 @@ fn plan_firm(w: &mut World, fid: FirmId) {
 /// A shuttered firm reopens when whoever stands behind it can stake it again.
 fn try_reopen(w: &mut World, fid: FirmId) -> bool {
     let (owner, closed, cash, name) = { let f = &w.firms[fid.ix()]; (f.owner, f.econ.closed_day, f.cash, f.name.clone()) };
-    if w.day() - closed < 5 { return false; }
+    // (Whoever gave a business up as not worth their while does not open it again; it is for someone else to try.)
+    if w.day() - closed < 5 || w.firms[fid.ix()].econ.given_up { return false; }
     match owner {
         Owner::Household(h) if h.ix() < w.households.len() => {
             let stake = (20.0 - cash).max(40.0);

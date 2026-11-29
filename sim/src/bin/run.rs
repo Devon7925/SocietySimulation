@@ -304,7 +304,7 @@ fn main() {
         sum.evictions = w.chronicle.iter().filter(|c| c.text.contains("evicted")).count() as u32;
         let el = t.elapsed().as_secs_f64();
         if many {
-            println!("seed {seed:>3} day {days}: pop {:>3} wage {:>5.2} food {:>4.2} unemp {:>4.2} (max {:>4.2}) treasury {:>5.0} (min {:>5.0}) well {:>5.3} protesters {:>2} risings {} hunger deaths {} evictions(recent) {} | {:.2} ms/day", sum.pop, sum.wage, sum.food, sum.unemp, sum.max_unemp, sum.treasury, sum.min_treasury, sum.well, sum.protesters, sum.risings, sum.deaths_hunger, sum.evictions, el * 1000.0 / days.max(1) as f64);
+            println!("seed {seed:>3} day {days}: pop {:>3} wage {:>5.2} food {:>4.2} unemp {:>4.2} (max {:>4.2}) treasury {:>5.0} (min {:>5.0}) well {:>5.3} protesters {:>2} risings {} hunger deaths {} evictions(recent) {} | {:.2} ms/day | firms {} (+{} set up, {} shut)", sum.pop, sum.wage, sum.food, sum.unemp, sum.max_unemp, sum.treasury, sum.min_treasury, sum.well, sum.protesters, sum.risings, sum.deaths_hunger, sum.evictions, el * 1000.0 / days.max(1) as f64, w.firms.iter().filter(|f| f.open && !f.kind.is_org()).count(), w.econ.founded, w.firms.iter().filter(|f| !f.open && !f.kind.is_org()).count());
         } else {
             println!("{days} days in {:.2}s ({:.2} ms/day); {} forks run; statutes in force {}; coin unaccounted for {:+.2}", el, el * 1000.0 / days.max(1) as f64, w.forecast.forks_run, w.statutes.iter().filter(|s| s.is_active()).count(), coin(&w) - coin0 - flows(&w));
             println!("slowest single step {slowest:.1} ms; steps over 60 ms: {over}");

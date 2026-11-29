@@ -191,7 +191,7 @@ fn build(w: &mut World, kind: PlaceKind, name: &str, roomy: bool, score: impl Fn
 
 /// Lay out a field beside a farmhouse, as large as the ground allows: first
 /// in the usual spots above, below and beside the house, then anywhere close by.
-fn add_field(m: &mut Map, b: Rect) -> Option<Rect> {
+pub(super) fn add_field(m: &mut Map, b: Rect) -> Option<Rect> {
     let fits = |m: &Map, f: &Rect| {
         f.x >= 1 && f.y >= 1 && f.x + f.w < m.w - 1 && f.y + f.h < m.h - 1 && (f.y..f.y + f.h).all(|y| (f.x..f.x + f.w).all(|x| at(m, x, y) == tile::GRASS))
     };
