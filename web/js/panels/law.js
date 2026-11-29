@@ -47,8 +47,14 @@ export function draftCard(app, { statute, validation, words }) {
     const r = await app.busy('Forecasting…', () => app.ask({ cmd: 'forecast', statute }));
     forecastBtn.disabled = false;
     if (!r.ok) { fill(forecastEl, note('bad', `The forecast could not be made: ${r.error}`)); return; }
+    const sp = r.spread;
+    const names = (list) => list.map((p, i) => [i ? ', ' : '', app.personLink(p.id, p.name)]);
     fill(forecastEl, forecastView(r.summary, 'What the forecast says'),
-      h('p', { class: 'hint', text: 'Who in particular would be for it and against it is known once it is put before the town: enact or propose it and their views appear here.' }));
+      sp ? h('div', { class: 'forecast' },
+        h('p', null, `Of the adults, ${sp.better} would be better off, ${sp.worse} worse off, and ${sp.unmoved} would hardly notice.`),
+        sp.winners.length ? h('p', null, 'Gaining most: ', names(sp.winners), '.') : null,
+        sp.losers.length ? h('p', null, 'Losing most: ', names(sp.losers), '.') : null) : null,
+      h('p', { class: 'hint', text: 'How each person actually reads the forecast, and so how they would vote, is known once the law is put before the town.' }));
     setText(forecastBtn, 'Forecast again');
   }, '', 'Run the town forward with and without this law and compare');
 

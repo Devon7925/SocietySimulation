@@ -368,7 +368,16 @@ fn dispatch(slot: &mut Option<World>, c: &Value) -> Result<Value, String> {
                     let errors = law::validate(w, &s);
                     if !errors.is_empty() { return Err(errors.join("; ")); }
                     let f = forecast::forecast_now(w, &Change::Enact(s));
-                    Ok(json!({"summary": f.summary}))
+                    // Who the forecast says would gain and lose (before each person's own misreading of it).
+                    let mut by: Vec<(PersonId, f32)> = w.present_adults().into_iter().map(|p| (p, f.of(p))).collect();
+                    by.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                    let row = |(p, d): &(PersonId, f32)| json!({"id": p.0, "name": person_name(w, *p), "delta": d});
+                    let spread = json!({
+                        "better": by.iter().filter(|x| x.1 > 0.01).count(), "worse": by.iter().filter(|x| x.1 < -0.01).count(), "unmoved": by.iter().filter(|x| x.1.abs() <= 0.01).count(),
+                        "winners": by.iter().take(5).filter(|x| x.1 > 0.01).map(row).collect::<Vec<_>>(),
+                        "losers": by.iter().rev().take(5).filter(|x| x.1 < -0.01).map(row).collect::<Vec<_>>(),
+                    });
+                    Ok(json!({"summary": f.summary, "spread": spread}))
                 }
                 "propose" => {
                     let mut s = parse_statute(w, c.get("statute").ok_or("missing \"statute\"")?)?;
