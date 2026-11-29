@@ -85,7 +85,7 @@ export class PersonPanel {
   /** Between full refreshes, the frame carries the essentials for the person being watched. */
   _live(frame) {
     const f = frame && frame.follow;
-    if (!f || f.id !== this.id || !this.data) return;
+    if (!f || f.id !== this.id || !this.data || !f.alive || !f.present) return;
     this._now(f.doing, f.thought, f.place, f.needs);
   }
 
@@ -242,7 +242,10 @@ export class PersonPanel {
     setText(this.totalValue, fmt.signed(wb.total || 0));
     const parts = wb.parts || {};
     const prefs = d.prefs || {};
-    for (const name of Object.keys(parts)) {
+    // The simulation's own order (comfort first), not the alphabet.
+    const order = (this.app.statics && this.app.statics.prefs) || [];
+    const rank = (n) => { const i = order.indexOf(n); return i < 0 ? 99 : i; };
+    for (const name of Object.keys(parts).sort((a, b) => rank(a) - rank(b))) {
       let row = this.partRows.get(name);
       if (!row) {
         row = { bar: dmeter(0), value: h('span', { class: 'part-value' }), care: meter(0, 'care') };
@@ -258,7 +261,7 @@ export class PersonPanel {
       row.care.update(prefs[name] ?? 0);
       row.care.title = `Cares ${Math.round((prefs[name] ?? 0) * 100)} out of 100`;
     }
-    for (const name of Object.keys(prefs)) {
+    for (const name of Object.keys(prefs).sort((a, b) => rank(a) - rank(b))) {
       if (name in parts) continue;
       let row = this.tempRows.get(name);
       if (!row) {
@@ -303,7 +306,7 @@ export class PersonPanel {
           ['In the larder', stockText || null],
         ]),
         h('div', { class: 'sub-title', text: 'Lives with' }),
-        h('ul', { class: 'people-list' }, members)),
+        members.length ? h('ul', { class: 'people-list' }, members) : empty('Nobody.')),
       section('Work and pay',
         job ? kv([
           ['Work', h('span', null, `${job.role[0].toUpperCase()}${job.role.slice(1)} at `, firmPlace ? app.placeLink(firmPlace.id, job.firm_name) : job.firm_name)],

@@ -94,8 +94,8 @@ export const fmt = {
     if (!isNum(n)) return '–';
     const a = Math.abs(n);
     const d = digits != null ? digits : a >= 100 ? 0 : a >= 10 ? 1 : a === Math.round(a) ? 0 : a < 1 ? 2 : 1;
-    if (a >= 100000) return compact(n);
-    return n.toLocaleString('en-GB', { minimumFractionDigits: 0, maximumFractionDigits: d });
+    if (a >= 100000) return compact(n).replace('-', '−');
+    return n.toLocaleString('en-GB', { minimumFractionDigits: 0, maximumFractionDigits: d }).replace('-', '−');
   },
   int(n) { return isNum(n) ? Math.round(n).toLocaleString('en-GB') : '–'; },
   coins(n) {
@@ -205,8 +205,23 @@ export class Emitter {
   }
 }
 
-/** Render text that may contain `backticked` rule expressions: those become small code chips. */
+/**
+ * A statute's condition or amount, made a little easier to read: names lose
+ * their underscores and the logical signs become words. The formula itself is
+ * left as the simulation gave it.
+ */
+export function readableRule(expr) {
+  return String(expr)
+    .replace(/&&/g, ' and ').replace(/\|\|/g, ' or ')
+    .replace(/!=/g, ' is not ').replace(/==/g, ' is ')
+    .replace(/>=/g, ' ≥ ').replace(/<=/g, ' ≤ ')
+    .replace(/!\s*(?=[A-Za-z(])/g, 'not ')
+    .replace(/([A-Za-z0-9])_(?=[A-Za-z0-9])/g, '$1 ')
+    .replace(/\s+/g, ' ').trim();
+}
+
+/** Render text that may contain `backticked` rule expressions: those become small formula chips. */
 export function withRules(text) {
   const parts = String(text == null ? '' : text).split('`');
-  return parts.map((part, i) => (i % 2 ? h('code', { class: 'rule', title: 'A condition, in the wording statutes use', text: part }) : part));
+  return parts.map((part, i) => (i % 2 ? h('code', { class: 'rule', title: `As written in the statute: ${part}`, text: readableRule(part) }) : part));
 }

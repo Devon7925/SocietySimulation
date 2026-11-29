@@ -100,14 +100,15 @@ export function drawGround(ctx, town, S) {
   edge(T.PLAZA, 'rgba(110,98,72,0.4)', Math.max(1, S * 0.05));
   // Ward boundaries.
   ctx.save();
-  ctx.strokeStyle = 'rgba(245,240,225,0.34)';
+  ctx.strokeStyle = 'rgba(245,240,225,0.26)';
   ctx.lineWidth = Math.max(1, S * 0.06);
   ctx.setLineDash([S * 0.3, S * 0.3]);
   ctx.beginPath();
+  const built = (x, y) => tiles[y * w + x] === T.BUILDING;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const a = town.wardOf[y * w + x];
-    if (x + 1 < w && town.wardOf[y * w + x + 1] !== a) { ctx.moveTo((x + 1) * S, y * S); ctx.lineTo((x + 1) * S, (y + 1) * S); }
-    if (y + 1 < h && town.wardOf[(y + 1) * w + x] !== a) { ctx.moveTo(x * S, (y + 1) * S); ctx.lineTo((x + 1) * S, (y + 1) * S); }
+    if (x + 1 < w && town.wardOf[y * w + x + 1] !== a && !built(x, y) && !built(x + 1, y)) { ctx.moveTo((x + 1) * S, y * S); ctx.lineTo((x + 1) * S, (y + 1) * S); }
+    if (y + 1 < h && town.wardOf[(y + 1) * w + x] !== a && !built(x, y) && !built(x, y + 1)) { ctx.moveTo(x * S, (y + 1) * S); ctx.lineTo((x + 1) * S, (y + 1) * S); }
   }
   ctx.stroke();
   ctx.restore();
@@ -367,8 +368,8 @@ export function drawFigure(ctx, x, y, S, who) {
   const child = f & FLAG.CHILD, elder = f & FLAG.ELDER, enforcer = f & FLAG.ENFORCER, female = f & FLAG.FEMALE;
   const jailed = f & FLAG.JAILED, protest = f & FLAG.PROTEST, rebel = f & FLAG.REBEL;
   const k = child ? 0.66 : 1;
-  const H = Math.max(7, S * 0.78) * k;
-  if (S < 7) return dot(ctx, x, y, S, who);
+  const H = S * 0.78 * k;
+  if (S < 11) return dot(ctx, x, y, S, who);
   const headR = H * 0.2;
   const bodyW = H * (enforcer ? 0.46 : 0.4), bodyH = H * 0.52;
   const cloth = jailed ? '#8a8c8f' : enforcer ? '#22355e' : CLOTHES[hash32(who.id, 7) % CLOTHES.length];
@@ -465,7 +466,7 @@ export function drawFigure(ctx, x, y, S, who) {
 /** At a distance people are dots, with a ring or tint for what matters. */
 function dot(ctx, x, y, S, who) {
   const f = who.flags || 0;
-  const r = Math.max(1.8, S * 0.3) * (f & FLAG.CHILD ? 0.75 : 1);
+  const r = Math.max(2.4, S * 0.3) * (f & FLAG.CHILD ? 0.75 : 1);
   ctx.save();
   if (who.asleep) ctx.globalAlpha = 0.55;
   ctx.fillStyle = f & FLAG.JAILED ? '#8a8c8f' : f & FLAG.ENFORCER ? '#22355e' : f & FLAG.ELDER ? '#d9d9d6' : CLOTHES[hash32(who.id, 7) % CLOTHES.length];
@@ -496,7 +497,7 @@ export function daylight(hour) {
 /** The colour the scene is multiplied by at an hour: white by day, warm at dusk and dawn, deep blue at night. */
 export function skyTint(hour) {
   const d = daylight(hour);
-  const night = [70, 84, 138], day = [255, 255, 255], warm = [255, 196, 150];
+  const night = [86, 100, 152], day = [255, 255, 255], warm = [255, 196, 150];
   const glow = Math.sin(Math.PI * d) ** 2 * 0.55; // strongest half way between night and day
   const mix = (i) => {
     const base = night[i] + (day[i] - night[i]) * d;

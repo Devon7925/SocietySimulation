@@ -52,13 +52,23 @@ export class GovernmentSheet {
     if (sig === this.sig.you) return;
     this.sig.you = sig;
     const mine = (g.offices || []).filter((o) => o.holder && (pl.possessing ? o.holder.person === pl.possessing.id : o.holder.player));
-    const rights = (g.jurisdictions || []).map((j) => {
+    // Jurisdictions where the player's rights are the same are listed together.
+    const byRight = new Map();
+    for (const j of g.jurisdictions || []) {
       const can = [];
       if (j.you_may_decree) can.push('enact and repeal laws alone, by decree');
       if (j.you_may_propose) can.push('propose laws');
       if (j.you_may_amend) can.push('propose changes to how it is governed');
-      return can.length ? h('li', null, h('strong', { text: `${j.name}: ` }), `you may ${can.join('; ')}.`) : null;
-    }).filter(Boolean);
+      if (!can.length) continue;
+      const key = can.join('; ');
+      if (!byRight.has(key)) byRight.set(key, []);
+      byRight.get(key).push(j.name);
+    }
+    const all = (g.jurisdictions || []).length;
+    const rights = Array.from(byRight, ([can, names]) => h('li', null,
+      h('strong', { text: `${names.length === all && all > 1 ? `Everywhere (${names[0]} and its ${names.length - 1} wards)` : names.join(', ')}: ` }), `you may ${can}.`));
+    const nowhere = (g.jurisdictions || []).filter((j) => !j.you_may_decree && !j.you_may_propose && !j.you_may_amend).map((j) => j.name);
+    if (rights.length && nowhere.length) rights.push(h('li', null, h('strong', { text: `${nowhere.join(', ')}: ` }), 'you may not make or propose laws.'));
     const parts = [];
     if (pl.possessing) {
       parts.push(note('info', h('strong', { text: `You are living as ${pl.possessing.name}. ` }),
@@ -71,7 +81,7 @@ export class GovernmentSheet {
     } else {
       parts.push(note('warn', h('strong', { text: 'You hold no office. ' }), 'You have no power to make, change or strike down any law. The town governs itself without you.'));
     }
-    if (pl.deposed) parts.push(h('p', { class: 'muted', text: `You have been removed from office ${pl.deposed === 1 ? 'once' : `${pl.deposed} times`}.` }));
+    if (pl.deposed) parts.push(h('p', { class: 'muted deposed', text: `You have been removed from office ${pl.deposed === 1 ? 'once' : `${pl.deposed} times`}.` }));
 
     parts.push(section('What you can do',
       mine.length ? h('ul', { class: 'plain-list' }, mine.map((o) => h('li', null, h('strong', { text: `${o.name}: ` }),
@@ -318,7 +328,7 @@ export class GovernmentSheet {
             b.constitutional ? h('span', { class: 'badge office', text: 'Changes the constitution' }) : null),
           h('p', { class: 'muted meta', text: `Put forward by ${b.sponsor ? b.sponsor.name : 'nobody'} on day ${b.introduced_day + 1}.` }),
           h('p', { class: `bill-state ${st.state === 'passed' ? 'text-good' : st.state === 'failed' ? 'text-bad' : ''}`, text: `${billStateText(st, app.cal, app.frame ? app.frame.slot : 0, office && office.name)}.` }),
-          st.state === 'voting' ? (total > 0 ? shareBar((st.yes || 0) / total, (st.no || 0) / total, ['for', 'against', 'not counted']) : h('p', { class: 'hint', text: 'No votes have been cast yet.' })) : null,
+          st.state === 'voting' ? (total > 0 ? shareBar((st.yes || 0) / total, (st.no || 0) / total, ['for', 'against', '']) : h('p', { class: 'hint', text: 'No votes have been cast yet.' })) : null,
           b.summary ? h('p', { class: 'draft-summary', text: b.summary }) : null,
           (b.lines || []).length ? h('details', { class: 'raw', open: live }, h('summary', { text: 'What it would do' }), h('ol', { class: 'clauses' }, b.lines.map((l) => h('li', null, withRules(l))))) : null,
           b.forecast ? forecastView(b.forecast, 'The forecast the town is reading') : null,

@@ -122,7 +122,7 @@ export class LawSheet {
     this.pending = false;
     this.thread = h('div', { class: 'thread', 'aria-live': 'polite' });
     this.status = h('div', { class: 'thread-status', hidden: true });
-    this.input = h('textarea', { class: 'composer-input', rows: 3, placeholder: 'Write a law in plain English. For example: “Every household pays a tenth of what it earns above 20 coins a day, and the money goes to those over sixty.”', 'aria-label': 'Your law, in plain English' });
+    this.input = h('textarea', { class: 'composer-input', rows: 2, placeholder: 'Write a law in plain English. For example: “Every household pays a tenth of what it earns above 20 coins a day, and the money goes to those over sixty.”', 'aria-label': 'Your law, in plain English' });
     this.sendBtn = button('Send to the clerk', () => this._submit(), 'primary');
     this.input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); this._submit(); } });
     this.clerkPane = h('div', { class: 'clerk' });

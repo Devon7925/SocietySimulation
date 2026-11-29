@@ -200,6 +200,8 @@ export class TownMap {
     } else if (place.kind === 'plaza' || place.kind === 'park') {
       for (let y = place.y; y < place.y + place.h; y++) for (let x = place.x; x < place.x + place.w; x++) {
         if (!this.walkable(x, y)) continue;
+        // Not on the well in the middle of the plaza.
+        if (place.kind === 'plaza' && Math.hypot(x + 0.5 - (place.x + place.w / 2), y + 0.5 - (place.y + place.h / 2)) < 1.1) continue;
         list.push({ x: x + 0.3, y: y + 0.35 }, { x: x + 0.75, y: y + 0.7 });
       }
     } else {

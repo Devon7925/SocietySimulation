@@ -5,7 +5,7 @@ import { section, button, confirmButton, note, seg } from '../ui.js';
 
 const FORECAST_MODES = [
   { value: 'fork', label: 'By foresight', title: 'People judge a proposal by a forecast: the town run forward with and without it' },
-  { value: 'blend', label: 'Foresight, as far as schooling allows', title: 'People trust a forecast only as far as their education lets them follow it, and lean on experience for the rest' },
+  { value: 'blend', label: 'By foresight, as far as schooling allows', title: 'People trust a forecast only as far as their education lets them follow it, and lean on experience for the rest' },
   { value: 'experience', label: 'By experience only', title: 'No foresight: people judge by how changes have treated them so far, and proposals by their most direct effect' },
 ];
 
@@ -123,7 +123,9 @@ export class SettingsSheet {
       h('p', { class: 'hint', text: 'These are facts about the world, not laws: no statute can change them, and the townspeople do not know they exist. They take effect at once.' }),
       row('Nature and nurture', 'How much of a child’s preferences come from their parents by birth. The rest comes from upbringing, schooling, friends and chance.',
         slider(st.heritability ?? 0.5, 0, 1, 0.05, (v) => `${fmt.pct(v)} inherited`, (v) => { st.heritability = v; apply(); })),
-      row('How people judge what they have not lived through', FORECAST_MODES.map((m) => `${m.label}: ${m.title.toLowerCase()}.`).join(' '), mode),
+      h('div', { class: 'choice stack' }, h('div', { class: 'choice-text' },
+        h('div', { class: 'choice-label', text: 'How people judge what they have not lived through' }),
+        h('ul', { class: 'plain-list tight choice-hint' }, FORECAST_MODES.map((m) => h('li', null, h('strong', { text: `${m.label}: ` }), `${m.title[0].toLowerCase()}${m.title.slice(1)}.`)))), mode),
       horizon,
       row('How badly people misread a forecast', 'The spread of each person’s error. Schooling shrinks it.',
         slider(st.forecast_noise ?? 0.35, 0, 1, 0.05, (v) => (v === 0 ? 'none' : v.toFixed(2)), (v) => { st.forecast_noise = v; apply(); })),

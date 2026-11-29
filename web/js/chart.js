@@ -16,22 +16,23 @@ function s(tag, attrs, ...kids) {
 export const SERIES = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181'];
 
 /** Round tick values covering [lo, hi]. */
-export function niceTicks(lo, hi, want = 4) {
+export function niceTicks(lo, hi, want = 4, minStep = 0) {
   if (!(hi > lo)) { hi = lo + 1; }
-  const raw = (hi - lo) / want;
+  const raw = Math.max((hi - lo) / want, minStep);
   const mag = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((m) => m >= raw) || raw;
+  const step = (minStep >= 1 ? [1, 2, 5, 10] : [1, 2, 2.5, 5, 10]).map((m) => m * mag).find((m) => m >= raw - 1e-9) || raw;
   const a = Math.floor(lo / step) * step, b = Math.ceil(hi / step) * step;
   const ticks = [];
   for (let v = a; v <= b + step * 1e-6; v += step) ticks.push(Math.abs(v) < step * 1e-9 ? 0 : Number(v.toPrecision(12)));
   return ticks;
 }
 
-function axisNumber(v, step, kind) {
-  if (kind === 'pct') return `${Math.round(v * 100)}%`;
-  const a = Math.abs(v);
-  if (a >= 10000) return `${(v / 1000).toFixed(a >= 100000 || step >= 1000 ? 0 : 1)}K`;
-  const digits = step >= 1 ? 0 : step >= 0.1 ? 1 : step >= 0.01 ? 2 : 3;
+function axisNumber(v, step, kind, top) {
+  if (kind === 'pct') return `${(v * 100).toFixed(step < 0.01 ? 1 : 0)}%`;
+  // One style for the whole axis: thousands as K only when the axis reaches ten thousand.
+  if (top >= 10000) return `${(v / 1000).toFixed(step >= 1000 ? 0 : 1)}K`;
+  let digits = 0;
+  while (digits < 3 && Math.abs(step * 10 ** digits - Math.round(step * 10 ** digits)) > 1e-6) digits++;
   return v.toLocaleString('en-GB', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
@@ -103,7 +104,8 @@ export function chartCard(def) {
     if (!Number.isFinite(lo)) { lo = 0; hi = 1; }
     if (def.zero !== false) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
     if (hi - lo < 1e-9) { hi = lo + (def.kind === 'pct' ? 0.1 : Math.max(1, Math.abs(lo) * 0.2)); }
-    const ticks = niceTicks(lo, hi, 4);
+    if (def.kind === 'count' && hi - lo < 4) { lo = Math.floor(lo); hi = Math.max(Math.ceil(hi), lo + 4); }
+    const ticks = niceTicks(lo, hi, 4, def.kind === 'count' ? 1 : 0);
     const y0 = ticks[0], y1 = ticks[ticks.length - 1];
     const step = ticks.length > 1 ? ticks[1] - ticks[0] : 1;
     const X = (i) => m.l + (n <= 1 ? pw / 2 : (i / (n - 1)) * pw);
@@ -114,7 +116,7 @@ export function chartCard(def) {
       const yy = Math.round(Y(t)) + 0.5;
       svg.append(s('line', { x1: m.l, x2: W - m.r, y1: yy, y2: yy, class: t === 0 ? 'axis' : 'grid' }));
       const label = s('text', { x: m.l - 6, y: yy + 3.5, class: 'tick', 'text-anchor': 'end' });
-      label.textContent = axisNumber(t, step, def.kind);
+      label.textContent = axisNumber(t, step, def.kind, Math.max(Math.abs(y0), Math.abs(y1)));
       svg.append(label);
     }
     // X labels: a handful of days.

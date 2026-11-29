@@ -492,8 +492,12 @@ class App {
   nameOf(id) {
     const n = this.names.get(id);
     if (n) return n.name;
-    if (!this._nameMiss || performance.now() - this._nameMiss > 1500) { this._nameMiss = performance.now(); this.refreshNames(true); const m = this.names.get(id); if (m) return m.name; }
-    return '';
+    if (id == null || !this.sim || this.broken) return '';
+    // Not in the roster: someone who has died or left. Their record still holds their name.
+    const r = this.ask({ cmd: 'person', id });
+    const name = r.ok && r.name ? r.name : '';
+    this.names.set(id, { id, name, gone: true });
+    return name;
   }
 
   refreshNames(force) {
@@ -502,7 +506,9 @@ class App {
     this._last.namesAt = now;
     const r = this.ask({ cmd: 'roster' });
     if (!r.ok || !Array.isArray(r.people)) return;
-    for (const p of r.people) this.names.set(p.id, p);
+    const here = new Set();
+    for (const p of r.people) { this.names.set(p.id, p); here.add(p.id); }
+    for (const [id, p] of this.names) if (!here.has(id) && !p.gone) this.names.set(id, { id, name: p.name, gone: true });
     this.roster = r.people;
   }
 
@@ -650,6 +656,7 @@ class App {
     const sheetW = this.dom.sheet.hidden ? 0 : this.dom.sheet.offsetWidth;
     this.dom.stage.style.setProperty('--left-inset', `${sheetW}px`);
     this.view.insets = { left: sheetW, right: inspW };
+    this.dom.stage.classList.toggle('cramped', this.dom.stage.clientWidth - sheetW - inspW < 520);
   }
 
   _hover(hit, x, y) {

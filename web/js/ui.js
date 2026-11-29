@@ -163,6 +163,6 @@ export function shareBar(better, worse, labels = ['better off', 'worse off', 'ab
     h('div', { class: 'share-bar', role: 'img', 'aria-label': `${fmt.pct(better)} ${labels[0]}, ${fmt.pct(worse)} ${labels[1]}` }, part(better, 'pos'), part(same, 'mid'), part(worse, 'neg')),
     h('div', { class: 'share-key' },
       h('span', null, h('i', { class: 'key pos' }), `${fmt.pct(better)} ${labels[0]}`),
-      h('span', null, h('i', { class: 'key mid' }), `${fmt.pct(same)} ${labels[2]}`),
+      labels[2] ? h('span', null, h('i', { class: 'key mid' }), `${fmt.pct(same)} ${labels[2]}`) : null,
       h('span', null, h('i', { class: 'key neg' }), `${fmt.pct(worse)} ${labels[1]}`)));
 }

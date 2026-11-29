@@ -1,5 +1,5 @@
 // Everyone in the town, as a sortable table. Click a row to follow that person.
-import { h, fill, setText, fmt, syncList } from '../util.js';
+import { h, fill, setText, fmt, syncList, plural } from '../util.js';
 import { dmeter, meter, empty } from '../ui.js';
 
 const COLS = [
@@ -63,7 +63,7 @@ export class RosterSheet {
       const c = col.text ? String(x).localeCompare(String(y)) : (x || 0) - (y || 0);
       return (c || a.name.localeCompare(b.name)) * this.sort.dir;
     });
-    setText(this.count, q ? `${rows.length} of ${people.length} people` : `${people.length} people`);
+    setText(this.count, q ? `${rows.length} of ${plural(people.length, 'person', 'people')}` : plural(people.length, 'person', 'people'));
     fill(this.noneEl, rows.length ? null : empty(people.length ? 'Nobody matches.' : 'There is nobody in the town.'));
     syncList(this.tbody, rows, (p) => p.id, (p) => {
       const cells = { wb: dmeter(0), wbv: h('span', { class: 'part-value' }), tr: meter(0, 'care'), trv: h('span', { class: 'part-value' }) };

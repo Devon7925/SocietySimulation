@@ -427,7 +427,7 @@ export class TownView {
       this._labelOrderFor = this.town;
     }
     const order = this._labelOrder.slice().sort((a, b) => (b.id === selId || b.id === hovId) - (a.id === selId || a.id === hovId));
-    const placed = [];
+    const placed = this._personLabelBoxes(ctx, ox, oy, z);
     for (const p of order) {
       const special = p.id === selId || p.id === hovId;
       if (p.kind === 'street') { if (!special) continue; }
@@ -449,21 +449,29 @@ export class TownView {
     }
   }
 
-  _personLabels(ctx, ox, oy, z) {
+  /** Names shown over people: whoever is selected, under the pointer, or the player's own person. */
+  _personLabelList(ox, oy, z) {
     const ids = new Set();
     if (this.selected && this.selected.type === 'person') ids.add(this.selected.id);
     if (this.hover && this.hover.type === 'person') ids.add(this.hover.id);
     if (this.playerId != null) ids.add(this.playerId);
+    const out = [];
     for (const id of ids) {
       const p = this.people.get(id);
       if (!p) continue;
       const name = this.hooks.nameOf ? this.hooks.nameOf(id) : '';
       if (!name) continue;
-      const child = p.flags & FLAG.CHILD ? 0.66 : 1;
-      const top = oy + p.y * z - Math.max(7, z * 0.78) * child - 12;
-      const label = id === this.playerId ? `${name} (you)` : name;
-      this._text(ctx, label, ox + p.x * z, top, 12, 700, id === this.playerId ? '#f0d38a' : '#ffffff');
+      const tall = z < 11 ? 8 : z * 0.78 * (p.flags & FLAG.CHILD ? 0.66 : 1) * (p.flags & (FLAG.PROTEST | FLAG.REBEL) ? 1.5 : 1);
+      out.push({ text: id === this.playerId ? `${name} (you)` : name, x: ox + p.x * z, y: oy + p.y * z - tall - 12, you: id === this.playerId });
     }
+    return out;
+  }
+  _personLabelBoxes(ctx, ox, oy, z) {
+    ctx.font = '700 12px system-ui, -apple-system, "Segoe UI", sans-serif';
+    return this._personLabelList(ox, oy, z).map((l) => { const half = ctx.measureText(l.text).width / 2 + 4; return [l.x - half, l.y - 9, l.x + half, l.y + 9]; });
+  }
+  _personLabels(ctx, ox, oy, z) {
+    for (const l of this._personLabelList(ox, oy, z)) this._text(ctx, l.text, l.x, l.y, 12, 700, l.you ? '#f0d38a' : '#ffffff');
   }
 
   // -------------------------------------------------------------- input
