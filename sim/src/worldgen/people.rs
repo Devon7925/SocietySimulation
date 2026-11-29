@@ -231,10 +231,10 @@ pub fn capacity(kind: FirmKind) -> u32 {
 pub fn founding_hands(kind: FirmKind) -> u32 {
     match kind {
         FirmKind::Farm => crate::tune("HANDS_FARM", 3.0) as u32,
-        FirmKind::Lumberyard => 3,
+        FirmKind::Lumberyard => crate::tune("HANDS_LUMBER", 3.0) as u32,
         FirmKind::Workshop => crate::tune("HANDS_WORKSHOP", 3.0) as u32,
         FirmKind::Brewery => crate::tune("HANDS_BREWERY", 2.0) as u32,
-        FirmKind::Tavern => 2,
+        FirmKind::Tavern => crate::tune("HANDS_TAVERN", 2.0) as u32,
         FirmKind::Clinic => crate::tune("HANDS_CLINIC", 1.0) as u32,
         FirmKind::School => 1,
         _ => 0,
@@ -245,7 +245,7 @@ pub fn founding_hands(kind: FirmKind) -> u32 {
 /// makes, or of a cup of ale, a treatment, a day's schooling.
 pub fn founding_price(kind: FirmKind) -> f32 {
     match kind {
-        FirmKind::Tavern => 2.2,
+        FirmKind::Tavern => crate::tune("FOUND_CUP", 2.2),
         FirmKind::Clinic => 7.0,
         FirmKind::School => 0.8,
         k => k.output().map(Good::base_price).unwrap_or(0.0),
@@ -268,7 +268,7 @@ fn found_firms(w: &mut World) {
             input: if kind.input().is_some() { 14.0 } else { 0.0 },
             price, sell_price: price, wage_offer: 9.0, vacancies: 0, capacity: capacity(kind),
             today: Ledger::default(), yesterday: Ledger::default(),
-            avg_sales: if kind == FirmKind::Farm { 18.0 } else { 8.0 }, avg_profit: 0.0, effort_now: 0.0, econ: Default::default(),
+            avg_sales: match kind { FirmKind::Farm => 18.0, FirmKind::Tavern => crate::tune("SEED_CUPS", 8.0), _ => 8.0 }, avg_profit: 0.0, effort_now: 0.0, econ: Default::default(),
         });
         w.places[pi].firm = Some(id);
     }
@@ -431,6 +431,16 @@ pub(super) fn staff_public(w: &mut World) {
         }
         let f = &mut w.firms[fi];
         f.vacancies = f.capacity.saturating_sub(f.workers.len() as u32);
+    }
+}
+
+/// Each household begins as well furnished as one of its means would keep
+/// itself (`decide::wares_wanted`), so that nobody's first act is to go out
+/// and buy what a household like theirs would long since have had.
+pub(super) fn furnish(w: &mut World) {
+    for i in 0..w.households.len() {
+        let kept = crate::decide::wares_wanted(w, &w.households[i]) * w.rng.range(0.65, 1.0);
+        w.households[i].stock[Good::Wares as usize] = kept;
     }
 }
 

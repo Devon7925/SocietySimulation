@@ -31,6 +31,7 @@ pub fn generate(seed: u64) -> World {
     people::settle(&mut w);
     map::rebuild_travel(&mut w);
     first_reckoning(&mut w);
+    people::furnish(&mut w);
     let (souls, homes) = (w.persons.len(), w.households.len());
     let town = w.town_name.clone();
     w.chronicle("people", format!("{town} is founded: {souls} people in {homes} households, under a Sovereign."));

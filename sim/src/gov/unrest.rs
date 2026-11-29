@@ -61,7 +61,7 @@ pub(super) fn wants_to_protest(w: &mut World, p: PersonId) -> bool {
     }
     if per.civic.rebelling && w.gov.unrest.uprising.is_some() { return true; }
     let g = grievance(w, p);
-    if g < MIN_GRIEVANCE { return false; }
+    if g < crate::tune("MIN_GRIEVANCE", MIN_GRIEVANCE) { return false; }
     // Someone with nothing to gain from a change of rules stays home, however sour.
     let stake = stake_in_change(w, p);
     if stake <= MIN_STAKE { return false; }

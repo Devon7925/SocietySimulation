@@ -221,8 +221,10 @@ fn shopping(w: &mut World, pid: PersonId, until: u32) {
     // What is left once food and rent for some days are put aside.
     let spare = |w: &World| (w.households[h].money - need * daily * price(Good::Food) * 4.7 - rent * 4.0).max(0.0);
     let wares = w.households[h].stock[Good::Wares as usize];
-    if wares < n * 0.45 {
-        let q = (n - wares).min(spare(w) * 0.45 / price(Good::Wares));
+    // A household with coin beyond its cushion keeps itself better (`decide::wares_wanted`).
+    let wanted = decide::wares_wanted(w, &w.households[h]);
+    if wares < wanted * 0.6 {
+        let q = (wanted - wares).min(spare(w) * 0.45 / price(Good::Wares));
         if q > 0.2 { got[Good::Wares as usize] = economy::buy_good(w, pid, Good::Wares, q, price(Good::Wares) * 1.25); if !still(w, pid, Activity::Shop, until) { return; } }
     }
     if w.households[h].stock[Good::Wood as usize] < n * 0.25 {

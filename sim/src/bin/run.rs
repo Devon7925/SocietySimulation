@@ -203,15 +203,65 @@ fn main() {
                     println!("    per day over the last {every}: food made {:.1} sold {:.1}; wood {:.1}/{:.1}; wares {:.1}/{:.1}; ale {:.1}/{:.1}; cups {:.1}; exports {:.1} coins/day, imports {:.1} coins/day", made[0] / e, sold[0] / e, made[1] / e, sold[1] / e, made[2] / e, sold[2] / e, made[3] / e, sold[3] / e, sold[4] / e, (w.econ.trader_bought - bought0) / e, (w.econ.trader_sold - sold0) / e);
                     firm_table(&w);
                 }
-                made = [0.0; 5];
-                sold = [0.0; 5];
-                bought0 = w.econ.trader_bought;
-                sold0 = w.econ.trader_sold;
+
+                if flag("heads") {
+                    let heads: Vec<String> = w.firms.iter().map(|f| format!("{}{}", &f.kind.name()[..2], f.workers.len())).collect();
+                    let e = every as f32;
+                    println!("    {} | food {:.0}/{:.0} wood {:.0}/{:.0} wares {:.0}/{:.0} ale {:.0}/{:.0} cups {:.0} | cup {:.2} | hh coin {:.0} | rev {:.0} spend {:.0} | aggrieved {} lowtrust {} hungry {} pupils {}", heads.join(" "), made[0] / e, sold[0] / e, made[1] / e, sold[1] / e, made[2] / e, sold[2] / e, made[3] / e, sold[3] / e, sold[4] / e, w.stats.drink_price, w.households.iter().map(|h| h.money).sum::<f32>(), rev / e, spend / e,
+                        w.present_adults().iter().filter(|p| gov::grievance(&w, **p) >= 0.15).count(), w.present_adults().iter().filter(|p| w.person(**p).trust < 0.35).count(), w.persons.iter().filter(|p| p.present && p.needs.hunger > 80.0).count(), w.persons.iter().filter(|p| p.present && p.enrolled).count());
+                }
+                if flag("budget") {
+                    // Income and spending a day (smoothed), by the kind of household: owners of a business, landlords without one, the rest.
+                    let mut rows = [[0.0f32; 6]; 3];
+                    for h in &w.households {
+                        if !h.members.iter().any(|m| w.person(*m).present) { continue; }
+                        let owner = w.places.iter().any(|pl| pl.owner == Owner::Household(h.id) && pl.firm.is_some());
+                        let lord = w.places.iter().any(|pl| pl.owner == Owner::Household(h.id) && pl.tenant.is_some());
+                        let k = if owner { 0 } else if lord { 1 } else { 2 };
+                        let inc: f32 = h.members.iter().map(|m| w.person(*m)).filter(|x| x.present).map(|x| x.income.avg).sum();
+                        let earners = h.members.iter().filter(|m| w.person(**m).present && w.person(**m).job.is_some()).count() as f32;
+                        rows[k][0] += 1.0;
+                        rows[k][1] += inc;
+                        rows[k][2] += h.econ.spend_avg;
+                        rows[k][3] += h.money;
+                        rows[k][4] += earners;
+                        rows[k][5] += h.stock[Good::Wares as usize];
+                    }
+                    for (k, name) in ["owners", "landlords", "others"].iter().enumerate() {
+                        let r = rows[k];
+                        if r[0] > 0.0 { println!("      {name:<9} {:>2.0} households: income {:>5.1}/day each, spending {:>5.1}, purse {:>5.0}, earners {:.1}, wares {:.1}", r[0], r[1] / r[0], r[2] / r[0], r[3] / r[0], r[4] / r[0], r[5] / r[0]); }
+                    }
+                    if flag("rich") {
+                        let mut hs: Vec<&Household> = w.households.iter().filter(|h| h.members.iter().any(|m| w.person(*m).present)).collect();
+                        hs.sort_by(|a, b| b.money.total_cmp(&a.money));
+                        for h in hs.iter().take(8) {
+                            let inc: f32 = h.members.iter().map(|m| w.person(*m)).filter(|x| x.present).map(|x| x.income.avg).sum();
+                            let firm = w.firms.iter().find(|f| f.owner == Owner::Household(h.id)).map(|f| f.name.clone()).unwrap_or_default();
+                            println!("        {:<12} n {} purse {:>5.0} income {:>5.1} spend {:>5.1} wares {:>4.1} wanted {:>4.1} food {:>4.1} {}", h.name, h.members.len(), h.money, inc, h.econ.spend_avg, h.stock[2], society::decide::wares_wanted(&w, h), h.stock[0], firm);
+                        }
+                    }
+                    let firms_cash: f32 = w.firms.iter().map(|f| f.cash).sum();
+                    println!("      firms hold {firms_cash:.0}; treasury {:.0}; exports {:.0}/day imports {:.0}/day", w.stats.treasury, (w.econ.trader_bought - bought0) / every as f32, (w.econ.trader_sold - sold0) / every as f32);
+                }
+                if flag("grudges") {
+                    for p in w.present_adults() {
+                        let x = w.person(p);
+                        if x.trust >= 0.4 { continue; }
+                        let h = w.household(x.household);
+                        let parts: Vec<String> = (0..N_WANTS).map(|k| format!("{:+.1}", x.wellbeing.parts[k])).collect();
+                        let ops: Vec<String> = x.opinions.iter().map(|(s, v)| format!("{}:{:+.2}", s.0, v)).collect();
+                        println!("      {:<18} trust {:.2} well {:+.2} base {:+.2} acc {:+.2} griev {:.2} stake {:.2} job {} conv {} money {:.0} risk {:.2} parts [{}] ops [{}]", x.full_name(), x.trust, x.wellbeing.total, x.mind.base, x.civic.accustomed, gov::grievance(&w, p), gov::stake_in_change(&w, p), x.job.as_ref().map(|j| if j.owner { "own".to_string() } else { format!("{:.1}", j.wage) }).unwrap_or_else(|| "-".into()), x.convictions, h.money, x.prefs[Pref::Risk], parts.join(" "), ops.join(" "));
+                    }
+                }
                 if flag("jobless") { jobless_table(&w); }
                 if flag("people") { people_table(&w); }
                 rev = 0.0;
                 spend = 0.0;
                 prot_peak = 0;
+                made = [0.0; 5];
+                sold = [0.0; 5];
+                bought0 = w.econ.trader_bought;
+                sold0 = w.econ.trader_sold;
             }
             sum.pop = s.population; sum.wage = s.median_wage; sum.food = s.price[0]; sum.unemp = s.unemployment; sum.treasury = s.treasury; sum.well = s.mean_wellbeing; sum.protesters = s.protesters;
         }

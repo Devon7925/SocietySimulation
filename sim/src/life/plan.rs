@@ -327,7 +327,7 @@ fn needs_shopping(w: &World, c: &Ctx) -> bool {
     let h = &w.households[c.hh.ix()];
     if !shop_free(w, c) || h.money < 1.0 { return false; }
     let n = h.members.len() as f32;
-    h.stock[Good::Food as usize] < n * super::needs::daily_food() * 1.5 || (h.stock[Good::Wares as usize] < n * 0.35 && h.money > 25.0) || (h.stock[Good::Wood as usize] < n * 0.15 && h.money > 15.0)
+    h.stock[Good::Food as usize] < n * super::needs::daily_food() * 1.5 || (h.stock[Good::Wares as usize] < 0.45 * decide::wares_wanted(w, h) && h.money > 25.0) || (h.stock[Good::Wood as usize] < n * 0.15 && h.money > 15.0)
 }
 
 fn go_shop(w: &mut World, c: &Ctx, why: &str) {

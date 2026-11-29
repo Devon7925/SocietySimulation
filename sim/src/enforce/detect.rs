@@ -82,7 +82,7 @@ pub fn paper_chance(w: &World, jur: JurId, register: Option<Register>) -> f32 {
     let clerks = clerks_of(w, jur).len() as f32;
     if clerks <= 0.0 { return 0.0; }
     let admin = w.tech[Field::Administration].max(0.0);
-    let base = (0.10 * clerks * admin).min(0.6);
+    let base = (crate::tune("PAPER_BASE", 0.10) * clerks * admin).min(0.6);
     let kept = register.is_some() && w.polity.instruments.iter().any(|i| {
         matches!(&i.def.kind, InstrumentKind::Registry { of } if Some(*of) == register) && instruments::in_force(w, i) && w.polity.within(jur, i.jur)
     });

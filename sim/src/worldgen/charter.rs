@@ -86,7 +86,7 @@ pub fn founding_statutes() -> Vec<Statute> {
             vec![
                 Clause::Levy(Levy { label: "tithe".into(), base: LevyBase::Income, rate: "0.1".into(), who: "true".into(), good: None, evasion_fine_multiple: 2.0, evasion_jail_days: 0.0 }),
                 // Without a roll to check against, one clerk finds a tenth of what is hidden and the tithe is paid by the scrupulous alone.
-                Clause::Instrument(InstrumentDef { label: "tithe roll".into(), kind: InstrumentKind::Registry { of: Register::Income }, on: true }),
+                Clause::Instrument(InstrumentDef { label: "tithe roll".into(), kind: InstrumentKind::Registry { of: Register::Income }, on: crate::tune("TITHE_ROLL", 1.0) > 0.5 }),
             ],
         ),
         charter(

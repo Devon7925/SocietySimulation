@@ -90,9 +90,14 @@ pub struct EconState {
     pub trader_sold: f32,
     /// Coins that have entered the town through the trader (exports, including any export duty he paid).
     pub trader_bought: f32,
+    /// Units of each good the trader has sold in town so far today, and usually sells in a day
+    /// (a slow average). When townspeople are buying from him, the town's own makers are not
+    /// meeting the demand: this is what tells a manager that more would sell.
+    pub imported_today: [f32; N_GOODS],
+    pub import_rate: [f32; N_GOODS],
 }
 impl Default for EconState {
-    fn default() -> Self { EconState { trader_mult: [1.0; N_GOODS], trader_sold: 0.0, trader_bought: 0.0 } }
+    fn default() -> Self { EconState { trader_mult: [1.0; N_GOODS], trader_sold: 0.0, trader_bought: 0.0, imported_today: [0.0; N_GOODS], import_rate: [0.0; N_GOODS] } }
 }
 
 /// Per-firm state private to this module.
@@ -135,6 +140,10 @@ pub struct FirmEcon {
     pub shed: f32,
     /// Mornings on which the manager has taken stock of these (a week passes before they are acted on).
     pub watched: u32,
+    /// This week's sales and output so far, and the days counted.
+    pub week_sold: f32,
+    pub week_made: f32,
+    pub week_days: u32,
 }
 
 /// Per-household state private to this module.
@@ -195,7 +204,7 @@ pub(crate) fn productivity(kind: FirmKind) -> f32 {
 }
 /// Units of input used per unit made (per cup, for a tavern).
 pub(crate) fn input_per_unit(kind: FirmKind) -> f32 {
-    match kind { FirmKind::Workshop => 1.0, FirmKind::Brewery => 0.8, FirmKind::Tavern => 0.5, _ => 0.0 }
+    match kind { FirmKind::Workshop => 1.0, FirmKind::Brewery => crate::tune("INPUT_BREWERY", 0.8), FirmKind::Tavern => 0.5, _ => 0.0 }
 }
 pub(crate) fn is_service(kind: FirmKind) -> bool { matches!(kind, FirmKind::Tavern | FirmKind::Clinic | FirmKind::School) }
 /// What research has done for this kind of firm's output.

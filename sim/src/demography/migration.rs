@@ -7,6 +7,8 @@ use crate::{decide, economy, law, life};
 
 /// What a day's work pays in the world beyond the gates.
 pub const OUTSIDE_WAGE: f32 = 8.0;
+/// How people fare, on the whole, in the world beyond the gates (mean wellbeing of an ordinary town).
+pub const OUTSIDE_WELLBEING: f32 = 0.25;
 /// Wellbeing below which a household's adults count as faring very badly.
 pub const MISERY: f32 = -0.3;
 /// Days of that before they think of leaving.
@@ -99,6 +101,45 @@ pub(super) fn emigration(w: &mut World) {
     }
 }
 
+/// Once a week: someone grown, unattached and long without work weighs what a
+/// day's labour would bring them beyond the gates against what they have here
+/// and what holds them - kin under their own roof and others, friends, the
+/// pull of the familiar - and, if the road wins, goes alone to seek their
+/// living elsewhere. (A household leaves together only in misery; see
+/// `emigration`.) The law may forbid it (`Action::Emigrate`).
+pub(super) fn seeking_fortune(w: &mut World) {
+    if w.weekday() != 3 { return; }
+    let day = w.day();
+    let mut going: Vec<(PersonId, f32)> = Vec::new();
+    for p in &w.persons {
+        if !p.present || p.jailed_until.is_some() || p.job.is_some() || p.spouse.is_some() { continue; }
+        let age = p.age_on(day);
+        if !(ADULT_AGE + 1.0..45.0).contains(&age) || w.demo.is_leaving(p.household) || w.polity.player.possessing == Some(p.id) { continue; }
+        // Only those who have had no earnings for some weeks, and have no child of their own to keep.
+        if p.income.avg > 1.0 || p.children.iter().any(|c| w.persons.get(c.ix()).is_some_and(|c| c.present && c.age_on(day) < ADULT_AGE)) { continue; }
+        // Nor whoever answers alone for the children of the house.
+        let h = &w.households[p.household.ix()];
+        let other_adults = h.members.iter().filter(|m| **m != p.id && w.persons[m.ix()].present && w.persons[m.ix()].age_on(day) >= ADULT_AGE).count();
+        if other_adults == 0 && h.members.len() > 1 { continue; }
+        let daily = OUTSIDE_WAGE;
+        let gain = (OUTSIDE_WAGE - p.income.avg.max(0.0)) * 40.0 * (0.5 + p.prefs[Pref::Wealth]);
+        let friends: f32 = p.friends.iter().filter(|f| w.persons.get(f.id.ix()).is_some_and(|q| q.present)).map(|f| f.affinity).sum();
+        let at_home = h.members.iter().filter(|m| **m != p.id && w.persons[m.ix()].present).count() as f32;
+        let hold = daily * (4.0 * (kin_elsewhere(w, p.id) as f32 + at_home) * p.prefs[Pref::Family]
+            + 2.0 * friends * (0.3 + 0.7 * p.prefs[Pref::Sociability])
+            + 6.0 * p.prefs[Pref::Continuity]);
+        if gain > hold { going.push((p.id, gain - hold)); }
+    }
+    for (p, value) in going {
+        if !w.rng.chance(crate::tune("FORTUNE", 0.25)) { continue; }
+        let from = w.person(p).loc;
+        let Some(gate) = nearest_gate(w, from) else { continue };
+        if !law::attempt(w, p, &Act::new(Action::Emigrate, gate, value)).proceeds() { continue; }
+        w.note(p, "hardship", "There is no work for me here. I am going to look for it elsewhere.");
+        life::go(w, p, gate, Plan { activity: Activity::Leaving, slots: 1, doing: "Leaving town".to_string(), arg: 0 });
+    }
+}
+
 /// How the town looks from outside, against the life a newcomer already has:
 /// the going wage against the wage elsewhere, whether there is work, whether
 /// there is an empty home, and how the people there are faring. Above zero,
@@ -118,7 +159,8 @@ pub fn town_appeal(w: &World) -> f32 {
     let openings: u32 = w.firms.iter().filter(|f| f.open).map(|f| f.vacancies).sum();
     let work = if openings > 0 { 0.2 } else { -0.2 } - 2.0 * (idle_share - 0.05).max(0.0);
     let homes = if vacant_homes(w).is_empty() { -0.4 } else { 0.2 };
-    wage + work + homes + w.stats.mean_wellbeing.clamp(-1.0, 1.0)
+    // How people fare here is set against an ordinary life elsewhere, not against nothing.
+    wage + work + homes + (w.stats.mean_wellbeing.clamp(-1.0, 1.0) - OUTSIDE_WELLBEING)
 }
 
 /// Every few days, if the town looks better than the world outside, a
@@ -129,7 +171,7 @@ pub(super) fn immigration(w: &mut World) {
     if gates.is_empty() { return; }
     let appeal = town_appeal(w);
     if appeal <= 0.0 { return; }
-    if !w.rng.chance((0.05 + 0.4 * appeal).min(0.6)) { return; }
+    if !w.rng.chance((crate::tune("ARRIVE", 0.4) * appeal).min(0.6)) { return; }
     let gate = gates[w.rng.index(gates.len())];
     arrive(w, gate, appeal);
 }

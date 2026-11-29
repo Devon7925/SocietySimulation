@@ -77,6 +77,7 @@ pub fn start_of_day(w: &mut World) {
     family::courtship(w);
     family::leaving_home(w);
     migration::emigration(w);
+    migration::seeking_fortune(w);
     migration::immigration(w);
     if w.weekday() == 0 { people::upbringing(w); }
 }

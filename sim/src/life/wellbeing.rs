@@ -85,7 +85,9 @@ pub(super) fn parts(w: &World, pid: PersonId, needs: &Needs, toil: f32, t: &Town
     let rested = ((needs.energy - 40.0) / 50.0).clamp(-1.0, 1.0);
     let hale = ((needs.health - 60.0) / 40.0).clamp(-1.0, 1.0);
     let housed = if h.home.is_some() { 0.5 } else { -1.0 };
-    let wares = (h.stock[Good::Wares as usize] / (n * 0.45)).min(1.0) * 2.0 - 1.0;
+    // Enough to get by counts for most; being well furnished for a little more.
+    let kept = h.stock[Good::Wares as usize] / n;
+    let wares = (0.8 * (kept / 0.45).min(1.0) + 0.2 * (kept / 2.5).min(1.0)) * 2.0 - 1.0;
     let fire = (h.stock[Good::Wood as usize] / (n * 0.25)).min(1.0) * 2.0 - 1.0;
     out[Pref::Comfort as usize] = 0.30 * fed + 0.12 * larder + 0.15 * rested + 0.20 * hale + 0.13 * housed + 0.06 * wares + 0.04 * fire;
 
@@ -250,7 +252,7 @@ pub(super) fn nightly(w: &mut World) {
 
         // trust: drifts toward how they are faring against how they used to...
         let faring = total - p.mind.base;
-        let target = (0.5 + 5.0 * faring + 0.2 * total).clamp(0.0, 1.0);
+        let target = (0.5 + crate::tune("TRUST_FARING", 5.0) * faring + crate::tune("TRUST_LEVEL", 0.2) * total).clamp(0.0, 1.0);
         let mut trust = p.trust + 0.08 * (target - p.trust);
         // ...falls when they are punished, the more so under rules they reject...
         if p.felt.punished > 0.0 { trust -= sat(p.felt.punished / daily) * (0.02 + 0.12 * reject); }

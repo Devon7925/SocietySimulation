@@ -31,6 +31,34 @@ fn places(f: &Firm) -> usize {
 /// How fast a manager's sense of what usually sells, is made and is fetched follows the days (about a ten-day memory).
 const TREND: f32 = 0.1;
 
+/// The market for one good as its makers can all see it.
+struct MarketView {
+    /// What they usually sell in a day between them, and what their present hands can make in a day (averaged over the week).
+    sales: f32,
+    can_make: f32,
+    /// How much has lately stood in their sheds, and how much they like to keep there.
+    shed: f32,
+    target: f32,
+    /// The smallest crew among those with room for another hand, and the largest crew.
+    fewest: usize,
+    most: usize,
+}
+
+fn market_view(w: &World, good: Good) -> MarketView {
+    let mut m = MarketView { sales: 0.0, can_make: 0.0, shed: 0.0, target: 0.0, fewest: usize::MAX, most: 0 };
+    for f in &w.firms {
+        if f.kind.output() != Some(good) || !f.open || f.suspended { continue; }
+        let n = f.workers.len();
+        m.sales += f.econ.sales_rate;
+        m.can_make += daily_output(w, f.kind, n as f32 * avg_effort(w, f.id)) * 6.0 / DAYS_PER_WEEK as f32;
+        m.shed += f.econ.shed;
+        m.target += shed_target(f);
+        if n < places(f) { m.fewest = m.fewest.min(n); }
+        m.most = m.most.max(n);
+    }
+    m
+}
+
 /// The stock a producer likes to have in the shed: some days of what it usually sells.
 fn shed_target(f: &Firm) -> f32 {
     let usual = if f.econ.sales_rate > 0.0 { f.econ.sales_rate } else { f.avg_sales };
@@ -43,6 +71,10 @@ fn is_owner_at(w: &World, p: PersonId, fid: FirmId) -> bool { w.person(p).job.as
 
 pub(crate) fn plan_firms(w: &mut World) {
     if w.weekday() == 0 { market::drift_trader(w); }
+    for g in 0..N_GOODS {
+        let today = std::mem::take(&mut w.econ.imported_today[g]);
+        w.econ.import_rate[g] += 2.0 * TREND * (today - w.econ.import_rate[g]);
+    }
     for i in 0..w.firms.len() { plan_firm(w, FirmId(i as u32)); }
 }
 
@@ -144,7 +176,7 @@ fn plan_firm(w: &mut World, fid: FirmId) {
 
     if is_service(kind) {
         // --- Service firms price by how busy they are and staff to demand.
-        let per_staff = match kind { FirmKind::Tavern => 22.0, FirmKind::Clinic => 7.0, _ => 14.0 };
+        let per_staff = match kind { FirmKind::Tavern => crate::tune("CUPS_STAFF", 22.0), FirmKind::Clinic => 7.0, _ => crate::tune("PUPILS_STAFF", 14.0) };
         let demand = if kind == FirmKind::School { w.persons.iter().filter(|p| p.present && p.enrolled).count() as f32 } else { w.firms[fid.ix()].avg_sales };
         let util = demand / (n.max(1) as f32 * per_staff);
         let base = base_price(kind);
@@ -164,7 +196,7 @@ fn plan_firm(w: &mut World, fid: FirmId) {
         let thin = n > want && n > 1;
         f.econ.low_days = if thin { f.econ.low_days + 1 } else { 0 };
         if kind == FirmKind::Tavern { f.input *= 0.99; }
-        if thin && f.econ.low_days >= 3 {
+        if thin && f.econ.low_days >= crate::tune("LOW_DAYS", 3.0) as u32 {
             f.econ.low_days = 0;
             lay_off(w, fid, "not enough custom");
         }
@@ -185,20 +217,42 @@ fn plan_firm(w: &mut World, fid: FirmId) {
                 e.made_rate = expected;
                 e.shed = stock;
             } else {
-                e.sales_rate += TREND * (last.sold - e.sales_rate);
-                e.made_rate += TREND * (last.produced - e.made_rate);
+                // Custom comes in a weekly round (market days, the rest day), so sales and output are reckoned by the week.
+                e.week_sold += last.sold;
+                e.week_made += last.produced;
+                e.week_days += 1;
+                if e.week_days >= DAYS_PER_WEEK {
+                    let d = e.week_days as f32;
+                    e.sales_rate = 0.5 * e.sales_rate + 0.5 * e.week_sold / d;
+                    e.made_rate = 0.5 * e.made_rate + 0.5 * e.week_made / d;
+                    (e.week_sold, e.week_made, e.week_days) = (0.0, 0.0, 0);
+                }
                 e.shed += 2.0 * TREND * (stock - e.shed);
             }
             e.watched = e.watched.saturating_add(1);
             (e.sales_rate, e.made_rate, e.shed, e.watched > DAYS_PER_WEEK)
         };
         let target = shed_target(&w.firms[fid.ix()]);
+        // What a unit costs to make with the present hands: their wages, the going wage for
+        // each owner's own day, and the materials that go into it.
+        let unit_cost = {
+            let made = daily_output(w, kind, n as f32 * eff);
+            let (mut pay, mut owners) = (0.0f32, 0.0f32);
+            for p in &ws { if let Some(j) = w.person(*p).job.as_ref() { if j.owner { owners += 1.0; } else { pay += j.wage; } } }
+            let materials = kind.input().map(|g| market_price(w, g)).unwrap_or(0.0) * input_per_unit(kind);
+            if made > 0.5 { (pay + owners * median) / made + materials } else { 0.0 }
+        };
         {
             let f = &mut w.firms[fid.ix()];
-            if f.stock < 0.35 * target { f.price *= if f.stock < 0.05 * target { crate::tune("PRICE_UP2", 1.06) } else { crate::tune("PRICE_UP", 1.03) }; } else if f.stock > 1.5 * target { f.price *= crate::tune("PRICE_DOWN", 0.95); }
-            // Never far below what a unit costs to make, unless the shed is overflowing.
-            let unit_cost = if last.produced > 0.5 { (last.wages + last.input_cost) / last.produced } else { 0.0 };
-            let floor = unit_cost * if f.stock > 4.0 * target { 0.35 } else { 0.65 };
+            // The price follows how the shed has stood over some days, not one day's emptiness after market.
+            // (Faster when townspeople are having to buy the good from the trader at his price.)
+            let dear_abroad = w.econ.import_rate[good as usize] > 0.03 * sales.max(1.0);
+            if shed < 0.35 * target { f.price *= if dear_abroad { crate::tune("PRICE_UP3", 1.05) } else if shed < 0.1 * target { crate::tune("PRICE_UP2", 1.06) } else { crate::tune("PRICE_UP", 1.03) }; }
+            else if shed > 2.0 * target { f.price *= crate::tune("PRICE_DOWN2", 0.95); }
+            else if shed > crate::tune("SHED_FULL", 1.5) * target { f.price *= crate::tune("PRICE_DOWN", 0.95); }
+            // Nobody goes on selling for much less than the goods cost to make (they make
+            // fewer instead) - unless the shed is overflowing and they must be got rid of.
+            let floor = unit_cost * if f.stock > 4.0 * target { 0.5 } else { crate::tune("COST_FLOOR", 0.9) };
             f.price = f.price.min(hi).max((good.base_price() * 0.25).max(floor).max(abroad));
         }
         let sell = quote(w, &w.firms[fid.ix()], rep).0;
@@ -218,12 +272,24 @@ fn plan_firm(w: &mut World, fid: FirmId) {
             let f = &w.firms[fid.ix()];
             (places(f), f.cash, f.econ.loss_days, f.wage_offer)
         };
-        // More output fetches the going price only if customers would take it: the shed has
-        // lately stood near empty. Otherwise it is worth what the trader would give for it.
-        // And when the shed is filling - more made than sold - the last hand's work is going
-        // to the trader too (or, for a while yet, half of it to customers).
-        let short = settled && shed < crate::tune("SHORT", 0.5) * target && made <= sales * crate::tune("LEVEL", 1.05);
-        let piling = settled && shed > crate::tune("PILE", 1.5) * target && made > sales * crate::tune("LEVEL", 1.05);
+        // More output fetches the going price only if customers would take it; otherwise it is
+        // worth what the trader would give. A manager judges that as anyone at market can: by
+        // what all who make the good sell between them, what they can make, and how their sheds
+        // stand. One firm's own sales say little - custom goes to whichever stall is cheapest
+        // that week.
+        //
+        // `short`: the town's makers cannot between them make what would sell (what does sell,
+        // what townspeople have lately bought from the trader instead, and enough to bring low
+        // sheds back up) by at least half of what one more hand here would make - and this is
+        // the firm with the fewest hands, whose turn it is to take one on.
+        // `piling`: goods are standing unsold and the town's makers could meet their custom
+        // without this firm's last hand - and this is the firm with the most hands.
+        let week = 6.0 / DAYS_PER_WEEK as f32;
+        let m = market_view(w, good);
+        let wanted = m.sales + w.econ.import_rate[good as usize] + (crate::tune("SHED_KEEP", 0.6) * m.target - m.shed).max(0.0) / DAYS_PER_WEEK as f32;
+        let _ = (sales, made);
+        let short = settled && n == m.fewest && wanted - m.can_make > crate::tune("GAP", 0.5) * (out(n + 1) - out(n)) * week;
+        let piling = settled && n > 0 && n == m.most && m.shed > m.target && m.can_make - (out(n) - out(n - 1)) * week >= m.sales * 1.02;
         let abroad_net = abroad - in_px * input_per_unit(kind);
         let mrp_next = (out(n + 1) - out(n)) * if short { p_net.max(abroad_net) } else { abroad_net };
         let mrp_last = if n > 0 { (out(n) - out(n - 1)) * (p_net * if piling { 0.5 } else { 1.0 }).max(abroad_net) } else { f32::INFINITY };
@@ -238,9 +304,13 @@ fn plan_firm(w: &mut World, fid: FirmId) {
             f.wage_offer = avg_next.max(1.0);
         } else {
             let junior = junior_of(w, fid);
+            let act_now = w.rng.chance(crate::tune("HIRE_CHANCE", 0.2));
             let f = &mut w.firms[fid.ix()];
             f.econ.mrp = mrp_next;
-            f.vacancies = (n < cap && mrp_next > wage_offer * wcost * 1.05) as u32;
+            // (A manager who sees the need does not act on it the same morning: some days pass first, and not
+            // the same number for every firm, or all who make one good would take on hands together.)
+            let acts = f.vacancies > 0 || !short || act_now;
+            f.vacancies = (acts && n < cap && mrp_next > wage_offer * wcost * 1.05) as u32;
             if f.vacancies > 0 {
                 // A place nobody takes is a place that pays too little.
                 f.econ.unfilled += 1;
@@ -251,9 +321,11 @@ fn plan_firm(w: &mut World, fid: FirmId) {
                 // (With no call for more goods there is no place to fill, and nothing to offer.)
                 if n < cap && short { f.wage_offer = (f.wage_offer * 0.985).max(1.0); }
             }
-            let surplus = junior.map(|(_, wage)| mrp_last < wage * wcost * 0.8 || (cash < -5.0 && loss_days > 2)).unwrap_or(false);
+            // A hand is let go when goods are piling up and the firm could do without them, when they
+            // bring in less than half their wage whatever the price, or when the till is empty.
+            let surplus = junior.map(|(_, wage)| (piling && mrp_last < wage * wcost * 0.8) || mrp_last < wage * wcost * crate::tune("FIRE_MRP", 0.5) || (cash < -5.0 && loss_days > 2)).unwrap_or(false);
             f.econ.low_days = if surplus { f.econ.low_days + 1 } else { 0 };
-            if surplus && f.econ.low_days >= 3 {
+            if surplus && f.econ.low_days >= crate::tune("LOW_DAYS", 3.0) as u32 {
                 f.econ.low_days = 0;
                 lay_off(w, fid, "not enough work to cover the wage");
             }

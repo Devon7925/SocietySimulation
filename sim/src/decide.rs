@@ -21,9 +21,24 @@ pub fn daily_scale(w: &World, pid: PersonId) -> f32 {
 /// worth to someone is set against its price times this.
 pub fn dearness(w: &World, pid: PersonId) -> f32 {
     let h = w.hh_of(pid);
-    let n = h.members.len().max(1) as f32;
-    let cushion = crate::tune("CUSHION_DAYS", 10.0) * w.stats.cost_of_living.max(1.0) * n;
+    let cushion = cushion(w, h);
     1.0 + 3.0 * ((cushion - h.money) / cushion).clamp(0.0, 1.0)
+}
+
+/// The sum a household likes to have put by before it spends freely: some days' living for everyone in the house.
+pub fn cushion(w: &World, h: &Household) -> f32 {
+    crate::tune("CUSHION_DAYS", 10.0) * w.stats.cost_of_living.max(1.0) * h.members.len().max(1) as f32
+}
+
+/// How well a household means to keep itself in household goods, in units:
+/// one a head for a household getting by, and more as it has coin beyond its
+/// cushion to turn into better pots, cloth and tools - a part of what it has
+/// to spare, so that a purse does not go on growing with nothing to show for it.
+pub fn wares_wanted(w: &World, h: &Household) -> f32 {
+    let n = h.members.len().max(1) as f32;
+    let beyond = (h.money - cushion(w, h)).max(0.0);
+    let price = w.stats.price[Good::Wares as usize].max(0.5);
+    n + beyond / (price * crate::tune("WARES_STEP", 6.0))
 }
 
 /// A person's standing view of a statute, -1..=1 (0 if they have none).
