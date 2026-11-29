@@ -21,6 +21,7 @@ fn end_of_day(w: &mut World) {
     research::end_of_day(w); // before payroll clears the day's work records
     economy::end_of_day(w);
     law::end_of_day(w);
+    stats::count_day(w); // the day's offences, for `life` to weigh
     life::end_of_day(w);
     if !fork { gov::end_of_day(w); }
     stats::end_of_day(w);

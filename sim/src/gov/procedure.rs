@@ -175,6 +175,7 @@ pub(super) fn introduce(w: &mut World, mut s: Statute, sponsor: Actor, kind: Bil
 /// The bill has become law (or, for a repeal, has struck its target).
 fn finish_pass(w: &mut World, id: BillId, how: &str) {
     let Some(ix) = bill_ix(w, id) else { return };
+    if finished(&w.polity.bills[ix]) { return; }
     w.gov.bill_meta.retain(|m| m.bill != id);
     let (kind, target, sponsor, statute) = {
         let b = &mut w.polity.bills[ix];
@@ -196,6 +197,8 @@ fn finish_pass(w: &mut World, id: BillId, how: &str) {
 
 fn fail(w: &mut World, id: BillId, reason: String) {
     let Some(ix) = bill_ix(w, id) else { return };
+    // A bill falls once: whatever reaches a dead bill afterwards changes nothing and is not chronicled again.
+    if finished(&w.polity.bills[ix]) { return; }
     w.gov.bill_meta.retain(|m| m.bill != id);
     let (kind, sponsor, sid, title) = {
         let b = &mut w.polity.bills[ix];
@@ -378,6 +381,11 @@ fn body_votes(w: &World, body: BodyId, id: BillId) -> (f32, f32, Vec<PersonId>) 
     (yes, no, voted)
 }
 
+/// Has the body anyone seated on it who is still in town?
+fn seated(w: &World, body: BodyId) -> bool {
+    w.polity.body(body).members.iter().any(|m| match m { Actor::Player => true, Actor::Person(p) => w.persons.get(p.ix()).map(|x| x.present).unwrap_or(false) })
+}
+
 /// Which body, if any, votes on the bill at its present stage, and the share of votes it needs.
 fn voting_body(w: &World, b: &Bill) -> Option<(BodyId, f32)> {
     let (pjur, proc) = effective_procedure(w, b.jur, b.constitutional)?;
@@ -449,6 +457,14 @@ pub(super) fn morning(w: &mut World) {
                 if m.opens_day > day { continue; }
                 if let Some((bid, _)) = voting_body(w, &b) {
                     let name = w.polity.body(bid).def.name.clone();
+                    // A body with nobody yet seated on it (newly made, its first election still to come) cannot sit: the bill waits for it.
+                    if !seated(w, bid) {
+                        let opens = next_sitting(bid, day);
+                        meta_mut(w, id).opens_day = opens;
+                        let line = format!("The {name} has no members yet; the bill waits until it has.");
+                        if w.polity.bills[ix].history.last() != Some(&line) { hist(w, id, line); }
+                        continue;
+                    }
                     w.polity.bills[ix].state = BillState::Voting { closes: w.slot_at(SITTING_CLOSES), yes: 0.0, no: 0.0, voted: Vec::new() };
                     hist(w, id, format!("The {name} takes it up today."));
                 } else if referendum_step(w, &b).is_some() {
@@ -494,6 +510,13 @@ fn close_vote(w: &mut World, id: BillId) {
     let stage = meta(w, id).stage;
     if let Some((bid, threshold)) = voting_body(w, &b) {
         let name = w.polity.body(bid).def.name.clone();
+        if !seated(w, bid) {
+            // Emptied while it sat (dissolved for an election, say): the bill goes back to wait for the next sitting.
+            w.polity.bills[ix].state = BillState::Queued;
+            meta_mut(w, id).opens_day = next_sitting(bid, w.day());
+            hist(w, id, format!("The {name} has no members; the bill waits until it has."));
+            return;
+        }
         let (yes, no, voted) = body_votes(w, bid, id);
         w.polity.bills[ix].state = BillState::Voting { closes: w.slot, yes, no, voted };
         let carried = yes + no > 0.0 && yes / (yes + no) > threshold;

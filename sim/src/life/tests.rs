@@ -162,7 +162,7 @@ fn a_hungry_person_with_food_at_home_goes_home_and_eats() {
     let p = w.person(t.hugo);
     assert_eq!((p.loc, p.activity), (home(&w, t.hugo), Activity::Eat));
     assert!(p.needs.hunger < 35.0, "the meal took the edge off: {}", p.needs.hunger);
-    assert!(close(w.household(hh).stock[Good::Food as usize], food - 0.5));
+    assert!(close(w.household(hh).stock[Good::Food as usize], food - needs::meal_size(false)));
     assert_eq!(p.mind.meals, 1);
     assert!(p.doing.contains("at home"));
 }

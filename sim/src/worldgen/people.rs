@@ -49,6 +49,7 @@ pub(super) fn settle(w: &mut World) {
     found_firms(w);
     let owners = assign_owners(w);
     assign_homes(w, &homes, &owners);
+    provide_for_elders(w);
     staff_firms(w);
     befriend(w);
 }
@@ -230,9 +231,14 @@ pub fn capacity(kind: FirmKind) -> u32 {
 /// Hired hands a firm of this kind starts with, besides its owner.
 pub fn founding_hands(kind: FirmKind) -> u32 {
     match kind {
-        FirmKind::Farm | FirmKind::Lumberyard | FirmKind::Workshop => 3,
-        FirmKind::Brewery | FirmKind::Tavern => 2,
-        FirmKind::Clinic | FirmKind::School => 1,
+        // Calibrates founding crews: the town opens producing about what it consumes.
+        FirmKind::Farm => 3,
+        FirmKind::Lumberyard => 3,
+        FirmKind::Workshop => 3,
+        FirmKind::Brewery => 2,
+        FirmKind::Tavern => 1,
+        FirmKind::Clinic => 0,
+        FirmKind::School => 1,
         _ => 0,
     }
 }
@@ -241,7 +247,8 @@ pub fn founding_hands(kind: FirmKind) -> u32 {
 /// makes, or of a cup of ale, a treatment, a day's schooling.
 pub fn founding_price(kind: FirmKind) -> f32 {
     match kind {
-        FirmKind::Tavern => 2.2,
+        // Calibrates opening price of a cup: covers the ale in it and the tavern's wages at founding custom.
+        FirmKind::Tavern => 2.7,
         FirmKind::Clinic => 7.0,
         FirmKind::School => 0.8,
         k => k.output().map(Good::base_price).unwrap_or(0.0),
@@ -264,7 +271,8 @@ fn found_firms(w: &mut World) {
             input: if kind.input().is_some() { 14.0 } else { 0.0 },
             price, sell_price: price, wage_offer: 9.0, vacancies: 0, capacity: capacity(kind),
             today: Ledger::default(), yesterday: Ledger::default(),
-            avg_sales: if kind == FirmKind::Farm { 18.0 } else { 8.0 }, avg_profit: 0.0, effort_now: 0.0, econ: Default::default(),
+            // Calibrates cups a tavern expects to sell at founding, so it does not open by shedding or hiring staff.
+            avg_sales: match kind { FirmKind::Farm => 18.0, FirmKind::Tavern => 28.0, _ => 8.0 }, avg_profit: 0.0, effort_now: 0.0, econ: Default::default(),
         });
         w.places[pi].firm = Some(id);
     }
@@ -366,6 +374,26 @@ fn assign_homes(w: &mut World, homes: &[PlaceId], owners: &[HouseholdId]) {
     }
 }
 
+/// Households of the old, with nobody of working age in them, live on what
+/// they put by in their working years: they own the roof over their heads
+/// and have savings to see them through (the town has no other provision for
+/// them unless its laws make one).
+fn provide_for_elders(w: &mut World) {
+    let day = w.day();
+    for i in 0..w.households.len() {
+        let old = !w.households[i].members.is_empty() && w.households[i].members.iter().all(|m| w.persons[m.ix()].age_on(day) >= ELDER_AGE);
+        if !old { continue; }
+        let h = HouseholdId(i as u32);
+        let n = w.households[i].members.len() as f32;
+        w.households[i].money = n * w.rng.range(320.0, 460.0);
+        if let Some(home) = w.households[i].home {
+            let pl = &mut w.places[home.ix()];
+            pl.owner = Owner::Household(h);
+            pl.tenant = None;
+        }
+    }
+}
+
 /// Hire the founding hands from among adults of working age, keeping a few
 /// back for public service. The clinic and the school take the best schooled.
 fn staff_firms(w: &mut World) {
@@ -402,6 +430,53 @@ fn staff_firms(w: &mut World) {
             p.income.avg = wage;
             w.firms[fi].workers.push(who);
         }
+    }
+}
+
+/// The founding statutes have created the town's public bodies (the watch,
+/// the clerks' office): the adults kept back for them take up their posts,
+/// so the town begins with its watch on the street and its books kept.
+pub(super) fn staff_public(w: &mut World) {
+    let day = w.day();
+    for fi in 0..w.firms.len() {
+        let fid = FirmId(fi as u32);
+        if !w.firms[fi].kind.is_org() { continue; }
+        while (w.firms[fi].workers.len() as u32) < w.firms[fi].capacity {
+            // The founders know their neighbours: of all the hired hands fit for the work, the
+            // posts go to the steadiest - those most given to doing a thing properly and by the
+            // rule, and least given to chancing it. Whoever is called from a private place
+            // leaves it to one of those kept back.
+            let steady = |p: &Person| p.prefs[Pref::Diligence] * (0.5 + p.prefs[Pref::Conformity]) * (1.5 - p.prefs[Pref::Risk]);
+            let free = |p: &Person| match &p.job { None => true, Some(j) => !j.owner && j.firm.ix() < w.firms.len() && !matches!(w.firms[j.firm.ix()].kind, FirmKind::Clinic | FirmKind::School) && !w.firms[j.firm.ix()].kind.is_org() };
+            let pick = w.persons.iter()
+                .filter(|p| free(p) && (ADULT_AGE..ELDER_AGE).contains(&p.age_on(day)) && crate::economy::qualifies(w, fid, p.id))
+                .max_by(|a, b| steady(a).total_cmp(&steady(b)).then(b.id.cmp(&a.id)))
+                .map(|p| p.id);
+            let Some(who) = pick else { break };
+            if let Some(old) = w.persons[who.ix()].job.take() {
+                w.firms[old.firm.ix()].workers.retain(|x| *x != who);
+                let heir = w.persons.iter().find(|p| p.id != who && p.job.is_none() && (ADULT_AGE..ELDER_AGE).contains(&p.age_on(day)) && crate::economy::qualifies(w, old.firm, p.id)).map(|p| p.id);
+                if let Some(heir) = heir {
+                    crate::economy::hire(w, old.firm, heir, old.wage);
+                    w.persons[heir.ix()].income.avg = old.wage;
+                }
+            }
+            let wage = w.firms[fi].wage_offer;
+            crate::economy::hire(w, fid, who, wage);
+            w.persons[who.ix()].income.avg = wage;
+        }
+        let f = &mut w.firms[fi];
+        f.vacancies = f.capacity.saturating_sub(f.workers.len() as u32);
+    }
+}
+
+/// Each household begins as well furnished as one of its means would keep
+/// itself (`decide::wares_wanted`), so that nobody's first act is to go out
+/// and buy what a household like theirs would long since have had.
+pub(super) fn furnish(w: &mut World) {
+    for i in 0..w.households.len() {
+        let kept = crate::decide::wares_wanted(w, &w.households[i]) * w.rng.range(0.65, 1.0);
+        w.households[i].stock[Good::Wares as usize] = kept;
     }
 }
 

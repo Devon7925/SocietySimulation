@@ -22,7 +22,8 @@ pub(super) const UPRISING_SHARE: f32 = 0.25;
 pub(super) const UPRISING_DAYS: u32 = 3;
 /// Below this share of adults a rising melts away.
 const FIZZLE_SHARE: f32 = 0.1;
-const MIN_GRIEVANCE: f32 = 0.15;
+// Calibrates how aggrieved someone must be before they take to the square: ordinary discontent stays at home.
+const MIN_GRIEVANCE: f32 = 0.25;
 const MIN_STAKE: f32 = 0.1;
 /// What an unarmed townsperson brings to a confrontation, beside an enforcer's `enforce::force_of`.
 const CROWD_FORCE: f32 = 0.2;
@@ -377,7 +378,7 @@ fn settlement_value(w: &mut World, leader: PersonId, vacated: &[OfficeId], choic
             Change::Enact(s)
         }).collect()),
     };
-    if let Some(f) = forecast::try_forecast(w, &change) {
+    if let Some(f) = forecast::try_forecast_together(w, &change) {
         let v: f32 = draft::care_set(w, leader).iter().map(|(q, wt)| wt * f.of(*q)).sum();
         if v != 0.0 { return decide::perceive(w, leader, v); }
     }

@@ -106,6 +106,8 @@ pub(crate) fn pay_trader(w: &mut World, good: Good, gross: f32) {
     let rate = law::tariff_rate(w, true, good).max(0.0);
     let duty = law::collect_tariff(w, true, good, gross / (1.0 + rate)).clamp(0.0, gross.max(0.0));
     w.econ.trader_sold += gross - duty;
+    let price = import_price(w, good);
+    if price > 1e-6 { w.econ.imported_today[good as usize] += gross / price; }
 }
 
 /// A person buys up to `qty` of `good`, cheapest seller first, paying at most

@@ -1,6 +1,9 @@
 //! Firms, markets, wages, rents and the labour market. Prices and wages are
 //! never set by rule: each firm nudges its own price toward what clears its
-//! stock and hires while one more pair of hands pays for itself.
+//! stock and hires while one more pair of hands pays for itself - which they
+//! do only if what they would make can be sold (see `firms::market_view`: a
+//! manager judges that by what all the makers of the good sell between them,
+//! what they can make, and how their sheds stand).
 //!
 //! OWNER: economy agent. Contract in docs/DESIGN.md §Economy.
 //!
@@ -27,8 +30,14 @@
 //!    moves the goods; the thief's `law::attempt(Steal)` is the caller's.
 //!  * Payroll here pays every employee of every firm, public bodies
 //!    included, `Job::wage` pro rata for `WorkState::slots_today`
-//!    (`FULL_PAY_SLOTS` earns the full day). A unit's fine shares, bounties
-//!    and quota penalties are extra and belong to `enforce`.
+//!    (`FULL_PAY_SLOTS` earns the full day). Those in a public body are kept
+//!    by the day: they are paid for their day of rest too (`enforce::rest_day`
+//!    says which day that is for a member of a unit). A unit's fine shares,
+//!    bounties and quota penalties are extra and belong to `enforce`.
+//!  * A public body posts a vacancy only while its treasury could keep the
+//!    newcomer for a few days, so an empty chest does not hire and lose the
+//!    same people week after week.
+//!  * `qualifies` asks `enforce::eligible_for` as well as the firm's own rule.
 //!  * A public body's head-count is `Firm::capacity` and its wage
 //!    `Firm::wage_offer`; change them and the next morning's plan follows.
 //!    `FirmEcon::eligibility` (a person-scope expression) limits who may be
@@ -42,7 +51,8 @@
 //! the trader would pay for its good and values extra output at no less than
 //! that; a firm with room keeps lowering its wage offer until taking someone
 //! on pays (the prototype stopped short, so shed workers were never taken
-//! back); a firm left with nobody to run it may hire a manager; wages for
+//! back); prices move a step or two in a hundred a day, never below cost
+//! unless the shed is overflowing and never above what the trader asks; a firm left with nobody to run it may hire a manager; wages for
 //! the part of a day worked are settled when someone leaves.
 //!
 //! Time. Plans that touch nobody else (prices, vacancies, the till) are made
@@ -90,9 +100,14 @@ pub struct EconState {
     pub trader_sold: f32,
     /// Coins that have entered the town through the trader (exports, including any export duty he paid).
     pub trader_bought: f32,
+    /// Units of each good the trader has sold in town so far today, and usually sells in a day
+    /// (a slow average). When townspeople are buying from him, the town's own makers are not
+    /// meeting the demand: this is what tells a manager that more would sell.
+    pub imported_today: [f32; N_GOODS],
+    pub import_rate: [f32; N_GOODS],
 }
 impl Default for EconState {
-    fn default() -> Self { EconState { trader_mult: [1.0; N_GOODS], trader_sold: 0.0, trader_bought: 0.0 } }
+    fn default() -> Self { EconState { trader_mult: [1.0; N_GOODS], trader_sold: 0.0, trader_bought: 0.0, imported_today: [0.0; N_GOODS], import_rate: [0.0; N_GOODS] } }
 }
 
 /// Per-firm state private to this module.
@@ -125,6 +140,20 @@ pub struct FirmEcon {
     /// Who may be taken on, as a person-scope expression ("" = anyone who qualifies).
     /// Set by whoever founds a public body with a rule about its staff.
     pub eligibility: String,
+    /// What the firm's good has usually fetched of late (a slow average of its selling price):
+    /// what the manager reckons on when deciding whether another hand would pay.
+    pub usual_price: f32,
+    /// Units usually sold, and usually made, in a day (slow averages over all days, rest days included).
+    pub sales_rate: f32,
+    pub made_rate: f32,
+    /// How much has usually stood in the shed of late.
+    pub shed: f32,
+    /// Mornings on which the manager has taken stock of these (a week passes before they are acted on).
+    pub watched: u32,
+    /// This week's sales and output so far, and the days counted.
+    pub week_sold: f32,
+    pub week_made: f32,
+    pub week_days: u32,
 }
 
 /// Per-household state private to this module.
@@ -181,11 +210,13 @@ pub(crate) fn nothing(x: f32) -> bool { x.is_nan() || x <= 0.0 }
 
 /// Units of output per hour from one unit of effective labour (before diminishing returns and `Tech`).
 pub(crate) fn productivity(kind: FirmKind) -> f32 {
-    match kind { FirmKind::Farm => 1.2, FirmKind::Lumberyard => 1.05, FirmKind::Workshop => 0.62, FirmKind::Brewery => 0.9, _ => 0.0 }
+    // Calibrates output per unit of labour: founding crews make about what the town uses.
+    match kind { FirmKind::Farm => 1.2, FirmKind::Lumberyard => 1.4, FirmKind::Workshop => 0.6, FirmKind::Brewery => 1.4, _ => 0.0 }
 }
 /// Units of input used per unit made (per cup, for a tavern).
 pub(crate) fn input_per_unit(kind: FirmKind) -> f32 {
-    match kind { FirmKind::Workshop => 1.0, FirmKind::Brewery => 0.8, FirmKind::Tavern => 0.5, _ => 0.0 }
+    // Calibrates food that goes into a unit of ale.
+    match kind { FirmKind::Workshop => 1.0, FirmKind::Brewery => 0.6, FirmKind::Tavern => 0.5, _ => 0.0 }
 }
 pub(crate) fn is_service(kind: FirmKind) -> bool { matches!(kind, FirmKind::Tavern | FirmKind::Clinic | FirmKind::School) }
 /// What research has done for this kind of firm's output.

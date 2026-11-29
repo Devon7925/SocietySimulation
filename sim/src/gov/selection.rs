@@ -568,7 +568,7 @@ fn declare(w: &mut World, e: &mut Election, title: &str, i: Interest) -> bool {
     let hall = townhall(w);
     if !law::attempt(w, i.person, &Act::new(Action::StandForOffice, hall, value)).proceeds() { return false; }
     w.note(i.person, "politics", format!("I put my name forward for {title}."));
-    e.candidates.push(Candidate { person: i.person, worth: i.worth, platform: i.platform, outlook: Vec::new(), list: 0 });
+    e.candidates.push(Candidate { person: i.person, worth: i.worth, platform: i.platform, outlook: Vec::new(), foreseen: false, list: 0 });
     true
 }
 
@@ -600,11 +600,14 @@ pub(super) fn call_election(w: &mut World, seat: SeatRef, ward: Option<JurId>, s
 }
 
 /// What a candidate's platform is forecast to do for each person: a real
-/// forecast if today's budget allows, otherwise its first-order effects.
-fn outlook_of(w: &mut World, pr: &Proposal) -> Vec<f32> {
+/// forecast if one can be had (`foresee`, and today's budget allows),
+/// otherwise its first-order effects.
+fn outlook_of(w: &mut World, pr: &Proposal, foresee: bool) -> Vec<f32> {
     let change = match pr.kind { BillKind::Enact => Change::Enact(pr.statute.clone()), BillKind::Repeal => Change::Repeal(pr.target.unwrap_or(pr.statute.id)) };
-    if let Some(f) = forecast::try_forecast(w, &change) {
-        if f.delta.iter().any(|d| *d != 0.0) { return f.delta; }
+    if foresee {
+        if let Some(f) = forecast::try_forecast(w, &change) {
+            if f.delta.iter().any(|d| *d != 0.0) { return f.delta; }
+        }
     }
     let sign = if pr.kind == BillKind::Repeal { -1.0 } else { 1.0 };
     (0..w.persons.len()).map(|i| {
@@ -678,8 +681,10 @@ fn elections_morning(w: &mut World) {
             finish_election(w, &e, &winners, "elected unopposed");
             continue;
         }
+        // What each platform plainly does is known at once; what it is forecast to do is worked
+        // out one platform a slot through the morning (`on_slot`), mostly before the polls open.
         for c in 0..e.candidates.len() {
-            if let Some(pr) = e.candidates[c].platform.clone() { e.candidates[c].outlook = outlook_of(w, &pr); }
+            if let Some(pr) = e.candidates[c].platform.clone() { e.candidates[c].outlook = outlook_of(w, &pr, false); }
         }
         if e.method == VoteMethod::Proportional && e.seats > 1 { form_lists(w, &mut e); }
         e.phase = ElectionPhase::Polling;
@@ -738,6 +743,19 @@ pub(super) fn cast(w: &mut World, p: PersonId) {
 pub(super) fn on_slot(w: &mut World) {
     if w.gov.elections.is_empty() { return; }
     let (day, hour) = (w.day(), w.hour());
+    // One candidate's platform is forecast, if a forecast can be had in this slot.
+    if forecast::free_now(w) {
+        let next = w.gov.elections.iter().enumerate().filter(|(_, e)| e.phase != ElectionPhase::Nominations && e.poll_day == day)
+            .find_map(|(i, e)| e.candidates.iter().position(|c| !c.foreseen && c.platform.is_some()).map(|c| (i, c)));
+        if let Some((i, c)) = next {
+            if let Some(pr) = w.gov.elections[i].candidates[c].platform.clone() {
+                let outlook = outlook_of(w, &pr, true);
+                let cand = &mut w.gov.elections[i].candidates[c];
+                cand.outlook = outlook;
+                cand.foreseen = true;
+            }
+        }
+    }
     let mut ix = 0;
     while ix < w.gov.elections.len() {
         let e = &w.gov.elections[ix];

@@ -56,7 +56,7 @@ fn prefs(w: &mut World, p: PersonId, set: &[(Pref, f32)]) { for (k, v) in set { 
 fn offence(w: &World, offender: PersonId, sid: StatuteId, place: PlaceId, trail: Trail) -> Offence {
     let Clause::Conduct(c) = &w.statute(sid).unwrap().clauses[0] else { panic!("not a conduct clause") };
     let fine: f32 = c.sanction.fine.parse().unwrap_or(0.0);
-    Offence { offender, statute: sid, clause: 0, place, trail, gain: 3.0, stake: 3.0, what: "buying ale".into(), sanction: c.sanction.clone(), fine, victim: None }
+    Offence { offender, statute: sid, clause: 0, place, trail, gain: 3.0, stake: 3.0, what: "buying ale".into(), sanction: c.sanction.clone(), fine, victim: None, exposure: 1.0 }
 }
 
 fn treasury(w: &World) -> f32 { w.polity.jur(TOWN).treasury }
@@ -572,9 +572,10 @@ fn paper_trails_need_clerks_and_registers_help() {
         v.rng = Rng::new(seed);
         patrol(&mut v, t.finn, t.plaza);
         let off = offence(&v, t.greta, sid, t.market, Trail::Paper);
-        assert!(!report_offence(&mut v, off));
-        v.slot += 1;
-        on_slot(&mut v);
+        // A paper case is settled when the clerk's finding reaches the watch: the answer says whether it ended in a conviction.
+        let convicted = report_offence(&mut v, off);
+        assert_eq!(convicted, v.person(t.greta).convictions > 0);
+        assert!(v.enforce.pending.is_empty(), "a paper case does not wait on a patrol");
         found += v.person(t.greta).convictions;
     }
     assert!(found > 2 && found < 30);
@@ -729,11 +730,11 @@ fn propensities_agree_with_the_decisions_they_forecast() {
             w.person_mut(p).set_opinion(sid, r.range(-1.0, 1.0));
         }
         let (reward, severity, incentive, p_sup) = (r.range(0.0, 12.0), r.range(0.0, 60.0), r.range(0.0, 12.0), r.range(0.0, 0.4));
-        let pr = detect::report_propensity(&w, t.joss, t.greta, sid, reward, severity);
+        let pr = decide::report_propensity(&w, t.joss, t.greta, sid, reward, severity);
         let told = decide::would_report(&mut w, t.joss, t.greta, sid, reward, severity);
         if pr >= 1.0 { assert!(told); sure += 1; }
         if pr <= 0.0 { assert!(!told); sure += 1; }
-        let pe = detect::enforce_propensity(&w, t.finn, t.greta, sid, incentive, p_sup, 40.0, severity);
+        let pe = decide::enforce_propensity(&w, t.finn, t.greta, sid, incentive, p_sup, 40.0, severity);
         let acted = decide::would_enforce(&mut w, t.finn, t.greta, sid, incentive, p_sup, 40.0, severity);
         if pe >= 1.0 { assert!(acted); sure += 1; }
         if pe <= 0.0 { assert!(!acted); sure += 1; }

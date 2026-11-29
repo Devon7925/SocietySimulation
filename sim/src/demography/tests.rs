@@ -413,6 +413,8 @@ fn an_estate_with_no_heirs_passes_to_the_town() {
     let h = w.person(t.greta).household;
     let owned = w.properties_of(h);
     assert_eq!(owned.len(), 3, "her house, the workshop and the tavern");
+    // (Nobody close: no kin elsewhere in town, and no friend dear enough to be remembered.)
+    w.persons[t.greta.ix()].friends.clear();
     die(&mut w, t.greta, "old age");
     check(&w);
     assert!((coin(&w) - before).abs() < 1e-3);

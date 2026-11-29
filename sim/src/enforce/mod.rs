@@ -51,6 +51,8 @@ pub struct Tally {
     pub checks: u32,
     /// Coins taken in fines and forfeits.
     pub fines: f32,
+    /// Things taken without paying, whether or not any rule forbade it (told to us by `life`).
+    pub thefts: u32,
 }
 
 /// A commander's order to a unit: stand here until further notice.
@@ -166,7 +168,15 @@ pub struct Offence {
     pub fine: f32,
     /// Someone directly harmed (the robbed stallholder), who has their own reasons to report.
     pub victim: Option<PersonId>,
+    /// For paper offences: how plainly the books show it, as a multiple of the
+    /// ordinary chance that a clerk notices (1 = ordinary). A wage hidden from
+    /// the tithe stands in the employer's books as well as the taker's; a deed
+    /// is easy to check. Whoever asks `detection_chance` about such an offence
+    /// scales the answer by the same number.
+    #[serde(default = "one")]
+    pub exposure: f32,
 }
+fn one() -> f32 { 1.0 }
 
 /// The chance, as the would-be offender sees it, that doing this here and now leads to punishment.
 pub fn detection_chance(w: &World, offender: PersonId, sid: StatuteId, place: PlaceId, trail: Trail) -> f32 { detect::detection_chance(w, offender, sid, place, trail) }
@@ -178,6 +188,8 @@ pub fn report_offence(w: &mut World, off: Offence) -> bool { chain::report_offen
 pub fn punish(w: &mut World, p: PersonId, sid: StatuteId, sanction: &Sanction, fine: f32, reason: &str, by: Option<PersonId>) {
     punish::carry_out(w, p, sid, sanction, fine, reason, by, 0.0, false);
 }
+/// Something was taken without being paid for. Counted whether or not a statute forbids it.
+pub fn note_theft(w: &mut World) { w.enforce.today.thefts += 1; }
 /// Free a prisoner (end of sentence, pardon, jailbreak).
 pub fn release(w: &mut World, p: PersonId, why: &str) { punish::release(w, p, why) }
 
@@ -193,6 +205,8 @@ pub fn on_duty_at(w: &World, place: PlaceId) -> Vec<PersonId> { units::on_duty_a
 /// Where an enforcer on shift should be standing now (their unit's posting for this hour), if on shift.
 /// `life` walks them there with `Activity::Patrol`.
 pub fn post_for(w: &mut World, enforcer: PersonId) -> Option<PlaceId> { units::post_for(w, enforcer) }
+/// Is today the day of rest this enforcer's unit gives them (each member rests one day in seven, in turn)?
+pub fn rest_day(w: &World, enforcer: PersonId) -> bool { units::rest_day(w, enforcer) }
 /// All enforcers on the payroll of `jur` and its descendants.
 pub fn enforcers_of(w: &World, jur: JurId) -> Vec<PersonId> { units::enforcers_of(w, jur) }
 /// The armed force an enforcer brings to a confrontation.

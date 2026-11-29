@@ -137,6 +137,8 @@ pub(super) fn judge(w: &mut World, p: PersonId, care: &[(PersonId, f32)], pr: &P
 /// The gate. Of the proposals offered, the one the person judges best for
 /// what they care about - and only if they judge it better than doing
 /// nothing. Handed nothing but proposals that harm them, they choose none.
+/// (In the running town the weighing is done a finalist at a time, by the same rule: see `on_slot`.)
+#[cfg(test)]
 pub(super) fn choose(w: &mut World, p: PersonId, care: &[(PersonId, f32)], offered: Vec<Proposal>, sight: Sight) -> Option<Proposal> {
     let mut best: Option<(Proposal, f32)> = None;
     for pr in offered {
@@ -688,16 +690,23 @@ fn finish(w: &World, p: PersonId, mut pr: Proposal) -> Proposal {
 /// search, take the best few past the screen, and put forward the one they
 /// judge best - if any of them is better for what they care about than
 /// leaving things alone.
+#[cfg(test)]
 pub(super) fn draft_for(w: &mut World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bool, sight: Sight) -> Option<Proposal> {
     let care = care_set(w, p);
+    let offered = finalists(w, p, jur, ordinary, constitutional, &care, sight);
+    choose(w, p, &care, offered, sight)
+}
+
+/// The search: a cheap first-order reckoning over the space of statutes, down to the few drafts worth weighing properly.
+fn finalists(w: &mut World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bool, care: &[(PersonId, f32)], sight: Sight) -> Vec<Proposal> {
     let mut offered = Vec::new();
-    for c in search(w, p, jur, ordinary, constitutional, &care, sight.impact) {
+    for c in search(w, p, jur, ordinary, constitutional, care, sight.impact) {
         if offered.len() >= FINALISTS || c.score <= 0.0 { break; }
         let pr = finish(w, p, c.pr);
         if pr.kind == BillKind::Enact && !law::validate(w, &pr.statute).is_empty() { continue; }
         offered.push(pr);
     }
-    choose(w, p, &care, offered, sight)
+    offered
 }
 
 /// Townspeople who may propose and whose day for it this is, with where they may.
@@ -732,11 +741,31 @@ fn legislators(w: &World) -> Vec<(PersonId, JurId)> {
     out
 }
 
-/// On their sitting days, townspeople with the right to propose look for a bill worth introducing.
+/// Someone at their drafting: where they have got to. Weighing a draft means
+/// forecasting it, and the town runs one forecast a slot (`forecast::try_forecast`),
+/// so the work is done a step at a time through the morning: first the search
+/// for drafts worth a closer look, then each finalist weighed in turn, then
+/// the best of them - if any is better than doing nothing - introduced.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Drafting {
+    pub person: PersonId,
+    pub jur: JurId,
+    pub ordinary: bool,
+    pub constitutional: bool,
+    /// The finalists, once the search has been made.
+    pub offered: Option<Vec<Proposal>>,
+    /// How many of them have been weighed, and the best so far with what it was judged worth.
+    pub weighed: usize,
+    pub best: Option<(usize, f32)>,
+}
+
+/// On their sitting days, townspeople with the right to propose sit down to look for a bill worth introducing.
 pub(super) fn morning(w: &mut World) {
     if !w.settings.npc_legislation || w.is_fork() { return; }
     let day = w.day();
     w.gov.drafted.retain(|(p, d)| day - *d < DRAFT_EVERY && w.persons.get(p.ix()).map(|x| x.present).unwrap_or(false));
+    // Whatever was not finished yesterday is put aside.
+    w.gov.drafting.clear();
     let mut sat = 0;
     for (p, jur) in legislators(w) {
         if sat >= DRAFTS_A_DAY { break; }
@@ -746,11 +775,41 @@ pub(super) fn morning(w: &mut World) {
         if !ordinary && !constitutional { continue; }
         sat += 1;
         w.gov.drafted.push((p, day));
-        let Some(pr) = draft_for(w, p, jur, ordinary, constitutional, Sight::full()) else { continue };
-        let title = pr.statute.title.clone();
-        let repeal = pr.kind == BillKind::Repeal;
-        if super::introduce(w, pr.statute, Actor::Person(p), pr.kind, pr.target).is_ok() {
-            w.note(p, "law", if repeal { format!("I proposed that \"{title}\" be repealed.") } else { format!("I laid \"{title}\" before the town.") });
-        }
+        w.gov.drafting.push(Drafting { person: p, jur, ordinary, constitutional, offered: None, weighed: 0, best: None });
+    }
+}
+
+/// Every slot: whoever is first at their drafting takes it one step further.
+pub(super) fn on_slot(w: &mut World) {
+    if w.gov.drafting.is_empty() || w.is_fork() { return; }
+    let d = w.gov.drafting[0].clone();
+    let p = d.person;
+    let fit = w.persons.get(p.ix()).is_some_and(|x| x.present && x.jailed_until.is_none());
+    if !fit || !w.settings.npc_legislation { w.gov.drafting.remove(0); return; }
+    let Some(offered) = &d.offered else {
+        let care = care_set(w, p);
+        let offered = finalists(w, p, d.jur, d.ordinary, d.constitutional, &care, Sight::full());
+        if offered.is_empty() { w.gov.drafting.remove(0); } else { w.gov.drafting[0].offered = Some(offered); }
+        return;
+    };
+    if d.weighed < offered.len() {
+        // One finalist weighed, when a forecast can be had (or none can be had any more today).
+        let spent = w.forecast.last_slot == Some(w.slot);
+        if spent && !forecast::free_now(w) { return; }
+        let care = care_set(w, p);
+        let v = judge(w, p, &care, &offered[d.weighed], Sight::full());
+        let st = &mut w.gov.drafting[0];
+        if v > 0.0 && st.best.map(|(_, b)| v > b).unwrap_or(true) { st.best = Some((d.weighed, v)); }
+        st.weighed += 1;
+        return;
+    }
+    w.gov.drafting.remove(0);
+    let Some((k, _)) = d.best else { return };
+    // (Things may have moved while they sat: the right to propose is checked again by `introduce`.)
+    let pr = offered[k].clone();
+    let title = pr.statute.title.clone();
+    let repeal = pr.kind == BillKind::Repeal;
+    if super::introduce(w, pr.statute, Actor::Person(p), pr.kind, pr.target).is_ok() {
+        w.note(p, "law", if repeal { format!("I proposed that \"{title}\" be repealed.") } else { format!("I laid \"{title}\" before the town.") });
     }
 }

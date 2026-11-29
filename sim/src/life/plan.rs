@@ -137,12 +137,9 @@ fn enrol(w: &mut World, child: PersonId, school: Option<FirmId>) {
     let (worth, felt_fee, can_pay) = {
         let (pa, ch, h) = (&w.persons[parent.ix()], &w.persons[ci], &w.households[hh.ix()]);
         let n = h.members.len().max(1) as f32;
-        let col = w.stats.cost_of_living.max(1.0);
         let worth = decide::daily_scale(w, parent) * 0.25 * (0.4 + 0.6 * pa.prefs[Pref::Family]) * (0.4 + 0.6 * pa.prefs[Pref::Patience]) * (0.5 + pa.education) * (1.2 - ch.education);
         // A coin weighs more in a household with little put by.
-        let cushion = 10.0 * col * n;
-        let pinch = ((cushion - h.money) / cushion).clamp(0.0, 1.0);
-        (worth, fee * (1.0 + 3.0 * pinch), h.money >= fee + w.stats.price[Good::Food as usize] * n)
+        (worth, fee * decide::dearness(w, parent), h.money >= fee + w.stats.price[Good::Food as usize] * n)
     };
     let mut send = can_pay && worth >= felt_fee;
     if let Some(d) = law::duty(w, child, Action::AttendSchool) {
@@ -240,7 +237,7 @@ pub(super) fn missed_meal(w: &mut World, pid: PersonId, why: &str) {
 }
 
 fn eat(w: &mut World, c: &Ctx, urgent: bool) {
-    let q = if c.age < 12.0 { 0.3 } else { 0.5 };
+    let q = super::needs::meal_size(c.age < 12.0);
     let (loc, lunch, hunger) = { let p = me(w, c); (p.loc, p.mind.lunch, p.needs.hunger) };
     let at_home = c.home == Some(loc);
     let arg_q = (q * 100.0) as i64;
@@ -287,7 +284,7 @@ fn hardship(w: &mut World, c: &Ctx) {
     for k in kin {
         let kh = w.persons[k.ix()].household;
         let (their_food, their_n) = { let h = &w.households[kh.ix()]; (h.stock[Good::Food as usize], h.members.len() as f32) };
-        if their_food <= their_n * 2.0 { continue; }
+        if their_food <= their_n * 2.4 * super::needs::daily_food() { continue; }
         let care = decide::regard(w, k, c.pid);
         if !w.rng.chance((0.15 + care).min(0.95)) { continue; }
         let g = (their_food * 0.25).min(2.0);
@@ -330,7 +327,7 @@ fn needs_shopping(w: &World, c: &Ctx) -> bool {
     let h = &w.households[c.hh.ix()];
     if !shop_free(w, c) || h.money < 1.0 { return false; }
     let n = h.members.len() as f32;
-    h.stock[Good::Food as usize] < n * 0.85 * 1.5 || (h.stock[Good::Wares as usize] < n * 0.35 && h.money > 25.0) || (h.stock[Good::Wood as usize] < n * 0.15 && h.money > 15.0)
+    h.stock[Good::Food as usize] < n * super::needs::daily_food() * 1.5 || (h.stock[Good::Wares as usize] < 0.45 * decide::wares_wanted(w, h) && h.money > 25.0) || (h.stock[Good::Wood as usize] < n * 0.15 && h.money > 15.0)
 }
 
 fn go_shop(w: &mut World, c: &Ctx, why: &str) {
@@ -357,7 +354,7 @@ fn patrol(w: &mut World, c: &Ctx) {
     let Some(post) = enforce::post_for(w, c.pid) else { return };
     if taken(w, c.pid) || post.ix() >= w.places.len() { return; }
     let slots = rint(w, 2, 4);
-    pack_lunch(w, c, 0.5);
+    pack_lunch(w, c, super::needs::meal_size(false));
     if !has(w, c, flag::WORK_NOTED) {
         mark(w, c, flag::WORK_NOTED);
         let at = voice::place_label(w, post);
@@ -410,7 +407,7 @@ fn work(w: &mut World, c: &Ctx) {
         Verdict::Stopped(_) => { w.persons[c.pid.ix()].mind.no_work_until = c.slot + 8; return; }
     }
     if taken(w, c.pid) { return; }
-    pack_lunch(w, c, 0.5);
+    pack_lunch(w, c, super::needs::meal_size(false));
     let line = if c.fork { String::new() } else { voice::work_line(role, &w.firms[firm.ix()].name) };
     set_out(w, c.pid, place, Plan { activity: Activity::Work, slots, doing: line, arg: firm.0 as i64 }, day_pay.max(1.0));
 }
@@ -667,7 +664,8 @@ fn leisure(w: &mut World, c: &Ctx) {
         let pr = &p.prefs;
         if let Some(t) = r.tavern.map(|t| &w.firms[t.ix()]) {
             let price = if t.sell_price > 0.0 { t.sell_price } else { t.price };
-            if !c.kid && t.open && !t.suspended && c.hr >= 15.0 && c.hr < 22.6 && h.money > price * 2.0 + 6.0 {
+            // An evening at the tavern is for those to whom a cup is worth its price tonight.
+            if !c.kid && t.open && !t.suspended && c.hr >= 15.0 && c.hr < 22.6 && h.money > price * 2.0 + 6.0 && price * decide::dearness(w, c.pid) <= super::acts::cup_worth(p) {
                 push(Pastime::Tavern, (100.0 - fun) / 100.0 * 1.1 + pr[Pref::Sociability] * 0.8 + (1.0 - pr[Pref::Temperance]) * 0.9 - pr[Pref::Patience] * 0.4 - if p.mind.has(flag::TAVERN) { 1.2 } else { 0.0 } + if c.wd >= 5 { 0.25 } else { 0.0 });
             }
         }
@@ -780,7 +778,8 @@ pub(super) fn choose(w: &mut World, pid: PersonId) {
     }
     if c.age < 6.0 {
         // The very young are fed and kept at home by the household.
-        if me(w, c).needs.hunger > 45.0 && stock(w, c, Good::Food) >= 0.25 { begin(w, pid, plan(w, Activity::Eat, 1, "Being fed", 2025)); return; }
+        let q = super::needs::meal_size(true) * 0.8;
+        if me(w, c).needs.hunger > 45.0 && stock(w, c, Good::Food) >= q { begin(w, pid, plan(w, Activity::Eat, 1, "Being fed", 2000 + (q * 100.0) as i64)); return; }
         stay_home(w, c, Some(if c.age < 2.0 { "In the cradle" } else { "Playing at home" }), 4);
         return;
     }
@@ -835,7 +834,7 @@ fn school(w: &mut World, c: &Ctx) {
     let Some(sf) = refs(w).school else { return };
     let (place, open) = { let f = &w.firms[sf.ix()]; (f.place, f.open && !f.suspended) };
     if !open { return; }
-    pack_lunch(w, c, 0.3);
+    pack_lunch(w, c, super::needs::meal_size(c.age < 12.0));
     // Lessons come in blocks, with a break at noon to eat.
     let end_hr = if c.hr < 12.0 { 12.0 } else { 14.0 };
     let slots = (((end_hr - c.hr) * SLOTS_PER_HOUR as f32).round() as i32).clamp(1, 8) as u32;

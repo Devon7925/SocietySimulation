@@ -221,7 +221,10 @@ fn after_loss(w: &mut World, h: HouseholdId, lost: Option<PersonId>) {
 }
 
 /// An emptied household's money, stores and property go to the children of
-/// the last of it who live elsewhere in town, or failing them to the town.
+/// the last of it who live elsewhere in town; failing them to other close kin
+/// (parents, brothers and sisters, grandchildren, nieces and nephews);
+/// failing kin, to the friend they were closest to; and only if there is
+/// nobody at all, to the town.
 fn pass_estate(w: &mut World, h: HouseholdId, lost: Option<PersonId>) {
     let mut heirs: Vec<HouseholdId> = Vec::new();
     if let Some(d) = lost {
@@ -230,11 +233,26 @@ fn pass_estate(w: &mut World, h: HouseholdId, lost: Option<PersonId>) {
                 if child.present && child.household != h { heirs.push(child.household); }
             }
         }
+        if heirs.is_empty() {
+            let day = w.day();
+            for q in &w.persons {
+                if q.present && q.id != d && q.household != h && q.age_on(day) >= ADULT_AGE && close_kin(w, d, q.id) && !heirs.contains(&q.household) { heirs.push(q.household); }
+            }
+        }
+        if heirs.is_empty() {
+            let day = w.day();
+            let dearest = w.persons[d.ix()].friends.iter()
+                .filter(|f| f.affinity >= 0.3 && w.persons.get(f.id.ix()).is_some_and(|q| q.present && q.household != h && q.age_on(day) >= ADULT_AGE))
+                .max_by(|a, b| a.affinity.total_cmp(&b.affinity).then(b.id.cmp(&a.id)));
+            if let Some(f) = dearest { heirs.push(w.persons[f.id.ix()].household); }
+        }
     }
     let props = w.properties_of(h);
     let (money, stock) = {
         let hh = &mut w.households[h.ix()];
-        (std::mem::take(&mut hh.money).max(0.0), std::mem::take(&mut hh.stock))
+        // (A debt is not an estate: it stays on the dead household's page, so no coin is made by forgetting it.)
+        let money = if hh.money > 0.0 { std::mem::take(&mut hh.money) } else { 0.0 };
+        (money, std::mem::take(&mut hh.stock))
     };
     let who = lost.map(|d| w.persons[d.ix()].full_name()).unwrap_or_else(|| format!("the {} household", w.households[h.ix()].name));
     if heirs.is_empty() {

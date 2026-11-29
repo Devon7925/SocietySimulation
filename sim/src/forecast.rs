@@ -39,6 +39,13 @@ pub struct ForecastState {
     pub forks_today: u32,
     /// Forecasts kept for bills and statutes people still have to form a view on.
     pub stored: Vec<(StatuteId, Forecast)>,
+    /// The slot in which the town last ran a forecast on its people's behalf: at most one is run in
+    /// any slot, so that no single step of the clock carries the cost of several (see `try_forecast`).
+    #[serde(default)]
+    pub last_slot: Option<u32>,
+    /// Forecasts made today, by what was forecast (`key_of`): the same change is not forecast twice in a day.
+    #[serde(default)]
+    pub recent: Vec<(u64, i32, Forecast)>,
 }
 
 /// Forks the town may run in one day on behalf of its people. The player's
@@ -186,20 +193,82 @@ fn cost(w: &World) -> u32 {
     match w.settings.forecast { ForecastMode::Experience => 0, ForecastMode::Fork { samples, .. } | ForecastMode::Blend { samples, .. } => 2 * samples.clamp(1, 8) }
 }
 
+/// What a change is, for the purpose of not forecasting the same one twice in a day: the
+/// clauses and where they apply, or the statute struck. (Programmes of several changes are not kept.)
+fn key_of(change: &Change) -> Option<u64> {
+    let text = match change {
+        Change::Enact(s) => format!("enact|{}|{}", s.jurisdiction, serde_json::to_string(&s.clauses).ok()?),
+        Change::Repeal(id) => format!("repeal|{}", id.0),
+        _ => return None,
+    };
+    // FNV-1a: stable across runs and platforms, which a save's determinism needs.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() { h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3); }
+    Some(h)
+}
+
+fn remember(w: &mut World, change: &Change, f: &Forecast) {
+    let Some(k) = key_of(change) else { return };
+    let day = w.day();
+    w.forecast.recent.retain(|(key, d, _)| *d == day && *key != k);
+    w.forecast.recent.push((k, day, f.clone()));
+    if w.forecast.recent.len() > 12 { w.forecast.recent.remove(0); }
+}
+
 /// Forecast regardless of the daily budget (for the player's own proposals).
 pub fn forecast_now(w: &mut World, change: &Change) -> Forecast {
     let f = forecast(w, change);
-    if !w.is_fork() { let c = cost(w); w.forecast.forks_run += c; w.forecast.forks_today += c; }
+    if !w.is_fork() {
+        let c = cost(w);
+        w.forecast.forks_run += c;
+        w.forecast.forks_today += c;
+        if c > 0 { remember(w, change, &f); }
+    }
     f
 }
 
-/// Like `forecast`, but returns None when today's budget of forks is spent
-/// (callers should then fall back to `law::direct_impact` or wait a day).
+/// May the town run a forecast for one of its people in this slot? Not if
+/// today's budget is spent, and not if one has already been run in this slot.
+pub fn free_now(w: &World) -> bool {
+    if w.is_fork() { return true; }
+    let c = cost(w);
+    c == 0 || (w.forecast.forks_today + c <= DAILY_FORK_BUDGET && w.forecast.last_slot != Some(w.slot))
+}
+
+/// Like `forecast`, but returns None when today's budget of forks is spent or
+/// a forecast has already been run in this slot (callers should then fall
+/// back to `law::direct_impact`, or wait a slot or a day). A forecast is the
+/// costliest thing the simulation does - two copies of the town run forward
+/// for weeks - so townspeople's forecasts are taken one to a slot: whoever
+/// needs several (a legislator weighing drafts, candidates' platforms before
+/// a poll) asks over several slots. A change already forecast today costs
+/// nothing to ask about again.
 pub fn try_forecast(w: &mut World, change: &Change) -> Option<Forecast> {
+    if w.is_fork() { return Some(forecast(w, change)); }
+    if cost(w) == 0 { return Some(forecast_now(w, change)); }
+    if let Some(k) = key_of(change) {
+        let day = w.day();
+        if let Some((_, _, f)) = w.forecast.recent.iter().find(|(key, d, _)| *key == k && *d == day) { return Some(f.clone()); }
+    }
+    if !free_now(w) { return None; }
+    w.forecast.last_slot = Some(w.slot);
+    Some(forecast_now(w, change))
+}
+
+/// As `try_forecast`, but not held to one a slot: for the rare moment when
+/// several courses must be weighed against each other at once and on the same
+/// footing (the leader of a successful rising settling what comes next).
+pub fn try_forecast_together(w: &mut World, change: &Change) -> Option<Forecast> {
     if w.is_fork() { return Some(forecast(w, change)); }
     let c = cost(w);
     if c > 0 && w.forecast.forks_today + c > DAILY_FORK_BUDGET { return None; }
     Some(forecast_now(w, change))
+}
+
+/// The player's own proposals are always forecast: lift today's budget and the one-a-slot rule for the next call.
+pub fn unbudgeted(w: &mut World) {
+    w.forecast.forks_today = 0;
+    w.forecast.last_slot = None;
 }
 
 /// Keep a forecast so that opinions about `sid` can be formed from it.

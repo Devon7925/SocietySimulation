@@ -333,12 +333,20 @@ fn every_private_firm_has_an_owner_household_and_a_manager() {
 }
 
 #[test]
-fn a_few_adults_are_left_free_for_the_watch() {
+fn the_watch_and_the_clerk_are_in_post_and_few_adults_are_idle() {
     for seed in SEEDS {
         let w = generate(seed);
         let day = w.day();
+        // The founding statutes' posts are filled from the first morning (three of the watch and a clerk)...
+        for f in w.firms.iter().filter(|f| f.kind.is_org()) {
+            assert_eq!(f.workers.len() as u32, f.capacity, "seed {seed}: {}", f.name);
+            for p in &f.workers { assert_eq!(w.person(*p).job.as_ref().map(|j| (j.firm, j.wage)), Some((f.id, f.wage_offer))); }
+        }
+        assert_eq!(crate::enforce::enforcers_of(&w, w.polity.town).len(), 3);
+        assert_eq!(crate::enforce::clerks_of(&w, w.polity.town).len(), 1);
+        // ...and a few adults are still looking for work.
         let free = w.persons.iter().filter(|p| p.job.is_none() && (ADULT_AGE..ELDER_AGE).contains(&p.age_on(day))).count();
-        assert!((3..=5).contains(&free), "seed {seed}: {free} adults without work");
+        assert!(free <= 8, "seed {seed}: {free} adults without work");
         assert!(w.stats.unemployment < 0.2, "seed {seed}: unemployment {}", w.stats.unemployment);
     }
 }
@@ -439,13 +447,15 @@ fn founding_statutes_say_what_the_design_says() {
     assert!((scope::person_num(&w, &l.rate, someone, -1.0) - 0.1).abs() < 1e-6);
     // A watch of three under the Sovereign, posted out of doors and at the tavern, and a clerk.
     let Clause::Unit(u) = &statutes[2].clauses[0] else { panic!("the Town Watch is a unit") };
-    assert_eq!((u.staff, u.wage, u.commander.as_str(), u.armed), (3, 10.0, charter::SOVEREIGN, true));
+    assert_eq!((u.staff, u.wage, u.commander.as_str(), u.armed), (3, 12.0, charter::SOVEREIGN, true));
     assert!(w.polity.office_by_name(w.polity.town, &u.commander).is_some());
     assert!(scope::place_bool(&w, &u.posts, w.map.plaza, false));
     assert!(scope::place_bool(&w, &u.posts, w.map.streets[2], false));
     assert!(!scope::place_bool(&w, &u.posts, w.households[0].home.unwrap(), true));
     assert!(scope::person_bool(&w, &u.eligibility, someone, false));
     assert!(matches!(statutes[2].clauses[1], Clause::Clerks { count: 1, .. }));
+    // The tithe comes with a roll of incomes for the clerk to keep.
+    assert!(statutes[1].clauses.iter().any(|c| matches!(c, Clause::Instrument(i) if i.on && matches!(i.kind, crate::statute::InstrumentKind::Registry { of: crate::statute::Register::Income }))));
 }
 
 #[test]

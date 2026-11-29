@@ -88,13 +88,22 @@ fn live_day(w: &mut World, t: &Tiny) {
     }
 }
 
+/// A farm whose manager has watched it for some weeks sell all it can make and more, with the shed bare.
+fn selling_out(w: &mut World, farm: FirmId) {
+    let e = &mut w.firms[farm.ix()].econ;
+    e.watched = 30;
+    e.sales_rate = 60.0;
+    e.made_rate = 20.0;
+    e.shed = 0.0;
+}
+
 #[test]
 fn production_consumes_inputs() {
     let (mut w, t) = tiny_world();
     let i = t.workshop.ix();
     w.firms[i].effort_now = 2.0;
     on_slot(&mut w);
-    let out = 0.62 * 2f32.powf(0.7) / 4.0;
+    let out = productivity(FirmKind::Workshop) * 2f32.powf(0.7) / 4.0;
     assert!(near(w.firms[i].stock, 20.0 + out) && near(w.firms[i].input, 10.0 - out), "one unit of wood per unit of wares");
     assert!(near(w.firms[i].today.produced, out));
     assert_eq!(w.firms[i].effort_now, 0.0, "effort is spent each slot");
@@ -142,9 +151,9 @@ fn sold_out_firm_raises_price_and_glutted_firm_cuts_it() {
     assert!(w.firms[i].price < 2.0);
     assert!(near(w.stats.price[Good::Food as usize], w.firms[t.farm.ix()].sell_price), "the cheapest price on offer is the farm's");
 
-    // Between the two the price is left alone.
+    // Between the two (a shed holding about what the firm likes to keep) the price is left alone.
     let (mut w, _) = tiny_world();
-    w.firms[i].stock = 10.0;
+    w.firms[i].stock = 1.4 * firms::daily_output(&w, FirmKind::Farm, 4.0 * 0.8) * 6.0 / 7.0;
     w.firms[i].today.sold = 8.0;
     start_of_day(&mut w);
     assert!(near(w.firms[i].price, 2.0));
@@ -157,6 +166,7 @@ fn profitable_marginal_worker_means_a_vacancy_that_an_applicant_fills() {
     for p in [t.ada, t.bram, t.edith, t.finn] { w.persons[p.ix()].work.effort = 1.2; }
     w.firms[i].stock = 10.0;
     w.firms[i].today.sold = 8.0;
+    selling_out(&mut w, t.farm);
     start_of_day(&mut w);
     assert_eq!(w.firms[i].vacancies, 1);
     assert!(w.firms[i].econ.mrp > w.firms[i].wage_offer, "a fifth hand would add more than the wage");
@@ -176,6 +186,15 @@ fn profitable_marginal_worker_means_a_vacancy_that_an_applicant_fills() {
     for p in [t.ada, t.bram, t.edith, t.finn] { w.persons[p.ix()].work.effort = 0.5; }
     w.firms[i].stock = 10.0;
     w.firms[i].today.sold = 8.0;
+    selling_out(&mut w, t.farm);
+    start_of_day(&mut w);
+    assert_eq!(w.firms[i].vacancies, 0);
+
+    // Nor is anyone taken on, however well a hand would pay, while the town is not short of the good.
+    let (mut w, t) = tiny_world();
+    for p in [t.ada, t.bram, t.edith, t.finn] { w.persons[p.ix()].work.effort = 1.2; }
+    w.firms[i].stock = 10.0;
+    w.firms[i].today.sold = 8.0;
     start_of_day(&mut w);
     assert_eq!(w.firms[i].vacancies, 0);
     assert!(!apply_for(&mut w, t.joss, t.farm));
@@ -190,14 +209,18 @@ fn unfilled_vacancy_raises_the_offer_and_an_unpaying_hand_is_let_go() {
     for _ in 0..3 {
         w.firms[i].stock = 10.0;
         w.firms[i].today.sold = 8.0;
+        selling_out(&mut w, t.farm);
         firms::plan_firms(&mut w);
     }
     assert!(w.firms[i].vacancies == 1 && w.firms[i].wage_offer > offer, "a place nobody takes is offered at more");
 
-    // Food nearly worthless: the last hand no longer pays, and after three such mornings is let go.
+    // Hands so slack that the last brings in less than half their wage: after a week of such mornings they are let go.
     let (mut w, t) = tiny_world();
-    w.firms[i].price = 0.5;
-    for _ in 0..3 {
+    for p in [t.ada, t.bram, t.edith, t.finn] {
+        w.persons[p.ix()].work.effort = 0.3;
+        if let Some(j) = w.persons[p.ix()].job.as_mut() { if !j.owner { j.wage = 20.0; } }
+    }
+    for _ in 0..6 {
         w.firms[i].stock = 10.0;
         w.firms[i].today.sold = 8.0;
         firms::plan_firms(&mut w);

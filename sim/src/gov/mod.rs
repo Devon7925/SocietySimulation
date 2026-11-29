@@ -67,6 +67,9 @@ pub struct Candidate {
     /// What that bill is forecast to do to each person's wellbeing, by `PersonId` (empty if they have no platform).
     #[serde(default)]
     pub outlook: Vec<f32>,
+    /// Whether the outlook has been taken from a forecast yet (until then it is the platform's plain first-order effect).
+    #[serde(default)]
+    pub foreseen: bool,
     /// For proportional elections: which list they stand on.
     #[serde(default)]
     pub list: u16,
@@ -181,6 +184,8 @@ pub struct GovState {
     pub retry: Vec<(SeatRef, Option<JurId>, i32)>,
     /// The day each townsperson last sat down to draft a bill.
     pub drafted: Vec<(PersonId, i32)>,
+    /// Those at their drafting today, each some way through it (see `draft::on_slot`).
+    pub drafting: Vec<draft::Drafting>,
     pub unrest: Unrest,
 }
 
@@ -300,6 +305,7 @@ pub fn on_slot(w: &mut World) {
     if w.is_fork() { return; }
     procedure::on_slot(w);
     selection::on_slot(w);
+    draft::on_slot(w);
     unrest::on_slot(w);
 }
 /// Night: protest and unrest tallies, uprisings and their outcome.

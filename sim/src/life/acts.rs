@@ -208,8 +208,10 @@ fn shopping(w: &mut World, pid: PersonId, until: u32) {
     let before = w.households[h].money;
     let mut got = [0.0f32; N_GOODS];
     let food = w.households[h].stock[Good::Food as usize];
-    let mut want = need * 3.2 - food;
-    if before < need * price(Good::Food) * 3.0 { want = want.min(need * 1.6 - food); }
+    // Nearly four days' food if the purse allows; two if it is thin.
+    let daily = super::needs::daily_food();
+    let mut want = need * daily * 3.75 - food;
+    if before < need * daily * price(Good::Food) * 3.5 { want = want.min(need * daily * 1.9 - food); }
     if want > 0.3 {
         let limit = (Good::Food.base_price() * 6.0).min((price(Good::Food) * 1.3).max(before / need.max(1.0)));
         got[Good::Food as usize] = economy::buy_good(w, pid, Good::Food, want, limit);
@@ -217,10 +219,12 @@ fn shopping(w: &mut World, pid: PersonId, until: u32) {
     }
     let rent = w.households[h].home.map(|hm| { let pl = &w.places[hm.ix()]; if pl.tenant == Some(hh) { pl.rent } else { 0.0 } }).unwrap_or(0.0);
     // What is left once food and rent for some days are put aside.
-    let spare = |w: &World| (w.households[h].money - need * price(Good::Food) * 4.0 - rent * 4.0).max(0.0);
+    let spare = |w: &World| (w.households[h].money - need * daily * price(Good::Food) * 4.7 - rent * 4.0).max(0.0);
     let wares = w.households[h].stock[Good::Wares as usize];
-    if wares < n * 0.45 {
-        let q = (n - wares).min(spare(w) * 0.45 / price(Good::Wares));
+    // A household with coin beyond its cushion keeps itself better (`decide::wares_wanted`).
+    let wanted = decide::wares_wanted(w, &w.households[h]);
+    if wares < wanted * 0.6 {
+        let q = (wanted - wares).min(spare(w) * 0.45 / price(Good::Wares));
         if q > 0.2 { got[Good::Wares as usize] = economy::buy_good(w, pid, Good::Wares, q, price(Good::Wares) * 1.25); if !still(w, pid, Activity::Shop, until) { return; } }
     }
     if w.households[h].stock[Good::Wood as usize] < n * 0.25 {
@@ -300,7 +304,20 @@ fn treatment(w: &mut World, pid: PersonId, arg: i64, until: u32) {
     let hh = w.persons[pid.ix()].household;
     let before = w.households[hh.ix()].money;
     let staffed = economy::staff_present(w, firm) > 0;
-    let seen = staffed && economy::buy_service(w, pid, firm, Priced::Healthcare);
+    // Paying for care is a purchase like any other, as the law sees it (it has no good to name).
+    let (place, price) = { let f = &w.firms[firm.ix()]; (f.place, if f.sell_price > 0.0 { f.sell_price } else { f.price }) };
+    let mut act = Act::new(Action::Buy, place, 10.0);
+    act.price = price;
+    act.firm = Some(firm);
+    let v = if staffed { law::attempt(w, pid, &act) } else { Verdict::Lawful };
+    if !still(w, pid, Activity::Treatment, until) { return; }
+    if let Verdict::Refrained(sid) = v {
+        resent(w, pid, sid, 10.0);
+        cut(w, pid, "Turned back at the clinic door");
+        if !w.is_fork() { let t = voice::title(w, sid); w.note(pid, "health", format!("I am not well, and \"{t}\" forbids me the healer.")); }
+        return;
+    }
+    let seen = staffed && v.proceeds() && economy::buy_service(w, pid, firm, Priced::Healthcare);
     if !still(w, pid, Activity::Treatment, until) { return; }
     if seen {
         let gain = 30.0 * w.tech[Field::Medicine];
@@ -321,7 +338,21 @@ fn lessons(w: &mut World, pid: PersonId, arg: i64, until: u32) {
     if !w.persons[i].mind.has(flag::SCHOOL_PAID) {
         // The day's fee, paid by whoever answers for the child.
         let payer = head_of(w, w.persons[i].household);
-        let paid = payer.map(|a| economy::buy_service(w, a, firm, Priced::Education)).unwrap_or(false);
+        // The fee is the parent's purchase, made at the school door.
+        let lawful = match payer {
+            Some(a) => {
+                let (place, price) = { let f = &w.firms[firm.ix()]; (f.place, if f.sell_price > 0.0 { f.sell_price } else { f.price }) };
+                let mut act = Act::new(Action::Buy, place, 2.0);
+                act.price = price;
+                act.firm = Some(firm);
+                act.other = Some(pid);
+                let v = law::attempt(w, a, &act);
+                if let Verdict::Refrained(sid) = v { resent(w, a, sid, 2.0); }
+                v.proceeds()
+            }
+            None => false,
+        };
+        let paid = lawful && payer.map(|a| economy::buy_service(w, a, firm, Priced::Education)).unwrap_or(false);
         if !still(w, pid, Activity::School, until) { return; }
         if !paid {
             w.persons[i].enrolled = false;
@@ -340,6 +371,11 @@ fn lessons(w: &mut World, pid: PersonId, arg: i64, until: u32) {
 
 // ------------------------------------------------------------------ leisure
 
+/// What one more cup is worth to this person tonight, in coins.
+pub(super) fn cup_worth(p: &Person) -> f32 {
+    1.2 + (1.0 - p.prefs[Pref::Temperance]) * 5.0 + (100.0 - p.needs.fun) / 40.0 - p.prefs[Pref::Patience] * 1.2
+}
+
 fn tavern(w: &mut World, pid: PersonId, arg: i64, until: u32) {
     let i = pid.ix();
     mingle(w, pid);
@@ -350,18 +386,36 @@ fn tavern(w: &mut World, pid: PersonId, arg: i64, until: u32) {
         return;
     }
     let hh = w.persons[i].household;
-    let (temperance, patience) = { let pr = &w.persons[i].prefs; (pr[Pref::Temperance], pr[Pref::Patience]) };
+    let temperance = w.persons[i].prefs[Pref::Temperance];
     let want = 1 + ((1.0 - temperance) * 2.4 * w.rng.f32()).round() as u32;
+    let dear = decide::dearness(w, pid);
     let food = w.stats.price[Good::Food as usize];
     let before = w.households[hh.ix()].money;
-    let (mut had, mut dry, mut refused) = (0u32, false, false);
+    let (mut had, mut dry, mut refused, mut barred) = (0u32, false, false, false);
     for _ in 0..want {
         let (price, input) = { let f = &w.firms[firm.ix()]; (if f.sell_price > 0.0 { f.sell_price } else { f.price }, f.input) };
-        // What one more cup is worth to them tonight.
-        let worth = 1.2 + (1.0 - temperance) * 5.0 + (100.0 - w.persons[i].needs.fun) / 40.0 - patience * 1.2;
+        // What one more cup is worth to them tonight, against what its price means to their household.
+        let worth = cup_worth(&w.persons[i]);
         if input < 0.5 { dry = true; break; }
-        if price > worth || w.households[hh.ix()].money < price + food * 2.0 { break; }
-        // The economy sees to the sale, the law on buying and drinking included.
+        if price * dear > worth || w.households[hh.ix()].money < price + food * 2.0 { break; }
+        // The drinker's own side of the law: buying the cup and drinking it
+        // (the economy sees only to the seller's side of the sale).
+        let place = w.firms[firm.ix()].place;
+        let value = (worth - price).max(0.5);
+        let mut lawful = true;
+        for action in [Action::Buy, Action::Consume] {
+            let v = law::attempt(w, pid, &Act::new(action, place, value).good(Good::Ale, price, 0.5));
+            if !still(w, pid, Activity::Tavern, until) { return; }
+            if !v.proceeds() {
+                if let Verdict::Refrained(sid) = v {
+                    resent(w, pid, sid, value);
+                    if !w.is_fork() { let t = voice::title(w, sid); w.persons[i].thought = format!("I would have a cup, but \"{t}\" forbids it."); }
+                }
+                lawful = false;
+                break;
+            }
+        }
+        if !lawful { barred = true; break; }
         let served = economy::buy_service(w, pid, firm, Priced::Ale);
         if !still(w, pid, Activity::Tavern, until) { return; }
         if !served { refused = true; break; }
@@ -379,7 +433,7 @@ fn tavern(w: &mut World, pid: PersonId, arg: i64, until: u32) {
         w.note(pid, "leisure", match voice::vary(w, pid, 2) { 0 => format!("{cups} at {name} ({paid:.1} coins)."), _ => format!("An evening at {name}: {} for {paid:.1} coins.", cups.to_lowercase()) });
     } else if dry {
         w.persons[i].doing = format!("At {name} - the barrels are dry");
-    } else if refused {
+    } else if refused && !barred {
         w.persons[i].thought = "A drink would be welcome, but there is none to be had for me.".to_string();
     }
 }
@@ -457,6 +511,7 @@ fn steal(w: &mut World, pid: PersonId, arg: i64, until: u32) {
     let before = w.households[hh.ix()].stock[good as usize];
     let (got, _from) = economy::steal_goods(w, pid, good, q);
     if got <= 0.0 { if !w.is_fork() { w.persons[i].doing = "Finding nothing to take".to_string(); } return; }
+    crate::enforce::note_theft(w);
     // The goods end up at the thief's home, whether or not the economy already put them there.
     let short = before + got - w.households[hh.ix()].stock[good as usize];
     if short > 1e-4 { w.households[hh.ix()].stock[good as usize] += short; }

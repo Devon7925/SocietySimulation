@@ -13,6 +13,8 @@ use crate::{decide, law, scope};
 
 /// Examinations one clerk can conduct in a day.
 const TESTS_PER_CLERK: u32 = 6;
+/// How much plainer than an ordinary paper offence a refused examination is (`Offence::exposure`).
+const MISSED_EXPOSURE: f32 = 6.0;
 
 /// How far off a test is likely to be (standard deviation of its error), given
 /// what is spent on it and how good the town's record-keeping is.
@@ -34,8 +36,8 @@ pub fn start_of_day(w: &mut World) {
     for (sid, clause, jur, def) in due {
         let ix = name_ix(w, &def.name);
         // Clerks employed by this jurisdiction or one above it do the examining.
-        let chain = w.polity.chain(jur);
-        let clerks: u32 = w.firms.iter().filter(|f| f.kind == FirmKind::Office && f.open && chain.contains(&f.jur)).map(|f| f.workers.len() as u32).sum();
+        // (`enforce` knows who they are: an inspectors' office is also an `Office` firm, and examines nobody.)
+        let clerks = enforce::clerks_of(w, jur).len() as u32;
         let mut capacity = clerks * TESTS_PER_CLERK;
         if capacity == 0 { continue; }
         let interval = match def.period { Period::Once => i32::MAX, Period::Day => 1, Period::Week => DAYS_PER_WEEK as i32, Period::Year => DAYS_PER_YEAR as i32 };
@@ -45,8 +47,9 @@ pub fn start_of_day(w: &mut World) {
             let last = w.person(pid).scores.iter().find(|(i, _, _)| *i as usize == ix).map(|(_, _, d)| *d);
             if let Some(d) = last { if interval == i32::MAX || day - d < interval { continue; } }
             // The statute binds only those who live within its jurisdiction.
-            let home_ward = w.home_of(pid).map(|h| w.place(h).ward);
-            if let Some(ward) = home_ward { if !w.polity.within(ward, jur) { continue; } }
+            // (As `law` has it: by where they live; the homeless answer only to the town.)
+            let subject = match w.home_of(pid).map(|h| w.place(h).ward) { Some(ward) => w.polity.within(ward, jur), None => w.polity.jur(jur).parent.is_none() };
+            if !subject { continue; }
             if !scope::person_bool(w, &def.who, pid, false) { continue; }
             // Being examined is an intrusion; those who mind enough, and dare, refuse.
             let daily = decide::daily_scale(w, pid);
@@ -54,11 +57,12 @@ pub fn start_of_day(w: &mut World) {
             let fine = scope::person_num(w, &def.sanction.fine, pid, 0.0).max(0.0);
             let cost = decide::sanction_cost(w, pid, &def.sanction, fine);
             let place = w.person(pid).loc;
-            let p_caught = 0.9; // a missed appointment is on record by its nature
+            // A missed appointment stands on the clerks' own list: far plainer than most holes in the books.
+            // What follows from it still rests on a clerk and the watch choosing to act (`enforce`).
+            let p_caught = (enforce::detection_chance(w, pid, sid, place, Trail::Paper) * MISSED_EXPOSURE).min(0.95);
             if decide::would_break(w, pid, sid, mind, p_caught, cost) {
                 if let Some(s) = w.statute_mut(sid) { s.stats.offences += 1; s.stats.today_offences += 1; }
-                w.stats.offences += 1;
-                enforce::report_offence(w, Offence { offender: pid, statute: sid, clause, place, trail: Trail::Paper, gain: mind, stake: 0.0, what: format!("refusing the {} examination", def.name.replace('_', " ")), sanction: def.sanction.clone(), fine, victim: None });
+                enforce::report_offence(w, Offence { offender: pid, statute: sid, clause, place, trail: Trail::Paper, gain: mind, stake: 0.0, what: format!("refusing the {} examination", def.name.replace('_', " ")), sanction: def.sanction.clone(), fine, victim: None, exposure: MISSED_EXPOSURE });
                 continue;
             }
             if law::treasury_pay(w, jur, def.cost, Some(sid)) + 1e-3 < def.cost { break; } // no coin, no clerks' time

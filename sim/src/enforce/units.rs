@@ -95,7 +95,8 @@ pub fn force_of(w: &World, enforcer: PersonId) -> f32 {
     match unit_ix_of(w, enforcer) {
         Some(i) if w.polity.units[i].def.armed => 2.5 * w.tech[Field::Arms].max(0.1) * body,
         Some(_) => 1.25 * body,
-        None => body,
+        // Someone on no unit's strength brings what any townsperson does (0.2-0.4): `gov` counts a crowd at this rate.
+        None => 0.2 + 0.17 * body,
     }
 }
 
@@ -135,6 +136,19 @@ pub(super) fn dereliction_cost(u: &Unit) -> f32 { 4.0 * u.def.wage.max(1.0) }
 /// docked to the treasury, and the third such reprimand costs them their place.
 pub(super) fn reprimand(w: &mut World, e: PersonId, ui: usize) {
     let (jur, wage, source, name) = { let u = &w.polity.units[ui]; (u.jur, u.def.wage.max(0.0), u.created_by, u.def.name.clone()) };
+    reprimand_at(w, e, jur, wage, source, &name);
+}
+
+/// The same for a clerk who found a hole in the books and left it there: the
+/// books are open to whoever holds office over them.
+pub(super) fn reprimand_clerk(w: &mut World, clerk: PersonId) {
+    let Some((fid, wage)) = w.person(clerk).job.as_ref().map(|j| (j.firm, j.wage.max(0.0))) else { return };
+    let Some((jur, name)) = w.firms.get(fid.ix()).map(|f| (f.jur, f.name.clone())) else { return };
+    if jur.ix() >= w.polity.jurisdictions.len() { return; }
+    reprimand_at(w, clerk, jur, wage, None, &name);
+}
+
+fn reprimand_at(w: &mut World, e: PersonId, jur: JurId, wage: f32, source: Option<StatuteId>, name: &str) {
     let hid = w.person(e).household;
     let took = money::take(w, hid, 2.0 * wage);
     money::collect(w, jur, took, source);
@@ -363,10 +377,19 @@ fn shift_of(def: &UnitDef, index: usize) -> Shift {
     match def.shift { Shift::Split => if index.is_multiple_of(2) { Shift::Day } else { Shift::Evening }, s => s }
 }
 
+/// Each member rests one day in seven, staggered so the unit is never all at home.
+fn rests_on(index: usize, weekday: u32) -> bool { weekday == (REST_DAY + index as u32) % DAYS_PER_WEEK }
+
+pub(super) fn rest_day(w: &World, enforcer: PersonId) -> bool {
+    let Some(ui) = unit_ix_of(w, enforcer) else { return false };
+    let fid = w.polity.units[ui].firm;
+    let Some(index) = w.firms.get(fid.ix()).and_then(|f| f.workers.iter().position(|x| *x == enforcer)) else { return false };
+    rests_on(index, w.weekday())
+}
+
 /// If the `index`-th member of a unit is on shift now, the absolute slot at which the shift ends.
 pub(super) fn shift_end(w: &World, def: &UnitDef, index: usize) -> Option<u32> {
-    // Each member rests one day in seven, staggered so the unit is never all at home.
-    if w.weekday() == (REST_DAY + index as u32) % DAYS_PER_WEEK { return None; }
+    if rests_on(index, w.weekday()) { return None; }
     let h = w.hour();
     let day0 = w.day() as u32 * SLOTS_PER_DAY;
     let at = |hour: u32| day0 + hour * SLOTS_PER_HOUR;

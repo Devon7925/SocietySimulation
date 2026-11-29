@@ -15,6 +15,34 @@ pub fn daily_scale(w: &World, pid: PersonId) -> f32 {
     (if inc > 0.5 { inc } else { w.stats.median_wage }).max(4.0)
 }
 
+/// How much heavier a coin weighs with this person than it would if their
+/// household had a comfortable sum put by: 1 with some days' living in the
+/// purse for everyone in the house, rising to 4 with nothing. What a thing is
+/// worth to someone is set against its price times this.
+pub fn dearness(w: &World, pid: PersonId) -> f32 {
+    let h = w.hh_of(pid);
+    let cushion = cushion(w, h);
+    1.0 + 3.0 * ((cushion - h.money) / cushion).clamp(0.0, 1.0)
+}
+
+/// The sum a household likes to have put by before it spends freely: some days' living for everyone in the house.
+pub fn cushion(w: &World, h: &Household) -> f32 {
+    // Calibrates days of living a household keeps by before coin feels spare: sets how freely wages are spent again.
+    4.0 * w.stats.cost_of_living.max(1.0) * h.members.len().max(1) as f32
+}
+
+/// How well a household means to keep itself in household goods, in units:
+/// one a head for a household getting by, and more as it has coin beyond its
+/// cushion to turn into better pots, cloth and tools - a part of what it has
+/// to spare, so that a purse does not go on growing with nothing to show for it.
+pub fn wares_wanted(w: &World, h: &Household) -> f32 {
+    let n = h.members.len().max(1) as f32;
+    let beyond = (h.money - cushion(w, h)).max(0.0);
+    let price = w.stats.price[Good::Wares as usize].max(0.5);
+    // Calibrates how much spare coin it takes for a household to want one more unit of wares: keeps owners' profits flowing back to the workshops.
+    n + beyond / (price * 4.0)
+}
+
 /// A person's standing view of a statute, -1..=1 (0 if they have none).
 pub fn opinion(w: &World, pid: PersonId, sid: StatuteId) -> f32 {
     w.person(pid).opinion(sid).unwrap_or(0.0)
@@ -67,39 +95,131 @@ pub fn regard(w: &World, a: PersonId, b: PersonId) -> f32 {
     (aff * (0.3 + 0.7 * com)).max(0.12 * com)
 }
 
-/// Would a witness tell the authorities? `reward` is what informing pays, in
-/// coins; `severity` is what the offender stands to lose, in coins.
-pub fn would_report(w: &mut World, witness: PersonId, offender: PersonId, sid: StatuteId, reward: f32, severity: f32) -> bool {
-    if witness == offender { return false; }
+/// How strongly a witness leans toward telling the authorities (the one
+/// score behind both `would_report` and `report_propensity`). `reward` is
+/// what informing pays, in coins; `severity` is what the offender stands to
+/// lose, in coins.
+pub fn report_score(w: &World, witness: PersonId, offender: PersonId, sid: StatuteId, reward: f32, severity: f32) -> f32 {
     let p = w.person(witness);
     let daily = daily_scale(w, witness);
     let op = opinion(w, witness, sid);
     let town_view = w.statute(sid).map(|s| s.stats.approval).unwrap_or(0.0);
     let harm = regard(w, witness, offender) * (severity / daily).min(6.0);
-    let score = (reward / daily) * (0.5 + p.prefs[Pref::Wealth]) + 0.6 * op.max(0.0) + 0.5 * p.prefs[Pref::Conformity] * p.trust + 0.25 * p.prefs[Pref::Security]
+    (reward / daily) * (0.5 + p.prefs[Pref::Wealth]) + 0.6 * op.max(0.0) + 0.5 * p.prefs[Pref::Conformity] * p.trust + 0.25 * p.prefs[Pref::Security]
         - 1.2 * harm
         - 0.7 * (-op).max(0.0)
         - 0.35 * p.prefs[Pref::Esteem] * (-town_view).max(0.0)
-        - 0.2 * p.prefs[Pref::Autonomy];
-    score > 0.4 + w.rng.range(-0.15, 0.15)
+        - 0.2 * p.prefs[Pref::Autonomy]
+}
+/// The bar a witness's score must clear, and how far it wobbles from one occasion to the next.
+const REPORT_BAR: f32 = 0.4;
+const REPORT_WOBBLE: f32 = 0.15;
+
+/// Would a witness tell the authorities?
+pub fn would_report(w: &mut World, witness: PersonId, offender: PersonId, sid: StatuteId, reward: f32, severity: f32) -> bool {
+    if witness == offender { return false; }
+    report_score(w, witness, offender, sid, reward, severity) > REPORT_BAR + w.rng.range(-REPORT_WOBBLE, REPORT_WOBBLE)
+}
+/// The chance that `would_report` comes out true: the same score, with the
+/// dice replaced by their distribution (what a would-be offender reckons with).
+pub fn report_propensity(w: &World, witness: PersonId, offender: PersonId, sid: StatuteId, reward: f32, severity: f32) -> f32 {
+    if witness == offender { return 0.0; }
+    ((report_score(w, witness, offender, sid, reward, severity) - (REPORT_BAR - REPORT_WOBBLE)) / (2.0 * REPORT_WOBBLE)).clamp(0.0, 1.0)
 }
 
-/// Would an enforcer act on an offence in front of them?
+/// How strongly an enforcer leans toward acting on an offence in front of
+/// them (the one score behind `would_enforce` and `enforce_propensity`).
 ///
 /// * `incentive` - coins they personally gain by acting (bounty, fine share, quota relief);
 /// * `p_supervised` - chance that looking away is noticed by a commander or inspector;
 /// * `dereliction_cost` - what that would cost them, in coins.
-pub fn would_enforce(w: &mut World, enforcer: PersonId, offender: PersonId, sid: StatuteId, incentive: f32, p_supervised: f32, dereliction_cost: f32, severity: f32) -> bool {
+pub fn enforce_score(w: &World, enforcer: PersonId, offender: PersonId, sid: StatuteId, incentive: f32, p_supervised: f32, dereliction_cost: f32, severity: f32) -> f32 {
     let p = w.person(enforcer);
     let daily = daily_scale(w, enforcer);
     let op = opinion(w, enforcer, sid);
     let harm = regard(w, enforcer, offender) * (severity / daily).min(6.0);
-    let score = (incentive / daily) * (0.5 + p.prefs[Pref::Wealth]) + 0.7 * op.max(0.0) + 0.7 * p.prefs[Pref::Diligence] * p.prefs[Pref::Conformity] * (0.4 + 0.6 * p.trust)
+    (incentive / daily) * (0.5 + p.prefs[Pref::Wealth]) + 0.7 * op.max(0.0) + 0.7 * p.prefs[Pref::Diligence] * p.prefs[Pref::Conformity] * (0.4 + 0.6 * p.trust)
         + p_supervised * (dereliction_cost / daily) * (1.7 - 1.3 * p.prefs[Pref::Risk])
         - 1.2 * harm
         - 0.8 * (-op).max(0.0)
-        - 0.15 * (1.0 - p.prefs[Pref::Diligence]);
-    score > 0.2 + w.rng.range(-0.12, 0.12)
+        - 0.15 * (1.0 - p.prefs[Pref::Diligence])
+}
+const ENFORCE_BAR: f32 = 0.2;
+const ENFORCE_WOBBLE: f32 = 0.12;
+
+/// Would an enforcer act on an offence in front of them?
+pub fn would_enforce(w: &mut World, enforcer: PersonId, offender: PersonId, sid: StatuteId, incentive: f32, p_supervised: f32, dereliction_cost: f32, severity: f32) -> bool {
+    enforce_score(w, enforcer, offender, sid, incentive, p_supervised, dereliction_cost, severity) > ENFORCE_BAR + w.rng.range(-ENFORCE_WOBBLE, ENFORCE_WOBBLE)
+}
+/// The chance that `would_enforce` comes out true.
+pub fn enforce_propensity(w: &World, enforcer: PersonId, offender: PersonId, sid: StatuteId, incentive: f32, p_supervised: f32, dereliction_cost: f32, severity: f32) -> f32 {
+    ((enforce_score(w, enforcer, offender, sid, incentive, p_supervised, dereliction_cost, severity) - (ENFORCE_BAR - ENFORCE_WOBBLE)) / (2.0 * ENFORCE_WOBBLE)).clamp(0.0, 1.0)
+}
+
+// ------------------------------------------------------------ sitting in judgment
+
+const CONVICT_WOBBLE: f32 = 0.08;
+
+/// How far someone sitting in judgment leans toward letting the accused go.
+/// They lean that way when they think the statute wrong, when the punishment
+/// would hurt someone they care about, and - if there is nothing behind the
+/// charge - by as much as fairness matters to them.
+pub fn lenience(w: &World, judge: PersonId, accused: PersonId, sid: StatuteId, severity: f32, baseless: bool) -> f32 {
+    let p = w.person(judge);
+    let daily = daily_scale(w, judge);
+    let op = opinion(w, judge, sid);
+    let harm = regard(w, judge, accused) * (severity / daily).min(6.0);
+    let doubt = if baseless { 0.25 + 0.75 * p.prefs[Pref::Fairness] } else { 0.0 };
+    (-op).max(0.0) - 0.3 * op.max(0.0) + harm + doubt
+}
+
+/// Would this judge or juror find the charge proved? `bar` is how much
+/// lenience it takes for them to let the accused go (a lone judge needs more
+/// than a juror among others).
+pub fn would_convict(w: &mut World, judge: PersonId, accused: PersonId, sid: StatuteId, severity: f32, baseless: bool, bar: f32) -> bool {
+    lenience(w, judge, accused, sid, severity, baseless) < bar + w.rng.range(-CONVICT_WOBBLE, CONVICT_WOBBLE)
+}
+/// The chance that `would_convict` comes out true on a true charge.
+pub fn convict_propensity(w: &World, judge: PersonId, accused: PersonId, sid: StatuteId, severity: f32, bar: f32) -> f32 {
+    ((bar + CONVICT_WOBBLE - lenience(w, judge, accused, sid, severity, false)) / (2.0 * CONVICT_WOBBLE)).clamp(0.0, 1.0)
+}
+
+// ------------------------------------------------------------ baseless charges
+
+/// How easily this person could make an enforcer regret wronging them:
+/// office, a seat, a place in the state's service, money, friends.
+pub fn reprisal(w: &World, t: PersonId) -> f32 {
+    use crate::polity::Actor;
+    let p = w.person(t);
+    let actor = Actor::Person(t);
+    let mut r = 0.6 * (w.household(p.household).wealth_pct / 100.0).clamp(0.0, 1.0) + 0.04 * p.friends.len().min(10) as f32;
+    if w.polity.offices.iter().any(|o| !o.abolished && o.holder == Some(actor)) { r += 1.0; }
+    if w.polity.bodies.iter().any(|b| !b.abolished && b.members.contains(&actor)) { r += 0.6; }
+    if matches!(p.job.as_ref().map(|j| j.role), Some(Role::Enforcer | Role::Clerk)) { r += 0.6; }
+    r
+}
+
+/// What bringing a charge with nothing behind it is worth to an enforcer.
+/// For: what the charge pays. Against: harm to someone they care about; their
+/// sense of fairness and of duty to the rule they would be abusing, heavier
+/// the heavier the sentence; the chance inspectors find out; and what the
+/// accused could do to them in return.
+pub fn frame_score(w: &World, e: PersonId, t: PersonId, sid: StatuteId, incentive: f32, p_exposed: f32, exposure_cost: f32, severity: f32) -> f32 {
+    let p = w.person(e);
+    let daily = daily_scale(w, e);
+    let weight = (severity / daily).min(6.0);
+    let harm = regard(w, e, t) * weight;
+    let conscience = (0.9 * p.prefs[Pref::Fairness] + 0.9 * duty(w, e, sid).min(1.0)) * (0.6 + 0.4 * weight);
+    (incentive / daily) * (0.5 + p.prefs[Pref::Wealth])
+        - 1.2 * harm
+        - conscience
+        - p_exposed * (exposure_cost / daily) * (1.7 - 1.3 * p.prefs[Pref::Risk])
+        - 0.5 * reprisal(w, t)
+}
+/// Would an enforcer bring a charge they know to be baseless? The same bar
+/// and wobble as acting on a real offence.
+pub fn would_frame(w: &mut World, score: f32) -> bool {
+    score > ENFORCE_BAR + w.rng.range(-ENFORCE_WOBBLE, ENFORCE_WOBBLE)
 }
 
 /// Would an enforcer pocket `bribe` coins to forget what they saw?

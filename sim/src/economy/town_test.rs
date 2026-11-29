@@ -205,7 +205,8 @@ fn a_town_of_seventy_finds_its_level() {
     }
     assert!(w.firms.iter().all(|f| f.open && f.cash > -40.0 && f.wage_offer >= 1.0 && f.wage_offer < 30.0));
     assert!(w.firms.iter().filter(|f| f.kind.output().is_some()).all(|f| f.yesterday.produced > 0.0 || w.day() % 7 == 0));
-    assert!(w.households.iter().filter(|h| h.stock[0] < 0.5).count() <= 7, "most larders are stocked");
+    let bare = w.households.iter().filter(|h| h.stock[0] < 0.5).count();
+    assert!(bare <= 7, "most larders are stocked: {bare} of {} are bare, food at {:.2} (the trader asks {:.2})", w.households.len(), w.stats.price[0], import_price(&w, Good::Food));
     assert!(w.households.iter().filter(|h| h.home.is_none()).count() <= 3, "people are housed");
     assert!(w.stats.median_wage > 2.5 && w.stats.median_wage < 15.0, "the going wage is {}", w.stats.median_wage);
     // The town starts with more hands than places (and more farms than it can eat from). Firms
