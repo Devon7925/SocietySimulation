@@ -40,7 +40,6 @@ pub fn effort_of(w: &World, pid: PersonId) -> f32 {
     }
     let median = w.stats.median_wage.max(1.0);
     let fair = ((job.wage - median) / median).clamp(-0.5, 0.5);
-    // (The prototype's 0.4 base went with diligence centred on 0.6; preferences here centre on 0.5.)
     let mut e = 0.445 + 0.45 * pr[Pref::Diligence] + 0.35 * stake * (0.4 + 0.6 * pr[Pref::Wealth]) + 0.22 * watch * (1.0 - pr[Pref::Diligence]) + 0.2 * p.wellbeing.own.clamp(-1.0, 1.0);
     if !job.owner && !coop { e += 0.2 * fair; }
     if coop { e += 0.1 * pr[Pref::Community]; }

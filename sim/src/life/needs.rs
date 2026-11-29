@@ -1,5 +1,4 @@
-//! What one slot does to a body: hunger, rest, company, fun, health. Rates
-//! are the prototype's (given there per ten minutes) scaled to a 15-minute slot.
+//! What one slot does to a body: hunger, rest, company, fun, health. Rates are per 15-minute slot.
 use crate::types::*;
 
 pub(super) const HUNGER_AWAKE: f32 = 1.08;

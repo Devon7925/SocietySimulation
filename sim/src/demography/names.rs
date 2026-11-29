@@ -1,4 +1,4 @@
-//! Given names and surnames, from the prototype's lists.
+//! Given names and surnames.
 use crate::types::*;
 
 pub const FEMALE: [&str; 50] = [

@@ -16,27 +16,26 @@ A town of roughly a hundred people with an economy and a government. The player 
 
 ```
 sim/src/
-  types.rs      core entities and World                      (lead)
-  statute.rs    the law format                               (lead)
-  polity.rs     institutions: jurisdictions, offices, bills  (lead)
-  expr.rs       expression language                          (lead)
-  scope.rs      what expressions can see                     (lead)
-  decide.rs     shared psychology                            (lead)
-  testkit.rs    tiny world for unit tests                    (lead)
-  engine.rs forecast.rs stats.rs api.rs                      (lead)
-  worldgen/     map, wards, people, firms, founding laws     (worldgen agent)
-  economy/      firms, markets, labour, housing              (economy agent)
-  law/          validate, describe, enact, conduct, fiscal,  (law agent)
+  types.rs      core entities and World
+  statute.rs    the law format
+  polity.rs     institutions: jurisdictions, offices, bills
+  expr.rs       expression language
+  scope.rs      what expressions can see
+  decide.rs     shared psychology
+  testkit.rs    tiny world for unit tests
+  engine.rs forecast.rs stats.rs api.rs
+  worldgen/     map, wards, people, firms, founding laws
+  economy/      firms, markets, labour, housing
+  law/          validate, describe, enact, conduct, fiscal,
                 statuses, event rules
-  enforce/      witnesses, enforcers, courts, punishment     (enforce agent)
-  gov/          selection, procedure, NPC bills, uprisings   (gov agent)
-  life/         needs, daily planner, wellbeing, opinions    (life agent)
-  demography/ research/                                      (demography agent)
-web/ server/    browser client and the law-drafting endpoint (later)
-reference/prototype/   an earlier JavaScript prototype - useful for mechanics and calibration, not for structure
+  enforce/      witnesses, enforcers, courts, punishment
+  gov/          selection, procedure, NPC bills, uprisings
+  life/         needs, daily planner, wellbeing, opinions
+  demography/ research/
+web/ server/    browser client and the law-drafting endpoint
 ```
 
-Each module's `mod.rs` currently holds its public contract as stubs. **Keep those signatures.** You may add public items, submodules and fields to the state structs your module owns. Do not edit files you do not own. If you truly need a change to a lead-owned type, add the field at the end of the struct under a `// <module>:` comment with `#[serde(default)]`, and say so in your report.
+Each module's `mod.rs` holds its public contract; other modules call only those functions. State a module owns lives in its own struct on `World` or in the per-person extension structs.
 
 ## Time and space
 
@@ -108,7 +107,7 @@ last slot of the day:
 
 ## Worldgen
 
-`worldgen::generate(seed) -> World`. Port the map generator from `reference/prototype/map.js` and the population from `world.js`, adapted:
+`worldgen::generate(seed) -> World` lays out the map and settles the founding population:
 
 * Map about 76x54 tiles: a central plaza at the crossing of two main roads, a ring of streets with lots, farms with fields on the outskirts, forest to the north, a park with a pond. Tile kinds in `types::tile`.
 * **Four wards** (name them, e.g. Northgate, Eastmarket, Southbank, Westfield), each a jurisdiction whose parent is the town. Every place gets the ward it lies in. One `Street` pseudo-place per ward (`Map::streets`, same order as `Polity::wards`), `Gate` places at the road exits, a `Forest` place, the `Plaza`, `Market` and `Park`.
@@ -122,15 +121,15 @@ last slot of the day:
 
 ## Economy
 
-Port `reference/prototype/economy.js` (and the trade parts of `behavior.js`) to slots. The mechanics there are the intended ones:
+The mechanics:
 
-* Firms post a price and adjust it daily by stock against recent sales. Producers' output per slot is `A * effort^0.7` (effort = sum of `WorkState::effort` of workers on site, accumulated in `Firm::effort_now` by `life`), scaled by `Tech`. Workshops consume wood, breweries food; taverns sell ale by the cup.
+* Firms post a price and adjust it daily by stock against recent sales. Producers' output per slot is `A * (effort - 0.8)^0.7` - the 0.8 is a firm's overhead, so a firm has a natural size and one person alone is not the most productive arrangement (effort = sum of `WorkState::effort` of workers on site, accumulated in `Firm::effort_now` by `life`), scaled by `Tech`. Workshops consume wood, breweries food; taverns sell ale by the cup.
 * A firm hires while the marginal worker's product at the net price exceeds the wage offer; raises the offer when a vacancy stays open; lays off when the last worker no longer pays. Co-operatives split earnings and admit members while that does not cut members' income below the going wage. State firms follow the same rules but pass profit to, and draw losses from, their jurisdiction's treasury.
 * A travelling trader sells imports dear (about 1.9x base price) and buys exports cheap (about 0.5x), scaled by `Tech[Commerce]` and tariffs: this anchors prices and lets money enter and leave.
 * Households hold money and stocks. Rents daily; arrears lead to eviction. Landlords reprice weekly; those with savings build when housing is short.
 * Reservation wage rises with household savings and unearned income and falls with diligence: this is how transfers reduce labour supply, if they do.
 * Every purchase and sale goes through `law::attempt`, `law::price_bounds`, `law::subsidy`, `law::sale_tax`; every income payment through `law::pay_income`. A manager facing a rule that makes the business unlawful decides, via `law::attempt` with the firm's daily profit as the value, whether to shut, comply, or carry on illicitly (`Firm::illicit`).
-* Worker effort (set when someone starts work; `life` calls `economy::effort_of`-style helper you provide or computes via the documented formula): diligence, a stake in the result (owners fully, co-op members partly), being watched by a manager, health, hunger, and how their pay compares with the going wage.
+* Worker effort (set when someone starts work): diligence, a stake in the result (owners fully, co-op members partly), being watched by a manager, health, hunger, and how their pay compares with the going wage.
 
 Calibration targets for the default town: median wage 8-10 coins a day, food about 2, unemployment under 10%, no starvation, stable for 100+ days with no player action.
 
@@ -170,9 +169,9 @@ Calibration targets for the default town: median wage 8-10 coins a day, food abo
 
 ## Life
 
-Port the planner in `reference/prototype/behavior.js` to slots and places. Every time an activity ends, the person picks the next by need, hour, purse and law: sleep; meals at home, packed for work; the working day in blocks with a dinner break; school; marketing; the clinic; looking for work; duties the law imposes; voting; protest; evenings at the tavern, with friends, in the park, at chapel on the rest day, or at home; and, in want, kin, foraging, begging or theft. Enforcers patrol the places their unit is posted to.
+Every time an activity ends, the person picks the next by need, hour, purse and law: sleep; meals at home, packed for work; the working day in blocks with a dinner break; school; marketing; the clinic; looking for work; duties the law imposes; voting; protest; evenings at the tavern, with friends, in the park, at chapel on the rest day, or at home; and, in want, kin, foraging, begging or theft. Enforcers patrol the places their unit is posted to.
 
-* Needs move per slot (prototype rates are per 10 minutes: scale by 1.5).
+* Needs move per slot (`life/needs.rs`).
 * On starting work set `WorkState::effort` (see Economy) and each slot add it to `Firm::effort_now` and increment `WorkState::slots_today`.
 * Call `law::attempt` for every act the law might care about, with a truthful `value`.
 * Diary lines (`World::note`) should let a reader follow the day: meals bought, work, pay, what they could not afford, who they saw, what they thought of a law. `Person::doing` is the present activity; `Person::thought` a passing line in their own voice, derived from their situation.
@@ -191,5 +190,5 @@ Port the planner in `reference/prototype/behavior.js` to slots and places. Every
 * Performance matters: a day for 100 people should cost about a millisecond. Avoid allocating per person per slot; most slots a person is mid-activity and should cost almost nothing.
 * Never index with an id you have not checked when it came from outside (API, statutes).
 * Coins are `f32`. Nothing should create or destroy money except the trader, the mint and explicit sinks; say so where you do.
-* Unit tests live beside the code and use `testkit::tiny_world()`. Other modules are stubs while you work, so test your own logic directly.
+* Unit tests live beside the code and use `testkit::tiny_world()`. Whole-town behaviour is tested in `sim/tests/` (money conservation, law scenarios through the JSON interface, enterprise).
 * Diary and chronicle text is plain, period-neutral English in the person's or the town's voice. No jargon, no exclamation.
