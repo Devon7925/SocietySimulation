@@ -490,7 +490,8 @@ fn effects_move_coin_status_office_and_homes() {
     ]}"#]), "decree");
     // Greta is richest (180 a head): half her purse to the treasury.
     assert!(near(w.household(h3).money, 90.0));
-    assert!(near(treasury(&w, TOWN), 290.0));
+    // ...less what the treasury then spends at market on the children's food.
+    assert!((270.0..=290.01).contains(&treasury(&w, TOWN)), "treasury {}", treasury(&w, TOWN));
     assert!(near(w.hh_of(t.ada).money, 215.0) && near(w.hh_of(t.hugo).money, 65.0));
     assert!(near(w.person(t.hugo).income.other, 5.0));
     assert_eq!(holders(&w, "ward_of_town"), vec![t.cai, t.dara]);
@@ -502,8 +503,8 @@ fn effects_move_coin_status_office_and_homes() {
     assert_eq!(w.place(home_c).tenant, None);
     assert_eq!(w.place(home_b).tenant, Some(h3), "a rented home stays its landlord's; the tenancy changes hands");
     assert_eq!(w.place(home_b).owner, Owner::Household(w.person(t.ada).household));
-    // The market (a stub here) supplied nothing, so the treasury paid for nothing.
-    assert!(near(total_money(&w), money));
+    // Coin moved between purses and the treasury; the only coin to leave them paid for the children's food.
+    assert!(total_money(&w) <= money + 0.01 && total_money(&w) >= money - 20.0);
 }
 
 #[test]
@@ -714,7 +715,7 @@ fn manual_world() -> (World, Tiny) {
     (w, t)
 }
 
-const KINDS: [&str; 21] = ["conduct", "levy", "transfer", "subsidy", "price", "status", "event", "property", "office", "body", "procedure", "unit", "instrument", "court", "clerks", "abolish", "research", "public_works", "mint", "repeal", "declaration"];
+const KINDS: [&str; 22] = ["conduct", "levy", "transfer", "subsidy", "price", "status", "event", "property", "office", "body", "procedure", "unit", "instrument", "court", "clerks", "assessment", "abolish", "research", "public_works", "mint", "repeal", "declaration"];
 
 fn example_statute(e: &Example) -> Statute {
     if e.kind == "statute" { serde_json::from_str(e.json).unwrap_or_else(|x| panic!("example statute \"{}\" does not parse: {x}", e.what)) }

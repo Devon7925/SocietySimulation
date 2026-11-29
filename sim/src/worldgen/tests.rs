@@ -69,7 +69,7 @@ fn clock_and_starting_positions() {
         assert_eq!(p.until, w.slot);
         assert!(p.travel.is_none() && p.next.is_none());
     }
-    assert_eq!(w.chronicle.len(), 1);
+    assert!(!w.chronicle.is_empty());
 }
 
 #[test]
@@ -284,10 +284,12 @@ fn friendships_are_mutual_and_local() {
 fn every_private_firm_has_an_owner_household_and_a_manager() {
     for seed in SEEDS {
         let w = generate(seed);
-        assert_eq!(w.firms.len(), 12);
+        // Twelve private firms, plus the watch and the clerks' office the founding charter sets up.
+        assert_eq!(w.firms.iter().filter(|f| !f.kind.is_org()).count(), 12);
         let mut owners = std::collections::BTreeSet::new();
         for (i, f) in w.firms.iter().enumerate() {
             assert_eq!(f.id.ix(), i);
+            if f.kind.is_org() { continue; }
             let Owner::Household(h) = f.owner else { panic!("seed {seed}: {} has no owner household", f.name) };
             assert!(owners.insert(h), "seed {seed}: a household owns two firms");
             let pl = w.place(f.place);

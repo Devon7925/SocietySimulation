@@ -59,7 +59,12 @@ fn passed(w: &World, id: BillId) -> bool { bill(w, id).state == BillState::Passe
 fn fell(w: &World, id: BillId) -> String { match &bill(w, id).state { BillState::Failed { reason } => reason.clone(), _ => String::new() } }
 fn chronicled(w: &World, text: &str) -> bool { w.chronicle.iter().any(|c| c.text.contains(text)) }
 fn adults(t: &Tiny) -> [PersonId; 8] { [t.ada, t.bram, t.edith, t.finn, t.greta, t.hugo, t.ida, t.joss] }
-fn repeal(w: &mut World, sponsor: PersonId, target: StatuteId) -> Result<BillId, String> { introduce(w, Statute::draft("", vec![]), Actor::Person(sponsor), BillKind::Repeal, Some(target)) }
+fn repeal(w: &mut World, sponsor: PersonId, target: StatuteId) -> Result<BillId, String> {
+    // Tests reuse one statute for several repeal bills; put it back on the book if an earlier bill struck it.
+    if let Some(st) = w.statute_mut(target) { if !st.is_active() { st.status = crate::statute::StatuteStatus::Active; st.repealed_day = None; crate::law::rebuild(w); } }
+    repeal_bill(w, sponsor, target)
+}
+fn repeal_bill(w: &mut World, sponsor: PersonId, target: StatuteId) -> Result<BillId, String> { introduce(w, Statute::draft("", vec![]), Actor::Person(sponsor), BillKind::Repeal, Some(target)) }
 fn procedure(w: &mut World, constitutional: bool, proposers: Vec<Proposer>, steps: Vec<Step>, veto: Option<VetoDef>) { apply_procedure(w, TOWN, &ProcedureDef { constitutional, proposers, steps, veto }); }
 fn by_office(name: &str) -> Proposer { Proposer::Office { name: name.into() } }
 fn by_body(name: &str) -> Proposer { Proposer::Body { name: name.into() } }
