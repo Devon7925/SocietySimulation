@@ -21,6 +21,8 @@ const SITTING_CLOSES: f32 = 18.0;
 const KEEP_FINISHED: usize = 60;
 /// How much the views of those who elect them weigh with a member who wants to keep the seat, against their own.
 const SEAT_PULL: f32 = 0.8;
+/// A member whose leaning on a bill is fainter than this, either way, does not vote on it: it is nothing to them.
+const INDIFFERENT: f32 = 0.05;
 
 /// The two weekdays on which a body sits (never the rest day).
 pub fn sitting_days(body: BodyId) -> [u32; 2] {
@@ -372,7 +374,7 @@ fn body_votes(w: &World, body: BodyId, id: BillId) -> (f32, f32, Vec<PersonId>) 
                 let per = w.person(p);
                 if !per.present || per.jailed_until.is_some() { None }
                 else if let Some(v) = player_say(w, m, id) { Some(v) }
-                else { let l = member_lean(w, p, body, id); if l > 0.0 { Some(true) } else if l < 0.0 { Some(false) } else { None } }
+                else { let l = member_lean(w, p, body, id); if l > INDIFFERENT { Some(true) } else if l < -INDIFFERENT { Some(false) } else { None } }
             }
         };
         match vote { Some(true) => yes += 1.0, Some(false) => no += 1.0, None => continue }
@@ -519,7 +521,9 @@ fn close_vote(w: &mut World, id: BillId) {
         }
         let (yes, no, voted) = body_votes(w, bid, id);
         w.polity.bills[ix].state = BillState::Voting { closes: w.slot, yes, no, voted };
-        let carried = yes + no > 0.0 && yes / (yes + no) > threshold;
+        // A body decides nothing unless half of those seated on it vote: two members cannot make a law while the rest look away.
+        let quorate = yes + no >= 0.5 * w.polity.body(bid).members.len() as f32;
+        let carried = quorate && yes + no > 0.0 && yes / (yes + no) > threshold;
         let tally = format!("{} to {}", num(yes), num(no));
         match (stage, carried) {
             (Stage::Override, true) => {
@@ -532,7 +536,7 @@ fn close_vote(w: &mut World, id: BillId) {
                 step_passed(w, id, format!("Passed the {name}, {tally}."), format!("vote of the {name}"));
                 advance(w, id);
             }
-            (_, false) => fail(w, id, if yes + no > 0.0 { format!("defeated in the {name}, {tally}") } else { format!("no member of the {name} voted on it") }),
+            (_, false) => fail(w, id, if !quorate && yes > no { format!("too few of the {name} voted on it ({tally})") } else if yes + no > 0.0 { format!("defeated in the {name}, {tally}") } else { format!("no member of the {name} voted on it") }),
         }
     } else if let Some((franchise, weight, threshold, turnout)) = referendum_step(w, &b) {
         let BillState::Voting { yes, no, voted, .. } = b.state.clone() else { return };

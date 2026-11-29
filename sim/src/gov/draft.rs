@@ -37,12 +37,47 @@ impl Proposal {
 pub const FIRST_ORDER: f32 = 0.3;
 /// How far what weighs on a legislator steers which schemas they look at.
 const PRIOR: f32 = 0.5;
-/// Days a legislator waits between drafts.
-const DRAFT_EVERY: i32 = 7;
+/// Days a legislator waits between drafts, and that much longer again for each bill of theirs that has lately fallen.
+const DRAFT_EVERY: i32 = 14;
 /// Legislators who sit down to draft on any one morning.
-const DRAFTS_A_DAY: usize = 3;
+const DRAFTS_A_DAY: usize = 1;
 /// Candidates taken past the screen to be judged.
 const FINALISTS: usize = 2;
+/// Days for which a draft someone weighed and found wanting is not weighed by them again, and a fallen bill is held against its sponsor.
+const REMEMBERED: i32 = 28;
+/// How far a crowd in the plaza against a statute weighs with whoever could strike it.
+const CROWD_WEIGHS: f32 = 0.2;
+
+/// What a bill must be worth to someone, in wellbeing, before they will go to
+/// the trouble of carrying it: the hours and the exposure, by their taste for
+/// leisure. Without it every trifle would be worth a bill.
+pub(super) fn bother(w: &World, p: PersonId) -> f32 { 0.015 + 0.03 * w.person(p).prefs[Pref::Leisure] }
+
+/// What a draft is, for the purpose of remembering that it has been weighed.
+pub(super) fn key_of(pr: &Proposal) -> u64 {
+    let text = match pr.kind {
+        BillKind::Repeal => format!("repeal|{}", pr.target.unwrap_or(pr.statute.id).0),
+        BillKind::Enact => format!("enact|{}|{}", pr.statute.jurisdiction, serde_json::to_string(&pr.statute.clauses).unwrap_or_default()),
+    };
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() { h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3); }
+    h
+}
+
+/// What a clause is about. There is one statute on a matter at a time: a
+/// legislator who wants a matter treated differently moves to amend the
+/// statute that treats it (see `Gen::amendments`), and does not lay a second beside it.
+fn subject(c: &Clause) -> Option<String> {
+    Some(match c {
+        Clause::Transfer(t) => format!("transfer|{}", t.who.trim()),
+        Clause::Levy(l) => format!("levy|{:?}|{}", l.base, l.who.trim()),
+        Clause::Subsidy(u) => format!("subsidy|{:?}|{}", u.target, u.who.trim()),
+        Clause::Price(p) => format!("price|{:?}|{}", p.target, if p.max.trim().is_empty() { "floor" } else { "ceiling" }),
+        Clause::PublicWorks(pw) => format!("works|{:?}", pw.project),
+        Clause::Clerks { .. } => "clerks".to_string(),
+        _ => return None,
+    })
+}
 
 /// The first-order effect of a statute on one person, in coins a day (`law::direct_impact`, or a stand-in under test).
 pub type Impact<'a> = &'a dyn Fn(&World, PersonId, &Statute) -> f32;
@@ -123,15 +158,35 @@ impl Sight<'static> {
 /// about, against doing nothing: the forecast as they perceive it; if no
 /// forecast is to be had (or it has nothing to say about them and theirs),
 /// its first-order effect on themselves and those they have regard for.
+///
+/// A statute already in force has also been lived under. On a motion to
+/// strike one, what they and theirs have found it to be counts beside the
+/// forecast, in the measure the town's way of foresight gives experience
+/// (`ForecastMode`); and a crowd in the plaza against it is a reason of its
+/// own for anyone the crowd might turn on.
 pub(super) fn judge(w: &mut World, p: PersonId, care: &[(PersonId, f32)], pr: &Proposal, sight: Sight) -> f32 {
+    let sign = if pr.kind == BillKind::Repeal { -1.0 } else { 1.0 };
+    let mut seen = None;
     if sight.foresee {
         if let Some(f) = forecast::try_forecast(w, &pr.change()) {
             let v: f32 = care.iter().map(|(q, wt)| wt * f.of(*q)).sum();
-            if v != 0.0 { return decide::perceive(w, p, v); }
+            if v != 0.0 { seen = Some(decide::perceive(w, p, v)); }
         }
     }
-    let sign = if pr.kind == BillKind::Repeal { -1.0 } else { 1.0 };
-    sign * first_order(w, care, &pr.statute, sight.impact)
+    let Some(sid) = pr.target.filter(|_| pr.kind == BillKind::Repeal) else {
+        return seen.unwrap_or_else(|| sign * first_order(w, care, &pr.statute, sight.impact));
+    };
+    let views: Vec<(f32, f32)> = care.iter().filter_map(|(q, wt)| w.person(*q).opinion(sid).map(|o| (*wt, o))).collect();
+    let lived = if views.is_empty() { None } else { Some(-views.iter().map(|(wt, o)| wt * decide::felt_change(*o)).sum::<f32>()) };
+    let crowd = CROWD_WEIGHS * (1.0 - w.person(p).prefs[Pref::Risk]) * unrest::protest_against(w, sid);
+    let plain = || sign * first_order(w, care, &pr.statute, sight.impact);
+    crowd + match (seen, lived, w.settings.forecast) {
+        (Some(s), Some(l), ForecastMode::Blend { .. }) => { let k = 0.3 + 0.7 * w.person(p).education.clamp(0.0, 1.0); k * s + (1.0 - k) * l }
+        (Some(s), _, ForecastMode::Fork { .. } | ForecastMode::Blend { .. }) => s,
+        (_, Some(l), _) => l,
+        (Some(s), None, _) => s,
+        (None, None, _) => plain(),
+    }
 }
 
 /// The gate. Of the proposals offered, the one the person judges best for
@@ -159,6 +214,8 @@ struct Cand {
     /// A stake in it that first-order money effects do not show (a vote gained, a seat put at risk).
     extra: f32,
     score: f32,
+    /// The statute it would replace, if it is an amendment.
+    amends: Option<StatuteId>,
 }
 
 fn fmt(x: f32) -> String {
@@ -174,6 +231,16 @@ struct Gen<'a> {
     jname: String,
     out: Vec<Cand>,
     matched: Vec<(String, Vec<PersonId>)>,
+    /// The share of what levies ask that is in fact paid, going by the levies in force.
+    comply: f32,
+}
+
+fn period_days(p: Period) -> f32 { match p { Period::Day => 1.0, Period::Week => DAYS_PER_WEEK as f32, Period::Year => DAYS_PER_YEAR as f32, Period::Once => f32::INFINITY } }
+
+/// The share of what levies ask that is in fact paid in `jur`, going by how the levies in force are kept.
+fn compliance(w: &World, jur: JurId) -> f32 {
+    let kept: Vec<f32> = w.statutes.iter().filter(|s| s.is_active() && s.jur == jur && s.clauses.iter().any(|c| matches!(c, Clause::Levy(_)))).map(|s| 1.0 - s.stats.flout_rate.clamp(0.0, 1.0)).collect();
+    if kept.is_empty() { 0.8 } else { kept.iter().sum::<f32>() / kept.len() as f32 }
 }
 
 impl<'a> Gen<'a> {
@@ -181,7 +248,7 @@ impl<'a> Gen<'a> {
         let mut s = Statute::draft(title, clauses);
         s.summary = summary;
         s.jurisdiction = self.jname.clone();
-        self.out.push(Cand { pr: Proposal { statute: s, kind: BillKind::Enact, target: None }, aims, cost, extra, score: 0.0 });
+        self.out.push(Cand { pr: Proposal { statute: s, kind: BillKind::Enact, target: None }, aims, cost, extra, score: 0.0, amends: None });
     }
     /// People within the jurisdiction whom a condition on the records picks out.
     fn who(&mut self, expr: &str) -> Vec<PersonId> {
@@ -239,6 +306,34 @@ impl<'a> Gen<'a> {
             ("is_owner".to_string(), "owners of businesses".to_string()), ("is_landlord".to_string(), "landlords".to_string()),
             (format!("income > {rich}"), format!("those earning over {rich} a day")), ("!is_owner && !is_landlord".to_string(), "those who own no business or lettings".to_string()),
         ]
+    }
+
+    /// What one clause commits the treasury to, coins a day. (Units are counted from the units that stand unless `units` is set.)
+    fn outlay(&mut self, c: &Clause, units: bool) -> f32 {
+        match c {
+            Clause::Transfer(t) => lit(&t.amount).map(|a| a * self.count(&t.who) / period_days(t.period)).unwrap_or(0.0),
+            Clause::Clerks { count, wage } => *count as f32 * wage,
+            Clause::Research { per_day, .. } => *per_day,
+            Clause::PublicWorks(pw) => pw.jobs as f32 * pw.wage,
+            Clause::Instrument(i) if i.on => match &i.kind { InstrumentKind::Inspectors { count, wage } => *count as f32 * wage, _ => 0.0 },
+            Clause::Unit(u) if units => u.staff as f32 * u.wage,
+            _ => 0.0,
+        }
+    }
+    /// What the statutes in force commit the treasury of this jurisdiction to, coins a day:
+    /// stipends, the pay of the watch, clerks and inspectors, salaries, works and research -
+    /// whether or not it is at present managing to pay them.
+    fn committed(&mut self) -> f32 {
+        let w = self.w;
+        let here = self.jur;
+        let mut total = 0.0;
+        for s in w.statutes.iter().filter(|s| s.is_active() && s.jur == here) {
+            for c in &s.clauses { total += self.outlay(c, false); }
+        }
+        total += w.polity.units.iter().filter(|u| !u.disbanded && u.jur == here).map(|u| u.def.staff as f32 * u.def.wage).sum::<f32>();
+        total += w.polity.offices.iter().filter(|o| !o.abolished && o.jur == here && matches!(o.holder, Some(Actor::Person(_)))).map(|o| o.def.salary).sum::<f32>();
+        total += w.polity.bodies.iter().filter(|b| !b.abolished && b.jur == here).map(|b| b.def.salary * b.members.len() as f32).sum::<f32>();
+        total
     }
 
     fn spends(&mut self) {
@@ -308,7 +403,7 @@ impl<'a> Gen<'a> {
             for (who, noun) in payers {
                 if self.count(&who) == 0.0 { continue; }
                 for rate in rates {
-                    let yield_ = self.revenue(base, rate, &who);
+                    let yield_ = self.comply * self.revenue(base, rate, &who);
                     let how = if base == LevyBase::Head { format!("{} coins a week from each of {noun}", fmt(rate)) } else { format!("{}% of {what}, paid by {noun}", fmt(rate * 100.0)) };
                     self.add(&format!("A levy on {what}"), format!("A levy: {how}."),
                         vec![Clause::Levy(Levy { label: format!("levy on {what}"), base, rate: fmt(rate), who: who.clone(), good: None, evasion_fine_multiple: 2.0, evasion_jail_days: 0.0 })],
@@ -437,13 +532,22 @@ impl<'a> Gen<'a> {
         let here = self.jur;
         let round = |x: f32| (x * 1000.0).round() / 1000.0;
         for s in w.statutes.iter().filter(|s| s.is_active() && s.jur == here && !s.is_constitutional() && s.clauses.len() <= 6) {
+            // One change to a statute at a time: while a bill to amend or strike it is before the town, no other is drafted.
+            if in_question(w, s.id) { continue; }
             for (i, c) in s.clauses.iter().enumerate() {
                 let mut variants: Vec<(Clause, String, f32)> = Vec::new();
                 for k in [0.5f32, 1.5] {
                     let word = if k < 1.0 { "lower" } else { "higher" };
                     match c {
-                        Clause::Levy(l) => if let Some(r) = lit(&l.rate) { let nr = if l.base == LevyBase::Head { round(r * k) } else { round(r * k).min(0.9) }; variants.push((Clause::Levy(Levy { rate: fmt(nr), ..l.clone() }), format!("a {word} rate ({} in place of {})", fmt(nr), fmt(r)), 0.0)); },
-                        Clause::Transfer(t) => if let Some(a) = lit(&t.amount) { variants.push((Clause::Transfer(Transfer { amount: fmt(round(a * k)), ..t.clone() }), format!("a {word} payment ({} in place of {})", fmt(round(a * k)), fmt(a)), 0.0)); },
+                        Clause::Levy(l) => if let Some(r) = lit(&l.rate) {
+                            let nr = if l.base == LevyBase::Head { round(r * k) } else { round(r * k).min(0.9) };
+                            let cost = self.comply * (self.revenue(l.base, r, &l.who) - self.revenue(l.base, nr, &l.who));
+                            variants.push((Clause::Levy(Levy { rate: fmt(nr), ..l.clone() }), format!("a {word} rate ({} in place of {})", fmt(nr), fmt(r)), cost));
+                        },
+                        Clause::Transfer(t) => if let Some(a) = lit(&t.amount) {
+                            let cost = (round(a * k) - a) * self.count(&t.who) / period_days(t.period);
+                            variants.push((Clause::Transfer(Transfer { amount: fmt(round(a * k)), ..t.clone() }), format!("a {word} payment ({} in place of {})", fmt(round(a * k)), fmt(a)), cost));
+                        },
                         Clause::Subsidy(u) => if let Some(f) = lit(&u.fraction) { let nf = round(f * k).min(1.0); if nf != f { variants.push((Clause::Subsidy(Subsidy { fraction: fmt(nf), ..u.clone() }), format!("a {word} share paid ({} in place of {})", fmt(nf), fmt(f)), 0.0)); } },
                         Clause::Price(p) => {
                             if let Some(m) = lit(&p.max) { let nm = round(m * if k < 1.0 { 0.85 } else { 1.15 }); variants.push((Clause::Price(PriceRule { max: fmt(nm), ..p.clone() }), format!("a {word} ceiling ({} in place of {})", fmt(nm), fmt(m)), 0.0)); }
@@ -472,6 +576,7 @@ impl<'a> Gen<'a> {
                     clauses.push(Clause::Repeal { statutes: vec![s.id] });
                     let base = s.title.trim_end_matches(" (amended)");
                     self.add(&format!("{base} (amended)"), format!("\"{}\" reissued with {what}.", s.title), clauses, &[], cost, 0.0);
+                    if let Some(c) = self.out.last_mut() { c.amends = Some(s.id); }
                 }
             }
         }
@@ -482,13 +587,16 @@ impl<'a> Gen<'a> {
         let here = self.jur;
         let day = w.day();
         for s in w.statutes.iter().filter(|s| s.is_active() && s.jur == here) {
-            if w.polity.bills.iter().any(|b| b.kind == BillKind::Repeal && b.target == Some(s.id) && !matches!(b.state, BillState::Passed | BillState::Failed { .. })) { continue; }
+            if in_question(w, s.id) { continue; }
             let binds = s.clauses.iter().any(|c| matches!(c, Clause::Conduct(_) | Clause::Instrument(_) | Clause::Price(_)));
             let recent = s.enacted_day.map(|d| day - d <= 14).unwrap_or(false);
             let aims: &'static [(Pref, f32)] = match (binds, recent) { (true, true) => &[(Pref::Autonomy, 0.5), (Pref::Continuity, 0.5)], (true, false) => &[(Pref::Autonomy, 0.5)], (false, true) => &[(Pref::Continuity, 0.5)], (false, false) => &[] };
-            // How they have found living under it counts for more than any reckoning.
-            let lived = -0.3 * decide::opinion(w, self.p, s.id);
-            self.out.push(Cand { pr: Proposal { statute: s.clone(), kind: BillKind::Repeal, target: Some(s.id) }, aims, cost: 0.0, extra: lived, score: 0.0 });
+            // How they have found living under it counts for more than any reckoning, and a crowd in the plaza against it is hard to overlook.
+            let lived = -0.3 * decide::opinion(w, self.p, s.id) + unrest::protest_against(w, s.id);
+            // What striking it would do to the treasury: what it brings in, less what it commits the treasury to.
+            let brings: f32 = s.clauses.iter().map(|c| match c { Clause::Levy(l) => lit(&l.rate).map(|r| self.comply * self.revenue(l.base, r, &l.who)).unwrap_or(0.0), _ => 0.0 }).sum();
+            let costs: f32 = s.clauses.iter().map(|c| self.outlay(c, true)).sum();
+            self.out.push(Cand { pr: Proposal { statute: s.clone(), kind: BillKind::Repeal, target: Some(s.id) }, aims, cost: brings - costs, extra: lived, score: 0.0, amends: None });
         }
     }
 
@@ -594,18 +702,27 @@ impl<'a> Gen<'a> {
     }
 }
 
-/// Can the treasury of `jur` bear another `cost` coins a day, as things stand?
-fn affordable(w: &World, jur: JurId, cost: f32) -> bool {
-    let j = w.polity.jur(jur);
-    let surplus = if jur == w.polity.town { (w.stats.revenue - w.stats.spending).max(0.0) } else { 0.0 };
-    j.shortfall_today <= 0.0 && cost <= surplus + j.treasury.max(0.0) / DAYS_PER_YEAR as f32
+/// Is a bill to amend or strike this statute already before the town?
+fn in_question(w: &World, sid: StatuteId) -> bool {
+    w.polity.bills.iter().filter(|b| !matches!(b.state, BillState::Passed | BillState::Failed { .. })).any(|b| match b.kind {
+        BillKind::Repeal => b.target == Some(sid),
+        BillKind::Enact => b.statute.clauses.iter().any(|c| matches!(c, Clause::Repeal { statutes } if statutes.contains(&sid))),
+    })
+}
+
+/// What the treasury of `jur` takes in on an ordinary day, going by the last week.
+fn income(w: &World, jur: JurId) -> f32 {
+    if jur != w.polity.town { return 0.0; }
+    let n = w.history.len().min(DAYS_PER_WEEK as usize);
+    if n == 0 { return w.stats.revenue; }
+    w.history[w.history.len() - n..].iter().map(|d| d.revenue).sum::<f32>() / n as f32
 }
 
 /// Everything this person might propose in `jur`, screened and ranked, best first.
 fn search(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bool, care: &[(PersonId, f32)], impact: Impact) -> Vec<Cand> {
     if jur.ix() >= w.polity.jurisdictions.len() { return Vec::new(); }
     let jname = if jur == w.polity.town { String::new() } else { w.polity.jur(jur).name.clone() };
-    let mut g = Gen { w, p, jur, jname, out: Vec::new(), matched: Vec::new() };
+    let mut g = Gen { w, p, jur, jname, out: Vec::new(), matched: Vec::new(), comply: compliance(w, jur) };
     if ordinary {
         g.spends();
         g.funds();
@@ -615,36 +732,46 @@ fn search(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bo
     }
     g.repeals();
     if constitutional { g.constitution(care); }
+    let committed = g.committed();
     let mut cands = g.out;
     cands.retain(|c| !c.pr.statute.is_constitutional() || constitutional);
     if !ordinary { cands.retain(|c| c.pr.statute.is_constitutional()); }
+    // One statute on a matter at a time: what is already treated by a statute in force, or by a bill before the town, is changed by amending that.
+    let pending = w.polity.bills.iter().filter(|b| b.kind == BillKind::Enact && b.jur == jur && !matches!(b.state, BillState::Passed | BillState::Failed { .. })).map(|b| &b.statute);
+    let treated: Vec<String> = w.statutes.iter().filter(|s| s.is_active() && s.jur == jur).chain(pending).flat_map(|s| s.clauses.iter().filter_map(subject)).collect();
+    cands.retain(|c| c.pr.kind != BillKind::Enact || c.amends.is_some() || !c.pr.statute.clauses.iter().filter_map(subject).any(|s| treated.contains(&s)));
     let load = burden(w, p, care);
     for c in cands.iter_mut() {
         let sign = if c.pr.kind == BillKind::Repeal { -1.0 } else { 1.0 };
         let prior: f32 = c.aims.iter().map(|(k, x)| load[*k as usize] * x).sum::<f32>() * PRIOR;
         c.score = sign * first_order_raw(w, care, &c.pr.statute, impact) + prior + c.extra;
     }
-    // The treasury is not bottomless. Spending it cannot bear must come with a levy that covers it;
-    // a levy on its own is worth looking at only when the treasury is failing those who depend on it.
-    let short = { let j = w.polity.jur(jur); j.shortfall_today > 0.0 || j.treasury < 7.0 * w.stats.spending.max(1.0) };
+    // The treasury is not bottomless. What it can bear beyond what the statutes in force already commit it to is
+    // what it takes in over that, and its reserve spread over a year. Spending it cannot bear must come with a levy
+    // that covers it - and covers whatever the treasury already owes and is not paying, or the new promise is worth
+    // no more than the old ones. A levy on its own, or a saving, is worth looking at when the treasury is failing
+    // those who depend on it.
+    let headroom = { let j = w.polity.jur(jur); income(w, jur) - committed + j.treasury.max(0.0) / DAYS_PER_YEAR as f32 };
+    let short = headroom < 0.0 || w.polity.jur(jur).shortfall_today > 0.0;
+    let affordable = |cost: f32| cost <= headroom;
     let rank = |a: &&Cand, b: &&Cand| b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal);
-    let mut levies: Vec<&Cand> = cands.iter().filter(|c| c.cost < 0.0 && matches!(c.pr.statute.clauses.first(), Some(Clause::Levy(_))) && c.pr.statute.clauses.len() == 1).collect();
+    let mut levies: Vec<&Cand> = cands.iter().filter(|c| c.cost < 0.0 && c.amends.is_none() && matches!(c.pr.statute.clauses.first(), Some(Clause::Levy(_))) && c.pr.statute.clauses.len() == 1).collect();
     levies.sort_by(rank);
-    let mut unfunded: Vec<&Cand> = cands.iter().filter(|c| c.cost > 0.0 && c.pr.kind == BillKind::Enact && !affordable(w, jur, c.cost)).collect();
+    let mut unfunded: Vec<&Cand> = cands.iter().filter(|c| c.cost > 0.0 && c.pr.kind == BillKind::Enact && c.amends.is_none() && !affordable(c.cost)).collect();
     unfunded.sort_by(rank);
     let mut paired = Vec::new();
     for s in unfunded.iter().take(3) {
-        for l in levies.iter().filter(|l| -l.cost >= 0.8 * s.cost).take(3) {
+        for l in levies.iter().filter(|l| -l.cost >= s.cost - headroom).take(3) {
             let mut st = s.pr.statute.clone();
             st.clauses.extend(l.pr.statute.clauses.iter().cloned());
             st.title = format!("{}, paid for by {}", s.pr.statute.title, l.pr.statute.title.to_lowercase());
             st.summary = format!("{} {}", s.pr.statute.summary, l.pr.statute.summary);
-            paired.push(Cand { pr: Proposal { statute: st, kind: BillKind::Enact, target: None }, aims: s.aims, cost: s.cost + l.cost, extra: s.extra + l.extra, score: s.score + l.score });
+            paired.push(Cand { pr: Proposal { statute: st, kind: BillKind::Enact, target: None }, aims: s.aims, cost: s.cost + l.cost, extra: s.extra + l.extra, score: s.score + l.score, amends: None });
         }
     }
     let need = if short { 0.05 + 0.2 * w.person(p).prefs[Pref::Community] } else { 0.0 };
     for c in cands.iter_mut() {
-        if c.cost > 0.0 && c.pr.kind == BillKind::Enact && !affordable(w, jur, c.cost) { c.score = f32::NEG_INFINITY; }
+        if c.cost > 0.0 && c.pr.kind == BillKind::Enact && !affordable(c.cost) { c.score = f32::NEG_INFINITY; }
         if c.cost < 0.0 { c.score += need; }
     }
     cands.extend(paired);
@@ -675,7 +802,9 @@ pub fn survey(w: &World, p: PersonId, jur: JurId) -> Vec<Proposal> {
 fn finish(w: &World, p: PersonId, mut pr: Proposal) -> Proposal {
     if pr.kind == BillKind::Repeal { return pr; }
     let s = &mut pr.statute;
-    let taken = |t: &str| w.statutes.iter().any(|x| x.is_active() && x.title.eq_ignore_ascii_case(t)) || w.polity.bills.iter().any(|b| b.kind == BillKind::Enact && !matches!(b.state, BillState::Failed { .. }) && b.statute.title.eq_ignore_ascii_case(t));
+    // (A statute this draft strikes does not stand in the way of its title.)
+    let struck: Vec<StatuteId> = s.clauses.iter().filter_map(|c| match c { Clause::Repeal { statutes } => Some(statutes.clone()), _ => None }).flatten().collect();
+    let taken = |t: &str| w.statutes.iter().any(|x| x.is_active() && !struck.contains(&x.id) && x.title.eq_ignore_ascii_case(t)) || w.polity.bills.iter().any(|b| b.kind == BillKind::Enact && !matches!(b.state, BillState::Passed | BillState::Failed { .. }) && b.statute.title.eq_ignore_ascii_case(t));
     if taken(&s.title) {
         let base = s.title.clone();
         for n in 2..50 { s.title = format!("{base} ({n})"); if !taken(&s.title) { break; } }
@@ -700,8 +829,12 @@ pub(super) fn draft_for(w: &mut World, p: PersonId, jur: JurId, ordinary: bool, 
 /// The search: a cheap first-order reckoning over the space of statutes, down to the few drafts worth weighing properly.
 fn finalists(w: &mut World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bool, care: &[(PersonId, f32)], sight: Sight) -> Vec<Proposal> {
     let mut offered = Vec::new();
+    let day = w.day();
     for c in search(w, p, jur, ordinary, constitutional, care, sight.impact) {
         if offered.len() >= FINALISTS || c.score <= 0.0 { break; }
+        // What they weighed not long ago and found wanting they do not weigh again.
+        let key = key_of(&c.pr);
+        if w.gov.weighed.iter().any(|(q, k, d)| *q == p && *k == key && day - *d < REMEMBERED) { continue; }
         let pr = finish(w, p, c.pr);
         if pr.kind == BillKind::Enact && !law::validate(w, &pr.statute).is_empty() { continue; }
         offered.push(pr);
@@ -763,13 +896,18 @@ pub struct Drafting {
 pub(super) fn morning(w: &mut World) {
     if !w.settings.npc_legislation || w.is_fork() { return; }
     let day = w.day();
-    w.gov.drafted.retain(|(p, d)| day - *d < DRAFT_EVERY && w.persons.get(p.ix()).map(|x| x.present).unwrap_or(false));
+    w.gov.drafted.retain(|(p, d)| day - *d < DRAFT_EVERY * 4 && w.persons.get(p.ix()).map(|x| x.present).unwrap_or(false));
+    w.gov.weighed.retain(|(_, _, d)| day - *d < REMEMBERED);
     // Whatever was not finished yesterday is put aside.
     w.gov.drafting.clear();
     let mut sat = 0;
     for (p, jur) in legislators(w) {
         if sat >= DRAFTS_A_DAY { break; }
-        if w.gov.drafted.iter().any(|(q, _)| *q == p) { continue; }
+        // A bill that falls costs its sponsor some standing with their fellows: they wait the longer before bringing another.
+        let fallen = w.polity.bills.iter().filter(|b| b.sponsor == Actor::Person(p) && matches!(b.state, BillState::Failed { .. }) && day - b.introduced_day < REMEMBERED).count() as i32;
+        let wait = DRAFT_EVERY * (1 + fallen.min(3));
+        if w.gov.drafted.iter().any(|(q, d)| *q == p && day - *d < wait) { continue; }
+        w.gov.drafted.retain(|(q, _)| *q != p);
         if w.polity.bills.iter().any(|b| b.sponsor == Actor::Person(p) && !matches!(b.state, BillState::Passed | BillState::Failed { .. })) { continue; }
         let (ordinary, constitutional) = (can_propose(w, Actor::Person(p), jur, false), can_propose(w, Actor::Person(p), jur, true));
         if !ordinary && !constitutional { continue; }
@@ -798,9 +936,16 @@ pub(super) fn on_slot(w: &mut World) {
         if spent && !forecast::free_now(w) { return; }
         let care = care_set(w, p);
         let v = judge(w, p, &care, &offered[d.weighed], Sight::full());
-        let st = &mut w.gov.drafting[0];
-        if v > 0.0 && st.best.map(|(_, b)| v > b).unwrap_or(true) { st.best = Some((d.weighed, v)); }
-        st.weighed += 1;
+        // Worth carrying only if it is worth more to them than the trouble of carrying it; and the first that is, they carry.
+        if v > bother(w, p) {
+            let st = &mut w.gov.drafting[0];
+            st.best = Some((d.weighed, v));
+            st.weighed = offered.len();
+        } else {
+            let key = key_of(&offered[d.weighed]);
+            w.gov.weighed.push((p, key, w.day()));
+            w.gov.drafting[0].weighed += 1;
+        }
         return;
     }
     w.gov.drafting.remove(0);

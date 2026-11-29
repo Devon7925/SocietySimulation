@@ -52,8 +52,6 @@ const MAX_STRUCK: usize = 6;
 const UPHEAVAL: f32 = 0.03;
 // Calibrates what someone of ordinary nerve who finds the government wholly rightful reckons they put at hazard by pulling it down.
 const HAZARD: f32 = 0.2;
-/// How a view of a statute (-1..=1) is read back as the change in wellbeing behind it (the reverse of how `life` forms views).
-const VIEW_SCALE: f32 = 8.0;
 
 /// How aggrieved a person is: how far they find the government less than
 /// rightful, and how far they have fallen below the life they were used to.
@@ -77,7 +75,7 @@ pub fn stake_in_change(w: &World, p: PersonId) -> f32 {
 }
 
 /// What a view this bad of a statute says it has cost them, in wellbeing.
-fn cost_behind(view: f32) -> f32 { view.clamp(0.0, 0.95).atanh() / VIEW_SCALE }
+fn cost_behind(view: f32) -> f32 { decide::felt_change(view.max(0.0)) }
 
 /// The statute a person holds most against the government, if any, and how strongly.
 fn cause_of(w: &World, p: PersonId) -> Option<(StatuteId, f32)> {
@@ -443,6 +441,10 @@ pub(super) fn blamed(w: &World, rebels: &[PersonId], opposed: &[StatuteId], foug
     for s in opposed.iter().filter_map(|s| w.statute(*s)) {
         if let Some(a) = s.sponsor { offices.extend(w.polity.offices.iter().filter(|o| !o.abolished && o.holder == Some(a)).map(|o| o.id)); }
         let how = s.passed_by.as_str();
+        // A decree nobody put their name to is laid at the door of whoever may decree.
+        if how == "decree" && s.sponsor.is_none() {
+            offices.extend(w.polity.offices.iter().filter(|o| !o.abolished && o.def.powers.contains(&Power::Decree) && w.polity.within(s.jur, o.jur)).map(|o| o.id));
+        }
         if let Some(name) = how.strip_prefix("vote of the ") {
             let name = name.trim_end_matches(" over a veto");
             bodies.extend(w.polity.bodies.iter().filter(|b| !b.abolished && b.def.name.eq_ignore_ascii_case(name) && w.polity.within(s.jur, b.jur)).map(|b| b.id));

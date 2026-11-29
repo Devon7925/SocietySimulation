@@ -15,6 +15,8 @@ use std::cmp::Ordering;
 
 /// Days between the call of an election and polling day.
 pub(super) const NOMINATION_DAYS: i32 = 3;
+/// How far a change in a voter's own wellbeing since they grew used to things moves their rating of whoever holds the seat (as a forecast change of the same size would, twice over: it has happened).
+const RECORD: f32 = 8.0;
 pub(super) const POLL_OPENS: f32 = 8.0;
 pub(super) const POLL_CLOSES: f32 = 20.0;
 const MAX_CANDIDATES: usize = 6;
@@ -709,9 +711,13 @@ pub(super) fn has_ballot(w: &World, p: PersonId) -> bool {
 /// How a voter rates a candidate: what the candidate's platform is forecast
 /// to do for the voter (as the voter reads it), how alike the two see the
 /// standing statutes, and what the voter thinks of them as a person.
-fn rate(w: &mut World, voter: PersonId, cand: PersonId, outlook: f32) -> f32 {
+/// Someone who already holds the seat is also judged on their record, which
+/// to a voter is how the voter's own life has gone against what they were
+/// used to while that person sat.
+fn rate(w: &mut World, voter: PersonId, cand: PersonId, outlook: f32, sitting: bool) -> f32 {
     let seen = if outlook != 0.0 { decide::perceive(w, voter, outlook) } else { 0.0 };
-    (seen * 4.0).clamp(-1.5, 1.5) + 0.5 * alignment(w, voter, cand) + 0.8 * decide::regard(w, voter, cand)
+    let record = if sitting { let v = w.person(voter); if v.civic.accustomed_set { (RECORD * (v.wellbeing.total - v.civic.accustomed)).clamp(-1.5, 1.5) } else { 0.0 } } else { 0.0 };
+    (seen * 4.0).clamp(-1.5, 1.5) + record + 0.5 * alignment(w, voter, cand) + 0.8 * decide::regard(w, voter, cand)
 }
 
 pub(super) fn cast(w: &mut World, p: PersonId) {
@@ -725,7 +731,12 @@ pub(super) fn cast(w: &mut World, p: PersonId) {
                 .map(|(c, x)| (c, x.person, x.outlook.get(p.ix()).copied().unwrap_or(0.0))).collect()
         };
         let mut scores: Vec<(usize, f32)> = Vec::with_capacity(field.len());
-        for (c, cand, outlook) in field { let s = rate(w, p, cand, outlook); scores.push((c, s)); }
+        let seat = w.gov.elections[ix].seat;
+        for (c, cand, outlook) in field {
+            let sitting = match seat { SeatRef::Office(o) => w.polity.office(o).holder == Some(Actor::Person(cand)), SeatRef::Body(b) => w.polity.body(b).members.contains(&Actor::Person(cand)) };
+            let s = rate(w, p, cand, outlook, sitting);
+            scores.push((c, s));
+        }
         scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal).then(a.0.cmp(&b.0)));
         let mean = scores.iter().map(|(_, s)| *s).sum::<f32>() / scores.len().max(1) as f32;
         let approved = scores.iter().filter(|(_, s)| *s > mean).count().max(1) as u16;

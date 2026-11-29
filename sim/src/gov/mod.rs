@@ -190,6 +190,8 @@ pub struct GovState {
     pub drafted: Vec<(PersonId, i32)>,
     /// Those at their drafting today, each some way through it (see `draft::on_slot`).
     pub drafting: Vec<draft::Drafting>,
+    /// Drafts weighed and found not worth carrying: who weighed what (`draft::key_of`), and on which day.
+    pub weighed: Vec<(PersonId, u64, i32)>,
     pub unrest: Unrest,
 }
 

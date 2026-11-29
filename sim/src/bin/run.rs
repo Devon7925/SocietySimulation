@@ -157,7 +157,8 @@ fn hard_decrees(w: &mut World, oppress: bool, weak_watch: bool) {
         let def = w.polity.units.iter().find(|u| !u.disbanded).map(|u| u.def.clone());
         if let Some(d) = def { laws.push(decree_of("The Watch on Short Pay", "The watch is to serve for one coin a day.", vec![Clause::Unit(UnitDef { wage: 1.0, ..d })])); }
     }
-    for s in laws { law::enact(w, s, "decree"); }
+    // As the player would: by the Sovereign's own decree, with the Sovereign's name on it.
+    for s in laws { if gov::introduce(w, s.clone(), society::polity::Actor::Player, society::polity::BillKind::Enact, None).is_err() { law::enact(w, s, "decree"); } }
 }
 
 /// Who is aggrieved, who is out, and against what.
