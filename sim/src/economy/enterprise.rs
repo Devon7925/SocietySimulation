@@ -84,21 +84,32 @@ fn trade(w: &World, kind: FirmKind) -> Option<Trade> {
     Some(Trade { kind, price, inputs, floor: export_price(w, good), custom: (m.sales + w.econ.import_rate[good as usize]).max(1.0), to_let, build: build_cost(w, kind) })
 }
 
-/// What someone working alone at a trade would expect to clear in a day:
-/// what they would make, sold at what the good would fetch once their own
-/// output is added to what custom already takes (it is the same coin chasing
-/// more goods), less what goes into it.
-fn prospect(w: &World, t: &Trade, p: PersonId) -> f32 {
-    let made = daily_output(w, t.kind, labour::effort_as_owner(w, p)) * 6.0 / DAYS_PER_WEEK as f32;
-    let price = (t.price * t.custom / (t.custom + made)).max(t.floor);
-    made * (price - t.inputs)
+/// What someone setting up in a trade would expect to clear in a day, and
+/// with how many hired hands (none to three, whichever pays best): what they
+/// would make between them, sold at what the good would fetch once that is
+/// added to what custom already takes (it is the same coin chasing more
+/// goods; never less than the trader gives), less what goes into it and the
+/// hands' wages at the going rate.
+fn prospect(w: &World, t: &Trade, p: PersonId) -> (f32, u32) {
+    let own = labour::effort_as_owner(w, p);
+    let wage = w.stats.median_wage.max(1.0);
+    let mut best = (f32::MIN, 0);
+    for hands in 0..=3u32 {
+        let made = daily_output(w, t.kind, own + hands as f32 * 0.85) * 6.0 / DAYS_PER_WEEK as f32;
+        let price = (t.price * t.custom / (t.custom + made)).max(t.floor);
+        let clear = made * (price - t.inputs) - hands as f32 * wage;
+        if clear > best.0 { best = (clear, hands); }
+    }
+    best
 }
 
 /// How the venture would change the wellbeing of `p` as they reckon it, and what it would cost them to start.
-fn appeal(w: &World, t: &Trade, p: PersonId) -> Option<(f32, f32)> {
+fn appeal(w: &World, t: &Trade, p: PersonId) -> Option<(f32, f32, u32)> {
     let per = w.person(p);
     let h = w.household(per.household);
-    let outlay = t.to_let.map(|x| x.1).unwrap_or(t.build).min(t.build) + STAKE;
+    let (clear, hands) = prospect(w, t, p);
+    // The till must hold a week's wages for the hands before anything is sold.
+    let outlay = t.to_let.map(|x| x.1).unwrap_or(t.build).min(t.build) + STAKE + hands as f32 * w.stats.median_wage.max(1.0) * 7.0;
     // They do not stake the roof over their heads or next week's bread.
     if h.money < outlay + crate::decide::cushion(w, h) { return None; }
     let day = w.day();
@@ -108,7 +119,7 @@ fn appeal(w: &World, t: &Trade, p: PersonId) -> Option<(f32, f32)> {
     let wealth = |coins: f32| crate::life::wealth_part((h.money + owned + coins) / adults, col);
 
     let now = per.income.avg.max(0.0);
-    let gain = (prospect(w, t, p) - now) * HORIZON;
+    let gain = (clear - now) * HORIZON;
     // If it fails: the builders' pay and the stake are gone, and a season's wages with them.
     let lost = 0.6 * outlay + now * HORIZON * 0.25;
     let sure = 0.55 + 0.25 * per.skill.clamp(0.0, 1.0);
@@ -123,14 +134,14 @@ fn appeal(w: &World, t: &Trade, p: PersonId) -> Option<(f32, f32)> {
     if per.job.is_none() { parts[Pref::Leisure as usize] = (parts[Pref::Leisure as usize] - 0.3).clamp(-1.0, 1.0); }
     parts[Pref::Continuity as usize] = (parts[Pref::Continuity as usize] - 0.04).clamp(-1.0, 1.0);
     let delta = crate::life::reweigh(&per.prefs, parts).total - crate::life::reweigh(&per.prefs, per.wellbeing.parts).total;
-    Some((delta, outlay))
+    Some((delta, outlay, hands))
 }
 
 fn may_found(w: &World, p: &Person, day: i32) -> bool {
     if !p.present || p.jailed_until.is_some() || w.demo.is_leaving(p.household) { return false; }
     let age = p.age_on(day);
     if !(17.0..ELDER_AGE - 4.0).contains(&age) || p.job.as_ref().is_some_and(|j| j.owner) { return false; }
-    // One business to a household: whoever has one already puts their coin into that.
+    // One business to a household: whoever has one already puts their coin into that (see `build_on`).
     !w.firms.iter().any(|f| f.owner == Owner::Household(p.household) && !f.kind.is_org())
 }
 
@@ -142,16 +153,16 @@ pub(crate) fn weekly(w: &mut World) {
     for kind in TRADES {
         let Some(t) = trade(w, kind) else { continue };
         // Of all who would, the keenest goes first; the rest wait to see how it goes for them.
-        let mut best: Option<(PersonId, f32)> = None;
+        let mut best: Option<(PersonId, f32, u32)> = None;
         for i in 0..w.persons.len() {
             if !may_found(w, &w.persons[i], day) { continue; }
             let p = PersonId(i as u32);
-            let Some((delta, _)) = appeal(w, &t, p) else { continue };
-            if delta > WORTH_IT && best.map(|b| delta > b.1).unwrap_or(true) { best = Some((p, delta)); }
+            let Some((delta, _, hands)) = appeal(w, &t, p) else { continue };
+            if delta > WORTH_IT && best.map(|b| delta > b.1).unwrap_or(true) { best = Some((p, delta, hands)); }
         }
-        let Some((p, delta)) = best else { continue };
+        let Some((p, delta, hands)) = best else { continue };
         if crate::decide::perceive(w, p, delta) <= WORTH_IT { continue; }
-        set_up(w, p, &t);
+        set_up(w, p, &t, hands);
     }
 }
 
@@ -174,7 +185,8 @@ fn install(w: &mut World, fid: FirmId, p: PersonId) {
 }
 
 /// `p` sets up in a trade: buys a shut business of the kind if one is to be had, otherwise builds.
-fn set_up(w: &mut World, p: PersonId, t: &Trade) {
+fn set_up(w: &mut World, p: PersonId, t: &Trade, hands: u32) {
+    let float = STAKE + hands as f32 * w.stats.median_wage.max(1.0) * 7.0;
     let h = w.person(p).household;
     let kind = t.kind;
     // Taking a building is something the law may have a view on.
@@ -198,14 +210,14 @@ fn set_up(w: &mut World, p: PersonId, t: &Trade) {
         let name = w.firms[fid.ix()].name.clone();
         // The new owner clears what the old one owed and puts a float in the till.
         let debt = (-w.firms[fid.ix()].cash).max(0.0);
-        let put = (STAKE + debt).min(w.households[h.ix()].money.max(0.0));
+        let put = (float + debt).min(w.households[h.ix()].money.max(0.0));
         w.households[h.ix()].money -= put;
         let f = &mut w.firms[fid.ix()];
         f.cash += put;
         f.price = f.price.min(t.price).max(t.floor);
         f.sell_price = f.price;
         f.vacancies = 0;
-        f.econ = FirmEcon { founded_day: Some(today), ..FirmEcon::default() };
+        f.econ = FirmEcon { founded_day: Some(today), crew_plan: hands, ..FirmEcon::default() };
         w.econ.founded += 1;
         w.chronicle_about("economy", format!("{who} bought the shut {name} and opened it again."), vec![p], None);
         w.note(p, "work", format!("I have bought {name}. From now on I work for myself."));
@@ -228,7 +240,7 @@ fn set_up(w: &mut World, p: PersonId, t: &Trade) {
     purse -= buy_materials(w, Good::Wood, wood, purse);
     purse -= buy_materials(w, Good::Wares, wares, purse);
     purse -= housing::pay_builders(w, labour.min(purse.max(0.0)));
-    let put = STAKE.min((w.households[h.ix()].money + purse).max(0.0));
+    let put = float.min((w.households[h.ix()].money + purse).max(0.0));
     w.households[h.ix()].money += purse - put;
 
     let id = FirmId(w.firms.len() as u32);
@@ -237,7 +249,7 @@ fn set_up(w: &mut World, p: PersonId, t: &Trade) {
         id, kind, name: name.clone(), place, owner: Owner::None, jur: w.polity.town, manager: None, workers: Vec::new(), open: true, suspended: false, illicit: None,
         cash: put, stock: 0.0, input: 0.0, price: t.price.max(t.floor), sell_price: t.price.max(t.floor), wage_offer: w.stats.median_wage.max(1.0), vacancies: 0,
         capacity: crate::worldgen::firm_capacity(kind), today: Ledger::default(), yesterday: Ledger::default(), avg_sales: 0.0, avg_profit: 0.0, effort_now: 0.0,
-        econ: FirmEcon { founded_day: Some(today), ..FirmEcon::default() },
+        econ: FirmEcon { founded_day: Some(today), crew_plan: hands, ..FirmEcon::default() },
     });
     w.places[place.ix()].firm = Some(id);
     install(w, id, p);
@@ -269,36 +281,34 @@ fn give_up(w: &mut World) {
     }
 }
 
-/// A trade whose every maker is working with as many hands as the premises
-/// hold, while custom still goes begging: the one doing best out of it
-/// builds on, to hold one more.
+/// A firm working with as many hands as its premises hold, while the town's
+/// makers cannot meet their custom and one more hand would pay, builds on to
+/// hold another - provided the building pays for itself within the season.
 fn build_on(w: &mut World) {
-    for kind in TRADES {
+    let week = 6.0 / DAYS_PER_WEEK as f32;
+    for i in 0..w.firms.len() {
+        let (kind, n, cap, wage, cash, usual) = { let f = &w.firms[i]; (f.kind, f.workers.len(), f.capacity as usize, f.wage_offer, f.cash, f.econ.usual_price) };
         let Some(good) = kind.output() else { continue };
+        if !w.firms[i].open || w.firms[i].suspended || !matches!(w.firms[i].owner, Owner::Household(_) | Owner::Coop(_)) { continue; }
+        if cap == 0 || n < cap || cap >= 2 * crate::worldgen::firm_capacity(kind) as usize || w.firms[i].econ.watched < 28 { continue; }
+        let eff = w.firms[i].workers.iter().map(|p| { let e = w.person(*p).work.effort; if e > 0.0 { e } else { 0.8 } }).sum::<f32>() / n.max(1) as f32;
+        let more = daily_output(w, kind, (n + 1) as f32 * eff) - daily_output(w, kind, n as f32 * eff);
         let m = market_view(w, good);
-        if m.fewest != usize::MAX || m.most == 0 { continue; }
-        let Some(best) = w.firms.iter().filter(|f| f.kind == kind && f.open && !f.suspended && !f.kind.is_org() && f.capacity < 2 * crate::worldgen::firm_capacity(kind))
-            .max_by(|a, b| a.avg_profit.total_cmp(&b.avg_profit).then(b.id.cmp(&a.id))).map(|f| f.id) else { continue };
-        let (eff_out, wage) = {
-            let f = &w.firms[best.ix()];
-            let n = f.workers.len();
-            let eff = if n > 0 { f.workers.iter().map(|p| { let e = w.person(*p).work.effort; if e > 0.0 { e } else { 0.8 } }).sum::<f32>() / n as f32 } else { 0.8 };
-            (daily_output(w, kind, (n + 1) as f32 * eff) - daily_output(w, kind, n as f32 * eff), f.wage_offer)
-        };
-        let week = 6.0 / DAYS_PER_WEEK as f32;
-        if wanted_of(w, good, &m) - m.can_make < 0.5 * eff_out * week { continue; }
-        // One more place: a fifth of what a building of the kind costs, and it must pay for itself within the season.
-        let cost = 0.2 * build_cost(w, kind);
+        let short = wanted_of(w, good, &m) - m.can_make > 0.5 * more * week;
         let inputs = kind.input().map(|g| market_price(w, g)).unwrap_or(0.0) * input_per_unit(kind);
-        let worth = eff_out * week * (w.firms[best.ix()].econ.usual_price - inputs) - wage;
-        if worth * HORIZON < cost || w.firms[best.ix()].cash < cost + 20.0 { continue; }
+        if !short { continue; }
+        let price = usual.max(export_price(w, good));
+        let worth = more * (price - inputs) - wage;
+        // One more place costs a fifth of what a building of the kind does.
+        let cost = 0.2 * build_cost(w, kind);
+        if worth * week * HORIZON < cost || cash < cost + 20.0 { continue; }
         let (wood, wares, labour) = materials(w, kind);
         let mut purse = cost;
-        w.firms[best.ix()].cash -= cost;
+        w.firms[i].cash -= cost;
         purse -= buy_materials(w, Good::Wood, wood * 0.2, purse);
         purse -= buy_materials(w, Good::Wares, wares * 0.2, purse);
         purse -= housing::pay_builders(w, (labour * 0.2).min(purse.max(0.0)));
-        let f = &mut w.firms[best.ix()];
+        let f = &mut w.firms[i];
         f.cash += purse;
         f.capacity += 1;
         let name = f.name.clone();

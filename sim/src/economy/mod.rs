@@ -108,11 +108,14 @@ pub struct EconState {
     pub import_rate: [f32; N_GOODS],
     /// Businesses set up or bought and reopened by townspeople since the founding (`enterprise`).
     pub founded: u32,
+    /// The least that anyone now without work would take for a day (0 when nobody is looking): firms
+    /// with room try offering less only while there is someone who might take it. Refreshed each morning.
+    pub idle_reserve: f32,
     /// The day someone last wanted to build premises and found no ground free.
     pub no_room_day: i32,
 }
 impl Default for EconState {
-    fn default() -> Self { EconState { trader_mult: [1.0; N_GOODS], trader_sold: 0.0, trader_bought: 0.0, imported_today: [0.0; N_GOODS], import_rate: [0.0; N_GOODS], founded: 0, no_room_day: -10_000 } }
+    fn default() -> Self { EconState { trader_mult: [1.0; N_GOODS], trader_sold: 0.0, trader_bought: 0.0, imported_today: [0.0; N_GOODS], import_rate: [0.0; N_GOODS], founded: 0, idle_reserve: 0.0, no_room_day: -10_000 } }
 }
 
 /// Per-firm state private to this module.
@@ -125,6 +128,8 @@ pub struct FirmEcon {
     pub given_up: bool,
     /// The day a townsperson set it up or bought it shut (None for the founding firms).
     pub founded_day: Option<i32>,
+    /// Hands the founder reckoned on taking on to begin with.
+    pub crew_plan: u32,
     /// Days running at a loss (falls by one for each day without).
     pub loss_days: u32,
     /// Days the current vacancy has stayed open.
@@ -215,6 +220,21 @@ pub fn end_of_day(w: &mut World) {
     if w.weekday() == REST_DAY { housing::weekly(w); }
 }
 
+/// Labour every producing firm spends on itself before anything is made:
+/// fetching and carrying, minding the stall, keeping tools and books. It is
+/// most of one person's day, however many work there.
+///
+/// This is what gives a firm a sensible size. Output is `A * yield_of(labour)`
+/// with diminishing returns to the labour that is left, so the first hands
+/// add a great deal and later ones less: a business worked alone is a thin
+/// living, three to six people share the overhead well, and a crowded one is
+/// worth splitting. (Without it one person alone was the most productive firm
+/// of all, and nobody could have paid a hand what the hand could make alone.)
+pub const OVERHEAD: f32 = 0.8;
+
+/// What `labour` units of effective labour yield, before the firm's productivity is applied.
+pub fn yield_of(labour: f32) -> f32 { (labour - OVERHEAD).max(0.0).powf(0.7) }
+
 /// Not a positive amount (zero, negative or not a number): nothing to move.
 pub(crate) fn nothing(x: f32) -> bool { x.is_nan() || x <= 0.0 }
 
@@ -222,8 +242,9 @@ pub(crate) fn nothing(x: f32) -> bool { x.is_nan() || x <= 0.0 }
 
 /// Units of output per hour from one unit of effective labour (before diminishing returns and `Tech`).
 pub(crate) fn productivity(kind: FirmKind) -> f32 {
-    // Calibrates output per unit of labour: founding crews make about what the town uses.
-    match kind { FirmKind::Farm => 1.2, FirmKind::Lumberyard => 1.4, FirmKind::Workshop => 0.6, FirmKind::Brewery => 1.4, _ => 0.0 }
+    // Calibrates output per unit of labour: founding crews (four to a farm, a yard and a workshop, three
+    // to the brewery) make about what the town uses, after the labour every firm spends on itself.
+    match kind { FirmKind::Farm => 1.45, FirmKind::Lumberyard => 1.69, FirmKind::Workshop => 0.724, FirmKind::Brewery => 1.82, _ => 0.0 }
 }
 /// Units of input used per unit made (per cup, for a tavern).
 pub(crate) fn input_per_unit(kind: FirmKind) -> f32 {

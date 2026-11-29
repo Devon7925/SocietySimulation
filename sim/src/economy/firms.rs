@@ -11,7 +11,7 @@ use crate::statute::{Act, Action, Clause, Mode};
 
 /// What `labour` units of effective labour (effort summed over workers) make in a full day.
 pub(crate) fn daily_output(w: &World, kind: FirmKind, labour: f32) -> f32 {
-    productivity(kind) * tech_factor(w, kind) * labour.max(0.0).powf(0.7) * WORK_DAY_SLOTS / SLOTS_PER_HOUR as f32
+    productivity(kind) * tech_factor(w, kind) * yield_of(labour) * WORK_DAY_SLOTS / SLOTS_PER_HOUR as f32
 }
 
 /// Mean effective labour per worker as last observed (0.8 for those who have not yet worked).
@@ -82,6 +82,15 @@ pub(crate) fn plan_firms(w: &mut World) {
         let today = std::mem::take(&mut w.econ.imported_today[g]);
         w.econ.import_rate[g] += 2.0 * TREND * (today - w.econ.import_rate[g]);
     }
+    // What the cheapest idle hand in town would work for (see `EconState::idle_reserve`).
+    let day = w.day();
+    let mut least = f32::MAX;
+    for i in 0..w.persons.len() {
+        let p = &w.persons[i];
+        if !p.present || p.job.is_some() || p.jailed_until.is_some() || !(ADULT_AGE..ELDER_AGE).contains(&p.age_on(day)) { continue; }
+        least = least.min(labour::reservation_wage(w, p.id));
+    }
+    w.econ.idle_reserve = if least < f32::MAX { least.max(1.0) } else { 0.0 };
     for i in 0..w.firms.len() { plan_firm(w, FirmId(i as u32)); }
 }
 
@@ -316,6 +325,10 @@ fn plan_firm(w: &mut World, fid: FirmId) {
         let _ = made;
         // Calibrates how much of one more hand's output must be wanted before a place is opened.
         let short = settled && n == m.fewest && wanted - m.can_make > 0.5 * (out(n + 1) - out(n)) * week;
+        // A business just set up takes on the hands its founder reckoned on (`enterprise`): it has
+        // custom to win, not custom to wait for.
+        let starting = { let e = &w.firms[fid.ix()].econ; e.founded_day.is_some_and(|d| today - d < 56) && n < 1 + e.crew_plan as usize };
+        let short = short || starting;
         let piling = settled && n > 0 && n == m.most && m.shed > m.target && m.can_make - (out(n) - out(n - 1)) * week >= m.sales * 1.02;
         let abroad_net = abroad - in_px * input_per_unit(kind);
         let mrp_next = (out(n + 1) - out(n)) * if short { p_net.max(abroad_net) } else { abroad_net };
@@ -337,12 +350,16 @@ fn plan_firm(w: &mut World, fid: FirmId) {
             if f.vacancies > 0 {
                 // A place nobody takes is a place that pays too little.
                 f.econ.unfilled += 1;
-                if f.econ.unfilled >= 2 { f.wage_offer = (mrp_next * 0.97 / wcost).min(f.wage_offer * 1.04); }
+                if f.econ.unfilled >= 2 { f.wage_offer = (mrp_next * 0.97 / wcost).min(f.wage_offer * 1.08); }
             } else {
                 f.econ.unfilled = 0;
-                // Customers would take more, but another hand would not pay at this wage: try offering less.
-                // (With no call for more goods there is no place to fill, and nothing to offer.)
-                if n < cap && short { f.wage_offer = (f.wage_offer * 0.985).max(1.0); }
+                // Another hand would not pay at this wage: while there is anyone in town looking for
+                // work, try offering less - down to what the cheapest of them would take, and no
+                // further. (What the hand would make is worth the going price if customers would
+                // take it, and what the trader gives if not: so when work is short at home, labour
+                // gets cheap enough to be worth employing for the trader, and no cheaper.)
+                let idle = w.econ.idle_reserve;
+                if n < cap && idle > 0.0 { f.wage_offer = (f.wage_offer * 0.985).max(idle * 0.95).max(1.0).min(f.wage_offer); }
             }
             // A hand is let go when goods are piling up and the firm could do without them, when they
             // bring in less than half their wage whatever the price, or when the till is empty.
@@ -649,7 +666,7 @@ pub(crate) fn produce(w: &mut World) {
         if a > 0.0 {
             if !w.firms[i].open || w.firms[i].suspended { continue; }
             if !conduct::production_allowed(w, FirmId(i as u32)) { continue; }
-            let mut out = a * tech_factor(w, kind) * e.powf(0.7) / SLOTS_PER_HOUR as f32;
+            let mut out = a * tech_factor(w, kind) * yield_of(e) / SLOTS_PER_HOUR as f32;
             let per = input_per_unit(kind);
             let f = &mut w.firms[i];
             if per > 0.0 {

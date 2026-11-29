@@ -103,7 +103,7 @@ fn production_consumes_inputs() {
     let i = t.workshop.ix();
     w.firms[i].effort_now = 2.0;
     on_slot(&mut w);
-    let out = productivity(FirmKind::Workshop) * 2f32.powf(0.7) / 4.0;
+    let out = productivity(FirmKind::Workshop) * yield_of(2.0) / 4.0;
     assert!(near(w.firms[i].stock, 20.0 + out) && near(w.firms[i].input, 10.0 - out), "one unit of wood per unit of wares");
     assert!(near(w.firms[i].today.produced, out));
     assert_eq!(w.firms[i].effort_now, 0.0, "effort is spent each slot");
@@ -130,7 +130,7 @@ fn production_consumes_inputs() {
     w.firms[i].effort_now = 2.0;
     let before = w.firms[i].stock;
     on_slot(&mut w);
-    assert!(near(w.firms[f].stock, 20.0 + 1.2 * 3f32.powf(0.7) / 4.0) && near(w.firms[f].input, 10.0));
+    assert!(near(w.firms[f].stock, 20.0 + productivity(FirmKind::Farm) * yield_of(3.0) / 4.0) && near(w.firms[f].input, 10.0));
     assert!(w.firms[i].stock == before && w.firms[i].effort_now == 0.0);
 }
 

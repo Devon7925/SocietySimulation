@@ -82,11 +82,15 @@ pub fn founding_statutes() -> Vec<Statute> {
         ),
         charter(
             "The Tithe",
-            "A tenth of everyone's income from wages, profit and rent goes to the town's treasury, and the clerk keeps a roll of incomes to see that it does.",
+            "A tenth of everyone's income from wages, profit and rent goes to the town's treasury, and the clerk keeps a roll of incomes to see that it does. What the treasury holds beyond four hundred coins it gives back: three coins a week to every adult while it stands above that.",
             vec![
                 Clause::Levy(Levy { label: "tithe".into(), base: LevyBase::Income, rate: "0.1".into(), who: "true".into(), good: None, evasion_fine_multiple: 2.0, evasion_jail_days: 0.0 }),
                 // Without a roll to check against, one clerk finds a tenth of what is hidden and the tithe is paid by the scrupulous alone.
                 Clause::Instrument(InstrumentDef { label: "tithe roll".into(), kind: InstrumentKind::Registry { of: Register::Income }, on: true }),
+                // The founders' fisc has nothing to spend a surplus on: left alone it would lock up the town's coin
+                // year by year. So what the chest does not need goes back to those it came from (until someone
+                // legislates a better use for it).
+                Clause::Transfer(Transfer { label: "tithe returned".into(), amount: "treasury > 400 ? 3 : 0".into(), period: Period::Week, who: "is_adult".into() }),
             ],
         ),
         charter(

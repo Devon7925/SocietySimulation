@@ -17,7 +17,7 @@ use crate::statute::{Act, Action};
 /// near where they began (at 0.5 they settled a third lower, after a long
 /// slide that emptied the treasury on the way down).
 const IMPORT_MARKUP: f32 = 0.9;
-const EXPORT_DISCOUNT: f32 = 0.4;
+const EXPORT_DISCOUNT: f32 = 0.25;
 /// Quantities below this are not worth a transaction.
 pub(crate) const CRUMB: f32 = 0.05;
 /// How far below zero a firm's till may go when buying inputs (a tab with its suppliers).
