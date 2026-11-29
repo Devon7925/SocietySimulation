@@ -255,8 +255,55 @@ fn eat(w: &mut World, c: &Ctx, urgent: bool) {
     let food_price = w.stats.price[Good::Food as usize];
     if c.age >= 14.0 && market_open(c.hr) && money(w, c) >= food_price * 0.6 && shop_free(w, c) { go_shop(w, c, "We are out of food."); return; }
     if !urgent && hunger < 70.0 { return; }
-    if c.age < 10.0 { return; }
+    if c.age < 10.0 {
+        // A small child does not go out to find food. But one left with no grown-up at
+        // home (the only one jailed, say) is not left to starve by those who know the family.
+        let day = w.day();
+        let minded = w.households[c.hh.ix()].members.iter().any(|m| { let o = &w.persons[m.ix()]; o.present && o.jailed_until.is_none() && o.age_on(day) >= 12.0 });
+        if !minded && hunger >= 70.0 { neighbours_feed(w, c); }
+        return;
+    }
     hardship(w, c);
+}
+
+/// Children at home with nobody to see to them and nothing in the larder: the
+/// kin and friends of the grown-ups of the house look in, as they would be
+/// asked to if there were anyone to ask (see `hardship`), and one who has
+/// food to spare and cares for the family leaves some.
+fn neighbours_feed(w: &mut World, c: &Ctx) {
+    {
+        let m = &mut w.persons[c.pid.ix()].mind;
+        if m.hard_n >= 2 { return; }
+        m.hard_n += 1;
+    }
+    let day = w.day();
+    let mut askable: Vec<(PersonId, PersonId)> = Vec::new();
+    for &m in &w.households[c.hh.ix()].members {
+        let o = &w.persons[m.ix()];
+        if o.age_on(day) < ADULT_AGE { continue; }
+        for k in o.mother.into_iter().chain(o.father).chain(o.children.iter().copied()).chain(o.friends.iter().filter(|f| f.affinity >= 0.2).map(|f| f.id)) { askable.push((k, m)); }
+    }
+    for k in me(w, c).mother.into_iter().chain(me(w, c).father) { askable.push((k, c.pid)); }
+    askable.retain(|(k, _)| { let o = &w.persons[k.ix()]; o.present && o.household != c.hh && o.age_on(day) >= ADULT_AGE && o.jailed_until.is_none() });
+    askable.sort_by(|a, b| a.0.cmp(&b.0));
+    askable.dedup_by(|a, b| a.0 == b.0);
+    for (k, for_whom) in askable.into_iter().take(8) {
+        let kh = w.persons[k.ix()].household;
+        let (their_food, their_n) = { let h = &w.households[kh.ix()]; (h.stock[Good::Food as usize], h.members.len() as f32) };
+        if their_food <= their_n * 1.5 * super::needs::daily_food() { continue; }
+        let care = decide::regard(w, k, for_whom).max(decide::regard(w, k, c.pid));
+        if !w.rng.chance((0.3 + care).min(0.95)) { continue; }
+        let g = (their_food * 0.25).min(2.0);
+        w.households[kh.ix()].stock[Good::Food as usize] -= g;
+        w.households[c.hh.ix()].stock[Good::Food as usize] += g;
+        if !c.fork {
+            let (giver, child) = (w.persons[k.ix()].full_name(), me(w, c).full_name());
+            w.note(c.pid, "kindness", format!("{giver} came by with food for us."));
+            w.note(k, "kindness", format!("Took {g:.1} food round to {child} and the other children, left on their own."));
+        }
+        eat(w, c, true);
+        return;
+    }
 }
 
 /// Nothing to eat and no way to buy it: kin and friends first, then whatever is left.
@@ -279,14 +326,19 @@ fn hardship(w: &mut World, c: &Ctx) {
         kin.extend(friends.iter().map(|f| f.id));
         let day = w.day();
         kin.retain(|k| { let o = &w.persons[k.ix()]; o.present && o.household != c.hh && o.age_on(day) >= ADULT_AGE && o.jailed_until.is_none() });
-        kin.truncate(4);
     }
+    // With children going hungry in the house, they ask further afield, and those asked give
+    // from a smaller store and more readily: it is harder to turn away someone's children.
+    let day = w.day();
+    let kids = w.households[c.hh.ix()].members.iter().any(|m| { let o = &w.persons[m.ix()]; o.present && o.age_on(day) < 12.0 && o.needs.hunger > 70.0 });
+    kin.truncate(if kids { 8 } else { 4 });
+    let (spare_days, readier) = if kids { (1.5, 0.3) } else { (2.4, 0.15) };
     for k in kin {
         let kh = w.persons[k.ix()].household;
         let (their_food, their_n) = { let h = &w.households[kh.ix()]; (h.stock[Good::Food as usize], h.members.len() as f32) };
-        if their_food <= their_n * 2.4 * super::needs::daily_food() { continue; }
+        if their_food <= their_n * spare_days * super::needs::daily_food() { continue; }
         let care = decide::regard(w, k, c.pid);
-        if !w.rng.chance((0.15 + care).min(0.95)) { continue; }
+        if !w.rng.chance((readier + care).min(0.95)) { continue; }
         let g = (their_food * 0.25).min(2.0);
         w.households[kh.ix()].stock[Good::Food as usize] -= g;
         w.households[c.hh.ix()].stock[Good::Food as usize] += g;

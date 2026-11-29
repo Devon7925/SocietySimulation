@@ -227,10 +227,7 @@ fn set_up(w: &mut World, p: PersonId, t: &Trade) {
     w.households[h.ix()].money -= budget;
     purse -= buy_materials(w, Good::Wood, wood, purse);
     purse -= buy_materials(w, Good::Wares, wares, purse);
-    // The builders come from outside and take their pay away with them: these coins leave the town.
-    let fee = labour.min(purse.max(0.0));
-    w.econ.trader_sold += fee;
-    purse -= fee;
+    purse -= housing::pay_builders(w, labour.min(purse.max(0.0)));
     let put = STAKE.min((w.households[h.ix()].money + purse).max(0.0));
     w.households[h.ix()].money += purse - put;
 
@@ -300,9 +297,7 @@ fn build_on(w: &mut World) {
         w.firms[best.ix()].cash -= cost;
         purse -= buy_materials(w, Good::Wood, wood * 0.2, purse);
         purse -= buy_materials(w, Good::Wares, wares * 0.2, purse);
-        let fee = (labour * 0.2).min(purse.max(0.0));
-        w.econ.trader_sold += fee;
-        purse -= fee;
+        purse -= housing::pay_builders(w, (labour * 0.2).min(purse.max(0.0)));
         let f = &mut w.firms[best.ix()];
         f.cash += purse;
         f.capacity += 1;

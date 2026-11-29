@@ -109,9 +109,11 @@ fn plan_org(w: &mut World, fid: FirmId) {
     }
     let treasury = w.polity.jurisdictions.get(jur.ix()).map(|j| j.treasury).unwrap_or(0.0);
     let n = w.firms[fid.ix()].workers.len();
-    // Nobody is taken on whom the treasury could not keep for a few days:
-    // a post offered from an empty chest is given up again within the week.
-    w.firms[fid.ix()].vacancies = if treasury > wage * 3.0 * (n as f32 + 1.0) { target.saturating_sub(n) as u32 } else { 0 };
+    // Nobody is taken on whom the treasury could not keep: ten days of the newcomer's
+    // pay in hand, beside three of everyone else's. (A post offered from a nearly empty
+    // chest is given up again within the week, before the newcomer's work has brought
+    // anything in - and a town that has lost its clerk never gets its books kept again.)
+    w.firms[fid.ix()].vacancies = if treasury > wage * (10.0 + 3.0 * n as f32) { target.saturating_sub(n) as u32 } else { 0 };
     if kind == FirmKind::Works {
         // What the crew is for is written in the statute that funds it.
         let mut found = None;
