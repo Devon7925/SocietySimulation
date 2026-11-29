@@ -309,3 +309,19 @@ fn an_official_assessment_and_a_rule_that_reads_it() {
     assert!(tested > 0, "nobody was examined");
     assert!(n(&s, "paid_out") > 0.0, "nobody's recorded score earned them the prize: {s}");
 }
+
+/// Not a statute, but seen from the same side of the glass: after ten days every child old enough to
+/// tell of their day has something in their diary, and none has a page a day.
+#[test]
+fn children_keep_a_sparse_diary() {
+    call(json!({"cmd": "new", "seed": 25}));
+    call(json!({"cmd": "step", "slots": 10 * SLOTS_PER_DAY}));
+    with_world(|w| {
+        let day = w.day();
+        let kids: Vec<&Person> = w.persons.iter().filter(|p| p.present && (5.0..12.0).contains(&p.age_on(day))).collect();
+        assert!(kids.len() > 5);
+        let silent = kids.iter().filter(|p| p.diary.is_empty()).count();
+        assert!(silent * 10 <= kids.len(), "{silent} of {} children have written nothing in ten days", kids.len());
+        for p in &kids { assert!(p.diary.len() <= 10, "{} has {} entries in ten days", p.full_name(), p.diary.len()); }
+    }).unwrap();
+}

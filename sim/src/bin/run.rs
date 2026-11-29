@@ -13,6 +13,8 @@
 //! * `nolaw`    switch off townspeople's own legislation (`Settings::npc_legislation`)
 //! * `elect`    hand the town to an elected council on day 1, so townspeople legislate
 //! * `seeds=a-b` run seeds a..=b and print one summary line each (no daily table)
+//! * `starve` / `triple`  on day 57 strike out the tithe / add two more tenths to it (does the town respond?)
+//! * `detect`   who keeps the books and walks the beat, and what a tax evader reckons their chances are
 use society::statute::*;
 use society::types::*;
 use society::{demography, economy, engine, enforce, gov, law, life, research, stats, worldgen};
@@ -191,6 +193,18 @@ fn main() {
         let (mut made, mut sold) = ([0.0f32; 5], [0.0f32; 5]);
         let (mut bought0, mut sold0) = (0.0f32, 0.0f32);
         for d in 0..days {
+            // Scratch experiments in responsiveness, two months in: the tithe struck out, or trebled.
+            if d == 56 && (flag("starve") || flag("triple")) {
+                let tithe = w.statutes.iter().find(|s| s.title == "The Tithe" && s.is_active()).map(|s| s.id);
+                if let Some(id) = tithe {
+                    if flag("starve") { law::repeal(&mut w, id, "decree"); }
+                    if flag("triple") {
+                        let mut s = Statute::draft("The Heavier Tithe", vec![Clause::Levy(Levy { label: "second and third tenths".into(), base: LevyBase::Income, rate: "0.2".into(), who: "true".into(), good: None, evasion_fine_multiple: 2.0, evasion_jail_days: 0.0 })]);
+                        s.summary = "Two more tenths of everyone's income go to the treasury.".into();
+                        law::enact(&mut w, s, "decree");
+                    }
+                }
+            }
             for _ in 0..SLOTS_PER_DAY {
                 let t0 = Instant::now();
                 if flag("time") { timed_step(&mut w, &mut clock); } else { engine::step(&mut w); }

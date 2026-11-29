@@ -378,6 +378,18 @@ fn dispatch(slot: &mut Option<World>, c: &Value) -> Result<Value, String> {
                     gov::player_assent(w, bill, c.get("approve").and_then(|x| x.as_bool()).unwrap_or(true))?;
                     Ok(json!({}))
                 }
+                "direct" => {
+                    // A commander's order: {"cmd":"direct","unit":"Town Watch","place":12,"days":3} sends the unit
+                    // to keep that post for some days. Only for whoever holds the power of command over it.
+                    let unit = c.get("unit").and_then(|x| x.as_str()).ok_or("missing \"unit\"")?;
+                    let place = PlaceId(c.get("place").and_then(|x| x.as_u64()).ok_or("missing \"place\"")? as u32);
+                    let days = c.get("days").and_then(|x| x.as_f64()).unwrap_or(1.0) as f32;
+                    let jur = w.polity.units.iter().find(|u| !u.disbanded && u.def.name.eq_ignore_ascii_case(unit.trim())).map(|u| u.jur).ok_or_else(|| format!("there is no unit called \"{unit}\""))?;
+                    let player = w.polity.player_actor();
+                    if !w.polity.has_power(player, jur, Power::Command) { return Err("you hold no command over that unit".into()); }
+                    if !crate::enforce::direct(w, unit, place, days) { return Err("there is no such place".into()); }
+                    Ok(json!({"unit": unit, "place": place_name(w, place), "days": days}))
+                }
                 "possess" => {
                     gov::possess(w, pid(c, "id"))?;
                     Ok(json!({"possessing": w.polity.player.possessing.map(|p| p.0)}))

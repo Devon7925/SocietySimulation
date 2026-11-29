@@ -170,6 +170,49 @@ fn law_thought(w: &World, pid: PersonId, v: usize) -> Option<String> {
 }
 
 /// Lines written at the close of the day: pay, and going to bed hungry.
+/// A child's day, as a child would put it: school, play, supper, and who was
+/// there. A hungry day is always written down; an ordinary one about one
+/// evening in four, so the page fills slowly.
+fn child_note(w: &mut World, pid: PersonId) {
+    let day = w.day();
+    let p = w.person(pid);
+    let missed = if p.mind.day == day { p.mind.missed } else { 0 };
+    if missed >= 2 {
+        w.note(pid, "hardship", pick(w, pid, &["I was hungry all day. There was nothing for supper.", "No supper again. My tummy hurts."]));
+        return;
+    }
+    if vary(w, pid, 4) != 0 { return; }
+    let first = |q: PersonId| w.person(q).name.clone();
+    let here = |q: PersonId| w.persons.get(q.ix()).is_some_and(|x| x.present && x.id != pid);
+    // Their dearest friend of their own years, a brother or sister under the same roof, a parent at home.
+    let friend = p.friends.iter().filter(|f| here(f.id) && w.person(f.id).age_on(day) < ADULT_AGE)
+        .max_by(|a, b| a.affinity.total_cmp(&b.affinity).then(b.id.cmp(&a.id))).map(|f| first(f.id));
+    let sibling = w.household(p.household).members.iter().copied().find(|m| here(*m) && w.person(*m).age_on(day) < ADULT_AGE).map(first);
+    let parent = [p.mother, p.father].into_iter().flatten().find(|q| here(*q) && w.person(*q).household == p.household)
+        .map(|q| if Some(q) == p.mother { "Mother" } else { "Father" });
+    let school = p.enrolled && !w.is_rest_day();
+    let which = vary(w, PersonId(pid.0.wrapping_add(7919)), 3);
+    let kind = match (which, school) { (0, true) => "work", (1, _) | (0, false) => "leisure", _ => "family" };
+    let line = match (which, school) {
+        (0, true) => match &friend {
+            Some(f) => format!("School today. I sat by {f}."),
+            None => pick(w, pid, &["School today. We did our letters.", "Sums at school all morning."]).to_string(),
+        },
+        (1, _) | (0, false) => match (&friend, &sibling) {
+            (Some(f), _) => match vary(w, pid, 2) { 0 => format!("Played with {f} until supper."), _ => format!("{f} and I played out till it got dark.") },
+            (None, Some(s)) => format!("Played with {s} at home."),
+            (None, None) => "Played by myself today.".to_string(),
+        },
+        _ => match (parent, &sibling) {
+            (Some(par), Some(s)) => format!("Supper at home with {par} and {s}."),
+            (Some(par), None) => format!("Supper at home with {par}."),
+            (None, Some(s)) => format!("{s} and I had our supper together."),
+            (None, None) => "Had my supper and went to bed.".to_string(),
+        },
+    };
+    w.note(pid, kind, line);
+}
+
 pub(super) fn evening_notes(w: &mut World) {
     if w.is_fork() { return; }
     let day = w.day();
@@ -177,6 +220,7 @@ pub(super) fn evening_notes(w: &mut World) {
     let median = w.stats.median_wage.max(1.0);
     for i in 0..w.persons.len() {
         let pid = PersonId(i as u32);
+        if w.persons[i].present && (4.0..ADULT_AGE).contains(&w.persons[i].age_on(day)) && w.persons[i].job.is_none() { child_note(w, pid); continue; }
         let (wage, profit, tax, last, missed, firm) = {
             let p = &w.persons[i];
             if !p.present || p.age_on(day) < 10.0 { continue; }
