@@ -181,22 +181,33 @@ fn profitable_marginal_worker_means_a_vacancy_that_an_applicant_fills() {
     assert!(!apply_for(&mut w, t.ida, t.farm), "the place is taken");
     assert_books_agree(&w);
 
-    // With slack hands a fifth would not pay for themselves: no vacancy.
+    // At a wage a fifth hand could never earn back: no vacancy.
     let (mut w, t) = tiny_world();
-    for p in [t.ada, t.bram, t.edith, t.finn] { w.persons[p.ix()].work.effort = 0.5; }
+    for p in [t.ada, t.bram, t.edith, t.finn] { w.persons[p.ix()].work.effort = 1.2; }
+    w.firms[i].wage_offer = 60.0;
     w.firms[i].stock = 10.0;
     w.firms[i].today.sold = 8.0;
     selling_out(&mut w, t.farm);
     start_of_day(&mut w);
     assert_eq!(w.firms[i].vacancies, 0);
 
-    // Nor is anyone taken on, however well a hand would pay, while the town is not short of the good.
+    // While the town is not short of the good, what a hand would make is worth only what the trader
+    // gives for it: nobody is taken on when he pays poorly...
     let (mut w, t) = tiny_world();
     for p in [t.ada, t.bram, t.edith, t.finn] { w.persons[p.ix()].work.effort = 1.2; }
+    w.econ.trader_mult[Good::Food as usize] = 0.8;
     w.firms[i].stock = 10.0;
     w.firms[i].today.sold = 8.0;
     start_of_day(&mut w);
     assert_eq!(w.firms[i].vacancies, 0);
+    // ...and a place is opened when he pays well enough for the hand to earn their wage at his price.
+    let (mut w2, _) = tiny_world();
+    for p in [t.ada, t.bram, t.edith, t.finn] { w2.persons[p.ix()].work.effort = 1.2; }
+    w2.econ.trader_mult[Good::Food as usize] = 1.25;
+    w2.firms[i].stock = 10.0;
+    w2.firms[i].today.sold = 8.0;
+    start_of_day(&mut w2);
+    assert_eq!(w2.firms[i].vacancies, 1);
     assert!(!apply_for(&mut w, t.joss, t.farm));
 }
 
@@ -214,11 +225,11 @@ fn unfilled_vacancy_raises_the_offer_and_an_unpaying_hand_is_let_go() {
     }
     assert!(w.firms[i].vacancies == 1 && w.firms[i].wage_offer > offer, "a place nobody takes is offered at more");
 
-    // Hands so slack that the last brings in less than half their wage: after a week of such mornings they are let go.
+    // Hands paid so much that the last brings in less than half their wage: after a week of such mornings they are let go.
     let (mut w, t) = tiny_world();
     for p in [t.ada, t.bram, t.edith, t.finn] {
-        w.persons[p.ix()].work.effort = 0.3;
-        if let Some(j) = w.persons[p.ix()].job.as_mut() { if !j.owner { j.wage = 20.0; } }
+        w.persons[p.ix()].work.effort = 1.3;
+        if let Some(j) = w.persons[p.ix()].job.as_mut() { if !j.owner { j.wage = 90.0; } }
     }
     for _ in 0..6 {
         w.firms[i].stock = 10.0;
@@ -339,10 +350,10 @@ fn buy_good_takes_cheapest_seller_then_falls_back_to_trader() {
 #[test]
 fn trader_terms_follow_commerce_and_inputs_and_gluts_pass_through_him() {
     let (mut w, t) = tiny_world();
-    assert!(near(import_price(&w, Good::Food), 3.8) && near(export_price(&w, Good::Food), 1.0));
+    assert!(near(import_price(&w, Good::Food), 3.8) && near(export_price(&w, Good::Food), 1.5));
     assert!(near(market_price(&w, Good::Ale), import_price(&w, Good::Ale)), "nobody in town brews");
     w.tech[Field::Commerce] = 2.0;
-    assert!(near(import_price(&w, Good::Food), 2.9) && near(export_price(&w, Good::Food), 1.5), "better commerce narrows the spread");
+    assert!(near(import_price(&w, Good::Food), 2.9) && near(export_price(&w, Good::Food), 1.75), "better commerce narrows the spread");
     w.tech[Field::Commerce] = 1.0;
 
     // At 08:00 the workshop, low on wood, buys from the trader (no lumberyard here), and the farm ships its glut out.
@@ -358,7 +369,7 @@ fn trader_terms_follow_commerce_and_inputs_and_gluts_pass_through_him() {
     assert!(near(w.firm(t.workshop).today.input_cost, bought * import_price(&w, Good::Wood)));
     assert!(near(w.firm(t.farm).stock, 40.0), "stock above two and a half times the sales target is exported");
     assert!(near(w.firm(t.farm).cash, farm_till + 160.0 * export_price(&w, Good::Food)));
-    assert!(w.econ.trader_sold > 0.0 && near(w.econ.trader_bought, 160.0));
+    assert!(w.econ.trader_sold > 0.0 && near(w.econ.trader_bought, 160.0 * export_price(&w, Good::Food)));
     assert!((coins(&w) - before - trader_net(&w)).abs() < 1e-3);
 }
 
