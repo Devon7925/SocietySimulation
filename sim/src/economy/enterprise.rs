@@ -21,7 +21,8 @@
 //! bought in town and builders hired from outside for a new building on a
 //! free lot (`worldgen::add_premises`), or half its worth paid to the owner
 //! of one that has stood shut. Taking a building is `Action::OwnProperty`,
-//! which the law may forbid, license or tax like any other acquisition.
+//! which the law may forbid or license like any other acquisition - and since
+//! premises cannot be taken in secret, a forbidden taking does not happen.
 use super::firms::{close_firm, daily_output, market_view, wanted_of};
 use super::market::{buy_materials, export_price, import_price, market_price};
 use super::*;
@@ -79,7 +80,8 @@ fn trade(w: &World, kind: FirmKind) -> Option<Trade> {
     let inputs = kind.input().map(|g| market_price(w, g)).unwrap_or(0.0) * input_per_unit(kind);
     let today = w.day();
     let to_let = w.firms.iter().filter(|f| f.kind == kind && !f.open && today - f.econ.closed_day >= TO_LET_AFTER && matches!(f.owner, Owner::Household(_) | Owner::None))
-        .map(|f| (f.id, if f.owner == Owner::None { 0.0 } else { 0.5 * w.place(f.place).value.max(0.0) }))
+        // (The asking price starts at half what the place is reckoned worth and comes down a tenth for every week it stands empty.)
+        .map(|f| (f.id, if f.owner == Owner::None { 0.0 } else { 0.5 * w.place(f.place).value.max(0.0) * 0.9f32.powi((today - f.econ.closed_day) / DAYS_PER_WEEK as i32) }))
         .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
     Some(Trade { kind, price, inputs, floor: export_price(w, good), custom: (m.sales + w.econ.import_rate[good as usize]).max(1.0), to_let, build: build_cost(w, kind) })
 }
@@ -90,11 +92,13 @@ fn trade(w: &World, kind: FirmKind) -> Option<Trade> {
 /// added to what custom already takes (it is the same coin chasing more
 /// goods; never less than the trader gives), less what goes into it and the
 /// hands' wages at the going rate.
-fn prospect(w: &World, t: &Trade, p: PersonId) -> (f32, u32) {
+fn prospect(w: &World, t: &Trade, p: PersonId, spare: f32) -> (f32, u32) {
     let own = labour::effort_as_owner(w, p);
     let wage = w.stats.median_wage.max(1.0);
     let mut best = (f32::MIN, 0);
     for hands in 0..=3u32 {
+        // (No more hands than they could pay for a week before anything is sold.)
+        if hands > 0 && hands as f32 * wage * 7.0 > spare { break; }
         let made = daily_output(w, t.kind, own + hands as f32 * 0.85) * 6.0 / DAYS_PER_WEEK as f32;
         let price = (t.price * t.custom / (t.custom + made)).max(t.floor);
         let clear = made * (price - t.inputs) - hands as f32 * wage;
@@ -107,11 +111,13 @@ fn prospect(w: &World, t: &Trade, p: PersonId) -> (f32, u32) {
 fn appeal(w: &World, t: &Trade, p: PersonId) -> Option<(f32, f32, u32)> {
     let per = w.person(p);
     let h = w.household(per.household);
-    let (clear, hands) = prospect(w, t, p);
-    // The till must hold a week's wages for the hands before anything is sold.
-    let outlay = t.to_let.map(|x| x.1).unwrap_or(t.build).min(t.build) + STAKE + hands as f32 * w.stats.median_wage.max(1.0) * 7.0;
     // They do not stake the roof over their heads or next week's bread.
-    if h.money < outlay + crate::decide::cushion(w, h) { return None; }
+    let premises = t.to_let.map(|x| x.1).unwrap_or(t.build).min(t.build) + STAKE;
+    let spare = h.money - premises - crate::decide::cushion(w, h);
+    if spare < 0.0 { return None; }
+    let (clear, hands) = prospect(w, t, p, spare);
+    // The till must hold a week's wages for the hands before anything is sold.
+    let outlay = premises + hands as f32 * w.stats.median_wage.max(1.0) * 7.0;
     let day = w.day();
     let adults = h.members.iter().filter(|m| { let o = w.person(**m); o.present && o.age_on(day) >= ADULT_AGE }).count().max(1) as f32;
     let owned: f32 = w.places.iter().filter(|pl| pl.owner == Owner::Household(h.id)).map(|pl| pl.value).sum();
@@ -194,7 +200,12 @@ fn set_up(w: &mut World, p: PersonId, t: &Trade, hands: u32) {
     let mut act = Act::new(Action::OwnProperty, w.person(p).loc, t.build.max(20.0));
     act.property = like;
     act.properties_owned = w.properties_of(h).len() as u32 + 1;
-    if !law::attempt(w, p, &act).proceeds() { return; }
+    // (And unlike a cup drunk behind a closed door, premises cannot be taken on the quiet: a deed the law
+    // will not recognise gives nobody a business. The attempt is still theirs to make - it is remembered as
+    // something they wanted, and answered for if they pressed it - but nothing is built or bought.)
+    let lawful = law::permitted(w, p, &act);
+    let verdict = law::attempt(w, p, &act);
+    if !lawful || !verdict.proceeds() { return; }
     let who = w.person(p).full_name();
 
     if let Some((fid, price)) = t.to_let {
