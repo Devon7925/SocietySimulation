@@ -269,7 +269,8 @@ fn plan_firm(w: &mut World, fid: FirmId) {
             // Nobody goes on selling for much less than the goods cost to make (they make
             // fewer instead) - unless the shed is overflowing and they must be got rid of.
             // Calibrates nobody sells below cost unless overstocked: keeps a glut from starting a price war that empties the firms.
-            let floor = unit_cost * if f.stock > 4.0 * target { 0.5 } else { 1.0 };
+            // (Nor can cost be asked where the trader sells for less.)
+            let floor = (unit_cost * if f.stock > 4.0 * target { 0.5 } else { 1.0 }).min(gate * 0.98);
             f.price = f.price.min(hi).max((good.base_price() * 0.25).max(floor).max(abroad));
         }
         let sell = quote(w, &w.firms[fid.ix()], rep).0;

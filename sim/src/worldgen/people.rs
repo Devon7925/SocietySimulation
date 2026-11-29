@@ -455,7 +455,7 @@ pub(super) fn staff_public(w: &mut World) {
             let Some(who) = pick else { break };
             if let Some(old) = w.persons[who.ix()].job.take() {
                 w.firms[old.firm.ix()].workers.retain(|x| *x != who);
-                let heir = w.persons.iter().find(|p| p.job.is_none() && (ADULT_AGE..ELDER_AGE).contains(&p.age_on(day)) && crate::economy::qualifies(w, old.firm, p.id)).map(|p| p.id);
+                let heir = w.persons.iter().find(|p| p.id != who && p.job.is_none() && (ADULT_AGE..ELDER_AGE).contains(&p.age_on(day)) && crate::economy::qualifies(w, old.firm, p.id)).map(|p| p.id);
                 if let Some(heir) = heir {
                     crate::economy::hire(w, old.firm, heir, old.wage);
                     w.persons[heir.ix()].income.avg = old.wage;
