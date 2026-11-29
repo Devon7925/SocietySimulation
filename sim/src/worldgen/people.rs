@@ -49,6 +49,7 @@ pub(super) fn settle(w: &mut World) {
     found_firms(w);
     let owners = assign_owners(w);
     assign_homes(w, &homes, &owners);
+    provide_for_elders(w);
     staff_firms(w);
     befriend(w);
 }
@@ -370,6 +371,26 @@ fn assign_homes(w: &mut World, homes: &[PlaceId], owners: &[HouseholdId]) {
     }
 }
 
+/// Households of the old, with nobody of working age in them, live on what
+/// they put by in their working years: they own the roof over their heads
+/// and have savings to see them through (the town has no other provision for
+/// them unless its laws make one).
+fn provide_for_elders(w: &mut World) {
+    let day = w.day();
+    for i in 0..w.households.len() {
+        let old = !w.households[i].members.is_empty() && w.households[i].members.iter().all(|m| w.persons[m.ix()].age_on(day) >= ELDER_AGE);
+        if !old { continue; }
+        let h = HouseholdId(i as u32);
+        let n = w.households[i].members.len() as f32;
+        w.households[i].money = n * w.rng.range(320.0, 460.0);
+        if let Some(home) = w.households[i].home {
+            let pl = &mut w.places[home.ix()];
+            pl.owner = Owner::Household(h);
+            pl.tenant = None;
+        }
+    }
+}
+
 /// Hire the founding hands from among adults of working age, keeping a few
 /// back for public service. The clinic and the school take the best schooled.
 fn staff_firms(w: &mut World) {
@@ -418,11 +439,11 @@ pub(super) fn staff_public(w: &mut World) {
         let fid = FirmId(fi as u32);
         if !w.firms[fi].kind.is_org() { continue; }
         while (w.firms[fi].workers.len() as u32) < w.firms[fi].capacity {
-            // Of those free and fit for the work, the best schooled keep the books and the ablest stand watch.
-            let clerk = w.firms[fi].kind == FirmKind::Office;
+            // The founders know their neighbours: of those free and fit for the work, the posts
+            // go to the steadiest - those most given to doing a thing properly and by the rule.
             let pick = w.persons.iter()
                 .filter(|p| p.job.is_none() && (ADULT_AGE..ELDER_AGE).contains(&p.age_on(day)) && crate::economy::qualifies(w, fid, p.id))
-                .max_by(|a, b| { let key = |p: &Person| if clerk { p.education } else { p.needs.health / 100.0 + p.skill }; key(a).total_cmp(&key(b)).then(b.id.cmp(&a.id)) })
+                .max_by(|a, b| { let key = |p: &Person| p.prefs[Pref::Diligence] * p.prefs[Pref::Conformity]; key(a).total_cmp(&key(b)).then(b.id.cmp(&a.id)) })
                 .map(|p| p.id);
             let Some(who) = pick else { break };
             let wage = w.firms[fi].wage_offer;

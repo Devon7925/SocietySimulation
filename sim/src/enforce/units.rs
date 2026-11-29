@@ -364,10 +364,19 @@ fn shift_of(def: &UnitDef, index: usize) -> Shift {
     match def.shift { Shift::Split => if index.is_multiple_of(2) { Shift::Day } else { Shift::Evening }, s => s }
 }
 
+/// Each member rests one day in seven, staggered so the unit is never all at home.
+fn rests_on(index: usize, weekday: u32) -> bool { weekday == (REST_DAY + index as u32) % DAYS_PER_WEEK }
+
+pub(super) fn rest_day(w: &World, enforcer: PersonId) -> bool {
+    let Some(ui) = unit_ix_of(w, enforcer) else { return false };
+    let fid = w.polity.units[ui].firm;
+    let Some(index) = w.firms.get(fid.ix()).and_then(|f| f.workers.iter().position(|x| *x == enforcer)) else { return false };
+    rests_on(index, w.weekday())
+}
+
 /// If the `index`-th member of a unit is on shift now, the absolute slot at which the shift ends.
 pub(super) fn shift_end(w: &World, def: &UnitDef, index: usize) -> Option<u32> {
-    // Each member rests one day in seven, staggered so the unit is never all at home.
-    if w.weekday() == (REST_DAY + index as u32) % DAYS_PER_WEEK { return None; }
+    if rests_on(index, w.weekday()) { return None; }
     let h = w.hour();
     let day0 = w.day() as u32 * SLOTS_PER_DAY;
     let at = |hour: u32| day0 + hour * SLOTS_PER_HOUR;

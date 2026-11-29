@@ -205,6 +205,8 @@ pub fn on_duty_at(w: &World, place: PlaceId) -> Vec<PersonId> { units::on_duty_a
 /// Where an enforcer on shift should be standing now (their unit's posting for this hour), if on shift.
 /// `life` walks them there with `Activity::Patrol`.
 pub fn post_for(w: &mut World, enforcer: PersonId) -> Option<PlaceId> { units::post_for(w, enforcer) }
+/// Is today the day of rest this enforcer's unit gives them (each member rests one day in seven, in turn)?
+pub fn rest_day(w: &World, enforcer: PersonId) -> bool { units::rest_day(w, enforcer) }
 /// All enforcers on the payroll of `jur` and its descendants.
 pub fn enforcers_of(w: &World, jur: JurId) -> Vec<PersonId> { units::enforcers_of(w, jur) }
 /// The armed force an enforcer brings to a confrontation.

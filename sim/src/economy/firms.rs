@@ -102,7 +102,9 @@ fn plan_org(w: &mut World, fid: FirmId) {
     }
     let treasury = w.polity.jurisdictions.get(jur.ix()).map(|j| j.treasury).unwrap_or(0.0);
     let n = w.firms[fid.ix()].workers.len();
-    w.firms[fid.ix()].vacancies = if treasury > wage { target.saturating_sub(n) as u32 } else { 0 };
+    // Nobody is taken on whom the treasury could not keep for a few days:
+    // a post offered from an empty chest is given up again within the week.
+    w.firms[fid.ix()].vacancies = if treasury > wage * 3.0 * (n as f32 + 1.0) { target.saturating_sub(n) as u32 } else { 0 };
     if kind == FirmKind::Works {
         // What the crew is for is written in the statute that funds it.
         let mut found = None;
@@ -242,13 +244,16 @@ fn plan_firm(w: &mut World, fid: FirmId) {
             let materials = kind.input().map(|g| market_price(w, g)).unwrap_or(0.0) * input_per_unit(kind);
             if made > 0.5 { (pay + owners * median) / made + materials } else { 0.0 }
         };
+        let plenty = { let m = market_view(w, good); m.can_make > m.sales * 1.03 };
         {
             let f = &mut w.firms[fid.ix()];
             // The price follows how the shed has stood over some days, not one day's emptiness after market.
             // (Faster when townspeople are having to buy the good from the trader at his price.)
             let dear_abroad = w.econ.import_rate[good as usize] > 0.03 * sales.max(1.0);
-            if shed < 0.35 * target { f.price *= if dear_abroad { crate::tune("PRICE_UP3", 1.05) } else if shed < 0.1 * target { crate::tune("PRICE_UP2", 1.06) } else { crate::tune("PRICE_UP", 1.03) }; }
-            else if shed > 2.0 * target { f.price *= crate::tune("PRICE_DOWN2", 0.95); }
+            // (And not at all while the town's makers can already make more than they sell: a shed
+            // emptied by the week's custom is then no sign that more would be paid.)
+            if shed < 0.35 * target && (dear_abroad || !plenty) { f.price *= if dear_abroad { crate::tune("PRICE_UP3", 1.05) } else if shed < 0.1 * target { crate::tune("PRICE_UP2", 1.06) } else { crate::tune("PRICE_UP", 1.03) }; }
+            else if shed > crate::tune("SHED_GLUT", 2.0) * target { f.price *= crate::tune("PRICE_DOWN2", 0.95); }
             else if shed > crate::tune("SHED_FULL", 1.5) * target { f.price *= crate::tune("PRICE_DOWN", 0.95); }
             // Nobody goes on selling for much less than the goods cost to make (they make
             // fewer instead) - unless the shed is overflowing and they must be got rid of.
@@ -342,7 +347,7 @@ fn plan_firm(w: &mut World, fid: FirmId) {
             let Some(j) = w.persons[p.ix()].job.as_mut() else { continue };
             if j.owner || j.firm != fid { continue; }
             if j.wage < offer * 0.97 && profit > 0.0 { j.wage += (offer - j.wage) * 0.25; }
-            if loss_days >= 4 && !state { j.wage *= 0.97; }
+            if loss_days >= 4 && !state { j.wage *= crate::tune("WAGE_CUT", 0.97); }
         }
     }
     if w.firms[fid.ix()].econ.idle_days > 0 { w.firms[fid.ix()].vacancies = 0; }
@@ -643,6 +648,15 @@ pub(crate) fn produce(w: &mut World) {
 
 // ------------------------------------------------------------------ payroll
 
+/// Is today this person's day of rest from a public body: the rest day for
+/// clerks, crews and scholars; for the watch, the day their unit's roster gives them.
+fn resting(w: &World, fid: FirmId, p: PersonId) -> bool {
+    let f = &w.firms[fid.ix()];
+    let person = w.person(p);
+    if !person.present || person.jailed_until.is_some() { return false; }
+    if f.kind == FirmKind::Watch { crate::enforce::rest_day(w, p) } else { w.is_rest_day() }
+}
+
 /// Pay `p` the `due` coins they have earned at `fid`. Returns what was paid.
 ///
 /// A private firm pays from its till (which may run a small tab); a state
@@ -681,9 +695,9 @@ pub(crate) fn payroll(w: &mut World) {
         let fid = FirmId(i as u32);
         let ws = w.firms[i].workers.clone();
         if ws.is_empty() { continue; }
-        let (coop, name, watch) = {
+        let (coop, name, watch, org) = {
             let f = &w.firms[i];
-            (matches!(f.owner, Owner::Coop(_)), f.name.clone(), f.kind == FirmKind::Watch)
+            (matches!(f.owner, Owner::Coop(_)), f.name.clone(), f.kind == FirmKind::Watch, f.kind.is_org())
         };
         // A co-operative shares out what is in the till beyond a float for tomorrow's inputs.
         let (mut pool, mut total) = (0.0, 0u32);
@@ -694,6 +708,14 @@ pub(crate) fn payroll(w: &mut World) {
         }
         for p in ws {
             let slots = std::mem::take(&mut w.persons[p.ix()].work.slots_today);
+            // Those in the town's service are kept by the day, their day of rest included
+            // (a watch of three at ten coins a day costs the treasury thirty, every day).
+            if slots == 0 && org && resting(w, fid, p) {
+                if let Some(wage) = w.persons[p.ix()].job.as_ref().filter(|j| j.firm == fid && !j.owner).map(|j| j.wage) {
+                    if pay_wage(w, fid, p, wage) >= wage * 0.85 { w.persons[p.ix()].work.unpaid_days = 0; }
+                }
+                continue;
+            }
             if slots == 0 { continue; }
             let person = &mut w.persons[p.ix()];
             person.skill = (person.skill + 0.0025).min(1.0);
