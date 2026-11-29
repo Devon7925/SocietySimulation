@@ -114,7 +114,9 @@ fn person_view(w: &World, id: PersonId) -> Result<Value, String> {
     Ok(json!({
         "id": p.id.0, "name": p.full_name(), "first_name": p.name, "sex": p.sex, "age": p.age_on(day), "alive": p.alive, "present": p.present,
         "doing": p.doing, "thought": p.thought, "activity": p.activity, "place": {"id": p.loc.0, "name": place_name(w, p.loc)},
-        "job": p.job.as_ref().map(|j| json!({"role": j.role.name(), "firm": j.firm.0, "firm_name": w.firms[j.firm.ix()].name, "wage": j.wage, "owner": j.owner, "since_day": j.since_day})),
+        "is_child": p.age_on(day) < ADULT_AGE,
+        "scores": p.scores.iter().filter_map(|(i, v, d)| w.assessment_names.get(*i as usize).map(|n| json!({"assessment": n, "score": v, "day": d}))).collect::<Vec<_>>(),
+        "job": p.job.as_ref().map(|j| json!({"role": j.role.name(), "firm": j.firm.0, "place": w.firms[j.firm.ix()].place.0, "firm_name": w.firms[j.firm.ix()].name, "wage": j.wage, "owner": j.owner, "since_day": j.since_day})),
         "household": {"id": h.id.0, "name": h.name, "money": h.money, "stock": h.stock, "wealth": h.wealth, "rank": h.wealth_rank, "arrears": h.arrears,
             "home": h.home.map(|hm| json!({"id": hm.0, "name": place_name(w, hm), "rent": w.places[hm.ix()].rent, "rented": w.places[hm.ix()].tenant == Some(h.id), "ward": jur_name(w, w.places[hm.ix()].ward)})),
             "members": w.members(h.id).iter().map(|m| json!({"id": m.0, "name": person_name(w, *m), "age": w.age(*m).floor()})).collect::<Vec<_>>()},
@@ -218,10 +220,25 @@ fn government_view(w: &World) -> Value {
         "instruments": pl.instruments.iter().map(|i| json!({"jurisdiction": jur_name(w, i.jur), "def": i.def})).collect::<Vec<_>>(),
         "bills": pl.bills.iter().rev().take(40).map(|b| bill_json(w, b)).collect::<Vec<_>>(),
         "player": {"possessing": pl.player.possessing.map(|p| json!({"id": p.0, "name": person_name(w, p)})), "deposed": pl.player.deposed, "offices": pl.offices_of(Actor::Player).iter().map(|o| pl.office(*o).def.name.clone()).collect::<Vec<_>>(), "overrides": pl.player.overrides},
+        "appointments": pending_view(w),
         "statuses": w.status_names,
+        "assessments": w.assessment_names,
         "tech": ALL_FIELDS.iter().map(|f| json!({"field": f.name(), "level": w.tech[*f]})).collect::<Vec<_>>(),
         "settings": w.settings,
     })
+}
+
+/// Decisions waiting on the player: seats and statuses that are theirs to confer.
+fn pending_view(w: &World) -> Value {
+    let seats: Vec<Value> = gov::pending_appointments(w).iter().map(|a| {
+        let (kind, id, name) = match a.seat {
+            gov::SeatRef::Office(o) => ("office", o.0, w.polity.office(o).def.name.clone()),
+            gov::SeatRef::Body(b) => ("body", b.0, w.polity.body(b).def.name.clone()),
+        };
+        json!({"what": "seat", "kind": kind, "id": id, "name": name, "by": a.by, "since_day": a.since_day})
+    }).collect();
+    let statuses: Vec<Value> = law::pending_appointments(w).iter().map(|a| json!({"what": "status", "statute": a.statute.0, "clause": a.clause, "status": a.status, "office": a.office, "vacancies": a.vacancies, "title": w.statute(a.statute).map(|s| s.title.clone())})).collect();
+    json!({"seats": seats, "statuses": statuses})
 }
 
 fn statute_json(w: &World, s: &Statute) -> Value {
@@ -404,6 +421,38 @@ fn dispatch(slot: &mut Option<World>, c: &Value) -> Result<Value, String> {
                     if c.get("refresh").and_then(|x| x.as_bool()).unwrap_or(false) { life::form_opinions(w, sid); }
                     let ops: Vec<Value> = w.present_adults().iter().filter_map(|p| w.person(*p).opinion(sid).map(|o| json!([p.0, o]))).collect();
                     Ok(json!({"opinions": ops}))
+                }
+                "appoint" => {
+                    // The player names someone to a seat that is theirs to fill: {kind: "office"|"body", id, person}.
+                    let id = c.get("id").and_then(|x| x.as_u64()).ok_or("missing \"id\"")? as u32;
+                    let seat = match c.get("kind").and_then(|x| x.as_str()) { Some("body") => gov::SeatRef::Body(BodyId(id)), _ => gov::SeatRef::Office(OfficeId(id)) };
+                    gov::player_appoint(w, seat, pid(c, "person").ok_or("missing \"person\"")?)?;
+                    Ok(json!({}))
+                }
+                "confer" => {
+                    // The player confers a legal status that is theirs to give: {statute, clause, people: [ids]}.
+                    let sid = StatuteId(c.get("statute").and_then(|x| x.as_u64()).ok_or("missing \"statute\"")? as u32);
+                    let clause = c.get("clause").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+                    let people: Vec<PersonId> = c.get("people").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|v| v.as_u64()).map(|v| PersonId(v as u32)).filter(|p| p.ix() < w.persons.len()).collect()).unwrap_or_default();
+                    let n = law::resolve_appointment(w, sid, clause, &people)?;
+                    Ok(json!({"appointed": n}))
+                }
+                "direct" => {
+                    // A commander's order: post a unit at a place for some days: {unit: name, place: id, days}.
+                    let unit = c.get("unit").and_then(|x| x.as_str()).ok_or("missing \"unit\"")?.to_string();
+                    let place = PlaceId(c.get("place").and_then(|x| x.as_u64()).ok_or("missing \"place\"")? as u32);
+                    let days = c.get("days").and_then(|x| x.as_f64()).unwrap_or(3.0) as f32;
+                    let u = w.polity.units.iter().find(|u| !u.disbanded && u.def.name.eq_ignore_ascii_case(unit.trim())).ok_or("there is no such unit")?;
+                    let commander = w.polity.office_by_name(u.jur, &u.def.commander);
+                    let me = w.polity.player_actor();
+                    if commander.map(|o| w.polity.office(o).holder != Some(me)).unwrap_or(true) { return Err(format!("the {} does not answer to you", u.def.name)); }
+                    if !crate::enforce::direct(w, &unit, place, days) { return Err("that order could not be given".into()); }
+                    Ok(json!({}))
+                }
+                "names" => {
+                    // Names for any people by id, including the dead and departed.
+                    let ids: Vec<u64> = c.get("ids").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|v| v.as_u64()).collect()).unwrap_or_default();
+                    Ok(json!({"names": ids.iter().filter_map(|i| w.persons.get(*i as usize).map(|p| json!({"id": p.id.0, "name": p.full_name(), "alive": p.alive, "present": p.present}))).collect::<Vec<_>>()}))
                 }
                 "refresh_stats" => { stats::refresh(w); Ok(json!({})) }
                 "save" => Ok(json!({"save": serde_json::to_string(&*w).map_err(|e| e.to_string())?})),
