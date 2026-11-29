@@ -72,6 +72,10 @@ fn apply(w: &mut World, r: &Ref, clause: &Clause, title: &str) {
             w.polity.jur_mut(jur).court = def.clone();
         }
         Clause::Clerks { count, wage } => enforce::set_clerks(w, jur, *count, *wage),
+        Clause::Assessment(a) => {
+            if !w.assessment_names.iter().any(|n| n.eq_ignore_ascii_case(&a.name)) { w.assessment_names.push(a.name.clone()); }
+            register_sanction(w, &a.sanction);
+        }
         Clause::Abolish { name } => {
             if !gov::abolish(w, jur, name) { enforce::disband(w, name); }
         }

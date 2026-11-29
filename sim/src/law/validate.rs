@@ -100,7 +100,7 @@ fn clause_kind(c: &Clause) -> &'static str {
     match c {
         Clause::Conduct(_) => "conduct", Clause::Levy(_) => "levy", Clause::Transfer(_) => "transfer", Clause::Subsidy(_) => "subsidy", Clause::Price(_) => "price",
         Clause::Status(_) => "status", Clause::Event(_) => "event", Clause::Property(_) => "property", Clause::Office(_) => "office", Clause::Body(_) => "body",
-        Clause::Procedure(_) => "procedure", Clause::Unit(_) => "unit", Clause::Instrument(_) => "instrument", Clause::Court(_) => "court", Clause::Clerks { .. } => "clerks",
+        Clause::Procedure(_) => "procedure", Clause::Unit(_) => "unit", Clause::Instrument(_) => "instrument", Clause::Court(_) => "court", Clause::Clerks { .. } => "clerks", Clause::Assessment(_) => "assessment",
         Clause::Abolish { .. } => "abolish", Clause::Research { .. } => "research", Clause::PublicWorks(_) => "public_works", Clause::Mint { .. } => "mint",
         Clause::Repeal { .. } => "repeal", Clause::Declaration { .. } => "declaration",
     }
@@ -119,6 +119,9 @@ struct Check<'a> {
     at: String,
     /// Names known in the world or defined by this statute.
     statuses: Vec<String>,
+    assessments: Vec<String>,
+    clerks_in_statute: bool,
+    jur: JurId,
     offices: Vec<String>,
     bodies: Vec<String>,
 }
@@ -163,6 +166,10 @@ impl Check<'_> {
                     self.bad(format!("{field}: has(\"{arg}\") names a status that does not exist (known: {known}); define it with a status clause in this statute"));
                 }
                 "holds" if !has_name(&self.offices, &arg) => self.bad(format!("{field}: holds(\"{arg}\") names an office that does not exist (known: {})", self.offices.join(", "))),
+                "score" | "tested" if !has_name(&self.assessments, &arg) => {
+                    let known = if self.assessments.is_empty() { "none yet".to_string() } else { self.assessments.join(", ") };
+                    self.bad(format!("{field}: {func}(\"{arg}\") names an assessment that does not exist (known: {known}); establish it with an assessment clause first"));
+                }
                 "member" if !has_name(&self.bodies, &arg) => self.bad(format!("{field}: member(\"{arg}\") names a body that does not exist (known: {})", if self.bodies.is_empty() { "none".to_string() } else { self.bodies.join(", ") })),
                 _ => {}
             }
@@ -547,6 +554,16 @@ impl Check<'_> {
                     self.expr("pool", pool, Sc::Person, true);
                 }
             },
+            Clause::Assessment(a) => {
+                if !status_name_ok(&a.name) { self.bad(format!("name \"{}\" must be a short snake_case word (letters, digits, underscores), since it is used as score(\"name\")", a.name)); }
+                self.expr("who", &a.who, Sc::Person, false);
+                self.range("cost", a.cost, 0.0, 50.0, " coins per examination");
+                self.sanction("sanction", &a.sanction, Sc::Person);
+                let chain = w.polity.chain(self.jur);
+                let clerks = w.firms.iter().any(|f| f.kind == FirmKind::Office && f.open && chain.contains(&f.jur) && f.capacity > 0);
+                let hires = self.clerks_in_statute;
+                if !clerks && !hires { self.bad("examinations are carried out by clerks, and this jurisdiction employs none: add a clerks clause"); }
+            }
             Clause::Clerks { count, wage } => {
                 if *count > 20 { self.bad(format!("count must be at most 20 (got {count})")); }
                 self.range("wage", *wage, 0.0, 1000.0, " coins a day");
@@ -620,7 +637,11 @@ pub fn validate(w: &World, s: &Statute) -> Vec<String> {
         }
     }
     let n_statuses = statuses.len();
-    let mut ck = Check { w, s, errs: Vec::new(), at: String::new(), statuses, offices, bodies };
+    let mut assessments = w.assessment_names.clone();
+    for c in &s.clauses { if let Clause::Assessment(a) = c { add(&mut assessments, &a.name); } }
+    let clerks_in_statute = s.clauses.iter().any(|c| matches!(c, Clause::Clerks { count, .. } if *count > 0));
+    let jur = w.polity.jur_by_name(&s.jurisdiction).unwrap_or(w.polity.town);
+    let mut ck = Check { w, s, errs: Vec::new(), at: String::new(), statuses, assessments, clerks_in_statute, jur, offices, bodies };
 
     if s.title.trim().is_empty() { ck.bad("title is empty; give the statute a short name"); }
     if s.title.len() > 80 { ck.bad("title is too long (at most 80 characters)"); }

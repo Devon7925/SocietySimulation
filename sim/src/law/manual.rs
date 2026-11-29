@@ -75,6 +75,7 @@ pub fn manual_examples() -> Vec<Example> {
         ex("court", "Trial by the Magistrate", r#"{"type":"court","mode":"judge","office":"Magistrate"}"#),
         ex("court", "Summary justice", r#"{"type":"court","mode":"summary"}"#),
         ex("clerks", "Two clerks", r#"{"type":"clerks","count":2,"wage":10}"#),
+        ex("assessment", "A yearly examination of diligence", r#"{"type":"assessment","name":"industry","measures":"diligence","who":"is_adult","period":"year","cost":2,"sanction":{"fine":"5"}}"#),
         ex("abolish", "Abolish the monarchy", r#"{"type":"abolish","name":"Sovereign"}"#),
         ex("research", "Fund agronomy", r#"{"type":"research","field":"agronomy","per_day":12}"#),
         ex("public_works", "A road crew for the unemployed", r#"{"type":"public_works","label":"Road crew","jobs":4,"wage":7,"project":"amenities","who":"is_adult && !employed"}"#),
@@ -379,6 +380,18 @@ Being watched, searched and informed on weighs on people whether or not they hav
 
 `{"type":"court","mode":"summary"}` (the arresting enforcer decides), `{"type":"court","mode":"judge","office":...}` (an office with the `judge` power hears each case), or `{"type":"court","mode":"jury","size":N,"pool":("is_adult")}` (a panel drawn by lot votes by its own view of the statute).
 
+### assessment - an official examination of what people are like
+
+`{"type":"assessment","name":...,"measures":...,"who":("is_adult"),"period":("once"),"cost":(1),"sanction":{...}}`
+
+The only way the law can learn anything about a person's inner dispositions, and never more than roughly. Clerks examine each person matching `who` (PERSON scope) `once`, or again every `day`, `week` or `year`, and record a score from 0 to 1 that any statute can then read as `score("name")` (and `tested("name")` to ask whether a person has a score at all). Needs clerks in the jurisdiction (about six examinations per clerk per day).
+
+- `measures` is one disposition: `comfort`, `leisure`, `wealth`, `family`, `community`, `autonomy`, `fairness`, `security`, `continuity`, `esteem` (how much the person cares about each of these), or `risk`, `patience`, `conformity`, `diligence`, `temperance`, `sociability` (how they go about things).
+- `cost` is coins of clerk-time per examination, from the treasury. The score is the truth blurred by error: about 0.3 off at a cost of 1, about 0.1 off at a cost of 8 or more, better with research in administration. It is never exact.
+- Being examined is an intrusion, and people who mind may refuse; `sanction` is what refusal brings.
+- An untested person has no score: for them `score("x") < 0.4` and `score("x") > 0.4` are both false. Write `tested("x") && score("x") < 0.4`, or `!tested("x") || ...`, to say what you mean.
+- This is how to aim a policy at what people are like rather than at a proxy on their record. It is still a proxy: it is noisy, and it measures dispositions, not conduct.
+
 ### clerks, abolish, research, public_works, mint, repeal, declaration
 
 - `{"type":"clerks","count":N,"wage":(10)}` - the jurisdiction employs N clerks, who audit taxes and keep registers.
@@ -408,8 +421,8 @@ pub fn manual() -> String {
     table(&mut out, &TOWN_VARS);
     out.push_str("\n### PERSON scope - a person, plus everything in TOWN scope\n\n");
     table(&mut out, &PERSON_VARS);
-    out.push_str(&format!("\nFunctions about the person: `{}('licensed_brewer')` - holds that legal status; `{}('Sovereign')` - holds that office; `{}('Council')` - sits in that body.\n", PERSON_FUNCS[0], PERSON_FUNCS[1], PERSON_FUNCS[2]));
-    out.push_str("\nNot available, by design: anything about what a person wants, believes or prefers.\n");
+    out.push_str(&format!("\nFunctions about the person: `{}('licensed_brewer')` - holds that legal status; `{}('Sovereign')` - holds that office; `{}('Council')` - sits in that body; `{}('industry')` - their recorded score (0-1) on that official assessment, if they have sat it; `{}('industry')` - whether they have a score.\n", PERSON_FUNCS[0], PERSON_FUNCS[1], PERSON_FUNCS[2], PERSON_FUNCS[3], PERSON_FUNCS[4]));
+    out.push_str("\nNot available, by design: anything about what a person wants, believes or prefers - except through an `assessment` clause, which records a rough official score.\n");
     out.push_str("\n### ACT scope - a person doing something somewhere: everything in PERSON scope about the doer, plus\n\n");
     table(&mut out, &ACT_VARS);
     out.push_str("\nAct variables that do not apply to an action are null there. Only a conduct clause's `when` and its `sanction.fine` are in ACT scope.\n");

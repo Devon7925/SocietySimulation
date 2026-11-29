@@ -323,6 +323,7 @@ fn clause(w: &World, c: &Clause, jur: &str, ward: bool) -> String {
             CourtDef::Judge { office } => format!("In {jur}, the holder of the office of {office} hears each case and convicts unless they reject the statute strongly enough."),
             CourtDef::Jury { size, pool } => format!("In {jur}, each case is decided by a jury of {size} drawn by lot from {}, who vote by their own view of the statute.", those(pool)),
         },
+        Clause::Assessment(a) => crate::assess::describe(w, a),
         Clause::Clerks { count, wage } => format!("{jur} employs {} at {} coins a day to audit taxes and keep its registers.", plural(*count, "clerk", "clerks"), coins(*wage)),
         Clause::Abolish { name } => format!("Abolishes the office, body or enforcement unit called \"{name}\"; whoever holds or serves in it loses the place."),
         Clause::Research { field: f, per_day } => format!("Spends up to {} coins a day from the treasury of {jur} on scholars working at {}. Progress is uncertain.", coins(*per_day), field(*f)),
