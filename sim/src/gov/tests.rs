@@ -1289,7 +1289,7 @@ fn a_rising_that_wins_and_a_leader_who_keeps_power() {
     go(&mut w, 3, 12.0);
     end_of_day(&mut w);
     assert!(chronicled(&w, "The rising carried the day: 4 townspeople, 2 of the watch with them, against 0 of the watch. Nobody was killed."));
-    assert!(chronicled(&w, "The rebels struck \"Ban on consume\" from the book"));
+    assert!(chronicled(&w, "\"Ban on consume\" has been repealed (uprising)"));
     assert_eq!((w.polity.player.deposed, w.gov.unrest.toppled), (1, 1));
     assert!(chronicled(&w, "holds no office"));
     // Ada wants the office and fears nothing: she keeps it, decree and all.

@@ -322,6 +322,14 @@ fn dispatch(slot: &mut Option<World>, c: &Value) -> Result<Value, String> {
             let seed = c.get("seed").and_then(|x| x.as_u64()).unwrap_or(1);
             let mut w = worldgen::generate(seed);
             if let Some(s) = c.get("settings") { if let Ok(s) = serde_json::from_value::<Settings>(s.clone()) { w.settings = s; } }
+            // `settle`: days the town lives under its founding charter before the player takes it in hand, so that
+            // people have a life they are used to (earnings, habits, a sense of how things were) to set new laws against.
+            let settle = c.get("settle").and_then(|x| x.as_u64()).unwrap_or(0).min(112) as u32;
+            if settle > 0 {
+                for _ in 0..settle * SLOTS_PER_DAY { engine::step(&mut w); }
+                let town = w.town_name.clone();
+                w.chronicle("law", format!("{settle} days after the founding, the Sovereign of {town} takes up the work of government."));
+            }
             let v = static_view(&w);
             *slot = Some(w);
             Ok(v)

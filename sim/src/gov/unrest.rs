@@ -485,9 +485,8 @@ fn overthrow(w: &mut World, rebels: &[PersonId], opposed: &[StatuteId], fought: 
         w.chronicle_about("unrest", format!("The rebels turned out the {name}: {} unseated.", names.join(", ")), out.iter().flat_map(|m| actor_persons(*m)).collect(), None);
     }
     for s in opposed {
-        let title = w.statute(*s).map(|x| x.title.clone()).unwrap_or_default();
+        // (The repeal is chronicled as it happens, "by uprising".)
         law::repeal(w, *s, "uprising");
-        w.chronicle_about("unrest", format!("The rebels struck \"{title}\" from the book."), Vec::new(), Some(*s));
     }
     for r in rebels { let per = w.person_mut(*r); per.trust = per.trust.max(0.5); }
     let Some(leader) = leader_of(w, rebels) else { return };

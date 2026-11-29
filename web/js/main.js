@@ -214,7 +214,8 @@ class App {
   }
 
   newTown(seed, settings) {
-    const cmd = { cmd: 'new', seed };
+    // The town lives a year (28 days) under its founding charter before the player takes it in hand.
+    const cmd = { cmd: 'new', seed, settle: 28 };
     if (settings) cmd.settings = settings;
     const st = this.call(cmd, 'Could not found a town');
     if (!st) return false;

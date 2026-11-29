@@ -325,3 +325,23 @@ fn children_keep_a_sparse_diary() {
         for p in &kids { assert!(p.diary.len() <= 10, "{} has {} entries in ten days", p.full_name(), p.diary.len()); }
     }).unwrap();
 }
+
+#[test]
+fn a_harsh_law_on_the_first_day_of_play_is_resisted() {
+    // A town started as the browser starts it has lived a year under its charter before the player's first
+    // law, so people have a life they were used to: a two-thirds tithe and a ban on ale decreed at once are
+    // resented and stood against, and within a few weeks the Sovereign who decreed them is out.
+    let reply: Value = serde_json::from_str(&call_json(&json!({"cmd": "new", "seed": 1, "settle": 28}).to_string())).unwrap();
+    assert_eq!(reply["ok"], json!(true));
+    let hard = json!({"title": "The Hard Hand", "summary": "Two thirds of all income to the treasury, and no ale.", "jurisdiction": "", "clauses": [
+        {"type": "levy", "label": "the great tithe", "base": "income", "rate": "0.66", "who": "true"},
+        {"type": "conduct", "mode": "forbid", "action": "consume", "who": "true", "when": "good == 'ale'", "sanction": {"fine": "20"}}]});
+    let r: Value = serde_json::from_str(&call_json(&json!({"cmd": "propose", "statute": hard}).to_string())).unwrap();
+    assert_eq!(r["enacted"], json!(true), "{r}");
+    let mut out_after = None;
+    for d in 1..=42 {
+        let f: Value = serde_json::from_str(&call_json(&json!({"cmd": "step", "slots": SLOTS_PER_DAY}).to_string())).unwrap();
+        if f["in_office"] == json!(false) { out_after = Some(d); break; }
+    }
+    assert!(out_after.is_some(), "six weeks of a two-thirds tithe and the Sovereign still sits");
+}

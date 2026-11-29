@@ -732,7 +732,8 @@ pub(crate) fn disburse(w: &mut World, dues: Vec<(Ref, PersonId, f32)>) {
         }
         if short {
             treasury_shortfall(w, jur, total * (1.0 - scale));
-            if w.law.shortfall_noted != w.day() + 1 {
+            // Said when it begins and then once a fortnight while it lasts, not every morning.
+            if w.law.shortfall_noted == 0 || w.day() + 1 - w.law.shortfall_noted >= 14 {
                 w.law.shortfall_noted = w.day() + 1;
                 let name = jur_name(w, jur).to_string();
                 w.chronicle("economy", format!("The treasury of {name} could pay only {}% of what it owes in benefits.", (scale * 100.0).round() as i32));
