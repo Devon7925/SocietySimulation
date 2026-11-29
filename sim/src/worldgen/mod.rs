@@ -35,6 +35,7 @@ pub fn generate(seed: u64) -> World {
     let town = w.town_name.clone();
     w.chronicle("people", format!("{town} is founded: {souls} people in {homes} households, under a Sovereign."));
     charter::enact_founding(&mut w);
+    people::staff_public(&mut w);
     crate::stats::refresh(&mut w);
     w
 }

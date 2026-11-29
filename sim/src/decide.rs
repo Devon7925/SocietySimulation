@@ -15,6 +15,17 @@ pub fn daily_scale(w: &World, pid: PersonId) -> f32 {
     (if inc > 0.5 { inc } else { w.stats.median_wage }).max(4.0)
 }
 
+/// How much heavier a coin weighs with this person than it would if their
+/// household had a comfortable sum put by: 1 with some days' living in the
+/// purse for everyone in the house, rising to 4 with nothing. What a thing is
+/// worth to someone is set against its price times this.
+pub fn dearness(w: &World, pid: PersonId) -> f32 {
+    let h = w.hh_of(pid);
+    let n = h.members.len().max(1) as f32;
+    let cushion = crate::tune("CUSHION_DAYS", 10.0) * w.stats.cost_of_living.max(1.0) * n;
+    1.0 + 3.0 * ((cushion - h.money) / cushion).clamp(0.0, 1.0)
+}
+
 /// A person's standing view of a statute, -1..=1 (0 if they have none).
 pub fn opinion(w: &World, pid: PersonId, sid: StatuteId) -> f32 {
     w.person(pid).opinion(sid).unwrap_or(0.0)

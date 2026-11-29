@@ -168,7 +168,15 @@ pub struct Offence {
     pub fine: f32,
     /// Someone directly harmed (the robbed stallholder), who has their own reasons to report.
     pub victim: Option<PersonId>,
+    /// For paper offences: how plainly the books show it, as a multiple of the
+    /// ordinary chance that a clerk notices (1 = ordinary). A wage hidden from
+    /// the tithe stands in the employer's books as well as the taker's; a deed
+    /// is easy to check. Whoever asks `detection_chance` about such an offence
+    /// scales the answer by the same number.
+    #[serde(default = "one")]
+    pub exposure: f32,
 }
+fn one() -> f32 { 1.0 }
 
 /// The chance, as the would-be offender sees it, that doing this here and now leads to punishment.
 pub fn detection_chance(w: &World, offender: PersonId, sid: StatuteId, place: PlaceId, trail: Trail) -> f32 { detect::detection_chance(w, offender, sid, place, trail) }

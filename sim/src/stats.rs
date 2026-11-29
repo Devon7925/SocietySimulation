@@ -83,7 +83,7 @@ pub fn refresh(w: &mut World) {
     if !rents.is_empty() { s.median_rent = median(&mut rents.clone()); }
     s.unemployment = if workforce > 0 { jobless as f32 / workforce as f32 } else { 0.0 };
     if s.price.iter().all(|p| *p == 0.0) { for g in ALL_GOODS { s.price[g as usize] = g.base_price(); } }
-    s.cost_of_living = s.price[Good::Food as usize] * 1.4 + s.median_rent / 2.0 + s.price[Good::Wares as usize] * 0.12 + s.price[Good::Wood as usize] * 0.05;
+    s.cost_of_living = s.price[Good::Food as usize] * 1.65 * crate::life::daily_food() + s.median_rent / 2.0 + s.price[Good::Wares as usize] * 0.12 + s.price[Good::Wood as usize] * 0.05;
     let town = w.polity.town;
     if let Some(j) = w.polity.jurisdictions.get(town.ix()) { s.treasury = j.treasury; }
     s.money_supply = w.households.iter().map(|h| h.money).sum::<f32>() + w.firms.iter().map(|f| f.cash).sum::<f32>() + w.polity.jurisdictions.iter().map(|j| j.treasury).sum::<f32>();

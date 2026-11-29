@@ -190,7 +190,7 @@ pub fn attempt(w: &mut World, p: PersonId, act: &Act) -> Verdict {
     let victim = if act.action == Action::Steal { act.other.or_else(|| act.firm.and_then(|f| w.firms.get(f.ix())).and_then(|f| f.manager)) } else { None };
     let off = Offence {
         offender: p, statute: sid, clause: hit.r.clause as usize, place: act.place, trail: hit.trail, gain: act.value.max(0.0), stake: stake_of(w, act),
-        what: act_words(w, act), sanction, fine: hit.fine, victim,
+        what: act_words(w, act), sanction, fine: hit.fine, victim, exposure: 1.0
     };
     if enforce::report_offence(w, off) {
         thwarted(w, p, felt, hit.singled);
@@ -292,7 +292,7 @@ pub fn duty_outcome(w: &mut World, p: PersonId, duty: Duty, fulfilled: bool, cos
     let (who, place, trail, _, _, fine) = duty_risk(w, p, &r, &c);
     let off = Offence {
         offender: who, statute: duty.statute, clause: duty.clause, place, trail, gain: cost.max(0.0), stake: 0.0,
-        what: duty_words(&c), sanction: c.sanction.clone(), fine, victim: None,
+        what: duty_words(&c), sanction: c.sanction.clone(), fine, victim: None, exposure: 1.0
     };
     enforce::report_offence(w, off)
 }
@@ -327,7 +327,7 @@ pub fn price_breach(w: &mut World, offender: PersonId, b: &Bounds, target: Price
         Priced::Rent => "charging unlawful rent".to_string(),
         t => format!("selling {} outside the legal price", t.name()),
     };
-    let off = Offence { offender, statute: b.statute, clause: b.clause, place, trail, gain: gain.max(0.0), stake: price.max(0.0), what, sanction: rule.sanction.clone(), fine, victim: None };
+    let off = Offence { offender, statute: b.statute, clause: b.clause, place, trail, gain: gain.max(0.0), stake: price.max(0.0), what, sanction: rule.sanction.clone(), fine, victim: None, exposure: 1.0 };
     if enforce::report_offence(w, off) {
         thwarted(w, offender, felt, false);
         Verdict::Stopped(b.statute)

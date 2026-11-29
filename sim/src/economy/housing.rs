@@ -100,8 +100,8 @@ pub(crate) fn upkeep(w: &mut World) {
     for i in 0..w.households.len() {
         let n = w.households[i].members.iter().filter(|m| w.persons[m.ix()].present).count() as f32;
         let h = &mut w.households[i];
-        h.stock[Good::Wares as usize] = (h.stock[Good::Wares as usize] - n * 0.11).max(0.0);
-        h.stock[Good::Wood as usize] = (h.stock[Good::Wood as usize] - n * 0.05).max(0.0);
+        h.stock[Good::Wares as usize] = (h.stock[Good::Wares as usize] - n * crate::tune("WARES_WEAR", 0.11)).max(0.0);
+        h.stock[Good::Wood as usize] = (h.stock[Good::Wood as usize] - n * crate::tune("WOOD_WEAR", 0.05)).max(0.0);
         h.stock[Good::Food as usize] *= 0.985;
         h.econ.spend_avg = h.econ.spend_avg * 0.8 + h.econ.spend_today * 0.2;
         h.econ.spend_today = 0.0;

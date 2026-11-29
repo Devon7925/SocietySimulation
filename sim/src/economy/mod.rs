@@ -125,6 +125,16 @@ pub struct FirmEcon {
     /// Who may be taken on, as a person-scope expression ("" = anyone who qualifies).
     /// Set by whoever founds a public body with a rule about its staff.
     pub eligibility: String,
+    /// What the firm's good has usually fetched of late (a slow average of its selling price):
+    /// what the manager reckons on when deciding whether another hand would pay.
+    pub usual_price: f32,
+    /// Units usually sold, and usually made, in a day (slow averages over all days, rest days included).
+    pub sales_rate: f32,
+    pub made_rate: f32,
+    /// How much has usually stood in the shed of late.
+    pub shed: f32,
+    /// Mornings on which the manager has taken stock of these (a week passes before they are acted on).
+    pub watched: u32,
 }
 
 /// Per-household state private to this module.
@@ -181,7 +191,7 @@ pub(crate) fn nothing(x: f32) -> bool { x.is_nan() || x <= 0.0 }
 
 /// Units of output per hour from one unit of effective labour (before diminishing returns and `Tech`).
 pub(crate) fn productivity(kind: FirmKind) -> f32 {
-    match kind { FirmKind::Farm => 1.2, FirmKind::Lumberyard => 1.05, FirmKind::Workshop => 0.62, FirmKind::Brewery => 0.9, _ => 0.0 }
+    match kind { FirmKind::Farm => crate::tune("A_FARM", 1.2), FirmKind::Lumberyard => crate::tune("A_LUMBER", 1.05), FirmKind::Workshop => crate::tune("A_WORKSHOP", 0.62), FirmKind::Brewery => crate::tune("A_BREWERY", 0.9), _ => 0.0 }
 }
 /// Units of input used per unit made (per cup, for a tavern).
 pub(crate) fn input_per_unit(kind: FirmKind) -> f32 {

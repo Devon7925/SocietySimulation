@@ -28,6 +28,7 @@ mod wellbeing;
 mod tests;
 
 pub use plan::{operates_today, shift_hours};
+pub(crate) use needs::daily_food;
 
 /// Places and firms the planner looks up constantly (found once a morning).
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]

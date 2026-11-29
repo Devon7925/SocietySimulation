@@ -177,7 +177,7 @@ fn find_reporter(w: &mut World, case: &Case, seen_by: &[PersonId]) -> Option<Opt
         let jur = w.statute(sid)?.jur;
         let clerks: Vec<PersonId> = detect::clerks_of(w, jur).into_iter().filter(|c| *c != offender).collect();
         if clerks.is_empty() { return None; }
-        let p = detect::paper_chance(w, jur, detect::register_of(w, sid, o.clause));
+        let p = (detect::paper_chance(w, jur, detect::register_of(w, sid, o.clause)) * o.exposure.max(0.0)).min(0.95);
         if !w.rng.chance(p) { return None; }
         let clerk = clerks[w.rng.index(clerks.len())];
         let wage = w.person(clerk).job.as_ref().map(|j| j.wage).unwrap_or(0.0);
@@ -433,7 +433,7 @@ fn consider_charge(w: &mut World, ui: usize, e: PersonId) {
         let score = decide::frame_score(w, e, t, sid, incentive, p_exposed, exposure, severity);
         if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
             let what = charge_name(c.action).to_string();
-            best = Some((score, Offence { offender: t, statute: sid, clause: ci, place, trail: Trail::Seen, gain: 0.0, stake: 0.0, what, sanction: c.sanction.clone(), fine, victim: None }));
+            best = Some((score, Offence { offender: t, statute: sid, clause: ci, place, trail: Trail::Seen, gain: 0.0, stake: 0.0, what, sanction: c.sanction.clone(), fine, victim: None, exposure: 1.0 }));
         }
     }
     let Some((score, off)) = best else { return };

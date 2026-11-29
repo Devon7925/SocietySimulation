@@ -491,12 +491,12 @@ fn paper_place(w: &World, p: PersonId) -> PlaceId { w.home_of(p).unwrap_or(w.per
 
 /// Put a hidden tax debt before the enforcement chain (clerks, registers, a
 /// court). True if the evader was caught.
-fn prosecute(w: &mut World, p: PersonId, r: &Ref, l: &Levy, owed: f32, what: String) -> bool {
+fn prosecute(w: &mut World, p: PersonId, r: &Ref, l: &Levy, owed: f32, what: String, exposure: f32) -> bool {
     let fine = owed * l.evasion_fine_multiple.max(0.0);
     let sanction = Sanction { fine: format!("{fine}"), jail_days: l.evasion_jail_days.max(0.0), ..Default::default() };
     let tally = |w: &World| (w.person(p).convictions, w.statute(r.statute).map(|s| s.stats.punished).unwrap_or(0));
     let before = tally(w);
-    let off = Offence { offender: p, statute: r.statute, clause: r.clause as usize, place: paper_place(w, p), trail: Trail::Paper, gain: owed, stake: owed, what, sanction, fine, victim: None };
+    let off = Offence { offender: p, statute: r.statute, clause: r.clause as usize, place: paper_place(w, p), trail: Trail::Paper, gain: owed, stake: owed, what, sanction, fine, victim: None, exposure };
     let stopped = enforce::report_offence(w, off);
     let after = tally(w);
     stopped || after.0 > before.0 || after.1 > before.1
@@ -504,8 +504,8 @@ fn prosecute(w: &mut World, p: PersonId, r: &Ref, l: &Levy, owed: f32, what: Str
 
 /// A hidden debt comes up for audit: if the evader is caught the back tax is
 /// taken (on top of whatever the court imposed); if not it is lost for good.
-fn settle_evasion(w: &mut World, p: PersonId, r: &Ref, l: &Levy, owed: f32, what: String) -> bool {
-    let caught = w.person(p).present && prosecute(w, p, r, l, owed, what);
+fn settle_evasion(w: &mut World, p: PersonId, r: &Ref, l: &Levy, owed: f32, what: String, exposure: f32) -> bool {
+    let caught = w.person(p).present && prosecute(w, p, r, l, owed, what, exposure);
     if caught {
         let h = w.hh_of_mut(p);
         let back = owed.min(h.money.max(0.0));
@@ -530,12 +530,26 @@ fn audit(w: &mut World) {
             let Some(r) = active_ref(w, sid, clause) else { continue };
             let Some(l) = r.levy(w).cloned() else { continue };
             if let Some(s) = w.statute_mut(sid) { s.stats.offences += 1; }
-            settle_evasion(w, p, &r, &l, amount, format!("hiding {} coins of tax", coins(amount)));
+            // Sales kept off the books show only in the seller's own; income is as exposed as its source.
+            let exposure = if l.base == LevyBase::Sale { 1.0 } else { income_exposure(w, p) };
+            settle_evasion(w, p, &r, &l, amount, format!("hiding {} coins of tax", coins(amount)), exposure);
         }
     }
 }
 
 struct Temptation { r: Ref, gain: f32, p_detect: f32, cost: f32 }
+
+/// How plainly hidden income shows in the books (`Offence::exposure`). What an
+/// employer pays out is written down twice, in their books and in the
+/// taker's, so a clerk who looks at either finds it; a public payroll is the
+/// clerks' own. What an owner or landlord takes is written only where they
+/// choose to write it.
+fn income_exposure(w: &World, p: PersonId) -> f32 {
+    match &w.person(p).job {
+        Some(j) if !j.owner => if matches!(w.firms.get(j.firm.ix()).map(|f| f.owner), Some(Owner::State(_))) { crate::tune("EXPOSE_STATE", 3.0) } else { crate::tune("EXPOSE_WAGE", 1.6) },
+        _ => 1.0,
+    }
+}
 
 fn evasion_cost(w: &World, p: PersonId, l: &Levy, due: f32) -> f32 {
     let s = Sanction { jail_days: l.evasion_jail_days.max(0.0), ..Default::default() };
@@ -556,11 +570,7 @@ fn choose_evasion(w: &mut World) {
             let w0: &World = w;
             let (wage, profit, rent) = income_record(w0, p);
             if wage + profit + rent <= 0.0 { continue; }
-            // Wages paid by an employer, above all by the state, leave a paper trail.
-            let trail = match &w0.person(p).job {
-                Some(j) if !j.owner => if matches!(w0.firms.get(j.firm.ix()).map(|f| f.owner), Some(Owner::State(_))) { 3.0 } else { 1.6 },
-                _ => 1.0,
-            };
+            let trail = income_exposure(w0, p);
             for (base, daily) in [(LevyBase::Income, wage + profit + rent), (LevyBase::Wage, wage), (LevyBase::Profit, profit), (LevyBase::RentIncome, rent)] {
                 if daily <= 0.0 { continue; }
                 for r in w0.law.index.levies(base) {
@@ -666,7 +676,7 @@ fn weekly_levies(w: &mut World) {
         if decide::would_break(w, d.payer, sid, d.due, p_detect, cost) {
             if let Some(s) = w.statute_mut(sid) { s.stats.offences += 1; }
             tally_today(w, &d.r, true);
-            settle_evasion(w, d.payer, &d.r, &l, d.due, format!("dodging the {} tax", d.what));
+            settle_evasion(w, d.payer, &d.r, &l, d.due, format!("dodging the {} tax", d.what), d.trail);
             continue;
         }
         tally_today(w, &d.r, false);

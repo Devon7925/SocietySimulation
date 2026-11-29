@@ -67,6 +67,8 @@ pub fn register_of(w: &World, sid: StatuteId, clause: usize) -> Option<Register>
         },
         Clause::Price(p) => match p.target { Priced::Wage => Register::Income, Priced::Rent => Register::Property, _ => Register::Trade },
         Clause::Transfer(_) | Clause::Subsidy(_) => Register::Income,
+        // Who was called to an examination and did not come.
+        Clause::Assessment(_) => Register::Residence,
         _ => return None,
     })
 }

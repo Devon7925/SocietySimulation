@@ -213,7 +213,7 @@ fn standing_offence(w: &World, p: PersonId, sid: StatuteId, ci: usize, place: Pl
     let act = Act::new(c.action, place, 0.0);
     if !scope::person_bool(w, &c.who, p, true) || !scope::act_bool(w, &c.when, p, &act, true) { return None; }
     let fine = scope::act_num(w, &c.sanction.fine, p, &act, 0.0).max(0.0);
-    Some(Offence { offender: p, statute: sid, clause: ci, place, trail: Trail::Seen, gain: 0.0, stake: 0.0, what, sanction: c.sanction.clone(), fine, victim: None })
+    Some(Offence { offender: p, statute: sid, clause: ci, place, trail: Trail::Seen, gain: 0.0, stake: 0.0, what, sanction: c.sanction.clone(), fine, victim: None, exposure: 1.0 })
 }
 
 /// An enforcer at a checkpoint stops someone: they are questioned, what they

@@ -26,3 +26,18 @@ pub mod stats;
 pub mod engine;
 pub mod api;
 pub mod testkit;
+
+/// Calibration hook (scratch builds only): a constant that can be overridden from the environment.
+#[doc(hidden)]
+pub fn tune(key: &str, default: f32) -> f32 {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! { static T: RefCell<HashMap<String, f32>> = RefCell::new(HashMap::new()); }
+    T.with(|t| {
+        let mut t = t.borrow_mut();
+        if let Some(v) = t.get(key) { return *v; }
+        let v = std::env::var(format!("TUNE_{key}")).ok().and_then(|s| s.parse().ok()).unwrap_or(default);
+        t.insert(key.to_string(), v);
+        v
+    })
+}

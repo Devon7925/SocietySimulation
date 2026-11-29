@@ -208,8 +208,10 @@ fn shopping(w: &mut World, pid: PersonId, until: u32) {
     let before = w.households[h].money;
     let mut got = [0.0f32; N_GOODS];
     let food = w.households[h].stock[Good::Food as usize];
-    let mut want = need * 3.2 - food;
-    if before < need * price(Good::Food) * 3.0 { want = want.min(need * 1.6 - food); }
+    // Nearly four days' food if the purse allows; two if it is thin.
+    let daily = super::needs::daily_food();
+    let mut want = need * daily * 3.75 - food;
+    if before < need * daily * price(Good::Food) * 3.5 { want = want.min(need * daily * 1.9 - food); }
     if want > 0.3 {
         let limit = (Good::Food.base_price() * 6.0).min((price(Good::Food) * 1.3).max(before / need.max(1.0)));
         got[Good::Food as usize] = economy::buy_good(w, pid, Good::Food, want, limit);
@@ -217,7 +219,7 @@ fn shopping(w: &mut World, pid: PersonId, until: u32) {
     }
     let rent = w.households[h].home.map(|hm| { let pl = &w.places[hm.ix()]; if pl.tenant == Some(hh) { pl.rent } else { 0.0 } }).unwrap_or(0.0);
     // What is left once food and rent for some days are put aside.
-    let spare = |w: &World| (w.households[h].money - need * price(Good::Food) * 4.0 - rent * 4.0).max(0.0);
+    let spare = |w: &World| (w.households[h].money - need * daily * price(Good::Food) * 4.7 - rent * 4.0).max(0.0);
     let wares = w.households[h].stock[Good::Wares as usize];
     if wares < n * 0.45 {
         let q = (n - wares).min(spare(w) * 0.45 / price(Good::Wares));
@@ -367,6 +369,11 @@ fn lessons(w: &mut World, pid: PersonId, arg: i64, until: u32) {
 
 // ------------------------------------------------------------------ leisure
 
+/// What one more cup is worth to this person tonight, in coins.
+pub(super) fn cup_worth(p: &Person) -> f32 {
+    1.2 + (1.0 - p.prefs[Pref::Temperance]) * 5.0 + (100.0 - p.needs.fun) / 40.0 - p.prefs[Pref::Patience] * 1.2
+}
+
 fn tavern(w: &mut World, pid: PersonId, arg: i64, until: u32) {
     let i = pid.ix();
     mingle(w, pid);
@@ -377,17 +384,18 @@ fn tavern(w: &mut World, pid: PersonId, arg: i64, until: u32) {
         return;
     }
     let hh = w.persons[i].household;
-    let (temperance, patience) = { let pr = &w.persons[i].prefs; (pr[Pref::Temperance], pr[Pref::Patience]) };
+    let temperance = w.persons[i].prefs[Pref::Temperance];
     let want = 1 + ((1.0 - temperance) * 2.4 * w.rng.f32()).round() as u32;
+    let dear = decide::dearness(w, pid);
     let food = w.stats.price[Good::Food as usize];
     let before = w.households[hh.ix()].money;
     let (mut had, mut dry, mut refused, mut barred) = (0u32, false, false, false);
     for _ in 0..want {
         let (price, input) = { let f = &w.firms[firm.ix()]; (if f.sell_price > 0.0 { f.sell_price } else { f.price }, f.input) };
-        // What one more cup is worth to them tonight.
-        let worth = 1.2 + (1.0 - temperance) * 5.0 + (100.0 - w.persons[i].needs.fun) / 40.0 - patience * 1.2;
+        // What one more cup is worth to them tonight, against what its price means to their household.
+        let worth = cup_worth(&w.persons[i]);
         if input < 0.5 { dry = true; break; }
-        if price > worth || w.households[hh.ix()].money < price + food * 2.0 { break; }
+        if price * dear > worth || w.households[hh.ix()].money < price + food * 2.0 { break; }
         // The drinker's own side of the law: buying the cup and drinking it
         // (the economy sees only to the seller's side of the sale).
         let place = w.firms[firm.ix()].place;

@@ -6,6 +6,12 @@ pub(super) const HUNGER_AWAKE: f32 = 1.08;
 pub(super) const HUNGER_ASLEEP: f32 = 0.48;
 /// What a meal takes off hunger.
 pub(super) const MEAL: f32 = 52.0;
+/// Food in one meal for a grown person, and for a child under twelve.
+#[inline]
+pub(crate) fn meal_size(small: bool) -> f32 { if small { crate::tune("MEAL_CHILD", 0.3) } else { crate::tune("MEAL", 0.5) } }
+/// Food a grown person gets through in a day (about 1.7 meals: hunger rises some 85 points a day and a meal takes off 52).
+#[inline]
+pub(crate) fn daily_food() -> f32 { 1.7 * meal_size(false) }
 /// Schooling gained per slot at lessons (about a tenth of the way to fully schooled each year).
 pub(super) const LESSON: f32 = 0.00017;
 

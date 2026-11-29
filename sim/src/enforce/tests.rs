@@ -56,7 +56,7 @@ fn prefs(w: &mut World, p: PersonId, set: &[(Pref, f32)]) { for (k, v) in set { 
 fn offence(w: &World, offender: PersonId, sid: StatuteId, place: PlaceId, trail: Trail) -> Offence {
     let Clause::Conduct(c) = &w.statute(sid).unwrap().clauses[0] else { panic!("not a conduct clause") };
     let fine: f32 = c.sanction.fine.parse().unwrap_or(0.0);
-    Offence { offender, statute: sid, clause: 0, place, trail, gain: 3.0, stake: 3.0, what: "buying ale".into(), sanction: c.sanction.clone(), fine, victim: None }
+    Offence { offender, statute: sid, clause: 0, place, trail, gain: 3.0, stake: 3.0, what: "buying ale".into(), sanction: c.sanction.clone(), fine, victim: None, exposure: 1.0 }
 }
 
 fn treasury(w: &World) -> f32 { w.polity.jur(TOWN).treasury }

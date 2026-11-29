@@ -81,7 +81,7 @@ pub(super) fn parts(w: &World, pid: PersonId, needs: &Needs, toil: f32, t: &Town
 
     // comfort: hunger, a stocked larder, rest, health, a home, wares and firewood.
     let fed = (1.0 - needs.hunger / 40.0).clamp(-1.0, 1.0);
-    let larder = (h.stock[Good::Food as usize] / (n * 0.85 * 3.0)).min(1.0) * 2.0 - 1.0;
+    let larder = (h.stock[Good::Food as usize] / (n * super::needs::daily_food() * 3.0)).min(1.0) * 2.0 - 1.0;
     let rested = ((needs.energy - 40.0) / 50.0).clamp(-1.0, 1.0);
     let hale = ((needs.health - 60.0) / 40.0).clamp(-1.0, 1.0);
     let housed = if h.home.is_some() { 0.5 } else { -1.0 };

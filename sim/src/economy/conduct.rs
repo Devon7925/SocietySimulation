@@ -189,7 +189,7 @@ pub(crate) fn report_rule(w: &mut World, offender: PersonId, sid: StatuteId, cla
     // A rule that has since been struck from the book is no longer anyone's business.
     if !w.statute(sid).map(|s| s.is_active()).unwrap_or(false) { return false; }
     let (sanction, fine) = sanction_of(w, sid, clause, offender, act, price);
-    enforce::report_offence(w, Offence { offender, statute: sid, clause, place, trail, gain, stake, what, sanction, fine, victim })
+    enforce::report_offence(w, Offence { offender, statute: sid, clause, place, trail, gain, stake, what, sanction, fine, victim, exposure: 1.0 })
 }
 
 /// Would `who` break this clause for `gain` coins? Weighs the sanction it

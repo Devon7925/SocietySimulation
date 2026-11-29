@@ -230,9 +230,13 @@ pub fn capacity(kind: FirmKind) -> u32 {
 /// Hired hands a firm of this kind starts with, besides its owner.
 pub fn founding_hands(kind: FirmKind) -> u32 {
     match kind {
-        FirmKind::Farm | FirmKind::Lumberyard | FirmKind::Workshop => 3,
-        FirmKind::Brewery | FirmKind::Tavern => 2,
-        FirmKind::Clinic | FirmKind::School => 1,
+        FirmKind::Farm => crate::tune("HANDS_FARM", 3.0) as u32,
+        FirmKind::Lumberyard => 3,
+        FirmKind::Workshop => crate::tune("HANDS_WORKSHOP", 3.0) as u32,
+        FirmKind::Brewery => crate::tune("HANDS_BREWERY", 2.0) as u32,
+        FirmKind::Tavern => 2,
+        FirmKind::Clinic => crate::tune("HANDS_CLINIC", 1.0) as u32,
+        FirmKind::School => 1,
         _ => 0,
     }
 }
@@ -402,6 +406,31 @@ fn staff_firms(w: &mut World) {
             p.income.avg = wage;
             w.firms[fi].workers.push(who);
         }
+    }
+}
+
+/// The founding statutes have created the town's public bodies (the watch,
+/// the clerks' office): the adults kept back for them take up their posts,
+/// so the town begins with its watch on the street and its books kept.
+pub(super) fn staff_public(w: &mut World) {
+    let day = w.day();
+    for fi in 0..w.firms.len() {
+        let fid = FirmId(fi as u32);
+        if !w.firms[fi].kind.is_org() { continue; }
+        while (w.firms[fi].workers.len() as u32) < w.firms[fi].capacity {
+            // Of those free and fit for the work, the best schooled keep the books and the ablest stand watch.
+            let clerk = w.firms[fi].kind == FirmKind::Office;
+            let pick = w.persons.iter()
+                .filter(|p| p.job.is_none() && (ADULT_AGE..ELDER_AGE).contains(&p.age_on(day)) && crate::economy::qualifies(w, fid, p.id))
+                .max_by(|a, b| { let key = |p: &Person| if clerk { p.education } else { p.needs.health / 100.0 + p.skill }; key(a).total_cmp(&key(b)).then(b.id.cmp(&a.id)) })
+                .map(|p| p.id);
+            let Some(who) = pick else { break };
+            let wage = w.firms[fi].wage_offer;
+            crate::economy::hire(w, fid, who, wage);
+            w.persons[who.ix()].income.avg = wage;
+        }
+        let f = &mut w.firms[fi];
+        f.vacancies = f.capacity.saturating_sub(f.workers.len() as u32);
     }
 }
 
