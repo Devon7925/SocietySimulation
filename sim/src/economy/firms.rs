@@ -357,11 +357,13 @@ fn plan_firm(w: &mut World, fid: FirmId) {
     if !coop {
         let (offer, profit, loss_days) = { let f = &w.firms[fid.ix()]; (f.wage_offer, f.avg_profit, f.econ.loss_days) };
         for p in w.firms[fid.ix()].workers.clone() {
+            // (A wage is not cut through a legal floor: whether to pay under it is weighed at the 08:00 round, not drifted into.)
+            let floor = if loss_days >= 4 && !state { w.person(p).job.as_ref().and_then(|j| law::price_bounds(w, Priced::Wage, p, j.wage)).map(|b| b.min).unwrap_or(0.0) } else { 0.0 };
             let Some(j) = w.persons[p.ix()].job.as_mut() else { continue };
             if j.owner || j.firm != fid { continue; }
             if j.wage < offer * 0.97 && profit > 0.0 { j.wage += (offer - j.wage) * 0.25; }
             // Calibrates daily wage cut at a firm losing money: wages are sticky downward.
-            if loss_days >= 4 && !state { j.wage *= 0.99; }
+            if loss_days >= 4 && !state && j.wage * 0.99 >= floor { j.wage *= 0.99; }
         }
     }
     if w.firms[fid.ix()].econ.idle_days > 0 { w.firms[fid.ix()].vacancies = 0; }
