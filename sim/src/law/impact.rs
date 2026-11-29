@@ -285,15 +285,37 @@ fn duty_cost(w: &World, p: PersonId, c: &Conduct) -> f32 {
     }
 }
 
-/// What a conduct rule costs this person, coins a day (negative or zero).
+/// What a ban on theft keeps safe for this person, coins a day: their share -
+/// by what their household has to lose - of what others in town have lately
+/// wanted to take. Where nobody has wanted to steal, the ban is worth nothing to anyone.
+fn shielded(v: &View, c: &Conduct, jur: JurId) -> f32 {
+    let (w, p) = (v.w, v.p);
+    if !w.is_adult(p) || !subject_to(w, p, jur) { return 0.0; }
+    let mut wanted = 0.0;
+    for o in w.persons.iter().filter(|o| o.present && o.id != p && !o.wishes.is_empty()) {
+        let ov = v.of(o.id);
+        let sum: f32 = o.wishes.iter().filter(|x| x.action == Action::Steal && x.value > 0.0 && within(w, x.ward, jur) && ov.wish(&c.who, x) && ov.wish(&c.when, x)).map(|x| x.value).sum();
+        if sum > 0.0 { wanted += sum / wish_span(w, o); }
+    }
+    if wanted <= 0.0 { return 0.0; }
+    let h = w.person(p).household;
+    let mine = w.household(h).wealth.max(0.0) / w.adults_of(h).len().max(1) as f32;
+    let all: f32 = w.households.iter().map(|x| x.wealth.max(0.0)).sum();
+    if all <= 0.0 { 0.0 } else { wanted * mine / all }
+}
+
+/// What a conduct rule costs this person, coins a day: what it stops them
+/// doing, less what it keeps others from doing to them.
 fn conduct_flow(v: &View, c: &Conduct, jur: JurId) -> f32 {
     let (w, p) = (v.w, v.p);
     match c.mode {
         Mode::Forbid => {
             let person = w.person(p);
-            if person.wishes.is_empty() { return 0.0; }
+            // A ban on taking what is another's also keeps their own goods safe.
+            let kept = if c.action == Action::Steal { shielded(v, c, jur) } else { 0.0 };
+            if person.wishes.is_empty() { return kept; }
             let lost: f32 = person.wishes.iter().filter(|x| x.action == c.action && x.value > 0.0 && within(w, x.ward, jur) && v.wish(&c.who, x) && v.wish(&c.when, x)).map(|x| x.value).sum();
-            -lost / wish_span(w, person)
+            kept - lost / wish_span(w, person)
         }
         Mode::Require => {
             if !subject_to(w, p, jur) || !v.truth(&c.who, &[]) { return 0.0; }

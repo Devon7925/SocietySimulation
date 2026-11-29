@@ -744,9 +744,9 @@ fn a_member_who_wants_the_seat_heeds_the_voters() {
         if elected { w.polity.body_mut(council).def.selection = election(VoteMethod::Plurality); }
         procedure(&mut w, false, vec![by_body("Council")], vec![vote_of("Council", 0.5)], None);
         let x = on_book(&mut w, ale_ban());
-        // Bram mildly wants the law gone; the town is fond of it; his colleagues have no view of their own.
+        // Bram and Edith mildly want the law gone; the town is fond of it; Finn has no view of his own.
         op(&mut w, &[t.ada, t.greta, t.hugo, t.ida, t.joss], x, 0.8);
-        op(&mut w, &[t.bram], x, -0.2);
+        op(&mut w, &[t.bram, t.edith], x, -0.2);
         let a = repeal(&mut w, t.bram, x).unwrap();
         w.gov.elections.clear();
         go(&mut w, 1, 18.0);
@@ -1056,17 +1056,17 @@ fn drafting_in_the_morning_is_modest() {
     w.settings.npc_legislation = true;
     let reeve = office(&mut w, "Reeve", Selection::Fixed, &t.joss.0.to_string());
     procedure(&mut w, false, vec![by_office("Reeve")], vec![assent("Reeve")], None);
-    // He sits down to it on his office's day, once a week at most, and never inside a forecast.
+    // He sits down to it on his office's day, once in four weeks at most, and never inside a forecast.
     let day = (0..7).find(|d| sits_on(BodyId(reeve.0), *d)).unwrap();
     go(&mut w, day, 1.0);
     assert_eq!(w.gov.drafted, vec![(t.joss, day)]);
-    go(&mut w, day + 6, 1.0);
+    go(&mut w, day + 21, 1.0);
     assert_eq!(w.gov.drafted, vec![(t.joss, day)]);
-    go(&mut w, day + 7, 1.0);
-    assert_eq!(w.gov.drafted, vec![(t.joss, day + 7)]);
+    go(&mut w, day + 28, 1.0);
+    assert_eq!(w.gov.drafted, vec![(t.joss, day + 28)]);
     w.gov.drafted.clear();
     w.settings.npc_legislation = false;
-    go(&mut w, day + 14, 1.0);
+    go(&mut w, day + 56, 1.0);
     assert!(w.gov.drafted.is_empty());
 }
 
@@ -1125,56 +1125,86 @@ fn the_search_covers_the_statute_space() {
 fn who_takes_to_the_streets() {
     let (mut w, t) = world();
     let x = on_book(&mut w, ale_ban());
-    assert!(!wants_to_protest(&mut w, t.ada), "the content stay home");
-    // Aggrieved, with a law she wants gone, and of ordinary nerve.
-    w.person_mut(t.ada).trust = 0.1;
-    assert!(grievance(&w, t.ada) > 0.5);
-    assert!(!wants_to_protest(&mut w, t.ada), "sour, but with nothing to gain from a change of rules");
+    let asked = |w: &mut World, p: PersonId| { let v = wants_to_protest(w, p); w.person_mut(p).civic.stints_today = 0; v };
+    // (Leave pay out of it to begin with: nobody here has work to miss.)
+    for p in adults(&t) { w.person_mut(p).job = None; }
+    assert!(!asked(&mut w, t.ada), "the content stay home");
+    // A law she has found bad to live under is a quarrel, and with ordinary nerve and deep enough distrust she goes.
     op(&mut w, &[t.ada], x, -0.8);
     assert!((stake_in_change(&w, t.ada) - 0.8).abs() < 1e-6);
-    assert!(wants_to_protest(&mut w, t.ada));
+    assert_eq!(grudges(&w, t.ada), vec![(x, 0.8)]);
+    assert!(!asked(&mut w, t.ada), "a grudge alone does not carry someone of ordinary nerve into an empty plaza");
+    w.person_mut(t.ada).trust = 0.1;
+    assert!(grievance(&w, t.ada) > 0.5);
+    assert!(asked(&mut w, t.ada));
+    assert_eq!(w.person(t.ada).civic.cause, Some(x), "and it is that law she is out against");
+    // A mild dislike - what an ordinary tax earns - is not a grudge.
+    op(&mut w, &[t.bram], x, -0.2);
+    assert!(grudges(&w, t.bram).is_empty() && !asked(&mut w, t.bram));
     // A fall from what one is used to is a grievance too.
     w.person_mut(t.ada).trust = 0.5;
-    assert!(!wants_to_protest(&mut w, t.ada));
+    assert!(!asked(&mut w, t.ada));
     w.person_mut(t.ada).civic.accustomed = 0.4;
     w.person_mut(t.ada).civic.accustomed_set = true;
     w.person_mut(t.ada).wellbeing.total = 0.0;
-    assert!(wants_to_protest(&mut w, t.ada));
+    assert!(asked(&mut w, t.ada));
     w.person_mut(t.ada).trust = 0.1;
     // The timid wait for a crowd.
     w.person_mut(t.ada).prefs[Pref::Risk] = 0.0;
     w.person_mut(t.ada).civic.accustomed = 0.0;
-    assert!(!wants_to_protest(&mut w, t.ada));
+    assert!(!asked(&mut w, t.ada));
     w.gov.unrest.out_now = 4;
-    assert!(wants_to_protest(&mut w, t.ada));
+    assert!(asked(&mut w, t.ada));
     w.gov.unrest.out_now = 0;
     w.gov.unrest.share_yesterday = 0.6;
-    assert!(wants_to_protest(&mut w, t.ada));
+    assert!(asked(&mut w, t.ada));
     // But no crowd draws out someone with no quarrel.
-    assert!(!wants_to_protest(&mut w, t.bram));
+    assert!(!asked(&mut w, t.hugo));
+    // Having been out once today, there is less to say the second time and the third.
+    w.person_mut(t.ada).prefs[Pref::Risk] = 0.5;
+    w.gov.unrest.share_yesterday = 0.0;
+    assert!(wants_to_protest(&mut w, t.ada));
+    assert_eq!(w.person(t.ada).civic.stints_today, 1);
+    let mut times = 1;
+    while wants_to_protest(&mut w, t.ada) { times += 1; assert!(times < 10); }
+    assert!(times <= 3);
+    w.person_mut(t.ada).civic.stints_today = 0;
+    // An afternoon in the plaza is an afternoon's pay: with work to go to and nothing put by, she cannot spare it - except on the rest day.
+    w.person_mut(t.ada).trust = 0.25;
+    assert!(asked(&mut w, t.ada));
+    w.person_mut(t.ada).job = Some(Job { firm: t.farm, wage: 9.0, role: Role::Farmer, since_day: 0, owner: false });
+    let hh = w.person(t.ada).household;
+    w.households[hh.ix()].money = 0.0;
+    assert!(!asked(&mut w, t.ada));
+    w.slot = REST_DAY * SLOTS_PER_DAY + 40;
+    assert!(asked(&mut w, t.ada));
+    w.slot = 0;
+    w.person_mut(t.ada).job = None;
+    w.person_mut(t.ada).trust = 0.1;
     // Those with an office to lose have more to lose than to gain.
     let mut d = office_def("Reeve", Selection::Fixed, &t.ada.0.to_string());
     d.powers = vec![Power::Judge];
     apply_office(&mut w, TOWN, &d, None);
-    assert!(!wants_to_protest(&mut w, t.ada));
+    assert!(!asked(&mut w, t.ada));
     abolish(&mut w, TOWN, "Reeve");
-    assert!(wants_to_protest(&mut w, t.ada));
-    // Not from a cell, not as a child, not inside a forecast.
+    assert!(asked(&mut w, t.ada));
+    // Not from a cell, not as a child.
     w.person_mut(t.ada).jailed_until = Some(u32::MAX);
-    assert!(!wants_to_protest(&mut w, t.ada));
+    assert!(!asked(&mut w, t.ada));
     w.person_mut(t.ada).jailed_until = None;
-    assert!(!wants_to_protest(&mut w, t.cai));
+    assert!(!asked(&mut w, t.cai));
+    // Inside a forecast people take to the plaza as they would outside one: a forecast must show what a hated law brings.
     w.depth = 1;
-    assert!(!wants_to_protest(&mut w, t.ada));
+    assert!(asked(&mut w, t.ada));
     w.depth = 0;
     // The player decides for the person they live as.
     seat(&mut w, t.sovereign, None, "abdicated");
     possess(&mut w, Some(t.ada)).unwrap();
     w.polity.player.overrides.protest = Some(false);
-    assert!(!wants_to_protest(&mut w, t.ada));
+    assert!(!asked(&mut w, t.ada));
     possess(&mut w, Some(t.greta)).unwrap();
     w.polity.player.overrides.protest = Some(true);
-    assert!(wants_to_protest(&mut w, t.greta));
+    assert!(asked(&mut w, t.greta));
 }
 
 /// Four of the eight adults hate a statute and have been out three days running; two others are the watch.
@@ -1185,6 +1215,8 @@ fn risen(watch_trust: f32, watch_view: f32) -> (World, Tiny, StatuteId) {
     for p in rebels {
         w.person_mut(p).trust = 0.1;
         w.person_mut(p).set_opinion(x, -0.8);
+        // Bold enough to face an armed watch over it.
+        w.person_mut(p).prefs[Pref::Risk] = 1.0;
         if p != t.ada { w.person_mut(p).befriend(t.ada, 0.9); }
     }
     watch(&mut w, &[t.greta, t.joss], "Sovereign");
@@ -1333,8 +1365,8 @@ fn settlements() {
 #[test]
 fn a_rising_melts_away_when_its_cause_is_removed() {
     let (mut w, t, x) = risen(0.9, 0.8);
-    // Overnight the government gives way and the crowd's quarrel with the law is gone.
-    for p in [t.ada, t.bram, t.edith, t.finn] { w.person_mut(p).set_opinion(x, 0.2); }
+    // Overnight the government gives way: the crowd's quarrel with the law is gone, and with the government.
+    for p in [t.ada, t.bram, t.edith, t.finn] { w.person_mut(p).set_opinion(x, 0.2); w.person_mut(p).trust = 0.6; }
     go(&mut w, 3, 12.0);
     end_of_day(&mut w);
     assert!(chronicled(&w, "The rising melted away"));
@@ -1359,4 +1391,101 @@ fn nothing_happens_inside_a_forecast() {
     assert!(w.gov.unrest.uprising.is_none() && w.gov.unrest.streak == 0);
     assert!(!has_ballot(&w, t.ada));
     assert!(w.chronicle.is_empty());
+}
+
+#[test]
+fn rebels_strike_only_what_most_of_them_hold_against_the_government() {
+    let (mut w, t) = world();
+    let ale = on_book(&mut w, ale_ban());
+    let theft = on_book(&mut w, ban(Action::Steal, "true", 5.0));
+    let crowd = [t.ada, t.bram, t.edith, t.finn];
+    op(&mut w, &crowd, ale, -0.8);
+    // One of them is a thief with every reason to hate the law against theft; the rest have no quarrel with it.
+    op(&mut w, &[t.ada], theft, -0.95);
+    assert_eq!(unrest::opposed_statutes(&w, &crowd), vec![ale]);
+    // A dislike no stronger than an ordinary tax earns is not a thing to strike a statute for.
+    op(&mut w, &crowd, ale, -0.2);
+    assert!(unrest::opposed_statutes(&w, &crowd).is_empty());
+}
+
+#[test]
+fn rebels_turn_out_those_they_blame() {
+    let (mut w, t) = world();
+    let reeve = office(&mut w, "Reeve", Selection::Fixed, &t.greta.0.to_string());
+    let council = body(&mut w, "Council", 3, Selection::Fixed, &[t.hugo, t.ida, t.joss]);
+    let rebels = [t.ada, t.bram, t.edith, t.finn];
+    for p in rebels { w.person_mut(p).trust = 0.4; }
+    // A statute the Reeve put their name to and decreed: the Reeve goes, the Sovereign who had no hand in it stays.
+    let x = on_book(&mut w, ale_ban());
+    { let s = w.statute_mut(x).unwrap(); s.sponsor = Some(Actor::Person(t.greta)); s.passed_by = "decree".into(); }
+    assert_eq!(unrest::blamed(&w, &rebels, &[x], false), (vec![reeve], vec![]));
+    // One the Council voted: the Council is turned out as well as whoever proposed it.
+    w.statute_mut(x).unwrap().passed_by = "vote of the Council".into();
+    assert_eq!(unrest::blamed(&w, &rebels, &[x], false), (vec![reeve], vec![council]));
+    // If the watch was set on them, or they find the government as such not rightful, those who rule go too.
+    assert!(unrest::blamed(&w, &rebels, &[x], true).0.contains(&t.sovereign));
+    for p in rebels { w.person_mut(p).trust = 0.1; }
+    assert!(unrest::blamed(&w, &rebels, &[x], false).0.contains(&t.sovereign));
+    // Nobody who stood with the crowd is turned out.
+    assert!(!unrest::blamed(&w, &[t.ada, t.bram, t.greta], &[x], false).0.contains(&reeve));
+}
+
+#[test]
+fn a_full_plaza_does_not_rise_over_little() {
+    let (mut w, t) = world();
+    let x = on_book(&mut w, ale_ban());
+    let crowd = [t.ada, t.bram, t.edith, t.finn];
+    // They dislike the law enough to stand in the plaza, but still find the government rightful.
+    for p in crowd { w.person_mut(p).set_opinion(x, -0.5); }
+    for day in 0..4 {
+        go(&mut w, day, 12.0);
+        for p in crowd { w.person_mut(p).civic.protesting = true; }
+        go(&mut w, day, 13.0);
+        end_of_day(&mut w);
+    }
+    assert!(w.gov.unrest.streak >= unrest::UPRISING_DAYS);
+    assert!(w.gov.unrest.uprising.is_none() && w.gov.unrest.risings == 0);
+    assert!(chronicled(&w, "ready to go further than shouting"));
+    assert_eq!(protest_against(&w, x), 0.5);
+    assert_eq!(holder(&w, t.sovereign), Some(Actor::Player));
+}
+
+#[test]
+fn one_statute_on_a_matter() {
+    let (mut w, t) = world();
+    let stipend = |who: &str| Clause::Transfer(Transfer { label: "stipend".into(), amount: "1".into(), period: Period::Day, who: who.into() });
+    let pays = |pr: &Proposal, who: &str| pr.kind == BillKind::Enact && pr.statute.clauses.iter().any(|c| matches!(c, Clause::Transfer(x) if x.who == who));
+    let amends = |pr: &Proposal| pr.statute.clauses.iter().any(|c| matches!(c, Clause::Repeal { .. }));
+    assert!(draft::survey(&w, t.joss, TOWN).iter().any(|pr| pays(pr, "is_elder") && !amends(pr)));
+    // Once the old have a stipend, nobody drafts them a second: the only drafts that pay them are amendments of the first.
+    let x = on_book(&mut w, Statute::draft("A stipend for the old", vec![stipend("is_elder")]));
+    let all = draft::survey(&w, t.joss, TOWN);
+    assert!(all.iter().filter(|pr| pays(pr, "is_elder")).all(amends));
+    assert!(all.iter().any(|pr| pays(pr, "is_elder") && amends(pr) && pr.statute.title == "A stipend for the old (amended)"));
+    assert!(all.iter().any(|pr| pays(pr, "is_child") && !amends(pr)), "other matters are still open");
+    // And while a bill to strike it is before the town, nobody drafts another change to it.
+    body(&mut w, "Council", 3, Selection::Fixed, &[t.bram, t.edith, t.finn]);
+    procedure(&mut w, false, vec![by_body("Council")], vec![vote_of("Council", 0.5)], None);
+    repeal_bill(&mut w, t.bram, x).unwrap();
+    assert!(w.polity.bills.iter().any(|b| b.target == Some(x) && !matches!(b.state, BillState::Passed | BillState::Failed { .. })));
+    let all = draft::survey(&w, t.joss, TOWN);
+    assert!(!all.iter().any(|pr| pr.target == Some(x) || pr.statute.clauses.iter().any(|c| matches!(c, Clause::Repeal { statutes } if statutes.contains(&x)))));
+}
+
+#[test]
+fn a_body_needs_half_its_members_to_decide() {
+    let (mut w, t) = world();
+    body(&mut w, "Council", 5, Selection::Fixed, &[t.bram, t.edith, t.finn, t.hugo, t.ida]);
+    procedure(&mut w, false, vec![by_body("Council")], vec![vote_of("Council", 0.5)], None);
+    let x = on_book(&mut w, ale_ban());
+    // Two want it gone; three do not care either way.
+    op(&mut w, &[t.bram, t.edith], x, -0.6);
+    let a = repeal(&mut w, t.bram, x).unwrap();
+    go(&mut w, 8, 18.0);
+    assert!(fell(&w, a).contains("too few of the Council voted"), "{}", fell(&w, a));
+    // With a third behind it, it carries.
+    op(&mut w, &[t.finn], x, -0.6);
+    let b = repeal(&mut w, t.bram, x).unwrap();
+    go(&mut w, 16, 18.0);
+    assert!(passed(&w, b), "{}", fell(&w, b));
 }

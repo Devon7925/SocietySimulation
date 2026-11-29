@@ -240,6 +240,13 @@ pub fn bribe_offer(w: &World, offender: PersonId, cost_if_convicted: f32) -> f32
     (cost_if_convicted * 0.45).min(money * 0.6)
 }
 
+/// What a view of a statute (-1..=1) says living under it has done to the
+/// person's wellbeing: the reverse of how `life` turns a change in wellbeing
+/// into a view. Lets what someone has lived through be set beside a forecast.
+pub fn felt_change(view: f32) -> f32 {
+    view.signum() * view.abs().min(0.95).atanh() / 8.0
+}
+
 /// How a person reads a forecast change in their wellbeing: with error that
 /// shrinks with schooling, and discounted by their patience when the effect
 /// lies in the future.

@@ -1,14 +1,26 @@
 //! Protest, uprising and what comes after.
 //!
-//! Nobody is a rebel by nature. A person goes out when they are aggrieved
-//! (they find the government less than rightful and are faring worse than
-//! they are used to), have something to gain from a change of rules, and are
-//! bold enough - and it takes less boldness the more people are already out.
-//! When a large part of the town has been out for days the town rises; every
-//! enforcer then chooses a side by their own lights, and numbers and arms
-//! decide it. If the government falls, the rebels' most-regarded figure
-//! settles the constitution as suits what *they* care about.
-use super::constitution::{actor_name, actor_persons, honor};
+//! Nobody is a rebel by nature. A person goes to the plaza when they hold
+//! something against the government - a statute they have found bad to live
+//! under, or a life gone worse under a government they do not find rightful -
+//! and it is worth an afternoon to them to say so: it takes nerve, less of it
+//! the more people are already out, and for anyone with work to go to it
+//! costs pay, which weighs heaviest on those with least put by. Most
+//! discontent therefore shows as evasion, grumbling and a thin crowd on the
+//! rest day.
+//!
+//! Going further is a different decision. When a large part of the town has
+//! been out for days, each of them weighs it: what they would gain if the
+//! statutes the crowd holds against the government were struck (by the
+//! forecast, as they read it, and by what they have lived), against the
+//! danger of facing the watch and their dislike of upheaval. Only if enough
+//! of the town would go through with it does it rise. Every enforcer then
+//! chooses a side by their own lights, and numbers and arms decide it. If
+//! the government falls, the rebels strike the statutes most of them hold
+//! against it, turn out those who made them, and - if a seat of power stands
+//! empty - their most-regarded figure settles the constitution as suits what
+//! *they* care about.
+use super::constitution::{actor_name, actor_persons, cap, honor, remove_member};
 use super::draft;
 use super::selection::{office_worth, seat_info, worth_base, SeatInfo};
 use super::*;
@@ -18,33 +30,58 @@ use std::cmp::Ordering;
 
 /// Share of adults out in protest that counts as the town being in the streets.
 pub(super) const UPRISING_SHARE: f32 = 0.25;
-/// Consecutive such days before the town rises.
+/// Consecutive such days before those in the plaza ask themselves whether to go further.
 pub(super) const UPRISING_DAYS: u32 = 3;
+/// Share of adults who must be ready to go further before the town rises.
+pub(super) const RISING_SHARE: f32 = 0.2;
 /// Below this share of adults a rising melts away.
 const FIZZLE_SHARE: f32 = 0.1;
-// Calibrates how aggrieved someone must be before they take to the square: ordinary discontent stays at home.
+// Calibrates how aggrieved someone must be before they take to the square with no particular law to blame: ordinary discontent stays at home.
 const MIN_GRIEVANCE: f32 = 0.25;
-const MIN_STAKE: f32 = 0.1;
+/// A view of a statute below minus this is something held against the government.
+pub(super) const GRUDGE: f32 = 0.35;
+// Calibrates what an afternoon away from work costs someone with a comfortable sum put by, against the nerve it takes to stand in the plaza; four times this for someone with nothing.
+const LOST_PAY: f32 = 0.1;
+/// How much less there is to say each further time one goes out in a day.
+const SAID_ALREADY: f32 = 0.25;
+/// And each further day running that one has stood there.
+const WEARY: f32 = 0.02;
 /// What an unarmed townsperson brings to a confrontation, beside an enforcer's `enforce::force_of`.
 const CROWD_FORCE: f32 = 0.2;
 /// Statutes the rebels strike if they win, at most.
-const MAX_STRUCK: usize = 4;
+const MAX_STRUCK: usize = 6;
+// Calibrates what the day of a rising and the weeks after cost someone who cares wholly for safety or for continuity (in wellbeing): about what the disorder and the struck statutes do to those parts.
+const UPHEAVAL: f32 = 0.03;
+// Calibrates what someone of ordinary nerve who finds the government wholly rightful reckons they put at hazard by pulling it down.
+const HAZARD: f32 = 0.2;
 
 /// How aggrieved a person is: how far they find the government less than
 /// rightful, and how far they have fallen below the life they were used to.
 pub fn grievance(w: &World, p: PersonId) -> f32 {
     let per = w.person(p);
-    let fallen = if per.civic.accustomed_set { per.civic.accustomed - per.wellbeing.total } else { 0.0 };
-    ((0.5 - per.trust) * 1.6).clamp(0.0, 0.8) + (fallen * 2.0).clamp(0.0, 0.6)
+    ((0.5 - per.trust) * 1.6).clamp(0.0, 0.8) + (fallen(per) * 2.0).clamp(0.0, 0.6)
+}
+fn fallen(per: &Person) -> f32 { if per.civic.accustomed_set { (per.civic.accustomed - per.wellbeing.total).max(0.0) } else { 0.0 } }
+
+/// The statutes in force a person holds against the government, with how strongly (0..=1).
+pub fn grudges(w: &World, p: PersonId) -> Vec<(StatuteId, f32)> {
+    w.person(p).opinions.iter().filter(|(_, v)| *v < -GRUDGE).filter(|(sid, _)| w.statute(*sid).map(|s| s.is_active()).unwrap_or(false)).map(|(sid, v)| (*sid, -v)).collect()
 }
 
-/// What a person has to gain from a change of rules: how much they dislike
-/// the statutes in force, less what they would lose with the offices they hold.
+/// What a person has to gain from a change of rules: how much they hold
+/// against the statutes in force, less what they would lose with the offices they hold.
 pub fn stake_in_change(w: &World, p: PersonId) -> f32 {
-    let per = w.person(p);
-    let disliked: f32 = per.opinions.iter().filter(|(_, v)| *v < 0.0).filter(|(sid, _)| w.statute(*sid).map(|s| s.is_active()).unwrap_or(false)).map(|(_, v)| -v).sum();
+    let held: f32 = grudges(w, p).iter().map(|(_, g)| g).sum();
     let invested = w.polity.offices.iter().filter(|o| !o.abolished && o.holder == Some(Actor::Person(p)) && !o.def.powers.is_empty()).count() as f32;
-    disliked - invested
+    held - invested
+}
+
+/// What a view this bad of a statute says it has cost them, in wellbeing.
+fn cost_behind(view: f32) -> f32 { decide::felt_change(view.max(0.0)) }
+
+/// The statute a person holds most against the government, if any, and how strongly.
+fn cause_of(w: &World, p: PersonId) -> Option<(StatuteId, f32)> {
+    grudges(w, p).into_iter().fold(None, |a: Option<(StatuteId, f32)>, b| if a.map(|x| b.1 > x.1).unwrap_or(true) { Some(b) } else { a })
 }
 
 fn crowd_share(w: &World) -> f32 {
@@ -53,23 +90,35 @@ fn crowd_share(w: &World) -> f32 {
 }
 
 pub(super) fn wants_to_protest(w: &mut World, p: PersonId) -> bool {
-    if w.is_fork() || p.ix() >= w.persons.len() { return false; }
+    if p.ix() >= w.persons.len() { return false; }
     let per = w.person(p);
     if !per.present || per.jailed_until.is_some() || !w.is_adult(p) { return false; }
-    if w.polity.player.possessing == Some(p) {
+    if w.polity.player.possessing == Some(p) && !w.is_fork() {
         if w.gov.unrest.uprising.is_some() { if let Some(v) = w.polity.player.overrides.rebel { return v; } }
         if let Some(v) = w.polity.player.overrides.protest { return v; }
     }
     if per.civic.rebelling && w.gov.unrest.uprising.is_some() { return true; }
     let g = grievance(w, p);
-    if g < MIN_GRIEVANCE { return false; }
-    // Someone with nothing to gain from a change of rules stays home, however sour.
-    let stake = stake_in_change(w, p);
-    if stake <= MIN_STAKE { return false; }
-    // It takes less nerve to join a crowd than to start one, and conformists follow a crowd soonest.
-    let pull = crowd_share(w) * (0.6 + 1.2 * per.prefs[Pref::Conformity]);
-    let nerve_needed = 0.9 - 0.7 * per.prefs[Pref::Risk];
-    g + 0.2 * stake.min(1.0) + pull > nerve_needed
+    let cause = cause_of(w, p);
+    // Someone with no law to blame and no deep quarrel with the government stays home, however large the crowd.
+    if cause.is_none() && g < MIN_GRIEVANCE { return false; }
+    // Nor does someone with more to lose by a change of rules than to gain.
+    if stake_in_change(w, p) < 0.0 { return false; }
+    let worst = cause.map(|(_, x)| x).unwrap_or(0.0);
+    // It takes less nerve to join a crowd than to start one, and conformists take heart from a crowd soonest.
+    // But a crowd gives nobody a quarrel they do not have, nor pays them for the afternoon.
+    let safety = (crowd_share(w) * (1.2 + 2.4 * per.prefs[Pref::Conformity])).min(0.9);
+    let nerve_needed = (0.9 - 0.7 * per.prefs[Pref::Risk]) * (1.0 - safety);
+    // An afternoon in the plaza is an afternoon's pay forgone for anyone with work to go to today, and the less they have put by the less they can spare it.
+    let pay = if per.job.is_some() && !w.is_rest_day() { LOST_PAY * decide::dearness(w, p) } else { 0.0 };
+    let said = SAID_ALREADY * per.civic.stints_today as f32 + WEARY * per.civic.days_out.min(14) as f32;
+    let goes = g + 0.3 * worst > nerve_needed + pay + said;
+    if goes {
+        let c = &mut w.person_mut(p).civic;
+        c.stints_today = c.stints_today.saturating_add(1);
+        c.cause = cause.map(|(s, _)| s);
+    }
+    goes
 }
 
 /// Once an hour through the day, look at who is out.
@@ -86,45 +135,164 @@ pub(super) fn on_slot(w: &mut World) {
     w.gov.unrest.out_now = out;
 }
 
-pub(super) fn end_of_day(w: &mut World) {
-    let day = w.day();
+/// Night: who was out today, against what, and for how many days running. Returns them.
+pub(super) fn tally(w: &mut World) -> Vec<PersonId> {
     let adults = w.present_adults();
     let mut outs = Vec::new();
+    let mut causes: Vec<(StatuteId, f32)> = Vec::new();
+    let n = adults.len().max(1) as f32;
     for p in &adults {
+        // (Whoever is out without having said against what - sent there by the player, say - is taken to be out against what they hold most against the government.)
+        let held = if w.person(*p).civic.cause.is_none() { cause_of(w, *p).map(|(s, _)| s) } else { None };
         let per = w.person_mut(*p);
         let total = per.wellbeing.total;
         let c = &mut per.civic;
-        if c.out_today || c.protesting { outs.push(*p); c.days_out += 1; } else { c.days_out = 0; }
+        if c.out_today || c.protesting {
+            outs.push(*p);
+            c.days_out += 1;
+            c.cause = c.cause.or(held);
+            if let Some(s) = c.cause { match causes.iter_mut().find(|(x, _)| *x == s) { Some(e) => e.1 += 1.0 / n, None => causes.push((s, 1.0 / n)) } }
+        } else {
+            c.days_out = 0;
+            c.cause = None;
+        }
         c.out_today = false;
+        c.stints_today = 0;
         if c.accustomed_set { c.accustomed += (total - c.accustomed) / DAYS_PER_YEAR as f32; } else { c.accustomed = total; c.accustomed_set = true; }
     }
-    let share = outs.len() as f32 / adults.len().max(1) as f32;
-    w.gov.unrest.share_yesterday = share;
-    w.gov.unrest.out_now = 0;
+    causes.retain(|(s, _)| w.statute(*s).map(|x| x.is_active()).unwrap_or(false));
+    causes.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal).then(a.0.cmp(&b.0)));
+    let u = &mut w.gov.unrest;
+    u.share_yesterday = outs.len() as f32 / n;
+    u.out_now = 0;
+    u.causes = causes;
+    outs
+}
+
+/// The share of adults who stood in the plaza yesterday against this statute.
+pub fn protest_against(w: &World, sid: StatuteId) -> f32 { w.gov.unrest.causes.iter().find(|(s, _)| *s == sid).map(|(_, x)| *x).unwrap_or(0.0) }
+
+/// Say in the chronicle what the crowd is out against: when a protest first
+/// reaches a size worth remarking, and again if it doubles or a week passes.
+fn remark(w: &mut World, outs: &[PersonId]) {
+    let day = w.day();
+    let adults = w.stats.adults.max(1) as f32;
+    let Some((sid, share)) = w.gov.unrest.causes.first().copied() else { return };
+    let n = (share * adults).round() as u32;
+    if n < 3 || share < 0.05 { return; }
+    let last = w.gov.unrest.noted.iter().find(|(s, _, _)| *s == sid).copied();
+    if let Some((_, d, m)) = last { if day - d < 7 && n < 2 * m { return; } }
+    w.gov.unrest.noted.retain(|(s, d, _)| *s != sid && day - *d < 28);
+    w.gov.unrest.noted.push((sid, day, n));
+    let title = w.statute(sid).map(|s| s.title.clone()).unwrap_or_default();
+    let who: Vec<PersonId> = outs.iter().copied().filter(|p| w.person(*p).civic.cause == Some(sid)).collect();
+    w.chronicle_about("unrest", format!("{n} townspeople stood in the plaza today against \"{title}\"."), who, Some(sid));
+}
+
+pub(super) fn end_of_day(w: &mut World) {
+    let day = w.day();
+    let outs = tally(w);
     if w.gov.unrest.uprising.is_some() {
         resolve(w, &outs);
         return;
     }
+    remark(w, &outs);
+    let share = w.gov.unrest.share_yesterday;
     w.gov.unrest.streak = if share >= UPRISING_SHARE { w.gov.unrest.streak + 1 } else { 0 };
-    if w.gov.unrest.streak >= UPRISING_DAYS && day >= w.gov.unrest.quiet_until { begin(w, &outs); }
+    if w.gov.unrest.streak >= UPRISING_DAYS && day >= w.gov.unrest.quiet_until { consider(w, &outs); }
 }
 
 fn player_keeps_out(w: &World, p: PersonId) -> bool { w.polity.player.possessing == Some(p) && w.polity.player.overrides.rebel == Some(false) }
 
-/// The town rises. Tomorrow it comes to a head.
-fn begin(w: &mut World, outs: &[PersonId]) {
+/// What a townsperson (or an enforcer gone over) brings to a confrontation.
+fn weight_in_crowd(w: &World, p: PersonId, enforcers: &[PersonId]) -> f32 {
+    if enforcers.contains(&p) { enforce::force_of(w, p) } else { CROWD_FORCE * (1.0 + w.person(p).prefs[Pref::Risk]) }
+}
+
+/// The crowd's strength against that of the enforcers who would stand by the government.
+fn strengths(w: &World, crowd: &[PersonId], programme: &[StatuteId]) -> (f32, f32) {
+    let enforcers = all_enforcers(w);
+    let for_change: f32 = crowd.iter().map(|p| weight_in_crowd(w, *p, &enforcers)).sum();
+    let for_regime: f32 = enforcers.iter().filter(|e| !crowd.contains(e) && loyalty(w, **e, programme, crowd) > 0.0).map(|e| enforce::force_of(w, *e)).sum();
+    (for_change, for_regime)
+}
+
+/// What going through with it would be worth to one of the crowd: what the
+/// striking of the statutes the crowd holds against the government would do
+/// for them - by the forecast as they read it and by what they have lived
+/// under those statutes, mixed as the town's way of foresight has it - and, as
+/// far as they hold the government to blame for it, a way back to the life
+/// they were used to.
+fn gain_from_rising(w: &mut World, p: PersonId, programme: &[StatuteId], foreseen: Option<&forecast::Forecast>) -> f32 {
+    let lived: f32 = grudges(w, p).iter().filter(|(s, _)| programme.contains(s)).map(|(_, g)| cost_behind(*g)).sum();
+    let seen = match foreseen { Some(f) => decide::perceive(w, p, f.of(p)), None => lived };
+    let per = w.person(p);
+    let from_laws = match w.settings.forecast {
+        ForecastMode::Experience => lived,
+        ForecastMode::Fork { .. } => seen,
+        ForecastMode::Blend { .. } => { let k = 0.3 + 0.7 * per.education.clamp(0.0, 1.0); k * seen + (1.0 - k) * lived }
+    };
+    from_laws + 0.5 * fallen(per) * (1.0 - per.trust)
+}
+
+/// What it would cost them: the danger of the day itself - slight if the
+/// crowd is overwhelming or nobody will stand against it, grave if the watch
+/// is likely to win - felt the more by those who shun risk and have a good
+/// life to lose; the upheaval, as far as they care for safety and for
+/// things staying as they are; and the hazard of whatever government comes
+/// next, which weighs with them as far as they still find this one rightful.
+/// Someone who trusts the government will shout against a law of its making,
+/// but will not pull it down over that law.
+fn cost_of_rising(w: &World, p: PersonId, for_change: f32, for_regime: f32) -> f32 {
+    let per = w.person(p);
+    let wary = 1.7 - 1.3 * per.prefs[Pref::Risk];
+    let danger = if for_regime <= 0.0 { 0.0 } else {
+        let p_win = for_change / (for_change + for_regime);
+        let killed_losing = (0.05 * for_regime / for_change.max(0.1)).clamp(0.02, 0.3);
+        (p_win * 0.02 + (1.0 - p_win) * killed_losing) * (1.0 + per.wellbeing.total.max(-1.0)) * wary
+    };
+    danger + UPHEAVAL * (per.prefs[Pref::Security] + per.prefs[Pref::Continuity]) + HAZARD * per.trust * wary
+}
+
+/// The plaza has been full for days. Each of those in it asks whether to go
+/// further; if enough of the town would, it rises.
+fn consider(w: &mut World, outs: &[PersonId]) {
     let day = w.day();
-    let mut n = 0;
-    for p in outs {
-        if player_keeps_out(w, *p) { continue; }
+    let adults = w.present_adults().len().max(1) as f32;
+    let crowd: Vec<PersonId> = outs.iter().copied().filter(|p| !player_keeps_out(w, *p)).collect();
+    let programme = opposed_statutes(w, &crowd);
+    let foreseen = if programme.is_empty() { None } else { forecast::try_forecast_together(w, &Change::Many(programme.iter().map(|s| Change::Repeal(*s)).collect())) };
+    let gains: Vec<(PersonId, f32)> = crowd.iter().map(|p| (*p, gain_from_rising(w, *p, &programme, foreseen.as_ref()))).collect();
+    // First on the footing that everyone here goes through with it; then again among those who said they would.
+    let mut ready = crowd.clone();
+    for _ in 0..2 {
+        let (for_change, for_regime) = strengths(w, &ready, &programme);
+        ready = gains.iter().filter(|(p, g)| ready.contains(p) && (*g > cost_of_rising(w, *p, for_change, for_regime) || (w.polity.player.possessing == Some(*p) && w.polity.player.overrides.rebel == Some(true)))).map(|(p, _)| *p).collect();
+    }
+    if (ready.len() as f32) < RISING_SHARE * adults || ready.is_empty() {
+        // They go on as they were; the question is not asked again for a week.
+        w.gov.unrest.quiet_until = day + DAYS_PER_WEEK as i32;
+        if w.gov.unrest.streak < UPRISING_DAYS + DAYS_PER_WEEK {
+            w.chronicle_about("unrest", format!("For {} days the plaza has been full, but when it came to it only {} of the {} there were ready to go further than shouting.", w.gov.unrest.streak, ready.len(), crowd.len()), crowd, None);
+        }
+        return;
+    }
+    begin(w, &ready, &programme);
+}
+
+/// The town rises. Tomorrow it comes to a head.
+fn begin(w: &mut World, ready: &[PersonId], programme: &[StatuteId]) {
+    let day = w.day();
+    for p in ready {
         w.person_mut(*p).civic.rebelling = true;
         w.note(*p, "politics", "We are done asking. Tomorrow we go to the plaza and do not go home.");
-        n += 1;
     }
     w.gov.unrest.uprising = Some(Uprising { began_day: day });
     w.gov.unrest.risings += 1;
     let town = w.town_name.clone();
-    w.chronicle_about("unrest", format!("After {} days of crowds in the plaza, {town} has risen against its government: {n} townspeople are in open revolt.", w.gov.unrest.streak), outs.to_vec(), None);
+    let titles: Vec<String> = programme.iter().filter_map(|s| w.statute(*s)).map(|s| format!("\"{}\"", s.title)).collect();
+    let quarrel = if titles.is_empty() { "Their quarrel is with the government itself.".to_string() } else { format!("Their quarrel is with {}.", titles.join(", ")) };
+    w.chronicle_about("unrest", format!("After {} days of crowds in the plaza, {town} has risen against its government: {} townspeople are in open revolt. {quarrel}", w.gov.unrest.streak, ready.len()), ready.to_vec(), programme.first().copied());
 }
 
 fn stand_down(w: &mut World, quiet_days: i32) {
@@ -146,10 +314,16 @@ pub(super) fn all_enforcers(w: &World) -> Vec<PersonId> {
     v
 }
 
-/// The statutes a crowd most opposes, worst first.
+/// The statutes a crowd holds against the government: those that at least
+/// half of them, each by their own view, want gone - the most resented first.
+/// A statute most of them have no quarrel with is left alone, whatever the few think of it.
 pub(super) fn opposed_statutes(w: &World, crowd: &[PersonId]) -> Vec<StatuteId> {
     if crowd.is_empty() { return Vec::new(); }
-    let mut v: Vec<(StatuteId, f32)> = w.statutes.iter().filter(|s| s.is_active()).map(|s| (s.id, crowd.iter().map(|p| decide::opinion(w, *p, s.id)).sum::<f32>() / crowd.len() as f32)).filter(|(_, m)| *m < -0.15).collect();
+    let n = crowd.len() as f32;
+    let mut v: Vec<(StatuteId, f32)> = w.statutes.iter().filter(|s| s.is_active()).filter_map(|s| {
+        let against = crowd.iter().filter(|p| decide::opinion(w, **p, s.id) < -GRUDGE).count() as f32;
+        (against >= 0.5 * n).then(|| (s.id, crowd.iter().map(|p| decide::opinion(w, *p, s.id)).sum::<f32>() / n))
+    }).collect();
     v.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal).then(a.0.cmp(&b.0)));
     v.into_iter().take(MAX_STRUCK).map(|(s, _)| s).collect()
 }
@@ -173,7 +347,14 @@ pub(super) fn loyalty(w: &World, e: PersonId, opposed: &[StatuteId], crowd: &[Pe
         let adults = w.stats.adults.max(crowd.len() as u32).max(1) as f32;
         (crowd.iter().map(|r| decide::regard(w, e, *r)).sum::<f32>() / crowd.len() as f32, (1.0 - p.prefs[Pref::Risk]) * crowd.len() as f32 / adults)
     };
-    paid + 0.6 * duty + 0.6 * view + (p.trust - 0.5) - 1.5 * dear - 0.5 * fear
+    // Wages owed and not paid are a reason to let the government fall.
+    let owed = 0.15 * p.work.unpaid_days.min(4) as f32;
+    paid + 0.6 * duty + 0.6 * view + (p.trust - 0.5) - 1.5 * dear - 0.5 * fear - owed
+}
+
+/// Has this person still a quarrel worth standing in the plaza for?
+fn has_quarrel(w: &World, p: PersonId) -> bool {
+    stake_in_change(w, p) >= 0.0 && (cause_of(w, p).is_some() || grievance(w, p) >= MIN_GRIEVANCE)
 }
 
 /// The day after the town rose: who is still in it, and how it ends.
@@ -184,7 +365,7 @@ fn resolve(w: &mut World, outs: &[PersonId]) {
         if per.jailed_until.is_some() || player_keeps_out(w, *p) { return false; }
         if w.polity.player.possessing == Some(*p) && w.polity.player.overrides.rebel == Some(true) { return true; }
         // Those whose quarrel has been answered since yesterday go home.
-        (per.civic.rebelling || outs.contains(p)) && stake_in_change(w, *p) > MIN_STAKE
+        (per.civic.rebelling || outs.contains(p)) && has_quarrel(w, *p)
     }).collect();
     if (rebels.len() as f32) < FIZZLE_SHARE * adults.len().max(1) as f32 || rebels.is_empty() {
         w.chronicle("unrest", "The rising melted away: too few came back to the plaza, and by night the town was quiet.");
@@ -228,11 +409,12 @@ fn resolve(w: &mut World, outs: &[PersonId]) {
         w.person_mut(*p).felt.victimized += 10.0;
         demography::die(w, *p, "killed in the rising");
     }
+    let fought = !loyal.is_empty();
     let rebels: Vec<PersonId> = rebels.into_iter().chain(turned).filter(|p| !dead.contains(p)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     if won {
         w.gov.unrest.toppled += 1;
         w.chronicle_about("unrest", format!("The rising carried the day: {sides}. {fallen}"), rebels.clone(), None);
-        overthrow(w, &rebels, &opposed);
+        overthrow(w, &rebels, &opposed, fought);
         stand_down(w, 14);
     } else {
         w.chronicle_about("unrest", format!("The rising was put down: {sides}. {fallen}"), rebels.clone(), None);
@@ -251,14 +433,57 @@ pub(super) fn leader_of(w: &World, rebels: &[PersonId]) -> Option<PersonId> {
     best.map(|(p, _)| p)
 }
 
-/// The government has fallen.
-fn overthrow(w: &mut World, rebels: &[PersonId], opposed: &[StatuteId]) {
+/// Whom the rebels hold to blame, as offices to be vacated and bodies to be
+/// turned out: whoever proposed a statute they have struck, the office that
+/// assented to it and the body that voted it. Where their quarrel is with no
+/// statute but with the government as such, or the government set the watch
+/// on them, those who hold the power to decree or to command. Nobody who
+/// stood with the crowd is turned out.
+pub(super) fn blamed(w: &World, rebels: &[PersonId], opposed: &[StatuteId], fought: bool) -> (Vec<OfficeId>, Vec<BodyId>) {
+    let with_crowd = |a: Option<Actor>| matches!(a, Some(Actor::Person(p)) if rebels.contains(&p));
+    let mut offices: Vec<OfficeId> = Vec::new();
+    let mut bodies: Vec<BodyId> = Vec::new();
+    for s in opposed.iter().filter_map(|s| w.statute(*s)) {
+        if let Some(a) = s.sponsor { offices.extend(w.polity.offices.iter().filter(|o| !o.abolished && o.holder == Some(a)).map(|o| o.id)); }
+        let how = s.passed_by.as_str();
+        // A decree nobody put their name to is laid at the door of whoever may decree.
+        if how == "decree" && s.sponsor.is_none() {
+            offices.extend(w.polity.offices.iter().filter(|o| !o.abolished && o.def.powers.contains(&Power::Decree) && w.polity.within(s.jur, o.jur)).map(|o| o.id));
+        }
+        if let Some(name) = how.strip_prefix("vote of the ") {
+            let name = name.trim_end_matches(" over a veto");
+            bodies.extend(w.polity.bodies.iter().filter(|b| !b.abolished && b.def.name.eq_ignore_ascii_case(name) && w.polity.within(s.jur, b.jur)).map(|b| b.id));
+        }
+        if let Some(name) = how.strip_prefix("assent of the ") {
+            offices.extend(w.polity.offices.iter().filter(|o| !o.abolished && o.def.name.eq_ignore_ascii_case(name) && w.polity.within(s.jur, o.jur)).map(|o| o.id));
+        }
+    }
+    let trust = rebels.iter().map(|p| w.person(*p).trust).sum::<f32>() / rebels.len().max(1) as f32;
+    if opposed.is_empty() || fought || trust < 0.25 {
+        offices.extend(w.polity.offices.iter().filter(|o| !o.abolished && o.def.powers.iter().any(|p| matches!(p, Power::Decree | Power::Command))).map(|o| o.id));
+    }
+    offices.retain(|o| { let o = w.polity.office(*o); o.holder.is_some() && !with_crowd(o.holder) });
+    offices.sort();
+    offices.dedup();
+    bodies.sort();
+    bodies.dedup();
+    (offices, bodies)
+}
+
+/// The government has fallen - as much of it as the rebels hold to blame.
+fn overthrow(w: &mut World, rebels: &[PersonId], opposed: &[StatuteId], fought: bool) {
     // The crowd has won; nobody need fear it tomorrow.
     w.gov.unrest.share_yesterday = 0.0;
-    // Those who held the power to decree or to command are out (unless they stood with the crowd).
-    let vacated: Vec<OfficeId> = w.polity.offices.iter().filter(|o| !o.abolished && o.def.powers.iter().any(|p| matches!(p, Power::Decree | Power::Command)))
-        .filter(|o| !matches!(o.holder, Some(Actor::Person(p)) if rebels.contains(&p))).map(|o| o.id).collect();
+    let (vacated, bodies) = blamed(w, rebels, opposed, fought);
     for o in &vacated { super::seat(w, *o, None, "overthrown in the rising"); }
+    for b in &bodies {
+        let name = w.polity.body(*b).def.name.clone();
+        let out: Vec<Actor> = w.polity.body(*b).members.iter().copied().filter(|m| !matches!(m, Actor::Person(p) if rebels.contains(p))).collect();
+        if out.is_empty() { continue; }
+        for m in &out { remove_member(w, *b, *m, ""); }
+        let names: Vec<String> = out.iter().map(|m| actor_name(w, *m)).collect();
+        w.chronicle_about("unrest", format!("The rebels turned out the {name}: {} unseated.", names.join(", ")), out.iter().flat_map(|m| actor_persons(*m)).collect(), None);
+    }
     for s in opposed {
         let title = w.statute(*s).map(|x| x.title.clone()).unwrap_or_default();
         law::repeal(w, *s, "uprising");
@@ -269,7 +494,9 @@ fn overthrow(w: &mut World, rebels: &[PersonId], opposed: &[StatuteId]) {
     let who = w.person(leader).full_name();
     honor(w, Actor::Person(leader), 2.0);
     if vacated.is_empty() {
-        w.chronicle_about("unrest", format!("The crowd looked to {who}, but there was no seat of power to take; the town's institutions stand as they were."), vec![leader], None);
+        let text = if bodies.is_empty() && opposed.is_empty() { format!("The crowd looked to {who}, but found nobody to turn out and nothing to strike; the town's institutions stand as they were.") }
+            else { format!("The crowd looked to {who}; no office stands empty, and the rest is left to the town's own rules.") };
+        w.chronicle_about("unrest", text, vec![leader], None);
         return;
     }
     let choice = choose_settlement(w, leader, &vacated);
@@ -451,7 +678,7 @@ fn suppress(w: &mut World, rebels: &[PersonId]) {
         punished.push(r);
     }
     if punished.is_empty() {
-        w.chronicle("unrest", format!("{} chose not to punish the ringleaders.", super::constitution::cap(&actor_name(w, commander))));
+        w.chronicle("unrest", format!("{} chose not to punish the ringleaders.", cap(&actor_name(w, commander))));
     } else {
         let names = punished.iter().map(|p| w.person(*p).full_name()).collect::<Vec<_>>().join(", ");
         let mut persons = punished.clone();

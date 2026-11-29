@@ -14,6 +14,11 @@ serde_json = "1"
 opt-level = 3
 lto = true
 codegen-units = 1
+
+# The browser build (`npm run build`): as release, but aborting on panic and without symbol names.
+# Kept apart from release so that `cargo test --release` and the runner do not build the library two ways.
+[profile.wasm]
+inherits = "release"
 panic = "abort"
 strip = true
 

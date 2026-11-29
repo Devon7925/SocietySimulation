@@ -4,7 +4,7 @@
 //! has actually been like to live under.
 use super::Lived;
 use crate::polity::BillState;
-use crate::statute::Statute;
+use crate::statute::{Clause, Mode, Statute};
 use crate::types::*;
 use crate::{decide, forecast, law};
 
@@ -14,6 +14,14 @@ const FORESIGHT: f32 = 8.0;
 const DIRECT: f32 = 2.5;
 /// Nightly step of an opinion toward lived experience.
 const DRIFT: f32 = 0.12;
+/// Days over which what has happened to someone since a statute came in is still half laid at its door. Some harms
+/// are slow - a shop that closes two months after its prices were fixed - and no forecast of a few weeks shows them:
+/// it is by holding a change to account for the life that followed it that people come to undo their mistakes.
+const BLAMED: f32 = 56.0;
+/// Days in force after which a statute is judged by what it has done to them rather than what it says.
+const SETTLED: i32 = 7;
+/// How much of a burden still weighs on someone who has slipped out from under it.
+const EVADED: f32 = 0.25;
 
 fn find(w: &World, sid: StatuteId) -> Option<&Statute> {
     w.statute(sid).or_else(|| w.polity.bills.iter().find(|b| b.statute.id == sid).map(|b| &b.statute))
@@ -70,6 +78,13 @@ pub(super) fn nightly(w: &mut World) {
     let active: Vec<(StatuteId, usize)> = w.statutes.iter().enumerate().filter(|(_, s)| s.is_active()).map(|(k, s)| (s.id, k)).collect();
     let pending: Vec<StatuteId> = w.polity.bills.iter().filter(|b| matches!(b.state, BillState::Queued | BillState::Voting { .. } | BillState::Assent { .. })).map(|b| b.statute.id).collect();
     let mut tally = vec![(0.0f32, 0u32); active.len()];
+    // What kind of statute each is: one that promises payments, one that only forbids, one the town was founded with.
+    let pays: Vec<bool> = active.iter().map(|&(_, ix)| w.statutes[ix].clauses.iter().any(|c| matches!(c, Clause::Transfer(_)))).collect();
+    let bans: Vec<bool> = active.iter().map(|&(_, ix)| {
+        let c = &w.statutes[ix].clauses;
+        c.iter().any(|c| matches!(c, Clause::Conduct(k) if k.mode == Mode::Forbid)) && !c.iter().any(|c| matches!(c, Clause::Levy(_) | Clause::Transfer(_) | Clause::Subsidy(_) | Clause::Price(_)))
+    }).collect();
+    let founding: Vec<bool> = active.iter().map(|&(_, ix)| w.statutes[ix].passed_by.contains("founding")).collect();
     for i in 0..w.persons.len() {
         let pid = PersonId(i as u32);
         let (adult, total) = {
@@ -89,14 +104,22 @@ pub(super) fn nightly(w: &mut World) {
             // What it plainly costs or pays them, re-reckoned every few days (the reckoning is not cheap).
             let known = w.persons[i].mind.lived[li].known;
             if !known || (!fork && (day as u32).wrapping_add(pid.0).wrapping_add(sid.0) % 3 == 0) {
-                let d = law::direct_impact(w, pid, &w.statutes[ix]) / daily;
+                let s = &w.statutes[ix];
+                let mut d = law::direct_impact(w, pid, s) / daily;
+                // Once they have lived a week under it they go by what it has done rather than what it says. A payment
+                // promised and not made counts for nothing; a ban they have slipped past counts for a quarter - the risk they run.
+                if day - s.enacted_day.unwrap_or(day) >= SETTLED && (pays[k] || bans[k]) {
+                    let got = law::lived_impact(w, pid, sid) / daily;
+                    if pays[k] && got < d { d = got; } else if bans[k] && got > d { d = got + EVADED * (d - got); }
+                }
                 let l = &mut w.persons[i].mind.lived[li];
                 l.direct = d;
                 l.known = true;
             }
             let l = w.persons[i].mind.lived[li];
-            // How their life has gone since it took effect counts for most while the change is fresh.
-            let fresh = 1.0 / (1.0 + (day - l.since).max(0) as f32 / 14.0);
+            // How their life has gone since it took effect counts for most while the change is fresh. (A statute
+            // the town was founded with is no change: there is no time before it to set their life against.)
+            let fresh = if founding[k] { 0.0 } else { 1.0 / (1.0 + (day - l.since.min(w.statutes[ix].enacted_day.unwrap_or(l.since))).max(0) as f32 / BLAMED) };
             let lived = (DIRECT * l.direct + l.hit + 6.0 * (total - l.wb_at) * fresh).tanh();
             let op = match w.persons[i].opinion(sid) {
                 Some(o) => o + DRIFT * (lived - o),
