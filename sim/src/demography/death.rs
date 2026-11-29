@@ -250,7 +250,9 @@ fn pass_estate(w: &mut World, h: HouseholdId, lost: Option<PersonId>) {
     let props = w.properties_of(h);
     let (money, stock) = {
         let hh = &mut w.households[h.ix()];
-        (std::mem::take(&mut hh.money).max(0.0), std::mem::take(&mut hh.stock))
+        // (A debt is not an estate: it stays on the dead household's page, so no coin is made by forgetting it.)
+        let money = if hh.money > 0.0 { std::mem::take(&mut hh.money) } else { 0.0 };
+        (money, std::mem::take(&mut hh.stock))
     };
     let who = lost.map(|d| w.persons[d.ix()].full_name()).unwrap_or_else(|| format!("the {} household", w.households[h.ix()].name));
     if heirs.is_empty() {
