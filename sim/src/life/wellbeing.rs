@@ -252,7 +252,8 @@ pub(super) fn nightly(w: &mut World) {
 
         // trust: drifts toward how they are faring against how they used to...
         let faring = total - p.mind.base;
-        let target = (0.5 + crate::tune("TRUST_FARING", 5.0) * faring + crate::tune("TRUST_LEVEL", 0.2) * total).clamp(0.0, 1.0);
+        // Calibrates how far trust in the government follows how life is going, and how it stands: ordinary ups and downs do not swing it.
+        let target = (0.5 + 2.5 * faring + 0.3 * total).clamp(0.0, 1.0);
         let mut trust = p.trust + 0.08 * (target - p.trust);
         // ...falls when they are punished, the more so under rules they reject...
         if p.felt.punished > 0.0 { trust -= sat(p.felt.punished / daily) * (0.02 + 0.12 * reject); }

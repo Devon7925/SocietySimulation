@@ -200,11 +200,13 @@ pub(crate) fn nothing(x: f32) -> bool { x.is_nan() || x <= 0.0 }
 
 /// Units of output per hour from one unit of effective labour (before diminishing returns and `Tech`).
 pub(crate) fn productivity(kind: FirmKind) -> f32 {
-    match kind { FirmKind::Farm => crate::tune("A_FARM", 1.2), FirmKind::Lumberyard => crate::tune("A_LUMBER", 1.05), FirmKind::Workshop => crate::tune("A_WORKSHOP", 0.62), FirmKind::Brewery => crate::tune("A_BREWERY", 0.9), _ => 0.0 }
+    // Calibrates output per unit of labour: founding crews make about what the town uses.
+    match kind { FirmKind::Farm => 1.2, FirmKind::Lumberyard => 1.4, FirmKind::Workshop => 0.6, FirmKind::Brewery => 1.4, _ => 0.0 }
 }
 /// Units of input used per unit made (per cup, for a tavern).
 pub(crate) fn input_per_unit(kind: FirmKind) -> f32 {
-    match kind { FirmKind::Workshop => 1.0, FirmKind::Brewery => crate::tune("INPUT_BREWERY", 0.8), FirmKind::Tavern => 0.5, _ => 0.0 }
+    // Calibrates food that goes into a unit of ale.
+    match kind { FirmKind::Workshop => 1.0, FirmKind::Brewery => 0.6, FirmKind::Tavern => 0.5, _ => 0.0 }
 }
 pub(crate) fn is_service(kind: FirmKind) -> bool { matches!(kind, FirmKind::Tavern | FirmKind::Clinic | FirmKind::School) }
 /// What research has done for this kind of firm's output.

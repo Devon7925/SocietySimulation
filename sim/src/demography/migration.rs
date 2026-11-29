@@ -131,7 +131,8 @@ pub(super) fn seeking_fortune(w: &mut World) {
         if gain > hold { going.push((p.id, gain - hold)); }
     }
     for (p, value) in going {
-        if !w.rng.chance(crate::tune("FORTUNE", 0.25)) { continue; }
+        // Calibrates weekly chance that someone minded to leave for work elsewhere actually goes.
+        if !w.rng.chance(0.25) { continue; }
         let from = w.person(p).loc;
         let Some(gate) = nearest_gate(w, from) else { continue };
         if !law::attempt(w, p, &Act::new(Action::Emigrate, gate, value)).proceeds() { continue; }
@@ -171,7 +172,8 @@ pub(super) fn immigration(w: &mut World) {
     if gates.is_empty() { return; }
     let appeal = town_appeal(w);
     if appeal <= 0.0 { return; }
-    if !w.rng.chance((crate::tune("ARRIVE", 0.4) * appeal).min(0.6)) { return; }
+    // Calibrates how readily newcomers turn up when the town looks better than elsewhere: about one household a season.
+    if !w.rng.chance((0.15 * appeal).min(0.6)) { return; }
     let gate = gates[w.rng.index(gates.len())];
     arrive(w, gate, appeal);
 }

@@ -22,7 +22,8 @@ pub(super) const UPRISING_SHARE: f32 = 0.25;
 pub(super) const UPRISING_DAYS: u32 = 3;
 /// Below this share of adults a rising melts away.
 const FIZZLE_SHARE: f32 = 0.1;
-const MIN_GRIEVANCE: f32 = 0.15;
+// Calibrates how aggrieved someone must be before they take to the square: ordinary discontent stays at home.
+const MIN_GRIEVANCE: f32 = 0.25;
 const MIN_STAKE: f32 = 0.1;
 /// What an unarmed townsperson brings to a confrontation, beside an enforcer's `enforce::force_of`.
 const CROWD_FORCE: f32 = 0.2;
@@ -61,7 +62,7 @@ pub(super) fn wants_to_protest(w: &mut World, p: PersonId) -> bool {
     }
     if per.civic.rebelling && w.gov.unrest.uprising.is_some() { return true; }
     let g = grievance(w, p);
-    if g < crate::tune("MIN_GRIEVANCE", MIN_GRIEVANCE) { return false; }
+    if g < MIN_GRIEVANCE { return false; }
     // Someone with nothing to gain from a change of rules stays home, however sour.
     let stake = stake_in_change(w, p);
     if stake <= MIN_STAKE { return false; }

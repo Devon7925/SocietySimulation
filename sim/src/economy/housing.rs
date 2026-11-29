@@ -101,8 +101,9 @@ pub(crate) fn upkeep(w: &mut World) {
         let n = w.households[i].members.iter().filter(|m| w.persons[m.ix()].present).count() as f32;
         let h = &mut w.households[i];
         // Household goods wear out in proportion to how much is kept and used.
-        h.stock[Good::Wares as usize] *= 1.0 - crate::tune("WARES_WEAR", 0.15);
-        h.stock[Good::Wood as usize] = (h.stock[Good::Wood as usize] - n * crate::tune("WOOD_WEAR", 0.05)).max(0.0);
+        // Calibrates weekly wear of household wares and wood: sets the town's steady demand for both.
+        h.stock[Good::Wares as usize] *= 1.0 - 0.2;
+        h.stock[Good::Wood as usize] = (h.stock[Good::Wood as usize] - n * 0.1).max(0.0);
         h.stock[Good::Food as usize] *= 0.985;
         h.econ.spend_avg = h.econ.spend_avg * 0.8 + h.econ.spend_today * 0.2;
         h.econ.spend_today = 0.0;

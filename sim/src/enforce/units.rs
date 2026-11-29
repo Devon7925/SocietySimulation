@@ -136,6 +136,19 @@ pub(super) fn dereliction_cost(u: &Unit) -> f32 { 4.0 * u.def.wage.max(1.0) }
 /// docked to the treasury, and the third such reprimand costs them their place.
 pub(super) fn reprimand(w: &mut World, e: PersonId, ui: usize) {
     let (jur, wage, source, name) = { let u = &w.polity.units[ui]; (u.jur, u.def.wage.max(0.0), u.created_by, u.def.name.clone()) };
+    reprimand_at(w, e, jur, wage, source, &name);
+}
+
+/// The same for a clerk who found a hole in the books and left it there: the
+/// books are open to whoever holds office over them.
+pub(super) fn reprimand_clerk(w: &mut World, clerk: PersonId) {
+    let Some((fid, wage)) = w.person(clerk).job.as_ref().map(|j| (j.firm, j.wage.max(0.0))) else { return };
+    let Some((jur, name)) = w.firms.get(fid.ix()).map(|f| (f.jur, f.name.clone())) else { return };
+    if jur.ix() >= w.polity.jurisdictions.len() { return; }
+    reprimand_at(w, clerk, jur, wage, None, &name);
+}
+
+fn reprimand_at(w: &mut World, e: PersonId, jur: JurId, wage: f32, source: Option<StatuteId>, name: &str) {
     let hid = w.person(e).household;
     let took = money::take(w, hid, 2.0 * wage);
     money::collect(w, jur, took, source);

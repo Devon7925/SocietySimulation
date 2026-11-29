@@ -189,6 +189,9 @@ fn find_reporter(w: &mut World, case: &Case, seen_by: &[PersonId]) -> Option<Opt
         }
         if let Some(st) = w.statute_mut(sid) { st.stats.ignored += 1; }
         w.enforce.today.ignored += 1;
+        // A clerk who leaves a hole in the books alone is sometimes found out, like a
+        // watchman who looks away (it is the fear of this that `p_sup` stands for).
+        if w.rng.chance(p_sup) { units::reprimand_clerk(w, clerk); }
         return None;
     }
 

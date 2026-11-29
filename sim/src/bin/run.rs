@@ -134,6 +134,20 @@ fn elected_council() -> Statute {
 
 struct Summary { pop: u32, wage: f32, food: f32, unemp: f32, treasury: f32, well: f32, protesters: u32, risings: u32, deaths_hunger: u32, evictions: u32, max_unemp: f32, min_treasury: f32 }
 
+fn detect_table(w: &World) {
+    let Some(st) = w.statutes.iter().find(|s| s.title.contains("Tithe")) else { return };
+    let clerks = enforce::clerks_of(w, st.jur);
+    let watch = enforce::enforcers_of(w, st.jur);
+    let name = |p: &PersonId| { let x = w.person(*p); format!("{} (dil {:.2} conf {:.2} trust {:.2} unpaid {})", x.full_name(), x.prefs[Pref::Diligence], x.prefs[Pref::Conformity], x.trust, x.work.unpaid_days) };
+    println!("      clerks: {:?}", clerks.iter().map(name).collect::<Vec<_>>());
+    println!("      watch: {:?}", watch.iter().map(name).collect::<Vec<_>>());
+    let adults = w.present_adults();
+    let mut ds: Vec<f32> = adults.iter().map(|p| enforce::detection_chance(w, *p, st.id, w.home_of(*p).unwrap_or(w.person(*p).loc), society::enforce::Trail::Paper)).collect();
+    ds.sort_by(|a, b| a.total_cmp(b));
+    let ev = adults.iter().filter(|p| !w.person(**p).fiscal.evading.is_empty()).count();
+    if !ds.is_empty() { println!("      paper detection: min {:.2} median {:.2} max {:.2}; evading {} of {}", ds[0], ds[ds.len() / 2], ds[ds.len() - 1], ev, adults.len()); }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let nums: Vec<u64> = args.iter().filter_map(|s| s.parse().ok()).collect();
@@ -253,6 +267,7 @@ fn main() {
                         println!("      {:<18} trust {:.2} well {:+.2} base {:+.2} acc {:+.2} griev {:.2} stake {:.2} job {} conv {} money {:.0} risk {:.2} parts [{}] ops [{}]", x.full_name(), x.trust, x.wellbeing.total, x.mind.base, x.civic.accustomed, gov::grievance(&w, p), gov::stake_in_change(&w, p), x.job.as_ref().map(|j| if j.owner { "own".to_string() } else { format!("{:.1}", j.wage) }).unwrap_or_else(|| "-".into()), x.convictions, h.money, x.prefs[Pref::Risk], parts.join(" "), ops.join(" "));
                     }
                 }
+                if flag("detect") { detect_table(&w); }
                 if flag("jobless") { jobless_table(&w); }
                 if flag("people") { people_table(&w); }
                 rev = 0.0;

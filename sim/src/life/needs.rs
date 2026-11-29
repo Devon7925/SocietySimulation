@@ -8,7 +8,8 @@ pub(super) const HUNGER_ASLEEP: f32 = 0.48;
 pub(super) const MEAL: f32 = 52.0;
 /// Food in one meal for a grown person, and for a child under twelve.
 #[inline]
-pub(crate) fn meal_size(small: bool) -> f32 { if small { crate::tune("MEAL_CHILD", 0.3) } else { crate::tune("MEAL", 0.5) } }
+// Calibrates food in a meal (child, adult): the town eats what five founding farms grow.
+pub(crate) fn meal_size(small: bool) -> f32 { if small { 0.37 } else { 0.61 } }
 /// Food a grown person gets through in a day (about 1.7 meals: hunger rises some 85 points a day and a meal takes off 52).
 #[inline]
 pub(crate) fn daily_food() -> f32 { 1.7 * meal_size(false) }

@@ -62,7 +62,8 @@ fn market_view(w: &World, good: Good) -> MarketView {
 /// The stock a producer likes to have in the shed: some days of what it usually sells.
 fn shed_target(f: &Firm) -> f32 {
     let usual = if f.econ.sales_rate > 0.0 { f.econ.sales_rate } else { f.avg_sales };
-    (usual * crate::tune("SHED_DAYS", 2.0)).max(3.0)
+    // Calibrates days of usual sales a producer likes in the shed.
+    (usual * 2.0).max(3.0)
 }
 
 fn is_owner_at(w: &World, p: PersonId, fid: FirmId) -> bool { w.person(p).job.as_ref().map(|j| j.firm == fid && j.owner).unwrap_or(false) }
@@ -178,14 +179,16 @@ fn plan_firm(w: &mut World, fid: FirmId) {
 
     if is_service(kind) {
         // --- Service firms price by how busy they are and staff to demand.
-        let per_staff = match kind { FirmKind::Tavern => crate::tune("CUPS_STAFF", 22.0), FirmKind::Clinic => 7.0, _ => crate::tune("PUPILS_STAFF", 14.0) };
+        // Calibrates cups one tavern hand can serve in a day.
+        let per_staff = match kind { FirmKind::Tavern => 18.0, FirmKind::Clinic => 7.0, _ => 14.0 };
         let demand = if kind == FirmKind::School { w.persons.iter().filter(|p| p.present && p.enrolled).count() as f32 } else { w.firms[fid.ix()].avg_sales };
         let util = demand / (n.max(1) as f32 * per_staff);
         let base = base_price(kind);
         let floor = if kind == FirmKind::Tavern { market_price(w, Good::Ale) * input_per_unit(kind) * 1.15 } else { base * 0.2 };
         {
             let f = &mut w.firms[fid.ix()];
-            if util > crate::tune("UTIL_UP", 0.75) { f.price *= 1.035; } else if util < crate::tune("UTIL_DOWN", 0.3) { f.price *= 0.96; }
+            // Calibrates how busy a service must be before it raises its price, and how idle before it cuts it.
+            if util > 0.9 { f.price *= 1.035; } else if util < 0.5 { f.price *= 0.96; }
             f.price = f.price.min(base * 6.0).max(floor);
         }
         let sell = quote(w, &w.firms[fid.ix()], rep).0;
@@ -198,13 +201,15 @@ fn plan_firm(w: &mut World, fid: FirmId) {
         let thin = n > want && n > 1;
         f.econ.low_days = if thin { f.econ.low_days + 1 } else { 0 };
         if kind == FirmKind::Tavern { f.input *= 0.99; }
-        if thin && f.econ.low_days >= crate::tune("LOW_DAYS", 3.0) as u32 {
+        // Calibrates days of too little work before a hand is let go: one slack week is not a trend.
+        if thin && f.econ.low_days >= 6 {
             f.econ.low_days = 0;
             lay_off(w, fid, "not enough custom");
         }
     } else if let Some(good) = kind.output() {
         // --- Producers: price by stock against what usually sells.
-        let hi = import_price(w, good) * 1.7;
+        let gate = import_price(w, good);
+        let hi = gate * 1.7;
         // What the trader pays sets a floor: nobody sells at home for less than they can get at the gate.
         let abroad = market::export_price(w, good);
         // What the manager has seen lately: slow averages, since one market day's rush is not a trend.
@@ -252,12 +257,19 @@ fn plan_firm(w: &mut World, fid: FirmId) {
             let dear_abroad = w.econ.import_rate[good as usize] > 0.03 * sales.max(1.0);
             // (And not at all while the town's makers can already make more than they sell: a shed
             // emptied by the week's custom is then no sign that more would be paid.)
-            if shed < 0.35 * target && (dear_abroad || !plenty) { f.price *= if dear_abroad { crate::tune("PRICE_UP3", 1.05) } else if shed < 0.1 * target { crate::tune("PRICE_UP2", 1.06) } else { crate::tune("PRICE_UP", 1.03) }; }
-            else if shed > crate::tune("SHED_GLUT", 2.0) * target { f.price *= crate::tune("PRICE_DOWN2", 0.95); }
-            else if shed > crate::tune("SHED_FULL", 1.5) * target { f.price *= crate::tune("PRICE_DOWN", 0.95); }
+            // Calibrates daily price steps: slow enough (1-2%) that prices do not chase one market day.
+            if shed < 0.35 * target && (dear_abroad || !plenty) {
+                // (Never past what the trader asks at the gate: above that, custom simply goes to him.)
+                let step = if dear_abroad || shed < 0.1 * target { 1.02 } else { 1.01 };
+                f.price = (f.price * step).min((gate * 0.98).max(f.price));
+            }
+            // Calibrates how full the shed must stand (against its target) before the price is cut, and cut faster.
+            else if shed > 2.0 * target { f.price *= 0.98; }
+            else if shed > 1.0 * target { f.price *= 0.99; }
             // Nobody goes on selling for much less than the goods cost to make (they make
             // fewer instead) - unless the shed is overflowing and they must be got rid of.
-            let floor = unit_cost * if f.stock > 4.0 * target { 0.5 } else { crate::tune("COST_FLOOR", 0.9) };
+            // Calibrates nobody sells below cost unless overstocked: keeps a glut from starting a price war that empties the firms.
+            let floor = unit_cost * if f.stock > 4.0 * target { 0.5 } else { 1.0 };
             f.price = f.price.min(hi).max((good.base_price() * 0.25).max(floor).max(abroad));
         }
         let sell = quote(w, &w.firms[fid.ix()], rep).0;
@@ -291,9 +303,11 @@ fn plan_firm(w: &mut World, fid: FirmId) {
         // without this firm's last hand - and this is the firm with the most hands.
         let week = 6.0 / DAYS_PER_WEEK as f32;
         let m = market_view(w, good);
-        let wanted = m.sales + w.econ.import_rate[good as usize] + (crate::tune("SHED_KEEP", 0.6) * m.target - m.shed).max(0.0) / DAYS_PER_WEEK as f32;
-        let _ = (sales, made);
-        let short = settled && n == m.fewest && wanted - m.can_make > crate::tune("GAP", 0.5) * (out(n + 1) - out(n)) * week;
+        // Calibrates share of the target stock makers want back in their sheds before they call the market served.
+        let wanted = m.sales + w.econ.import_rate[good as usize] + (0.6 * m.target - m.shed).max(0.0) / DAYS_PER_WEEK as f32;
+        let _ = made;
+        // Calibrates how much of one more hand's output must be wanted before a place is opened.
+        let short = settled && n == m.fewest && wanted - m.can_make > 0.5 * (out(n + 1) - out(n)) * week;
         let piling = settled && n > 0 && n == m.most && m.shed > m.target && m.can_make - (out(n) - out(n - 1)) * week >= m.sales * 1.02;
         let abroad_net = abroad - in_px * input_per_unit(kind);
         let mrp_next = (out(n + 1) - out(n)) * if short { p_net.max(abroad_net) } else { abroad_net };
@@ -309,13 +323,9 @@ fn plan_firm(w: &mut World, fid: FirmId) {
             f.wage_offer = avg_next.max(1.0);
         } else {
             let junior = junior_of(w, fid);
-            let act_now = w.rng.chance(crate::tune("HIRE_CHANCE", 0.2));
             let f = &mut w.firms[fid.ix()];
             f.econ.mrp = mrp_next;
-            // (A manager who sees the need does not act on it the same morning: some days pass first, and not
-            // the same number for every firm, or all who make one good would take on hands together.)
-            let acts = f.vacancies > 0 || !short || act_now;
-            f.vacancies = (acts && n < cap && mrp_next > wage_offer * wcost * 1.05) as u32;
+            f.vacancies = (n < cap && mrp_next > wage_offer * wcost * 1.05) as u32;
             if f.vacancies > 0 {
                 // A place nobody takes is a place that pays too little.
                 f.econ.unfilled += 1;
@@ -328,9 +338,11 @@ fn plan_firm(w: &mut World, fid: FirmId) {
             }
             // A hand is let go when goods are piling up and the firm could do without them, when they
             // bring in less than half their wage whatever the price, or when the till is empty.
-            let surplus = junior.map(|(_, wage)| (piling && mrp_last < wage * wcost * 0.8) || mrp_last < wage * wcost * crate::tune("FIRE_MRP", 0.5) || (cash < -5.0 && loss_days > 2)).unwrap_or(false);
+            // Calibrates a hand is kept while they bring in at least half their wage, unless goods are piling up.
+            let surplus = junior.map(|(_, wage)| (piling && mrp_last < wage * wcost * 0.8) || mrp_last < wage * wcost * 0.5 || (cash < -5.0 && loss_days > 2)).unwrap_or(false);
             f.econ.low_days = if surplus { f.econ.low_days + 1 } else { 0 };
-            if surplus && f.econ.low_days >= crate::tune("LOW_DAYS", 3.0) as u32 {
+            // Calibrates days of too little work before a hand is let go: one slack week is not a trend.
+            if surplus && f.econ.low_days >= 6 {
                 f.econ.low_days = 0;
                 lay_off(w, fid, "not enough work to cover the wage");
             }
@@ -347,7 +359,8 @@ fn plan_firm(w: &mut World, fid: FirmId) {
             let Some(j) = w.persons[p.ix()].job.as_mut() else { continue };
             if j.owner || j.firm != fid { continue; }
             if j.wage < offer * 0.97 && profit > 0.0 { j.wage += (offer - j.wage) * 0.25; }
-            if loss_days >= 4 && !state { j.wage *= crate::tune("WAGE_CUT", 0.97); }
+            // Calibrates daily wage cut at a firm losing money: wages are sticky downward.
+            if loss_days >= 4 && !state { j.wage *= 0.99; }
         }
     }
     if w.firms[fid.ix()].econ.idle_days > 0 { w.firms[fid.ix()].vacancies = 0; }

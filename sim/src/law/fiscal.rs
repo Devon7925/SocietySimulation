@@ -546,8 +546,9 @@ struct Temptation { r: Ref, gain: f32, p_detect: f32, cost: f32 }
 /// choose to write it.
 fn income_exposure(w: &World, p: PersonId) -> f32 {
     match &w.person(p).job {
-        Some(j) if !j.owner => if matches!(w.firms.get(j.firm.ix()).map(|f| f.owner), Some(Owner::State(_))) { crate::tune("EXPOSE_STATE", 3.0) } else { crate::tune("EXPOSE_WAGE", 1.6) },
-        _ => 1.0,
+        // Calibrates how plainly income shows in the books by its source: a public wage cannot be hidden, a private wage hardly, an owner's takings often.
+        Some(j) if !j.owner => if matches!(w.firms.get(j.firm.ix()).map(|f| f.owner), Some(Owner::State(_))) { 3.0 } else { 1.6 },
+        _ => 0.5,
     }
 }
 
