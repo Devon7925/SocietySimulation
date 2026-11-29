@@ -292,9 +292,10 @@ fn give_up(w: &mut World) {
     }
 }
 
-/// A firm working with as many hands as its premises hold, while the town's
-/// makers cannot meet their custom and one more hand would pay, builds on to
-/// hold another - provided the building pays for itself within the season.
+/// A firm working with as many hands as its premises hold, where one more
+/// would still pay - at the going price if the town's makers cannot meet their
+/// custom, at what the trader gives if they can - builds on to hold another,
+/// provided the building pays for itself within the season.
 fn build_on(w: &mut World) {
     let week = 6.0 / DAYS_PER_WEEK as f32;
     for i in 0..w.firms.len() {
@@ -307,8 +308,7 @@ fn build_on(w: &mut World) {
         let m = market_view(w, good);
         let short = wanted_of(w, good, &m) - m.can_make > 0.5 * more * week;
         let inputs = kind.input().map(|g| market_price(w, g)).unwrap_or(0.0) * input_per_unit(kind);
-        if !short { continue; }
-        let price = usual.max(export_price(w, good));
+        let price = if short { usual.max(export_price(w, good)) } else { export_price(w, good) };
         let worth = more * (price - inputs) - wage;
         // One more place costs a fifth of what a building of the kind does.
         let cost = 0.2 * build_cost(w, kind);
