@@ -638,7 +638,7 @@ mod tests {
     fn the_treasury_doors_move_coin_and_keep_books() {
         let (mut w, t) = tiny_world();
         let before = w.coin();
-        let h = w.person(t.weaver).household;
+        let h = w.person(t.tenant).household;
         let had = w.household(h).money;
         let paid = treasury_pay(&mut w, TOWN, Owner::Household(h), 30.0, None);
         assert_eq!(paid, 30.0);
@@ -658,9 +658,9 @@ mod tests {
         let before = w.coin();
         let firm = Owner::Firm(t.works);
         let till = w.purse(firm);
-        let net = pay_income(&mut w, firm, t.weaver, 5.0, IncomeKind::Wage);
+        let net = pay_income(&mut w, firm, t.tenant, 5.0, IncomeKind::Wage);
         assert_eq!(net, 5.0);
-        assert_eq!(w.person(t.weaver).income.wage, 5.0);
+        assert_eq!(w.person(t.tenant).income.wage, 5.0);
         assert_eq!(w.purse(firm), till - 5.0);
         assert!((w.coin() - before).abs() < 1e-3);
     }
@@ -672,7 +672,7 @@ mod tests {
         let id = enact(&mut w, ban(Action::Consume, &format!("good == \"{}\"", w.codex.good(good).name), 5.0), "decree");
         assert!(w.statute(id).unwrap().is_active());
         assert!(applies_at(&w, id, t.hall_place));
-        assert!(subject_to(&w, t.weaver, TOWN));
+        assert!(subject_to(&w, t.tenant, TOWN));
         let again = enact(&mut w, ban(Action::Protest, "true", 1.0), "decree");
         assert_ne!(id, again);
         strike(&mut w, again, Some(0), "the court");
@@ -694,11 +694,11 @@ mod tests {
     #[test]
     fn statuses_are_set_by_name() {
         let (mut w, t) = tiny_world();
-        assert!(set_status(&mut w, t.weaver, "licensed", true));
-        assert!(!set_status(&mut w, t.weaver, "licensed", true));
-        assert!(crate::scope::person_bool(&w, "has(\"licensed\")", t.weaver, false));
-        assert!(set_status(&mut w, t.weaver, "licensed", false));
-        assert!(!set_status(&mut w, t.weaver, "never_heard_of", false));
+        assert!(set_status(&mut w, t.tenant, "licensed", true));
+        assert!(!set_status(&mut w, t.tenant, "licensed", true));
+        assert!(crate::scope::person_bool(&w, "has(\"licensed\")", t.tenant, false));
+        assert!(set_status(&mut w, t.tenant, "licensed", false));
+        assert!(!set_status(&mut w, t.tenant, "never_heard_of", false));
         assert!(error_sd(&w, 0.5) > error_sd(&w, 5.0));
     }
 }

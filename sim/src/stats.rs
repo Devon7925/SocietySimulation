@@ -120,6 +120,8 @@ pub fn refresh(w: &mut World) {
     let cost_of_living = crate::life::cost_of_living(w);
     let (deposits, lent) = (w.firms.iter().filter_map(|f| f.bank.as_ref()).map(|b| b.owed()).sum::<f32>(), w.loans.iter().filter(|l| !l.closed).map(|l| l.principal).sum::<f32>());
     let (a, people) = (adults.max(1) as f32, pop.max(1) as f32);
+    let (coin, open_firms, techs) = (w.coin() as f32, w.firms.iter().filter(|f| f.open).count() as u32, w.codex.known.iter().filter(|k| **k).count() as u32);
+    let treasury = w.polity.jurisdictions.get(w.polity.town.ix()).map(|j| j.treasury);
 
     let s = &mut w.stats;
     s.day = day;
@@ -145,12 +147,12 @@ pub fn refresh(w: &mut World) {
     s.unemployment = if working_age > 0 { (working_age - engaged) as f32 / working_age as f32 } else { 0.0 };
     s.hours_week = if working_age > 0 { hours / working_age as f32 } else { 0.0 };
     s.cost_of_living = cost_of_living;
-    s.firms = w.firms.iter().filter(|f| f.open).count() as u32;
+    s.firms = open_firms;
     s.deposits = deposits;
     s.lent = lent;
-    s.techs_known = w.codex.known.iter().filter(|k| **k).count() as u32;
-    if let Some(j) = w.polity.jurisdictions.get(w.polity.town.ix()) { s.treasury = j.treasury; }
-    s.money_supply = w.coin() as f32;
+    s.techs_known = techs;
+    if let Some(t) = treasury { s.treasury = t; }
+    s.money_supply = coin;
 }
 
 /// The day's markets, per good: what a unit sold for (sellers' posted prices weighted by what each sold

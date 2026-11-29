@@ -31,7 +31,7 @@
 //! 06:00 on day 0, everyone at home.
 use crate::codex::*;
 use crate::polity::*;
-use crate::statute::{self, Action, AgencyDef, Clause, Conduct, Mode, OfficeDef, Power, ProcedureDef, Proposer, Sanction, Selection, Statute, Step, Task};
+use crate::statute::{Action, AgencyDef, Clause, Conduct, Mode, OfficeDef, Power, ProcedureDef, Proposer, Sanction, Selection, Statute, Step, Task};
 use crate::types::*;
 use crate::{economy, housing, public};
 
@@ -322,7 +322,7 @@ pub fn tiny_world() -> (World, Tiny) {
 
     // ---- parcels and what stands on them. North parcels open south onto the road; South parcels open north.
     let (house, row, plot, press, gather, hall, ward, ground_t) = (BuildingTypeId(0), BuildingTypeId(1), BuildingTypeId(2), BuildingTypeId(3), BuildingTypeId(4), BuildingTypeId(5), BuildingTypeId(6), BuildingTypeId(7));
-    let mut lot = |w: &mut World, x: i32, north: bool, width: i32, owner: Owner, kind: Option<BuildingTypeId>, name: &str| -> (ParcelId, Option<BuildingId>) {
+    let lot = |w: &mut World, x: i32, north: bool, width: i32, owner: Owner, kind: Option<BuildingTypeId>, name: &str| -> (ParcelId, Option<BuildingId>) {
         let (y, jur) = if north { (15, NORTH) } else { (21, SOUTH) };
         let p = w.add_parcel(Rect::new(x, y, width, 5), jur, owner);
         w.parcels[p.ix()].door = (x + width / 2, if north { 19 } else { 21 });
@@ -354,9 +354,10 @@ pub fn tiny_world() -> (World, Tiny) {
 
     // ---- how each household is housed.
     let unit_of = |w: &World, b: BuildingId, i: usize| w.building(b).units[i];
-    assert!(housing::move_in(&mut w, h_owner, unit_of(&w, b_owner_home, 0), None));
-    assert!(housing::move_in(&mut w, h_official, unit_of(&w, b_official_home, 0), None));
-    assert!(housing::move_in(&mut w, h_keeper, unit_of(&w, b_keeper_home, 0), None));
+    for (h, b) in [(h_owner, b_owner_home), (h_official, b_official_home), (h_keeper, b_keeper_home)] {
+        let u = unit_of(&w, b, 0);
+        assert!(housing::move_in(&mut w, h, u, None));
+    }
     let (let_unit, spare_unit) = (unit_of(&w, b_row, 0), unit_of(&w, b_row, 1));
     assert!(housing::move_in(&mut w, h_tenant, let_unit, Some(0.8)));
     w.units[spare_unit.ix()].tenure = Tenure::Vacant;
@@ -423,8 +424,9 @@ pub fn tiny_world() -> (World, Tiny) {
 
     let bank = economy::found_firm(&mut w, "Marowe's Counting", FirmKind::Private, vec![(Owner::Household(h_official), 1.0)], None);
     w.firms[bank.ix()].bank = Some(Bank { deposits: Vec::new(), pays: 0.0005, charges: 0.002 });
-    w.units[unit_of(&w, b_hall, 1).ix()].tenure = Tenure::Vacant;
-    assert!(housing::lease(&mut w, unit_of(&w, b_hall, 1), bank, 0.5));
+    let office = unit_of(&w, b_hall, 1);
+    w.units[office.ix()].tenure = Tenure::Vacant;
+    assert!(housing::lease(&mut w, office, bank, 0.5));
     w.transfer(Owner::Household(h_official), Owner::Firm(bank), 120.0);
     assert!(economy::engage(&mut w, bank, lender, common, Terms::Standing { days: weekdays, from: 36, slots: 24 }, 0.0, true)); // 09:00-15:00
 
@@ -626,7 +628,7 @@ mod tests {
         let s = ban(Action::Consume, "good == \"anything\"", 5.0);
         let s2: Statute = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(s2.clauses.len(), 1);
-        let _ = statute::resolve_priced(&w.codex, "rent", "");
+        let _ = crate::statute::resolve_priced(&w.codex, "rent", "");
     }
 
     #[test]
