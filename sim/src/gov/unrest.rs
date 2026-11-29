@@ -142,12 +142,15 @@ pub(super) fn tally(w: &mut World) -> Vec<PersonId> {
     let mut causes: Vec<(StatuteId, f32)> = Vec::new();
     let n = adults.len().max(1) as f32;
     for p in &adults {
+        // (Whoever is out without having said against what - sent there by the player, say - is taken to be out against what they hold most against the government.)
+        let held = if w.person(*p).civic.cause.is_none() { cause_of(w, *p).map(|(s, _)| s) } else { None };
         let per = w.person_mut(*p);
         let total = per.wellbeing.total;
         let c = &mut per.civic;
         if c.out_today || c.protesting {
             outs.push(*p);
             c.days_out += 1;
+            c.cause = c.cause.or(held);
             if let Some(s) = c.cause { match causes.iter_mut().find(|(x, _)| *x == s) { Some(e) => e.1 += 1.0 / n, None => causes.push((s, 1.0 / n)) } }
         } else {
             c.days_out = 0;

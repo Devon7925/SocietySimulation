@@ -1392,3 +1392,100 @@ fn nothing_happens_inside_a_forecast() {
     assert!(!has_ballot(&w, t.ada));
     assert!(w.chronicle.is_empty());
 }
+
+#[test]
+fn rebels_strike_only_what_most_of_them_hold_against_the_government() {
+    let (mut w, t) = world();
+    let ale = on_book(&mut w, ale_ban());
+    let theft = on_book(&mut w, ban(Action::Steal, "true", 5.0));
+    let crowd = [t.ada, t.bram, t.edith, t.finn];
+    op(&mut w, &crowd, ale, -0.8);
+    // One of them is a thief with every reason to hate the law against theft; the rest have no quarrel with it.
+    op(&mut w, &[t.ada], theft, -0.95);
+    assert_eq!(unrest::opposed_statutes(&w, &crowd), vec![ale]);
+    // A dislike no stronger than an ordinary tax earns is not a thing to strike a statute for.
+    op(&mut w, &crowd, ale, -0.2);
+    assert!(unrest::opposed_statutes(&w, &crowd).is_empty());
+}
+
+#[test]
+fn rebels_turn_out_those_they_blame() {
+    let (mut w, t) = world();
+    let reeve = office(&mut w, "Reeve", Selection::Fixed, &t.greta.0.to_string());
+    let council = body(&mut w, "Council", 3, Selection::Fixed, &[t.hugo, t.ida, t.joss]);
+    let rebels = [t.ada, t.bram, t.edith, t.finn];
+    for p in rebels { w.person_mut(p).trust = 0.4; }
+    // A statute the Reeve put their name to and decreed: the Reeve goes, the Sovereign who had no hand in it stays.
+    let x = on_book(&mut w, ale_ban());
+    { let s = w.statute_mut(x).unwrap(); s.sponsor = Some(Actor::Person(t.greta)); s.passed_by = "decree".into(); }
+    assert_eq!(unrest::blamed(&w, &rebels, &[x], false), (vec![reeve], vec![]));
+    // One the Council voted: the Council is turned out as well as whoever proposed it.
+    w.statute_mut(x).unwrap().passed_by = "vote of the Council".into();
+    assert_eq!(unrest::blamed(&w, &rebels, &[x], false), (vec![reeve], vec![council]));
+    // If the watch was set on them, or they find the government as such not rightful, those who rule go too.
+    assert!(unrest::blamed(&w, &rebels, &[x], true).0.contains(&t.sovereign));
+    for p in rebels { w.person_mut(p).trust = 0.1; }
+    assert!(unrest::blamed(&w, &rebels, &[x], false).0.contains(&t.sovereign));
+    // Nobody who stood with the crowd is turned out.
+    assert!(!unrest::blamed(&w, &[t.ada, t.bram, t.greta], &[x], false).0.contains(&reeve));
+}
+
+#[test]
+fn a_full_plaza_does_not_rise_over_little() {
+    let (mut w, t) = world();
+    let x = on_book(&mut w, ale_ban());
+    let crowd = [t.ada, t.bram, t.edith, t.finn];
+    // They dislike the law enough to stand in the plaza, but still find the government rightful.
+    for p in crowd { w.person_mut(p).set_opinion(x, -0.5); }
+    for day in 0..4 {
+        go(&mut w, day, 12.0);
+        for p in crowd { w.person_mut(p).civic.protesting = true; }
+        go(&mut w, day, 13.0);
+        end_of_day(&mut w);
+    }
+    assert!(w.gov.unrest.streak >= unrest::UPRISING_DAYS);
+    assert!(w.gov.unrest.uprising.is_none() && w.gov.unrest.risings == 0);
+    assert!(chronicled(&w, "ready to go further than shouting"));
+    assert_eq!(protest_against(&w, x), 0.5);
+    assert_eq!(holder(&w, t.sovereign), Some(Actor::Player));
+}
+
+#[test]
+fn one_statute_on_a_matter() {
+    let (mut w, t) = world();
+    let stipend = |who: &str| Clause::Transfer(Transfer { label: "stipend".into(), amount: "1".into(), period: Period::Day, who: who.into() });
+    let pays = |pr: &Proposal, who: &str| pr.kind == BillKind::Enact && pr.statute.clauses.iter().any(|c| matches!(c, Clause::Transfer(x) if x.who == who));
+    let amends = |pr: &Proposal| pr.statute.clauses.iter().any(|c| matches!(c, Clause::Repeal { .. }));
+    assert!(draft::survey(&w, t.joss, TOWN).iter().any(|pr| pays(pr, "is_elder") && !amends(pr)));
+    // Once the old have a stipend, nobody drafts them a second: the only drafts that pay them are amendments of the first.
+    let x = on_book(&mut w, Statute::draft("A stipend for the old", vec![stipend("is_elder")]));
+    let all = draft::survey(&w, t.joss, TOWN);
+    assert!(all.iter().filter(|pr| pays(pr, "is_elder")).all(amends));
+    assert!(all.iter().any(|pr| pays(pr, "is_elder") && amends(pr) && pr.statute.title == "A stipend for the old (amended)"));
+    assert!(all.iter().any(|pr| pays(pr, "is_child") && !amends(pr)), "other matters are still open");
+    // And while a bill to strike it is before the town, nobody drafts another change to it.
+    body(&mut w, "Council", 3, Selection::Fixed, &[t.bram, t.edith, t.finn]);
+    procedure(&mut w, false, vec![by_body("Council")], vec![vote_of("Council", 0.5)], None);
+    repeal_bill(&mut w, t.bram, x).unwrap();
+    assert!(w.polity.bills.iter().any(|b| b.target == Some(x) && !matches!(b.state, BillState::Passed | BillState::Failed { .. })));
+    let all = draft::survey(&w, t.joss, TOWN);
+    assert!(!all.iter().any(|pr| pr.target == Some(x) || pr.statute.clauses.iter().any(|c| matches!(c, Clause::Repeal { statutes } if statutes.contains(&x)))));
+}
+
+#[test]
+fn a_body_needs_half_its_members_to_decide() {
+    let (mut w, t) = world();
+    body(&mut w, "Council", 5, Selection::Fixed, &[t.bram, t.edith, t.finn, t.hugo, t.ida]);
+    procedure(&mut w, false, vec![by_body("Council")], vec![vote_of("Council", 0.5)], None);
+    let x = on_book(&mut w, ale_ban());
+    // Two want it gone; three do not care either way.
+    op(&mut w, &[t.bram, t.edith], x, -0.6);
+    let a = repeal(&mut w, t.bram, x).unwrap();
+    go(&mut w, 8, 18.0);
+    assert!(fell(&w, a).contains("too few of the Council voted"), "{}", fell(&w, a));
+    // With a third behind it, it carries.
+    op(&mut w, &[t.finn], x, -0.6);
+    let b = repeal(&mut w, t.bram, x).unwrap();
+    go(&mut w, 16, 18.0);
+    assert!(passed(&w, b), "{}", fell(&w, b));
+}
