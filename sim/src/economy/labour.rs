@@ -51,6 +51,18 @@ pub fn effort_of(w: &World, pid: PersonId) -> f32 {
     e.clamp(0.2, 1.35) * skill * age_f * health_f
 }
 
+/// The effective labour someone would bring to a business of their own, as
+/// they would reckon it beforehand: `effort_of` for an owner in a trade that
+/// needs no letters, on their present health and spirits.
+pub(crate) fn effort_as_owner(w: &World, pid: PersonId) -> f32 {
+    let Some(p) = w.persons.get(pid.ix()) else { return 0.0 };
+    let pr = &p.prefs;
+    let skill = 0.55 + 0.45 * p.skill + 0.1 * p.education;
+    let health_f = 0.5 + 0.5 * (p.needs.health / 100.0).clamp(0.0, 1.0);
+    let e = 0.445 + 0.45 * pr[Pref::Diligence] + 0.35 * (0.4 + 0.6 * pr[Pref::Wealth]) + 0.2 * p.wellbeing.own.clamp(-1.0, 1.0);
+    e.clamp(0.2, 1.35) * skill * health_f
+}
+
 /// Staff of `firm` who are on the premises working right now (a farm's field counts as the farm).
 pub fn staff_present(w: &World, firm: FirmId) -> u32 {
     let Some(f) = w.firms.get(firm.ix()) else { return 0 };

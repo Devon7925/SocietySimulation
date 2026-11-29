@@ -11,7 +11,7 @@ use crate::statute::{Act, Action, Clause, Mode};
 
 /// What `labour` units of effective labour (effort summed over workers) make in a full day.
 pub(crate) fn daily_output(w: &World, kind: FirmKind, labour: f32) -> f32 {
-    productivity(kind) * tech_factor(w, kind) * labour.max(0.0).powf(0.7) * WORK_DAY_SLOTS / SLOTS_PER_HOUR as f32
+    productivity(kind) * tech_factor(w, kind) * yield_of(labour) * WORK_DAY_SLOTS / SLOTS_PER_HOUR as f32
 }
 
 /// Mean effective labour per worker as last observed (0.8 for those who have not yet worked).
@@ -32,19 +32,25 @@ fn places(f: &Firm) -> usize {
 const TREND: f32 = 0.1;
 
 /// The market for one good as its makers can all see it.
-struct MarketView {
+pub(super) struct MarketView {
     /// What they usually sell in a day between them, and what their present hands can make in a day (averaged over the week).
-    sales: f32,
-    can_make: f32,
+    pub(super) sales: f32,
+    pub(super) can_make: f32,
     /// How much has lately stood in their sheds, and how much they like to keep there.
-    shed: f32,
-    target: f32,
+    pub(super) shed: f32,
+    pub(super) target: f32,
     /// The smallest crew among those with room for another hand, and the largest crew.
-    fewest: usize,
-    most: usize,
+    pub(super) fewest: usize,
+    pub(super) most: usize,
 }
 
-fn market_view(w: &World, good: Good) -> MarketView {
+/// What would sell in a day if it were made: what does sell, what townspeople have lately
+/// bought from the trader instead, and enough to bring low sheds back up over a week.
+pub(super) fn wanted_of(w: &World, good: Good, m: &MarketView) -> f32 {
+    m.sales + w.econ.import_rate[good as usize] + (0.6 * m.target - m.shed).max(0.0) / DAYS_PER_WEEK as f32
+}
+
+pub(super) fn market_view(w: &World, good: Good) -> MarketView {
     let mut m = MarketView { sales: 0.0, can_make: 0.0, shed: 0.0, target: 0.0, fewest: usize::MAX, most: 0 };
     for f in &w.firms {
         if f.kind.output() != Some(good) || !f.open || f.suspended { continue; }
@@ -76,6 +82,15 @@ pub(crate) fn plan_firms(w: &mut World) {
         let today = std::mem::take(&mut w.econ.imported_today[g]);
         w.econ.import_rate[g] += 2.0 * TREND * (today - w.econ.import_rate[g]);
     }
+    // What the cheapest idle hand in town would work for (see `EconState::idle_reserve`).
+    let day = w.day();
+    let mut least = f32::MAX;
+    for i in 0..w.persons.len() {
+        let p = &w.persons[i];
+        if !p.present || p.job.is_some() || p.jailed_until.is_some() || !(ADULT_AGE..ELDER_AGE).contains(&p.age_on(day)) { continue; }
+        least = least.min(labour::reservation_wage(w, p.id));
+    }
+    w.econ.idle_reserve = if least < f32::MAX { least.max(1.0) } else { 0.0 };
     for i in 0..w.firms.len() { plan_firm(w, FirmId(i as u32)); }
 }
 
@@ -103,9 +118,11 @@ fn plan_org(w: &mut World, fid: FirmId) {
     }
     let treasury = w.polity.jurisdictions.get(jur.ix()).map(|j| j.treasury).unwrap_or(0.0);
     let n = w.firms[fid.ix()].workers.len();
-    // Nobody is taken on whom the treasury could not keep for a few days:
-    // a post offered from an empty chest is given up again within the week.
-    w.firms[fid.ix()].vacancies = if treasury > wage * 3.0 * (n as f32 + 1.0) { target.saturating_sub(n) as u32 } else { 0 };
+    // Nobody is taken on whom the treasury could not keep: ten days of the newcomer's
+    // pay in hand, beside three of everyone else's. (A post offered from a nearly empty
+    // chest is given up again within the week, before the newcomer's work has brought
+    // anything in - and a town that has lost its clerk never gets its books kept again.)
+    w.firms[fid.ix()].vacancies = if treasury > wage * (10.0 + 3.0 * n as f32) { target.saturating_sub(n) as u32 } else { 0 };
     if kind == FirmKind::Works {
         // What the crew is for is written in the statute that funds it.
         let mut found = None;
@@ -304,11 +321,14 @@ fn plan_firm(w: &mut World, fid: FirmId) {
         // without this firm's last hand - and this is the firm with the most hands.
         let week = 6.0 / DAYS_PER_WEEK as f32;
         let m = market_view(w, good);
-        // Calibrates share of the target stock makers want back in their sheds before they call the market served.
-        let wanted = m.sales + w.econ.import_rate[good as usize] + (0.6 * m.target - m.shed).max(0.0) / DAYS_PER_WEEK as f32;
+        let wanted = wanted_of(w, good, &m);
         let _ = made;
         // Calibrates how much of one more hand's output must be wanted before a place is opened.
         let short = settled && n == m.fewest && wanted - m.can_make > 0.5 * (out(n + 1) - out(n)) * week;
+        // A business just set up takes on the hands its founder reckoned on (`enterprise`): it has
+        // custom to win, not custom to wait for.
+        let starting = { let e = &w.firms[fid.ix()].econ; e.founded_day.is_some_and(|d| today - d < 56) && n < 1 + e.crew_plan as usize };
+        let short = short || starting;
         let piling = settled && n > 0 && n == m.most && m.shed > m.target && m.can_make - (out(n) - out(n - 1)) * week >= m.sales * 1.02;
         let abroad_net = abroad - in_px * input_per_unit(kind);
         let mrp_next = (out(n + 1) - out(n)) * if short { p_net.max(abroad_net) } else { abroad_net };
@@ -330,12 +350,16 @@ fn plan_firm(w: &mut World, fid: FirmId) {
             if f.vacancies > 0 {
                 // A place nobody takes is a place that pays too little.
                 f.econ.unfilled += 1;
-                if f.econ.unfilled >= 2 { f.wage_offer = (mrp_next * 0.97 / wcost).min(f.wage_offer * 1.04); }
+                if f.econ.unfilled >= 2 { f.wage_offer = (mrp_next * 0.97 / wcost).min(f.wage_offer * 1.08); }
             } else {
                 f.econ.unfilled = 0;
-                // Customers would take more, but another hand would not pay at this wage: try offering less.
-                // (With no call for more goods there is no place to fill, and nothing to offer.)
-                if n < cap && short { f.wage_offer = (f.wage_offer * 0.985).max(1.0); }
+                // Another hand would not pay at this wage: while there is anyone in town looking for
+                // work, try offering less - down to what the cheapest of them would take, and no
+                // further. (What the hand would make is worth the going price if customers would
+                // take it, and what the trader gives if not: so when work is short at home, labour
+                // gets cheap enough to be worth employing for the trader, and no cheaper.)
+                let idle = w.econ.idle_reserve;
+                if n < cap && idle > 0.0 { f.wage_offer = (f.wage_offer * 0.985).max(idle * 0.95).max(1.0).min(f.wage_offer); }
             }
             // A hand is let go when goods are piling up and the firm could do without them, when they
             // bring in less than half their wage whatever the price, or when the till is empty.
@@ -407,7 +431,8 @@ fn plan_firm(w: &mut World, fid: FirmId) {
 /// A shuttered firm reopens when whoever stands behind it can stake it again.
 fn try_reopen(w: &mut World, fid: FirmId) -> bool {
     let (owner, closed, cash, name) = { let f = &w.firms[fid.ix()]; (f.owner, f.econ.closed_day, f.cash, f.name.clone()) };
-    if w.day() - closed < 5 { return false; }
+    // (Whoever gave a business up as not worth their while does not open it again; it is for someone else to try.)
+    if w.day() - closed < 5 || w.firms[fid.ix()].econ.given_up { return false; }
     match owner {
         Owner::Household(h) if h.ix() < w.households.len() => {
             let stake = (20.0 - cash).max(40.0);
@@ -641,7 +666,7 @@ pub(crate) fn produce(w: &mut World) {
         if a > 0.0 {
             if !w.firms[i].open || w.firms[i].suspended { continue; }
             if !conduct::production_allowed(w, FirmId(i as u32)) { continue; }
-            let mut out = a * tech_factor(w, kind) * e.powf(0.7) / SLOTS_PER_HOUR as f32;
+            let mut out = a * tech_factor(w, kind) * yield_of(e) / SLOTS_PER_HOUR as f32;
             let per = input_per_unit(kind);
             let f = &mut w.firms[i];
             if per > 0.0 {

@@ -58,6 +58,30 @@ pub fn add_home(w: &mut World, name: &str) -> Option<PlaceId> {
     Some(id)
 }
 
+/// Put up premises for a new business on a free lot and return them (no owner,
+/// no firm yet: that is the caller's to arrange and pay for). Workshops and
+/// breweries are built as near the middle of town as there is room; farms and
+/// timber yards take ground at its edge, a farm with a field beside it if one
+/// will fit. None if no lot is free.
+pub fn add_premises(w: &mut World, kind: PlaceKind, name: &str) -> Option<PlaceId> {
+    let (cx, cy) = map::centre(w);
+    let (lw, lh) = map::size_of(kind);
+    let outward = matches!(kind, PlaceKind::Farm | PlaceKind::Lumberyard);
+    let lot = map::find_lot(w, lw, lh, |x, y| {
+        let d = ((x - cx) * (x - cx) + (y - cy) * (y - cy)).sqrt();
+        if outward { -(d - 16.0).abs() } else { -d }
+    })?;
+    map::stamp_building(&mut w.map, lot.rect);
+    let ward = map::ward_at(w, lot.rect.x as f32 + lot.rect.w as f32 / 2.0, lot.rect.y as f32 + lot.rect.h as f32 / 2.0);
+    let id = map::push_place(w, kind, name, lot.rect, lot.door, ward);
+    if kind == PlaceKind::Farm { w.places[id.ix()].field = map::add_field(&mut w.map, lot.rect); }
+    map::extend_travel(w);
+    Some(id)
+}
+
+/// The most people the premises of a firm of this kind have room for when first built.
+pub fn firm_capacity(kind: FirmKind) -> u32 { people::capacity(kind) }
+
 fn median(mut v: Vec<f32>) -> f32 {
     if v.is_empty() { return 0.0; }
     v.sort_by(f32::total_cmp);

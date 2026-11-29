@@ -180,7 +180,7 @@ fn household_builds(w: &mut World, h: HouseholdId) {
 // ----------------------------------------------------------------- building
 
 /// Timber, wares and builders' pay for one house; research in building makes all three go further.
-fn materials(w: &World) -> (f32, f32, f32) {
+pub(super) fn materials(w: &World) -> (f32, f32, f32) {
     let k = 1.0 / w.tech[Field::Building].max(0.25);
     (12.0 * k, 5.0 * k, 60.0 * k)
 }
@@ -230,10 +230,7 @@ pub(crate) fn build(w: &mut World, owner: Owner, hire_builders: bool) -> Option<
     }
     purse -= buy_materials(w, Good::Wood, wood, purse);
     purse -= buy_materials(w, Good::Wares, wares, purse);
-    // The builders come from outside and take their pay away with them: these coins leave the town.
-    let fee = labour.min(purse.max(0.0));
-    w.econ.trader_sold += fee;
-    purse -= fee;
+    purse -= pay_builders(w, labour.min(purse.max(0.0)));
     refund(w, owner, purse);
     let rent = match owner { Owner::State(_) => (going_rent(w) * 0.5).max(0.3), _ => going_rent(w) };
     let pl = &mut w.places[place.ix()];
@@ -242,6 +239,32 @@ pub(crate) fn build(w: &mut World, owner: Owner, hire_builders: bool) -> Option<
     pl.tenant = None;
     set_owner(w, place, owner);
     Some(place)
+}
+
+/// Pay `fee` coins for the labour of putting up a building, and return what
+/// was paid (all of it). The work goes first to townspeople without a place,
+/// by the day at the going wage (a week's work each at most on one building);
+/// for whatever they cannot cover, journeymen come from outside and take
+/// their pay away with them - those coins leave the town.
+pub(super) fn pay_builders(w: &mut World, fee: f32) -> f32 {
+    if nothing(fee) { return 0.0; }
+    let day = w.day();
+    let wage = w.stats.median_wage.max(1.0);
+    let mut idle: Vec<PersonId> = w.persons.iter()
+        .filter(|p| p.present && p.job.is_none() && p.jailed_until.is_none() && (ADULT_AGE..ELDER_AGE).contains(&p.age_on(day)) && p.needs.health > 40.0)
+        .map(|p| p.id).collect();
+    // Those who have gone longest without earning are taken on first.
+    idle.sort_by(|a, b| w.person(*a).income.avg.total_cmp(&w.person(*b).income.avg).then(a.cmp(b)));
+    let mut left = fee;
+    for p in idle {
+        if left < 0.5 { break; }
+        let pay = left.min(6.0 * wage);
+        money::pay(w, p, pay, IncomeKind::Wage);
+        w.note(p, "work", format!("Some days' building work: {pay:.1} coins."));
+        left -= pay;
+    }
+    if left > 0.0 { w.econ.trader_sold += left; }
+    fee
 }
 
 /// A household takes up residence (as owner or tenant, according to who owns the place).

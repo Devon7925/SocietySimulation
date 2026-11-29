@@ -427,10 +427,12 @@ pub fn depart(w: &mut World, p: PersonId, why: &str) {
         let text = if together { format!("The {hh_name} household left {from} for good{reason}.") } else { format!("{name} left {from} for good{reason}.") };
         w.chronicle_about("people", text, vec![p], None);
     } else if !together {
-        // One person going alone takes an adult's share of the purse out of town.
+        // One person going alone takes a purse for the road out of town: their share
+        // of what the house has put by, up to what a month's living costs.
         if adult {
+            let road = 28.0 * w.stats.cost_of_living.max(1.0);
             let hh = &mut w.households[h.ix()];
-            let share = hh.money.max(0.0) / adults_before;
+            let share = (hh.money.max(0.0) / adults_before).min(road);
             hh.money -= share;
             w.demo.coin_out += share;
         }

@@ -98,8 +98,7 @@ pub(super) fn parts(w: &World, pid: PersonId, needs: &Needs, toil: f32, t: &Town
     // wealth: what the household holds per adult, against two months' living. Saturating:
     // a coin means more to those with few.
     let owned = match prop { Some(v) => v.get(h.id.ix()).copied().unwrap_or(0.0), None => w.places.iter().filter(|pl| pl.owner == Owner::Household(h.id)).map(|pl| pl.value).sum() };
-    let x = ((h.money + owned).max(0.0) / adults.max(1.0)) / (60.0 * t.cost_of_living);
-    out[Pref::Wealth as usize] = 1.0 - 2.0 / (1.0 + 3.0 * x);
+    out[Pref::Wealth as usize] = wealth_of((h.money + owned) / adults.max(1.0), t.cost_of_living);
 
     // family: how the household and close kin are doing.
     for k in [p.spouse, p.mother, p.father].into_iter().flatten().chain(p.children.iter().copied()) {
@@ -138,6 +137,14 @@ pub(super) fn parts(w: &World, pid: PersonId, needs: &Needs, toil: f32, t: &Town
     out[Pref::Esteem as usize] = (0.4 * (h.wealth_pct - 50.0) / 50.0 + 0.3 * sat(friends / 2.0) + if office { 0.35 } else { 0.0 } + 0.5 * sat(f.honored) + place - 0.15 * p.convictions.min(4) as f32).clamp(-1.0, 1.0);
 
     out
+}
+
+/// The wealth part of wellbeing for a household holding `per_adult` coins
+/// (and property) for each of its adults, where a day's living costs
+/// `cost_of_living`: measured against two months' living, and saturating.
+pub(super) fn wealth_of(per_adult: f32, cost_of_living: f32) -> f32 {
+    let x = per_adult.max(0.0) / (60.0 * cost_of_living.max(0.01));
+    1.0 - 2.0 / (1.0 + 3.0 * x)
 }
 
 /// Weigh the components by what this person cares about.

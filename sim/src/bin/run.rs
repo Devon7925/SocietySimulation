@@ -14,6 +14,8 @@
 //! * `elect`    hand the town to an elected council on day 1, so townspeople legislate
 //! * `seeds=a-b` run seeds a..=b and print one summary line each (no daily table)
 //! * `starve` / `triple`  on day 57 strike out the tithe / add two more tenths to it (does the town respond?)
+//! * `minwage`  on day 57 a minimum wage of 13 coins; `shock` on day 57 the brewery and a workshop are abandoned
+//! * `ban` / `fee`  from day 1 nobody may take business premises / only holders of a 400-coin licence may
 //! * `detect`   who keeps the books and walks the beat, and what a tax evader reckons their chances are
 use society::statute::*;
 use society::types::*;
@@ -192,7 +194,28 @@ fn main() {
         let mut prot_peak = 0u32;
         let (mut made, mut sold) = ([0.0f32; 5], [0.0f32; 5]);
         let (mut bought0, mut sold0) = (0.0f32, 0.0f32);
+        // More scratch experiments (see the header): a ban or a fee on taking business premises from day 1,
+        // a minimum wage and the loss of two firms two months in.
+        let decree = |w: &mut World, json: &str| { let s: Statute = serde_json::from_str(json).expect("a statute"); law::enact(w, s, "decree"); };
+        if flag("ban") { decree(&mut w, r#"{"title":"No New Trades","summary":"Nobody may take business premises.","jurisdiction":"","clauses":[{"type":"conduct","mode":"forbid","action":"own_property","who":"true","when":"property_type != 'home'","sanction":{"fine":"400","jail_days":14,"confiscate":true}},{"type":"instrument","kind":"registry","of":"property"},{"type":"clerks","count":2,"wage":12}]}"#); }
+        if flag("fee") { decree(&mut w, r#"{"title":"The Trade Licence","summary":"Business premises only for those who buy a licence.","jurisdiction":"","clauses":[{"type":"status","name":"trade_licence","description":"May take business premises","gain":[{"by":"purchase","fee":"400","who":"is_adult"}]},{"type":"conduct","mode":"forbid","action":"own_property","who":"!has('trade_licence')","when":"property_type != 'home'","sanction":{"fine":"200"}}]}"#); }
         for d in 0..days {
+            if d == 56 && flag("minwage") { decree(&mut w, r#"{"title":"A High Floor","summary":"Nobody may be paid less than 13 coins a day.","jurisdiction":"","clauses":[{"type":"price","target":"wage","min":"13","max":"","who":"is_adult","sanction":{"fine":"30"}}]}"#); }
+            if d == 56 && flag("shock") {
+                // The brewery and one workshop are given up by their owners: everyone is out, the doors are shut.
+                let today = w.day();
+                for kind in [FirmKind::Brewery, FirmKind::Workshop] {
+                    let Some(fi) = w.firms.iter().position(|f| f.kind == kind && f.open) else { continue };
+                    for p in w.firms[fi].workers.clone() { economy::leave_job(&mut w, p, "The business has shut."); }
+                    let f = &mut w.firms[fi];
+                    f.workers.clear();
+                    f.manager = None;
+                    f.open = false;
+                    f.vacancies = 0;
+                    f.econ.closed_day = today;
+                    f.econ.given_up = true;
+                }
+            }
             // Scratch experiments in responsiveness, two months in: the tithe struck out, or trebled.
             if d == 56 && (flag("starve") || flag("triple")) {
                 let tithe = w.statutes.iter().find(|s| s.title == "The Tithe" && s.is_active()).map(|s| s.id);
@@ -304,7 +327,7 @@ fn main() {
         sum.evictions = w.chronicle.iter().filter(|c| c.text.contains("evicted")).count() as u32;
         let el = t.elapsed().as_secs_f64();
         if many {
-            println!("seed {seed:>3} day {days}: pop {:>3} wage {:>5.2} food {:>4.2} unemp {:>4.2} (max {:>4.2}) treasury {:>5.0} (min {:>5.0}) well {:>5.3} protesters {:>2} risings {} hunger deaths {} evictions(recent) {} | {:.2} ms/day", sum.pop, sum.wage, sum.food, sum.unemp, sum.max_unemp, sum.treasury, sum.min_treasury, sum.well, sum.protesters, sum.risings, sum.deaths_hunger, sum.evictions, el * 1000.0 / days.max(1) as f64);
+            println!("seed {seed:>3} day {days}: pop {:>3} wage {:>5.2} food {:>4.2} unemp {:>4.2} (max {:>4.2}) treasury {:>5.0} (min {:>5.0}) well {:>5.3} protesters {:>2} risings {} hunger deaths {} evictions(recent) {} | {:.2} ms/day | firms {} (+{} set up, {} shut) imports {:.0}/day", sum.pop, sum.wage, sum.food, sum.unemp, sum.max_unemp, sum.treasury, sum.min_treasury, sum.well, sum.protesters, sum.risings, sum.deaths_hunger, sum.evictions, el * 1000.0 / days.max(1) as f64, w.firms.iter().filter(|f| f.open && !f.kind.is_org()).count(), w.econ.founded, w.firms.iter().filter(|f| !f.open && !f.kind.is_org()).count(), w.econ.trader_sold / days.max(1) as f32);
         } else {
             println!("{days} days in {:.2}s ({:.2} ms/day); {} forks run; statutes in force {}; coin unaccounted for {:+.2}", el, el * 1000.0 / days.max(1) as f64, w.forecast.forks_run, w.statutes.iter().filter(|s| s.is_active()).count(), coin(&w) - coin0 - flows(&w));
             println!("slowest single step {slowest:.1} ms; steps over 60 ms: {over}");
