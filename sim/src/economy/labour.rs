@@ -109,7 +109,8 @@ pub fn qualifies(w: &World, firm: FirmId, p: PersonId) -> bool {
         FirmKind::Farm | FirmKind::Workshop => true,
         _ => age >= ADULT_AGE,
     };
-    able && (f.econ.eligibility.trim().is_empty() || scope::person_bool(w, &f.econ.eligibility, p, true))
+    // A unit's own rule about who may serve is `enforce`'s to answer.
+    able && (f.econ.eligibility.trim().is_empty() || scope::person_bool(w, &f.econ.eligibility, p, true)) && enforce::eligible_for(w, firm, p)
 }
 
 /// A firm with a place to fill that someone could walk into today.

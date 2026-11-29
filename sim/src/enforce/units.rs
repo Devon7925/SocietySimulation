@@ -95,7 +95,8 @@ pub fn force_of(w: &World, enforcer: PersonId) -> f32 {
     match unit_ix_of(w, enforcer) {
         Some(i) if w.polity.units[i].def.armed => 2.5 * w.tech[Field::Arms].max(0.1) * body,
         Some(_) => 1.25 * body,
-        None => body,
+        // Someone on no unit's strength brings what any townsperson does (0.2-0.4): `gov` counts a crowd at this rate.
+        None => 0.2 + 0.17 * body,
     }
 }
 

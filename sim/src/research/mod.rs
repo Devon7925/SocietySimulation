@@ -51,6 +51,8 @@ pub struct ResearchState {
     /// Slots each scholar worked on `worked_day`, noted by `end_of_day` before payroll clears them.
     pub worked: Vec<(PersonId, u32)>,
     pub worked_day: i32,
+    /// Coins spent on books, instruments and specimens from beyond the town since the founding (coin that has left the town).
+    pub materials: f32,
 }
 
 /// Scholar-days of work the next step costs in a field that has taken `level` steps.
@@ -216,6 +218,7 @@ pub fn start_of_day(w: &mut World) {
             paid[l.field as usize] += wages * share + got;
             materials += got;
         }
+        w.research.materials += materials;
         let total: f32 = paid.iter().sum();
         if total <= 0.0 { continue; }
         let boost = 1.0 + MATERIALS_BOOST * materials / (materials + wages).max(1e-6);

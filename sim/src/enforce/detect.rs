@@ -8,42 +8,6 @@ use crate::statute::*;
 use crate::types::*;
 use crate::{decide, scope};
 
-// The two functions below give the chance that `decide::would_report` and
-// `decide::would_enforce` come out true: the same score, with the dice
-// replaced by their distribution. They must be kept in step with `decide.rs`
-// (a test checks that they agree); they belong there, as a score function
-// each decision and its forecast could share.
-
-/// Chance that this witness would tell the authorities.
-pub(super) fn report_propensity(w: &World, witness: PersonId, offender: PersonId, sid: StatuteId, reward: f32, severity: f32) -> f32 {
-    if witness == offender { return 0.0; }
-    let p = w.person(witness);
-    let daily = decide::daily_scale(w, witness);
-    let op = decide::opinion(w, witness, sid);
-    let town_view = w.statute(sid).map(|s| s.stats.approval).unwrap_or(0.0);
-    let harm = decide::regard(w, witness, offender) * (severity / daily).min(6.0);
-    let score = (reward / daily) * (0.5 + p.prefs[Pref::Wealth]) + 0.6 * op.max(0.0) + 0.5 * p.prefs[Pref::Conformity] * p.trust + 0.25 * p.prefs[Pref::Security]
-        - 1.2 * harm
-        - 0.7 * (-op).max(0.0)
-        - 0.35 * p.prefs[Pref::Esteem] * (-town_view).max(0.0)
-        - 0.2 * p.prefs[Pref::Autonomy];
-    ((score - 0.25) / 0.30).clamp(0.0, 1.0)
-}
-
-/// Chance that this enforcer would act on the offence.
-pub(super) fn enforce_propensity(w: &World, enforcer: PersonId, offender: PersonId, sid: StatuteId, incentive: f32, p_supervised: f32, dereliction_cost: f32, severity: f32) -> f32 {
-    let p = w.person(enforcer);
-    let daily = decide::daily_scale(w, enforcer);
-    let op = decide::opinion(w, enforcer, sid);
-    let harm = decide::regard(w, enforcer, offender) * (severity / daily).min(6.0);
-    let score = (incentive / daily) * (0.5 + p.prefs[Pref::Wealth]) + 0.7 * op.max(0.0) + 0.7 * p.prefs[Pref::Diligence] * p.prefs[Pref::Conformity] * (0.4 + 0.6 * p.trust)
-        + p_supervised * (dereliction_cost / daily) * (1.7 - 1.3 * p.prefs[Pref::Risk])
-        - 1.2 * harm
-        - 0.8 * (-op).max(0.0)
-        - 0.15 * (1.0 - p.prefs[Pref::Diligence]);
-    ((score - 0.08) / 0.24).clamp(0.0, 1.0)
-}
-
 /// Who is in a position to see the act: for something done in the open,
 /// everyone at the place who is awake (and, on a street, those walking
 /// through); for something done behind closed doors, those inside and the
@@ -151,7 +115,7 @@ fn reach(w: &World, offender: PersonId, sid: StatuteId, place: PlaceId, fine: f3
         let (p_sup, derel) = (units::supervision(w, u, sid), units::dereliction_cost(u));
         for e in units::staff(w, u).take(8) {
             if e == offender { continue; }
-            sum += enforce_propensity(w, e, offender, sid, units::incentive(w, u, e, fine), p_sup, derel, severity);
+            sum += decide::enforce_propensity(w, e, offender, sid, units::incentive(w, u, e, fine), p_sup, derel, severity);
             n += 1;
         }
     }
@@ -181,7 +145,7 @@ pub fn detection_chance(w: &World, offender: PersonId, sid: StatuteId, place: Pl
         let mut willing = 0.0;
         for &c in clerks.iter().take(6) {
             let wage = w.person(c).job.as_ref().map(|j| j.wage).unwrap_or(0.0);
-            willing += enforce_propensity(w, c, offender, sid, 0.0, p_sup, 4.0 * wage.max(1.0), severity);
+            willing += decide::enforce_propensity(w, c, offender, sid, 0.0, p_sup, 4.0 * wage.max(1.0), severity);
         }
         if !clerks.is_empty() { willing /= clerks.len().min(6) as f32; }
         miss *= 1.0 - best * willing * told;
@@ -193,14 +157,14 @@ pub fn detection_chance(w: &World, offender: PersonId, sid: StatuteId, place: Pl
             for e in units::staff(w, u) {
                 let p = w.person(e);
                 if e == offender || p.loc != place || !units::on_duty(p) { continue; }
-                miss *= 1.0 - enforce_propensity(w, e, offender, sid, units::incentive(w, u, e, fine), p_sup, derel, severity);
+                miss *= 1.0 - decide::enforce_propensity(w, e, offender, sid, units::incentive(w, u, e, fine), p_sup, derel, severity);
             }
         }
         // People who would tell.
         let reward = instruments::informer_reward(w, place, fine);
         let mut silent = 1.0f32;
         for q in witnesses(w, offender, place, trail) {
-            silent *= 1.0 - report_propensity(w, q, offender, sid, reward, severity);
+            silent *= 1.0 - decide::report_propensity(w, q, offender, sid, reward, severity);
             if silent < 0.001 { break; }
         }
         if trail == Trail::Seen && instruments::marked(w, place, instruments::WATCHPOST) { silent *= 1.0 - instruments::post_notices(w); }

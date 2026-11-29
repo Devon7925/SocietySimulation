@@ -3,7 +3,6 @@
 //! who takes a bribe or refuses it, and (in `court`) whoever sits in judgment.
 //! Nothing here says what a law results in; it only asks each person in turn.
 use super::{court, detect, instruments, money, punish, units, Offence, Trail};
-use crate::polity::Actor;
 use crate::statute::*;
 use crate::types::*;
 use crate::{decide, law, scope};
@@ -117,11 +116,42 @@ pub fn report_offence(w: &mut World, off: Offence) -> bool {
         Some(informer) => {
             if let Some(st) = w.statute_mut(sid) { st.stats.reported += 1; }
             w.enforce.today.reports += 1;
-            heat(w, place);
             case.informer = informer;
+            if trail == Trail::Paper {
+                // A hole in the books is not caught in the act and does not need
+                // to be: the clerk's finding goes to the watch as a summons, and
+                // the matter is settled there and then. (`law`'s audits learn
+                // that someone was caught from the answer given here.)
+                return summon(w, case);
+            }
+            heat(w, place);
             w.enforce.pending.push(case);
         }
         None => remember(w, case),
+    }
+    false
+}
+
+/// A paper case: whoever of the watch has it on their desk decides on it at
+/// once, whatever the hour. Two may look at it; if both let it pass it is
+/// dropped. True if it ended in a conviction.
+fn summon(w: &mut World, mut case: Case) -> bool {
+    let (off, sid, place) = (case.offence.offender, case.offence.statute, case.offence.place);
+    for _ in 0..2 {
+        let mut pick: Option<PersonId> = None;
+        for u in &w.polity.units {
+            if u.disbanded || !units::covers(w, u, sid) || !units::writ_at(w, u, place) { continue; }
+            for e in units::staff(w, u) {
+                if e == off || case.declined.contains(&e) { continue; }
+                if pick.map(|b| e < b).unwrap_or(true) { pick = Some(e); }
+            }
+        }
+        let Some(e) = pick else { return false };
+        match act_on(w, e, &case) {
+            Outcome::Convicted => return true,
+            Outcome::Acquitted | Outcome::Bribed => return false,
+            Outcome::Ignored => case.declined.push(e),
+        }
     }
     false
 }
@@ -347,37 +377,6 @@ pub(super) fn resolve_pending(w: &mut World) {
 // this charge worth it to me? - with the difference that conscience and the
 // risk of exposure now weigh against acting instead of for it.
 
-/// How easily this person could make an enforcer regret wronging them:
-/// office, a seat, a place in the state's service, money, friends.
-fn reprisal(w: &World, t: PersonId) -> f32 {
-    let p = w.person(t);
-    let actor = Actor::Person(t);
-    let mut r = 0.6 * (w.household(p.household).wealth_pct / 100.0).clamp(0.0, 1.0) + 0.04 * p.friends.len().min(10) as f32;
-    if w.polity.offices.iter().any(|o| !o.abolished && o.holder == Some(actor)) { r += 1.0; }
-    if w.polity.bodies.iter().any(|b| !b.abolished && b.members.contains(&actor)) { r += 0.6; }
-    if matches!(p.job.as_ref().map(|j| j.role), Some(Role::Enforcer | Role::Clerk)) { r += 0.6; }
-    r
-}
-
-/// What bringing a charge with nothing behind it is worth to the enforcer
-/// (local psychology in the style of `decide::would_enforce`; it belongs in
-/// `decide.rs`). For: what the charge pays. Against: harm to someone they
-/// care about; their sense of fairness and of duty to the rule they would be
-/// abusing, heavier the heavier the sentence; the chance inspectors find out;
-/// and what the accused could do to them in return.
-fn frame_score(w: &World, e: PersonId, t: PersonId, sid: StatuteId, incentive: f32, p_exposed: f32, exposure_cost: f32, severity: f32) -> f32 {
-    let p = w.person(e);
-    let daily = decide::daily_scale(w, e);
-    let weight = (severity / daily).min(6.0);
-    let harm = decide::regard(w, e, t) * weight;
-    let conscience = (0.9 * p.prefs[Pref::Fairness] + 0.9 * decide::duty(w, e, sid).min(1.0)) * (0.6 + 0.4 * weight);
-    (incentive / daily) * (0.5 + p.prefs[Pref::Wealth])
-        - 1.2 * harm
-        - conscience
-        - p_exposed * (exposure_cost / daily) * (1.7 - 1.3 * p.prefs[Pref::Risk])
-        - 0.5 * reprisal(w, t)
-}
-
 fn charge_name(a: Action) -> &'static str {
     match a {
         Action::Buy => "buying what is forbidden", Action::Sell => "selling what is forbidden", Action::Produce => "making what is forbidden",
@@ -411,7 +410,7 @@ fn consider_charge(w: &mut World, ui: usize, e: PersonId) {
         if !q.present || q.id == e || q.loc != place || q.travel.is_some() || q.jailed_until.is_some() || q.age_on(day) < ADULT_AGE { continue; }
         if q.legal.last_charge.map(|(_, d)| d == day).unwrap_or(false) { continue; }
         if units::on_duty(q) && units::unit_ix_of(w, q.id).is_some() { continue; }
-        let cost = decide::regard(w, e, q.id) + 0.5 * reprisal(w, q.id);
+        let cost = decide::regard(w, e, q.id) + 0.5 * decide::reprisal(w, q.id);
         if target.map(|(c, _)| cost < c).unwrap_or(true) { target = Some((cost, q.id)); }
     }
     let Some((_, t)) = target else { return };
@@ -431,14 +430,14 @@ fn consider_charge(w: &mut World, ui: usize, e: PersonId) {
         // The charge pays only if it sticks; a court is less sure than the enforcer's own word.
         let sticks = match w.polity.jur(st.jur).court { CourtDef::Summary => 1.0, _ => 0.5 * court::estimate(w, st.jur, t, sid, severity) };
         let incentive = units::incentive(w, u, e, fine) * sticks;
-        let score = frame_score(w, e, t, sid, incentive, p_exposed, exposure, severity);
+        let score = decide::frame_score(w, e, t, sid, incentive, p_exposed, exposure, severity);
         if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
             let what = charge_name(c.action).to_string();
             best = Some((score, Offence { offender: t, statute: sid, clause: ci, place, trail: Trail::Seen, gain: 0.0, stake: 0.0, what, sanction: c.sanction.clone(), fine, victim: None }));
         }
     }
     let Some((score, off)) = best else { return };
-    if score <= 0.2 + w.rng.range(-0.12, 0.12) { return; }
+    if !decide::would_frame(w, score) { return; }
 
     let sid = off.statute;
     let name = w.person(t).full_name();

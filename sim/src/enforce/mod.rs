@@ -51,6 +51,8 @@ pub struct Tally {
     pub checks: u32,
     /// Coins taken in fines and forfeits.
     pub fines: f32,
+    /// Things taken without paying, whether or not any rule forbade it (told to us by `life`).
+    pub thefts: u32,
 }
 
 /// A commander's order to a unit: stand here until further notice.
@@ -178,6 +180,8 @@ pub fn report_offence(w: &mut World, off: Offence) -> bool { chain::report_offen
 pub fn punish(w: &mut World, p: PersonId, sid: StatuteId, sanction: &Sanction, fine: f32, reason: &str, by: Option<PersonId>) {
     punish::carry_out(w, p, sid, sanction, fine, reason, by, 0.0, false);
 }
+/// Something was taken without being paid for. Counted whether or not a statute forbids it.
+pub fn note_theft(w: &mut World) { w.enforce.today.thefts += 1; }
 /// Free a prisoner (end of sentence, pardon, jailbreak).
 pub fn release(w: &mut World, p: PersonId, why: &str) { punish::release(w, p, why) }
 

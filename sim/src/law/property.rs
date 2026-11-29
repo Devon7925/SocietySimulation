@@ -21,28 +21,12 @@ pub struct TransferOutcome {
 }
 
 /// Make `owner` the owner of `place`. The economy does the work (the firm in
-/// it, its manager, any tenancy); if it has not, the bare title is changed here.
-pub(crate) fn assign(w: &mut World, place: PlaceId, owner: Owner) {
+/// it, its manager, any tenancy) and has the last word on who then holds it:
+/// it may settle on something other than what was asked (a co-operative of
+/// the firm actually there; nobody, for a household that no longer exists).
+pub(crate) fn assign(w: &mut World, place: PlaceId, owner: Owner) -> Owner {
     economy::set_owner(w, place, owner);
-    if w.place(place).owner == owner { return; }
-    let resident = w.households.iter().find(|h| h.home == Some(place)).map(|h| h.id);
-    let median_rent = w.stats.median_rent;
-    let pl = w.place_mut(place);
-    pl.owner = owner;
-    if pl.kind == PlaceKind::Home {
-        match resident {
-            Some(h) if owner != Owner::Household(h) => {
-                pl.tenant = Some(h);
-                if pl.rent <= 0.0 { pl.rent = median_rent; }
-            }
-            _ => pl.tenant = None,
-        }
-    }
-    if let Some(f) = pl.firm {
-        if let Some(firm) = w.firms.get_mut(f.ix()) {
-            if !firm.kind.is_org() { firm.owner = owner; }
-        }
-    }
+    w.place(place).owner
 }
 
 fn landless(w: &World) -> Vec<HouseholdId> {
@@ -160,7 +144,8 @@ pub fn execute_transfer(w: &mut World, sid: StatuteId, select: &str, to: &Recipi
             w.household_mut(buyer).money -= price;
             treasury_collect(w, jur, price, Some(sid));
         }
-        assign(w, place, new);
+        let new = assign(w, place, new);
+        if new == old { continue; }
         out.moved.push((place, new));
         match new {
             Owner::Household(h) => {

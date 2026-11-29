@@ -89,9 +89,38 @@ pub fn refresh(w: &mut World) {
     s.money_supply = w.households.iter().map(|h| h.money).sum::<f32>() + w.firms.iter().map(|f| f.cash).sum::<f32>() + w.polity.jurisdictions.iter().map(|j| j.treasury).sum::<f32>();
 }
 
+/// The day's tallies of enforcement, taken from `enforce`'s own count
+/// (`EnforceState::today`) before `life` weighs the day: `Stats::offences`,
+/// `punished`, `bribes` and `thefts` then stand until tomorrow night's count.
+pub fn count_day(w: &mut World) {
+    let t = w.enforce.today;
+    let s = &mut w.stats;
+    s.offences = t.offences;
+    s.punished = t.punished;
+    s.bribes = t.bribes;
+    s.thefts = t.thefts;
+}
+
+/// Each person's income for the day is folded into their running averages
+/// (about a week) and the day's sums are cleared. Called last thing at night,
+/// after `life` has read `Income::{wage, profit, rent, transfer, tax}`.
+fn fold_incomes(w: &mut World) {
+    const K: f32 = 1.0 / DAYS_PER_WEEK as f32;
+    for p in w.persons.iter_mut() {
+        if !p.present { continue; }
+        let i = &mut p.income;
+        let unearned = i.profit + i.rent + i.transfer + i.other;
+        i.avg += K * (i.wage + unearned - i.avg);
+        i.unearned_avg += K * (unearned - i.unearned_avg);
+        *i = Income { avg: i.avg, unearned_avg: i.unearned_avg, ..Income::default() };
+    }
+}
+
 /// Recompute `w.stats` and append to `w.history`. Per-day counters that other
-/// modules add to (`offences`, `births`...) are recorded and then reset.
+/// modules add to (`births`...) are recorded and then reset; the enforcement
+/// tallies stand until `count_day` replaces them.
 pub fn end_of_day(w: &mut World) {
+    fold_incomes(w);
     refresh(w);
     w.stats.revenue = w.polity.jurisdictions.iter().map(|j| j.revenue_today).sum();
     w.stats.spending = w.polity.jurisdictions.iter().map(|j| j.spending_today).sum();
@@ -106,6 +135,6 @@ pub fn end_of_day(w: &mut World) {
         if w.history.len() > 1500 { w.history.remove(0); }
     }
     let s = &mut w.stats;
-    s.offences = 0; s.punished = 0; s.bribes = 0; s.thefts = 0; s.births = 0; s.deaths = 0; s.arrivals = 0; s.departures = 0;
+    s.births = 0; s.deaths = 0; s.arrivals = 0; s.departures = 0;
     for j in w.polity.jurisdictions.iter_mut() { j.revenue_today = 0.0; j.spending_today = 0.0; j.shortfall_today = 0.0; }
 }

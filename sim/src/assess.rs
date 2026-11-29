@@ -34,8 +34,8 @@ pub fn start_of_day(w: &mut World) {
     for (sid, clause, jur, def) in due {
         let ix = name_ix(w, &def.name);
         // Clerks employed by this jurisdiction or one above it do the examining.
-        let chain = w.polity.chain(jur);
-        let clerks: u32 = w.firms.iter().filter(|f| f.kind == FirmKind::Office && f.open && chain.contains(&f.jur)).map(|f| f.workers.len() as u32).sum();
+        // (`enforce` knows who they are: an inspectors' office is also an `Office` firm, and examines nobody.)
+        let clerks = enforce::clerks_of(w, jur).len() as u32;
         let mut capacity = clerks * TESTS_PER_CLERK;
         if capacity == 0 { continue; }
         let interval = match def.period { Period::Once => i32::MAX, Period::Day => 1, Period::Week => DAYS_PER_WEEK as i32, Period::Year => DAYS_PER_YEAR as i32 };
@@ -57,7 +57,6 @@ pub fn start_of_day(w: &mut World) {
             let p_caught = 0.9; // a missed appointment is on record by its nature
             if decide::would_break(w, pid, sid, mind, p_caught, cost) {
                 if let Some(s) = w.statute_mut(sid) { s.stats.offences += 1; s.stats.today_offences += 1; }
-                w.stats.offences += 1;
                 enforce::report_offence(w, Offence { offender: pid, statute: sid, clause, place, trail: Trail::Paper, gain: mind, stake: 0.0, what: format!("refusing the {} examination", def.name.replace('_', " ")), sanction: def.sanction.clone(), fine, victim: None });
                 continue;
             }

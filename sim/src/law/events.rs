@@ -174,11 +174,8 @@ fn vacate(w: &mut World, h: HouseholdId) {
 
 fn settle(w: &mut World, h: HouseholdId, home: Option<PlaceId>) {
     let Some(place) = home else { return };
+    // The economy settles tenancy and names; if it declines (a place that is not there) nobody moves.
     economy::move_in(w, h, place);
-    if w.household(h).home == Some(place) { return; }
-    w.household_mut(h).home = Some(place);
-    let pl = w.place_mut(place);
-    pl.tenant = if pl.owner == Owner::Household(h) { None } else { Some(h) };
 }
 
 /// Two households exchange homes. Where a household owned the home it lived
@@ -253,13 +250,8 @@ pub(crate) fn run_effect(w: &mut World, r: &Ref, effect: &Effect, subject: Optio
             let Some(p) = select(w, r.jur, whom, subject).first().copied() else { return };
             let title = w.statute(sid).map(|s| s.title.clone()).unwrap_or_default();
             let holder = Some(Actor::Person(p));
+            // `gov` has the last word: it will not seat the dead or the departed, nor fill an abolished office.
             gov::seat(w, oid, holder, &format!("installed under \"{title}\""));
-            if w.polity.office(oid).holder != holder {
-                let day = w.day();
-                let o = w.polity.office_mut(oid);
-                o.holder = holder;
-                o.since_day = day;
-            }
         }
         Effect::SwapHomes { a, b } => {
             let Some(pa) = select(w, r.jur, a, subject).first().copied() else { return };
