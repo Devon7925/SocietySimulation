@@ -1,6 +1,9 @@
 //! Firms, markets, wages, rents and the labour market. Prices and wages are
 //! never set by rule: each firm nudges its own price toward what clears its
-//! stock and hires while one more pair of hands pays for itself.
+//! stock and hires while one more pair of hands pays for itself - which they
+//! do only if what they would make can be sold (see `firms::market_view`: a
+//! manager judges that by what all the makers of the good sell between them,
+//! what they can make, and how their sheds stand).
 //!
 //! OWNER: economy agent. Contract in docs/DESIGN.md §Economy.
 //!
@@ -27,8 +30,14 @@
 //!    moves the goods; the thief's `law::attempt(Steal)` is the caller's.
 //!  * Payroll here pays every employee of every firm, public bodies
 //!    included, `Job::wage` pro rata for `WorkState::slots_today`
-//!    (`FULL_PAY_SLOTS` earns the full day). A unit's fine shares, bounties
-//!    and quota penalties are extra and belong to `enforce`.
+//!    (`FULL_PAY_SLOTS` earns the full day). Those in a public body are kept
+//!    by the day: they are paid for their day of rest too (`enforce::rest_day`
+//!    says which day that is for a member of a unit). A unit's fine shares,
+//!    bounties and quota penalties are extra and belong to `enforce`.
+//!  * A public body posts a vacancy only while its treasury could keep the
+//!    newcomer for a few days, so an empty chest does not hire and lose the
+//!    same people week after week.
+//!  * `qualifies` asks `enforce::eligible_for` as well as the firm's own rule.
 //!  * A public body's head-count is `Firm::capacity` and its wage
 //!    `Firm::wage_offer`; change them and the next morning's plan follows.
 //!    `FirmEcon::eligibility` (a person-scope expression) limits who may be
@@ -42,7 +51,8 @@
 //! the trader would pay for its good and values extra output at no less than
 //! that; a firm with room keeps lowering its wage offer until taking someone
 //! on pays (the prototype stopped short, so shed workers were never taken
-//! back); a firm left with nobody to run it may hire a manager; wages for
+//! back); prices move a step or two in a hundred a day, never below cost
+//! unless the shed is overflowing and never above what the trader asks; a firm left with nobody to run it may hire a manager; wages for
 //! the part of a day worked are settled when someone leaves.
 //!
 //! Time. Plans that touch nobody else (prices, vacancies, the till) are made
