@@ -323,6 +323,20 @@ pub fn describe(c: &Codex) -> String {
     let _ = writeln!(s, "Of subsistence labour: {}; housing {:.0}%; bought from outside {:.1}%.", shares.join(", "), l.housing * 100.0, l.imports * 100.0);
     let counts: Vec<String> = ALL_WANTS.iter().map(|w| format!("{} {}", w.name(), l.practices[*w as usize])).collect();
     let _ = writeln!(s, "Practices to hand at the founding: {}", counts.join(", "));
+    let p = planner::plan(c);
+    let costs = planner::unit_costs(c, false);
+    let _ = writeln!(s, "The subsistence standard, per person per day:");
+    for (pi, n) in p.basket.iter().enumerate().filter(|x| *x.1 > 0.0) {
+        let pr = &c.practices[pi];
+        let _ = writeln!(s, "  {:>5.2} x {} ({} h of labour each)", n, pr.name, num(planner::practice_cost(c, &costs, pr)));
+    }
+    let _ = writeln!(s, "The work that supplies it, in hours a day:");
+    let mut work: Vec<(f32, &Recipe)> = c.recipes.iter().zip(&p.subsistence_batches).map(|(r, b)| (b * (planner::batch_hours(r) + planner::overhead_per_batch(r)), r)).filter(|x| x.0 >= 1.0).collect();
+    work.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (h, r) in work.iter().take(25) {
+        let _ = writeln!(s, "  {:>7.1} h: {}", h, r.name);
+    }
+    let _ = writeln!(s, "Stations of the whole plan (subsistence and comforts):");
     let mut st = c.founding.clone();
     st.sort_by(|a, b| b.1.total_cmp(&a.1));
     for (r, n) in st {

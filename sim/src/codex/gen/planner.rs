@@ -480,6 +480,9 @@ pub struct Plan {
     pub practices: [u8; N_WANT],
     /// Sessions of each practice per person per day, subsistence and comforts together.
     pub sessions: Vec<f32>,
+    /// Of those, the sessions that are the subsistence standard; and the batches a day that supply it alone.
+    pub basket: Vec<f32>,
+    pub subsistence_batches: Vec<f32>,
     /// Batches of each recipe a day, and the stations that work them.
     pub batches: Vec<f32>,
     pub stations: Vec<(RecipeId, f32)>,
@@ -491,6 +494,7 @@ pub fn plan(c: &Codex) -> Plan {
     let costs = unit_costs(c, false);
     let supply = labour_supply(c);
     let (mut sessions, kit, unmet) = basket(c, &costs);
+    let basket = sessions.clone();
     let mut practices = [0u8; N_WANT];
     for p in &c.practices {
         if practicable(c, &costs, p) {
@@ -579,7 +583,7 @@ pub fn plan(c: &Codex) -> Plan {
     let (batches, _) = batches_for(c, &costs, &demand);
     let total = labour_in(c, &batches) + builders;
     let stations: Vec<(RecipeId, f32)> = c.recipes.iter().zip(&batches).filter(|(_, b)| **b > 1e-4).map(|(r, b)| (r.id, b * batch_hours(r) / STATION_HOURS)).collect();
-    Plan { supply, subsistence, comfort: (total - subsistence).max(0.0), housing, imports, by_want, unmet, practices, sessions, batches, stations, sustenance_imported }
+    Plan { supply, subsistence, comfort: (total - subsistence).max(0.0), housing, imports, by_want, unmet, practices, sessions, basket, subsistence_batches: sub_batches, batches, stations, sustenance_imported }
 }
 
 /// The proof, in numbers, with whatever fails it.
