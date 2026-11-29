@@ -10,6 +10,7 @@ pub mod statute;
 pub mod polity;
 pub mod scope;
 pub mod decide;
+pub mod codex;
 
 pub mod worldgen;
 pub mod economy;
