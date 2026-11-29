@@ -780,7 +780,20 @@ pub(super) fn choose(w: &mut World, pid: PersonId) {
         // The very young are fed and kept at home by the household.
         let q = super::needs::meal_size(true) * 0.8;
         if me(w, c).needs.hunger > 45.0 && stock(w, c, Good::Food) >= q { begin(w, pid, plan(w, Activity::Eat, 1, "Being fed", 2000 + (q * 100.0) as i64)); return; }
-        stay_home(w, c, Some(if c.age < 2.0 { "In the cradle" } else { "Playing at home" }), 4);
+        // They sleep the night through (and early), nap after noon while very small, and play the rest of the day.
+        let (wake, bed) = sleep_window(w, c);
+        let bed = bed.min(19.5);
+        if !in_window(c.hr, wake, bed) { sleep(w, c, None); return; }
+        let tired = me(w, c).needs.energy;
+        if tired < 8.0 || (c.age < 3.0 && (13.0..15.0).contains(&c.hr) && tired < 70.0) { sleep(w, c, Some(6)); return; }
+        match c.home {
+            Some(home) if c.age >= 2.0 => {
+                if !set_out(w, c.pid, home, plan(w, Activity::Play, 4, "Playing at home", 0), 6.0) && !taken(w, c.pid) {
+                    begin(w, c.pid, plan(w, Activity::Idle, 2, "Waiting where I am", 0));
+                }
+            }
+            _ => stay_home(w, c, Some(if c.age < 2.0 { "In the cradle" } else { "Playing at home" }), 4),
+        }
         return;
     }
 
