@@ -1,6 +1,6 @@
 // Government: what power the player has (if any), the institutions of the
 // town and its wards, the statute book, and bills on their way through.
-import { h, fill, setText, fmt, syncList, withRules, plural } from '../util.js';
+import { h, fill, fmt, syncList, withRules, plural } from '../util.js';
 import { tabs, note, button, confirmButton, kv, section, empty, figures, seg, dmeter, shareBar } from '../ui.js';
 import { powerLabel, powerHint, courtText, shiftText, instrumentText, instrumentRule, billStateText, statuteStatus, fieldLabel } from '../words.js';
 import { civicChoices } from './civic.js';
@@ -224,7 +224,6 @@ export class GovernmentSheet {
   }
 
   _lawCard(s0) {
-    const app = this.app;
     const head = h('header', { class: 'card-head' });
     const dyn = h('div');
     const stats = h('div');

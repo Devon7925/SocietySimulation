@@ -412,10 +412,11 @@ class App {
       ['Protesting', FLAG.PROTEST], ['In revolt', FLAG.REBEL], ['Jailed', FLAG.JAILED], ['Asleep', 0, true],
     ];
     const items = rows.map(([label, flags, asleep], i) => {
-      const c = h('canvas', { width: 44, height: 44 });
+      const c = h('canvas', { width: 60, height: 60 });
       const ctx = c.getContext('2d');
       ctx.scale(2, 2);
-      drawFigure(ctx, asleep ? 9 : 11, asleep ? 16 : 20, 20, { id: 3 + i * 7, flags: flags | (i % 2 ? FLAG.FEMALE : 0), asleep: Boolean(asleep), moving: false, phase: 0 });
+      const carrying = flags & (FLAG.PROTEST | FLAG.REBEL);
+      drawFigure(ctx, asleep ? 12 : carrying ? 11 : 15, asleep ? 21 : 27, carrying ? 22 : 26, { id: 3 + i * 7, flags: flags | (i % 2 ? FLAG.FEMALE : 0), asleep: Boolean(asleep), moving: false, phase: 0 });
       return h('div', { class: 'legend-row' }, c, h('span', { text: label }));
     });
     fill(this.dom.legend, h('div', { class: 'legend-title', text: 'Who is who' }), items,
@@ -669,7 +670,8 @@ class App {
       text = p ? `${name || 'Someone'} · ${p.walk ? 'walking' : activityLabel(p.act)}` : name;
     } else {
       const p = this.view.town.places.get(hit.id);
-      text = p ? `${p.name} · ${placeKind(p.kind).toLowerCase()}` : '';
+      const kind = p ? placeKind(p.kind).toLowerCase() : '';
+      text = p ? (p.name.toLowerCase().includes(kind) ? p.name : `${p.name} · ${kind}`) : '';
     }
     if (!text) { tip.hidden = true; return; }
     setText(tip, text);
@@ -740,7 +742,7 @@ class App {
     try {
       localStorage.setItem(SAVE_KEY, text);
       localStorage.setItem(SAVE_META_KEY, JSON.stringify({ town: this.frame.town, day: this.frame.day, at: Date.now() }));
-    } catch (err) {
+    } catch {
       this.toast('The browser would not keep the save (it may be out of room). Download it as a file instead.', 'bad');
       return false;
     }

@@ -120,7 +120,7 @@ export class PersonPanel {
   _render() {
     const d = this.data;
     if (!d) return;
-    const app = this.app, cal = app.cal;
+    const app = this.app;
     const age = Math.floor(d.age);
     setText(this.nameEl, d.name);
     const isChild = d.age < 16;
@@ -381,6 +381,7 @@ export class PersonPanel {
     const r = app.ask({ cmd: 'possess', id: this.id });
     if (!r.ok) { app.toast(`You cannot live as this person: ${r.error}`, 'bad'); return; }
     app.changed();
+    if (r.possessing !== this.id) { app.toast('The simulation did not put you in this person’s place.', 'warn'); return; }
     app.toast(`You are now living as ${this.data ? this.data.name : 'this person'}. Their civic choices are under the Law tab here, and in Government.`, 'good');
     this.tabs.show('law');
   }
