@@ -58,8 +58,13 @@ function icon(name) {
   return span;
 }
 
-const SAVE_KEY = 'society.save';
-const SAVE_META_KEY = 'society.save.meta';
+// Two saves are kept in the browser: the one the player makes, and an automatic one.
+const SLOTS = {
+  manual: { key: 'society.save', meta: 'society.save.meta' },
+  auto: { key: 'society.autosave', meta: 'society.autosave.meta' },
+};
+const AUTOSAVE_PREF = 'society.autosave.on';
+const AUTOSAVE_DAYS = 7;
 
 class App {
   constructor() {
@@ -91,7 +96,7 @@ class App {
       inspector: document.getElementById('inspector'), toasts: document.getElementById('toasts'), busy: document.getElementById('busy'),
       busyText: document.getElementById('busy-text'), boot: document.getElementById('boot'), bootText: document.getElementById('boot-text'),
       followChip: document.getElementById('follow-chip'), hoverTip: document.getElementById('hover-tip'), ticker: document.getElementById('ticker'),
-      mapTools: document.getElementById('map-tools'), legend: document.getElementById('legend'), fastNote: document.getElementById('fast-note'),
+      mapTools: document.getElementById('map-tools'), pendingChip: document.getElementById('pending-chip'), legend: document.getElementById('legend'), fastNote: document.getElementById('fast-note'),
     };
     this.view = new TownView(document.getElementById('map'), {
       nameOf: (id) => this.nameOf(id),
@@ -116,21 +121,50 @@ class App {
     }
     await this.checkServer();
     const params = new URLSearchParams(location.search);
-    const seed = Number(params.get('seed')) || 1 + Math.floor(Math.random() * 999999);
-    if (!this.newTown(seed)) {
-      setText(this.dom.bootText, 'The simulation loaded but would not found a town. See the browser console for details.');
+    const asked = Number(params.get('seed'));
+    // A town kept from last time? Offer to take it up again (unless a seed was asked for outright).
+    let resumed = false;
+    const kept = asked ? [] : ['auto', 'manual'].map((slot) => ({ slot, meta: this.savedMeta(slot) })).filter((s) => s.meta).sort((a, b) => (b.meta.at || 0) - (a.meta.at || 0));
+    if (kept.length) {
+      const choice = await this._askResume(kept);
+      const box = this.dom.boot.firstElementChild;
+      box.classList.remove('resume');
+      fill(box, h('span', { class: 'spinner' }), h('span', { text: choice ? 'Opening the town…' : 'Founding the town…' }));
+      await nextPaint();
+      if (choice) {
+        resumed = this.loadFromBrowser(choice, true);
+        if (!resumed) this.toast('That saved town could not be opened, so a new one has been founded.', 'warn', { ms: 10000 });
+      }
+    }
+    if (!resumed && !this.newTown(asked || 1 + Math.floor(Math.random() * 999999))) {
+      fill(this.dom.boot.firstElementChild, h('span', { text: 'The simulation loaded but would not found a town. See the browser console for details.' }));
       this.dom.boot.classList.add('failed');
       return;
     }
     this.dom.boot.hidden = true;
-    const meta = this.savedMeta();
-    if (meta) {
-      this.toast(`A saved town is kept in this browser: ${meta.town}, day ${meta.day + 1}.`, 'info', {
-        action: { label: 'Load it', run: () => this.loadFromBrowser() }, ms: 12000,
-      });
-    }
     requestAnimationFrame((t) => this._loop(t));
     window.addEventListener('resize', () => this._layout());
+  }
+
+  /** The opening choice when a town is kept in the browser. Resolves to 'auto', 'manual' or null (a new town). */
+  _askResume(kept) {
+    return new Promise((resolve) => {
+      const ago = (at) => {
+        const m = Math.max(0, Math.round((Date.now() - (at || 0)) / 60000));
+        if (m < 2) return 'a moment ago';
+        if (m < 90) return `${m} minutes ago`;
+        if (m < 60 * 36) return `${Math.round(m / 60)} hours ago`;
+        return `${Math.round(m / 1440)} days ago`;
+      };
+      const box = this.dom.boot.firstElementChild;
+      box.classList.add('resume');
+      fill(box,
+        h('h2', { text: 'A town is waiting for you' }),
+        kept.map((k, i) => h('button', { class: `btn ${i === 0 ? 'primary' : ''} resume-btn`, type: 'button', onclick: () => resolve(k.slot) },
+          h('strong', { text: `${i === 0 ? 'Resume' : 'Open'} ${k.meta.town}, day ${k.meta.day + 1}` }),
+          h('span', { text: `${k.slot === 'auto' ? 'Saved automatically' : 'Saved by you'} ${ago(k.meta.at)}` }))),
+        h('button', { class: 'btn ghost resume-btn', type: 'button', onclick: () => resolve(null) }, h('strong', { text: 'Found a new town' }), h('span', { text: 'The saved towns are kept until they are overwritten.' })));
+    });
   }
 
   async checkServer() {
@@ -206,6 +240,7 @@ class App {
     this.chron = { entries: [], lastSlot: 0, seenAtLast: 0, serial: this.chron.serial + 1 };
     this._last = { day: -1, tickSlot: -1, tickAt: 0, govAt: 0, namesAt: 0, staticsAt: performance.now(), chronAt: 0, chronKey: '' };
     this._staticsSig = signature(statics);
+    this._autoDay = null;
     this.view.selected = null;
     this.view.followId = null;
     this.view.setStatics(statics);
@@ -252,6 +287,13 @@ class App {
   }
 
   _takeFrame(frame, snap) {
+    const before = this.frame;
+    if (before && before.town === frame.town && before.slot <= frame.slot && before.in_office !== frame.in_office) {
+      const go = { label: 'See where you stand', run: () => this.openSheet('government', { tab: 'you' }) };
+      if (!frame.in_office) this.toast('You no longer hold any office. The town’s laws are out of your hands.', 'warn', { sticky: true, action: go });
+      else this.toast('You hold office again.', 'good', { ms: 12000, action: go });
+      this._last.govAt = 0;
+    }
     this.frame = frame;
     this.view.playerId = frame.possessing != null ? frame.possessing : null;
     this.view.setFrame(frame, snap);
@@ -317,6 +359,7 @@ class App {
         this._last.day = this.frame.day;
         this.refreshNames();
         this.events.emit('day', this.frame.day);
+        this._autosave(now);
       }
       const key = `${this.frame.chronicle_len}:${this.frame.last_chronicle_slot}`;
       if (key !== this._last.chronKey && now - this._last.chronAt > 400) {
@@ -494,11 +537,20 @@ class App {
     const n = this.names.get(id);
     if (n) return n.name;
     if (id == null || !this.sim || this.broken) return '';
-    // Not in the roster: someone who has died or left. Their record still holds their name.
-    const r = this.ask({ cmd: 'person', id });
-    const name = r.ok && r.name ? r.name : '';
-    this.names.set(id, { id, name, gone: true });
-    return name;
+    // Not in the roster: someone who has died or left.
+    this.learnNames([id]);
+    const m = this.names.get(id);
+    return m ? m.name : '';
+  }
+
+  /** Look up the names of people the roster does not list (the dead, the departed), all at once. */
+  learnNames(ids) {
+    const missing = ids.filter((id) => id != null && !this.names.has(id));
+    if (!missing.length || !this.sim || this.broken) return;
+    const r = this.ask({ cmd: 'names', ids: missing });
+    const got = r.ok && Array.isArray(r.names) ? r.names : [];
+    for (const n of got) this.names.set(n.id, { id: n.id, name: n.name, gone: !n.present });
+    for (const id of missing) if (!this.names.has(id)) this.names.set(id, { id, name: '', gone: true });
   }
 
   refreshNames(force) {
@@ -521,15 +573,30 @@ class App {
     if (!g.ok) return;
     this.gov = g;
     this._govSlot = this.frame ? this.frame.slot : -1;
-    const waiting = (g.bills || []).filter((b) => b.awaiting_you || b.you_may_vote).length;
+    // What waits on the player: bills to assent to or vote on, and seats or standings that are theirs to give.
+    const assent = (g.bills || []).filter((b) => b.awaiting_you).length;
+    const votes = (g.bills || []).filter((b) => b.you_may_vote && !b.awaiting_you).length;
+    const ap = g.appointments || {};
+    const gifts = (ap.seats || []).length + (ap.statuses || []).length;
+    const waiting = assent + votes + gifts;
     const badge = this.railBtns.government.badge;
     badge.hidden = !waiting;
     setText(badge, waiting ? String(waiting) : '');
-    badge.title = waiting ? 'Bills waiting on you' : '';
-    if (waiting && waiting !== this._waitingBills && (g.bills || []).some((b) => b.awaiting_you)) {
-      this.toast('A bill is waiting for your assent or veto.', 'info', { action: { label: 'See it', run: () => this.openSheet('government', { tab: 'bills' }) } });
+    badge.title = waiting ? 'Matters waiting on you' : '';
+    const chip = this.dom.pendingChip;
+    if (assent + gifts) {
+      const text = gifts && assent ? `${gifts + assent} decisions are waiting on you`
+        : gifts ? (gifts === 1 ? 'An appointment is waiting on you' : `${gifts} appointments are waiting on you`)
+          : (assent === 1 ? 'A bill awaits your assent or veto' : `${assent} bills await your assent or veto`);
+      const tab = gifts ? 'you' : 'bills';
+      if (chip.dataset.key !== text) {
+        chip.dataset.key = text;
+        fill(chip, h('span', { text }), h('button', { class: 'chip-btn', type: 'button', onclick: () => this.openSheet('government', { tab }) }, 'Decide'));
+      }
+      chip.hidden = false;
+    } else {
+      chip.hidden = true;
     }
-    this._waitingBills = waiting;
     this._paintPower();
     this.events.emit('gov', g);
   }
@@ -689,10 +756,25 @@ class App {
   placeLink(id, name) {
     return h('button', { class: 'link', type: 'button', title: 'Show this place', onclick: (e) => { e.stopPropagation(); this.select({ type: 'place', id }); } }, name);
   }
-  /** The place a firm of this name occupies, if the map has one. */
+  /** A place by its name, for the few replies that name a place without giving its number. */
   placeNamed(name) {
     if (!this.statics || !name) return null;
     return (this.statics.places || []).find((p) => p.name === name) || null;
+  }
+  placeById(id) {
+    return (this.statics && (this.statics.places || []).find((p) => p.id === id)) || null;
+  }
+  /** Names of the offices the player acts through: their own, or those of the person they live as. */
+  myOffices() {
+    const g = this.gov;
+    if (!g) return [];
+    const me = g.player && g.player.possessing;
+    return (g.offices || []).filter((o) => o.holder && (me ? o.holder.person === me.id : o.holder.player)).map((o) => o.name);
+  }
+  /** Enforcement units that answer to the player. */
+  myUnits() {
+    const mine = this.myOffices().map((n) => n.toLowerCase());
+    return ((this.gov && this.gov.units) || []).filter((u) => u.def && u.def.commander && mine.includes(String(u.def.commander).toLowerCase()));
   }
 
   // -------------------------------------------------- feedback to player
@@ -725,11 +807,44 @@ class App {
 
   // ------------------------------------------------------------- saves
 
-  savedMeta() {
+  /** What is kept in a save slot ('manual' or 'auto'): { town, day, at } or null. */
+  savedMeta(slot = 'manual') {
     try {
-      const raw = localStorage.getItem(SAVE_META_KEY);
-      return raw && localStorage.getItem(SAVE_KEY) ? JSON.parse(raw) : null;
+      const raw = localStorage.getItem(SLOTS[slot].meta);
+      return raw && localStorage.getItem(SLOTS[slot].key) ? JSON.parse(raw) : null;
     } catch { return null; }
+  }
+  _store(slot, text) {
+    localStorage.setItem(SLOTS[slot].key, text);
+    localStorage.setItem(SLOTS[slot].meta, JSON.stringify({ town: this.frame.town, day: this.frame.day, at: Date.now() }));
+  }
+  autosaveOn() {
+    try { return localStorage.getItem(AUTOSAVE_PREF) !== '0'; } catch { return false; }
+  }
+  setAutosave(on) {
+    try { localStorage.setItem(AUTOSAVE_PREF, on ? '1' : '0'); } catch { /* storage unavailable */ }
+    this._autoFailed = false;
+  }
+  /** Keep the town every few days of its own time, but not more than a few times a minute of ours. */
+  _autosave(now) {
+    if (this.broken || this._autoFailed || !this.frame || !this.autosaveOn()) return;
+    if (this._autoDay == null) { this._autoDay = this.frame.day; this._autoAt = now; return; }
+    if (this.frame.day - this._autoDay < AUTOSAVE_DAYS || now - this._autoAt < 15000) return;
+    this._autoDay = this.frame.day;
+    this._autoAt = now;
+    const r = this.ask({ cmd: 'save' });
+    if (!r.ok || typeof r.save !== 'string') return;
+    try {
+      this._store('auto', r.save);
+    } catch {
+      // Out of room: let go of the old automatic save and try once more.
+      try { localStorage.removeItem(SLOTS.auto.key); this._store('auto', r.save); } catch {
+        this._autoFailed = true;
+        this.toast('The town has grown too large for the browser to save automatically. Save it to a file from the Town panel instead.', 'warn', { ms: 12000 });
+        return;
+      }
+    }
+    this.events.emit('saved', 'auto');
   }
   /** The whole town as a string, or null (with a message) if the simulation will not give one. */
   saveText() {
@@ -740,8 +855,7 @@ class App {
     const text = this.saveText();
     if (text == null) return false;
     try {
-      localStorage.setItem(SAVE_KEY, text);
-      localStorage.setItem(SAVE_META_KEY, JSON.stringify({ town: this.frame.town, day: this.frame.day, at: Date.now() }));
+      this._store('manual', text);
     } catch {
       this.toast('The browser would not keep the save (it may be out of room). Download it as a file instead.', 'bad');
       return false;
@@ -749,12 +863,12 @@ class App {
     this.toast(`Saved ${this.frame.town}, day ${this.frame.day + 1}, in this browser.`, 'good');
     return true;
   }
-  loadFromBrowser() {
+  loadFromBrowser(slot = 'manual', quiet = false) {
     let text = null;
-    try { text = localStorage.getItem(SAVE_KEY); } catch { /* storage unavailable */ }
-    if (!text) { this.toast('There is no saved town in this browser.', 'warn'); return false; }
+    try { text = localStorage.getItem(SLOTS[slot].key); } catch { /* storage unavailable */ }
+    if (!text) { this.toast('There is no saved town of that kind in this browser.', 'warn'); return false; }
     const ok = this.loadSave(text);
-    if (ok) this.toast(`Loaded ${this.frame.town}, day ${this.frame.day + 1}.`, 'good');
+    if (ok && !quiet) this.toast(`Loaded ${this.frame.town}, day ${this.frame.day + 1}.`, 'good');
     return ok;
   }
 }

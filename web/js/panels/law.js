@@ -5,6 +5,7 @@
 import { h, fill, setText, withRules } from '../util.js';
 import { tabs, note, button, spinner, shareBar } from '../ui.js';
 import { billStateText } from '../words.js';
+import { opinionSpread } from './shared.js';
 
 const MAX_CORRECTIONS = 2;
 
@@ -62,16 +63,19 @@ export function draftCard(app, { statute, validation, words }) {
     }
     app.changed();
     const bill = r.bill_view;
+    forecastBtn.hidden = true;
+    // Now that it is before the town, each person has a view of it.
+    const views = bill && bill.statute != null ? h('div', null, h('div', { class: 'sub-title', text: 'How the town divides on it' }), opinionSpread(app, bill.statute, { refresh: true })) : null;
     if (r.enacted) {
       setText(actBtn, 'Enacted');
       fill(result, note('good', h('strong', { text: 'Enacted. ' }), 'It is now in force. ',
-        button('See the statute book', () => app.openSheet('government', { tab: 'laws' }), 'small')));
+        button('See the statute book', () => app.openSheet('government', { tab: 'laws' }), 'small')), views);
     } else {
       setText(actBtn, 'Proposed');
       fill(result, note('good', h('strong', { text: 'Introduced as a bill. ' }),
         bill ? `${billStateText(bill.state, app.cal, app.frame.slot)}. ` : '',
         bill && bill.history && bill.history.length ? h('ul', { class: 'steps' }, bill.history.map((s) => h('li', { text: s }))) : null,
-        button('Follow it in Government', () => app.openSheet('government', { tab: 'bills' }), 'small')));
+        button('Follow it in Government', () => app.openSheet('government', { tab: 'bills' }), 'small')), views);
     }
   }, 'primary') : null;
 
@@ -360,6 +364,8 @@ function clerkMsg(text, ...extra) {
 function exampleStatutes(app) {
   const offices = (app.gov && app.gov.offices) || [];
   const office = offices.length ? offices[0].name : '';
+  const wards = (app.statics && app.statics.wards) || [];
+  const ward = wards.length ? wards[0].name : '';
   const wage = app.frame && app.frame.stats && app.frame.stats.median_wage ? app.frame.stats.median_wage : 9;
   const food = app.frame && app.frame.stats && app.frame.stats.food ? app.frame.stats.food : 2;
   const r1 = (n) => Math.round(n * 10) / 10;
@@ -427,6 +433,36 @@ function exampleStatutes(app) {
         ],
       },
     },
+    {
+      name: 'A licence: only licensed brewers may make ale',
+      about: 'A status is a mark on a person that other clauses can test with has(…). Here it is a licence anyone may buy, and a ban on brewing without one. People buy it only if it pays them to.',
+      statute: {
+        title: 'The Brewing Licence', summary: 'Only those holding a brewing licence may make ale. A licence is bought from the treasury and lasts a year.', jurisdiction: '',
+        clauses: [
+          { type: 'status', name: 'brewing_licence', description: 'May brew ale', gain: [{ by: 'purchase', fee: String(r1(wage * 4)), who: 'is_adult' }], lose: [{ by: 'after_days', days: 28 }] },
+          { type: 'conduct', label: 'unlicensed brewing', mode: 'forbid', action: 'produce', who: '!has("brewing_licence")', when: 'good == "ale"', sanction: { fine: String(r1(wage * 3)), confiscate: true } },
+        ],
+      },
+    },
+    {
+      name: 'An official assessment, and a rule that reads its result',
+      about: 'The law cannot see what people want. An assessment has clerks examine them and write down a rough score, which other clauses may read with score(…). Here the town tests for industry and pays a bounty to those who score well.',
+      statute: {
+        title: 'The Roll of Industry', summary: 'Two clerks examine every adult for diligence once a year. Those whose recorded score is above seven tenths are paid a small bounty each day.', jurisdiction: '',
+        clauses: [
+          { type: 'clerks', count: 2, wage: r1(wage) },
+          { type: 'assessment', name: 'industry', measures: 'diligence', who: 'is_adult', period: 'year', cost: 2, sanction: { fine: String(r1(wage * 0.5)) } },
+          { type: 'transfer', label: 'bounty for industry', amount: String(r1(wage * 0.15)), period: 'day', who: 'tested("industry") && score("industry") > 0.7' },
+        ],
+      },
+    },
   ];
+  if (ward) {
+    list.push({
+      name: `A rule for one ward: a curfew in ${ward}`,
+      about: 'A statute names where it applies. Left blank it binds the whole town; with a ward’s name it binds only what is done in that ward.',
+      statute: { title: `The ${ward} Curfew`, summary: `Nobody may be out of doors in ${ward} at night.`, jurisdiction: ward, clauses: [{ type: 'conduct', label: 'curfew', mode: 'forbid', action: 'be_outside', who: 'is_adult', when: 'is_night', sanction: { fine: String(r1(wage * 0.5)) } }] },
+    });
+  }
   return list;
 }

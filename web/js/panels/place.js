@@ -3,6 +3,7 @@
 import { h, fill, setText, fmt, syncList } from '../util.js';
 import { kv, section, empty, figures } from '../ui.js';
 import { placeKind } from '../words.js';
+import { directOrder } from './shared.js';
 
 export class PlacePanel {
   constructor(app, id) {
@@ -13,16 +14,28 @@ export class PlacePanel {
     this.body = h('div', { class: 'insp-body' });
     this.presentEl = h('ul', { class: 'people-list present' });
     this.presentTitle = h('h3', { class: 'sec-title' });
+    this.orderEl = h('div');
     this.el = h('div', { class: 'insp place-panel' },
       h('header', { class: 'insp-head' },
         h('div', { class: 'insp-titles' }, this.nameEl, this.subEl),
         h('button', { class: 'icon-btn', type: 'button', title: 'Close', 'aria-label': 'Close', onclick: () => app.select(null) }, '✕')),
-      h('div', { class: 'insp-scroll' }, this.body, h('section', { class: 'sec' }, this.presentTitle, this.presentEl)));
-    this.offs = [app.events.on('tick', () => this.refresh()), app.events.on('changed', () => this.refresh())];
+      h('div', { class: 'insp-scroll' }, this.body, h('section', { class: 'sec' }, this.presentTitle, this.presentEl), this.orderEl));
+    this.offs = [app.events.on('tick', () => this.refresh()), app.events.on('changed', () => this.refresh()), app.events.on('gov', () => this._orders())];
+    this._orders();
     this.refresh();
   }
 
   destroy() { for (const off of this.offs) off(); }
+
+  /** If any enforcement unit answers to the player, they may post it here. */
+  _orders() {
+    const app = this.app;
+    const key = app.myUnits().map((u) => u.name).join('|');
+    if (key === this._orderKey) return;
+    this._orderKey = key;
+    fill(this.orderEl, key ? h('section', { class: 'sec' }, h('h3', { class: 'sec-title', text: 'Your orders' }),
+      h('p', { class: 'hint', text: 'An enforcement unit that answers to you can be posted here.' }), directOrder(app, { place: this.id })) : null);
+  }
 
   refresh() {
     const app = this.app;

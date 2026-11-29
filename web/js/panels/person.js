@@ -105,6 +105,7 @@ export class PersonPanel {
       this._placeName = placeName;
       const d = this.data;
       const pl = d && d.place && d.place.name === placeName ? d.place : this.app.placeNamed(placeName);
+      this._hereId = pl ? pl.id : null;
       fill(this.whereEl, 'At ', pl ? this.app.placeLink(pl.id, placeName) : placeName);
     }
   }
@@ -123,9 +124,9 @@ export class PersonPanel {
     const app = this.app;
     const age = Math.floor(d.age);
     setText(this.nameEl, d.name);
-    const isChild = d.age < 16;
+    const isChild = Boolean(d.is_child);
     const work = d.job ? `${d.job.role}${d.job.owner ? ' and owner' : ''} at ${d.job.firm_name}` : isChild ? (d.enrolled ? 'at school' : 'child') : 'no work';
-    setText(this.subEl, `${age}, ${sexWord(d.sex, d.age)} · ${work}`);
+    setText(this.subEl, `${age}, ${sexWord(d.sex, d.is_child)} · ${work}`);
     this._portrait(d);
     // Badges.
     const badges = [];
@@ -147,8 +148,7 @@ export class PersonPanel {
     this._placeName = null;
     this._now(away ? (d.alive ? 'Gone from the town' : 'Dead') : d.doing, away ? '' : d.thought, d.place ? d.place.name : '', d.needs);
     this._syncFollow();
-    const adult = d.age >= 16;
-    this.liveBtn.hidden = !(app.frame && !app.frame.in_office && !me && adult && !away);
+    this.liveBtn.hidden = !(app.frame && !app.frame.in_office && !me && !d.is_child && !away);
 
     const tab = this.tabs.current();
     if (tab === 'diary') this._diary(d);
@@ -160,8 +160,7 @@ export class PersonPanel {
 
   _portrait(d) {
     let flags = 0;
-    if (d.age < 16) flags |= FLAG.CHILD;
-    if (d.age >= 60) flags |= FLAG.ELDER;
+    if (d.is_child) flags |= FLAG.CHILD;
     if (d.sex === 'female') flags |= FLAG.FEMALE;
     if (d.job && d.job.role === 'enforcer') flags |= FLAG.ENFORCER;
     if (d.protesting) flags |= FLAG.PROTEST;
@@ -194,7 +193,7 @@ export class PersonPanel {
     if (sig === this.diarySig) return;
     this.diarySig = sig;
     if (!entries.length) {
-      fill(this.diaryEl, empty(d.age < 5 ? 'Too young to keep a diary.' : 'Nothing written yet. The diary fills as their days go by.'));
+      fill(this.diaryEl, empty(d.is_child && d.age < 5 ? 'Too young to keep a diary.' : 'Nothing written yet. The diary fills as their days go by.'));
       return;
     }
     // Newest first, grouped by day.
@@ -288,7 +287,7 @@ export class PersonPanel {
     const stockText = goods.map((g, i) => `${fmt.num(stock[i] || 0, 1)} ${g}`).join(' · ');
     const members = (hh.members || []).map((m) => h('li', null, m.id === d.id ? h('span', { text: `${m.name} (${m.age})` }) : app.personLink(m.id, m.name), m.id === d.id ? null : h('span', { class: 'muted', text: ` ${m.age}` })));
     const job = d.job;
-    const firmPlace = job ? app.placeNamed(job.firm_name) : null;
+    const firmPlace = job && job.place != null ? app.placeById(job.place) : null;
     const inc = d.income || {};
     const incomeRows = [['Wages', inc.wage], ['Profit', inc.profit], ['Rent received', inc.rent], ['Payments from the treasury', inc.transfer], ['Other', inc.other], ['Tax paid', inc.tax ? -inc.tax : 0]]
       .filter((r) => r[1]).map((r) => [r[0], fmt.coins(r[1])]);
@@ -313,7 +312,7 @@ export class PersonPanel {
           ['Position', job.owner ? 'Owner: lives on what the business makes' : 'Employee'],
           ['Wage', job.owner && !job.wage ? null : fmt.perDay(job.wage)],
           ['Since', app.cal.dayLabel(job.since_day).toLowerCase()],
-        ]) : empty(d.age < 16 ? (d.enrolled ? 'A child, enrolled at school.' : 'A child, not at school.') : 'No work at present.'),
+        ]) : empty(d.is_child ? (d.enrolled ? 'A child, enrolled at school.' : 'A child, not at school.') : 'No work at present.'),
         kv([
           ['Usual income', inc.avg != null ? fmt.perDay(inc.avg) : null],
           ['Not from work', inc.unearned_avg > 0.05 ? fmt.perDay(inc.unearned_avg) : null],
@@ -350,7 +349,7 @@ export class PersonPanel {
   _law(d) {
     const app = this.app, cal = app.cal;
     const me = app.frame && app.frame.possessing === d.id;
-    const sig = JSON.stringify([d.trust, d.convictions, d.jailed_until, d.statuses, d.offices, d.bodies, d.opinions, d.protesting, d.rebelling, d.sterile, me, me ? app.gov && app.gov.player : 0, me ? (app.gov && app.gov.bills || []).map((b) => [b.id, b.state, b.you_may_vote]) : 0]);
+    const sig = JSON.stringify([d.scores, d.trust, d.convictions, d.jailed_until, d.statuses, d.offices, d.bodies, d.opinions, d.protesting, d.rebelling, d.sterile, me, me ? app.gov && app.gov.player : 0, me ? (app.gov && app.gov.bills || []).map((b) => [b.id, b.state, b.you_may_vote]) : 0]);
     if (sig === this._lawSig) return;
     this._lawSig = sig;
     const ops = (d.opinions || []).slice().sort((a, b) => Number(b.active) - Number(a.active) || a.title.localeCompare(b.title));
@@ -367,6 +366,12 @@ export class PersonPanel {
           ['In the streets', d.rebelling ? 'In open revolt' : d.protesting ? 'Protesting' : null],
           ['Barred from having children', d.sterile ? 'Yes' : null],
         ])),
+      (d.scores || []).length ? section('Official assessments',
+        h('div', { class: 'opinions' }, d.scores.map((s) => h('div', { class: 'opinion' },
+          h('span', { class: 'opinion-title' }, String(s.assessment).replace(/_/g, ' '), h('span', { class: 'muted', text: ` · examined on day ${s.day + 1}` })),
+          meter(s.score, 'care'),
+          h('span', { class: 'part-value', text: `${Math.round(s.score * 100)}` })))),
+        h('p', { class: 'hint', text: 'What the clerks wrote down, out of 100. It is the state’s guess at what this person is like, and statutes may act on it; it is not the truth.' })) : null,
       section('What they make of the laws',
         ops.length ? h('div', { class: 'opinions' }, ops.map((o) => h('div', { class: 'opinion' },
           h('span', { class: 'opinion-title' }, o.title, o.active ? null : h('span', { class: 'badge plain', text: 'proposed' })),

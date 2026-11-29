@@ -116,4 +116,4 @@ const FIELD = {
 };
 export const fieldLabel = (f) => FIELD[f] || words(f);
 
-export const sexWord = (sex, age) => (age < 16 ? (sex === 'female' ? 'girl' : 'boy') : sex === 'female' ? 'woman' : 'man');
+export const sexWord = (sex, child) => (child ? (sex === 'female' ? 'girl' : 'boy') : sex === 'female' ? 'woman' : 'man');

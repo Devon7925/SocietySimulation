@@ -220,8 +220,37 @@ export function readableRule(expr) {
     .replace(/\s+/g, ' ').trim();
 }
 
-/** Render text that may contain `backticked` rule expressions: those become small formula chips. */
+/**
+ * Render the simulation's wording, in which conditions and amounts appear as
+ * `backticked` or [bracketed] formulas: those become small formula chips.
+ */
 export function withRules(text) {
-  const parts = String(text == null ? '' : text).split('`');
-  return parts.map((part, i) => (i % 2 ? h('code', { class: 'rule', title: `As written in the statute: ${part}`, text: readableRule(part) }) : part));
+  const s = String(text == null ? '' : text);
+  const out = [];
+  let buf = '';
+  const chip = (expr) => {
+    if (buf) { out.push(buf); buf = ''; }
+    out.push(h('code', { class: 'rule', title: `As written in the statute: ${expr}`, text: readableRule(expr) }));
+  };
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '`') {
+      const j = s.indexOf('`', i + 1);
+      if (j > i) { chip(s.slice(i + 1, j)); i = j; continue; }
+    } else if (c === '[') {
+      // Find the matching bracket, skipping over quoted strings and inner lists.
+      let depth = 0, j = i, quote = '';
+      for (; j < s.length; j++) {
+        const d = s[j];
+        if (quote) { if (d === quote) quote = ''; continue; }
+        if (d === '"') quote = d;
+        else if (d === '[') depth++;
+        else if (d === ']' && --depth === 0) break;
+      }
+      if (j < s.length && j > i + 1) { chip(s.slice(i + 1, j)); i = j; continue; }
+    }
+    buf += c;
+  }
+  if (buf) out.push(buf);
+  return out;
 }

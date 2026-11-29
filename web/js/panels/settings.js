@@ -16,6 +16,13 @@ export class SettingsSheet {
     this.saveInfo = h('p', { class: 'muted' });
     this.seedInput = h('input', { class: 'input short', type: 'number', min: '1', step: '1', 'aria-label': 'Seed for the new town' });
     this.file = h('input', { type: 'file', accept: '.json,application/json,text/plain', hidden: true, onchange: () => this._upload() });
+    this.autoInfo = h('div', { class: 'choice-hint' });
+    this.autoSeg = seg([{ value: true, label: 'On' }, { value: false, label: 'Off' }], app.autosaveOn(), (v) => { app.setAutosave(v); this._info(); }, 'Save automatically');
+    this.autoLoad = confirmButton('Load it', 'Replace the town on screen with the automatic save?', () => { app.loadFromBrowser('auto'); this._info(); }, 'small');
+    this.autoRow = h('div', { class: 'choice' },
+      h('div', { class: 'choice-text' }, h('div', { class: 'choice-label', text: 'Save automatically' }), this.autoInfo),
+      h('div', { class: 'row' }, this.autoLoad, this.autoSeg));
+    app.events.on('saved', () => { if (app.sheetOpen('settings')) this._info(); });
     this.el = h('div', { class: 'settings' },
       section('This town',
         this.saveInfo,
@@ -25,7 +32,8 @@ export class SettingsSheet {
           button('Download as a file', () => this._download()),
           button('Load from a file…', () => this.file.click()),
           this.file),
-        h('p', { class: 'hint', text: 'A save holds the whole town: every person, purse, law and diary. The browser keeps one save; files can be kept anywhere.' })),
+        h('p', { class: 'hint', text: 'A save holds the whole town: every person, purse, law and diary. The browser keeps one save of yours and one automatic save; files can be kept anywhere.' }),
+        this.autoRow),
       section('Found a new town',
         h('p', { text: 'A new town is drawn from a number, its seed: the same seed always founds the same town, with the same people.' }),
         h('div', { class: 'row wrap' },
@@ -46,7 +54,10 @@ export class SettingsSheet {
     const app = this.app;
     const meta = app.savedMeta();
     const here = app.frame ? `${app.frame.town}, day ${app.frame.day + 1}${app.statics && app.statics.seed != null ? ` (founded from seed ${app.statics.seed})` : ''}` : '';
-    setText(this.saveInfo, `On screen: ${here}. ${meta ? `Saved in this browser: ${meta.town}, day ${meta.day + 1}, kept ${new Date(meta.at).toLocaleString()}.` : 'Nothing is saved in this browser yet.'}`);
+    setText(this.saveInfo, `On screen: ${here}. ${meta ? `Saved by you: ${meta.town}, day ${meta.day + 1}, kept ${new Date(meta.at).toLocaleString()}.` : 'You have not saved a town in this browser yet.'}`);
+    const auto = app.savedMeta('auto');
+    setText(this.autoInfo, `Every ${7} days of town time, so a closed tab does not lose the town. ${auto ? `Latest: ${auto.town}, day ${auto.day + 1}, kept ${new Date(auto.at).toLocaleString()}.` : 'Nothing has been saved automatically yet.'}`);
+    this.autoLoad.hidden = !auto;
   }
 
   _new() {

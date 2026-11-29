@@ -94,7 +94,7 @@ ul, ol { padding: 0; list-style: none; }
 .chip-btn:hover { background: var(--line-2); }
 #hover-tip { position: absolute; pointer-events: none; background: rgba(15, 15, 14, 0.92); border: 1px solid var(--line-2); border-radius: 6px; padding: 3px 8px; font-size: 12px; white-space: nowrap; z-index: 3; }
 #ticker { position: absolute; bottom: 12px; left: calc(var(--left-inset, 0px) + 12px); max-width: min(560px, calc(100% - var(--left-inset, 0px) - var(--right-inset, 0px) - 190px)); display: flex; gap: 8px; align-items: baseline; background: rgba(26, 26, 25, 0.92); border: 1px solid var(--line-2); border-radius: 8px; padding: 6px 10px; font-size: 12px; cursor: pointer; }
-.cramped #ticker, .cramped #fast-note, .cramped #follow-chip { display: none; }
+.cramped #ticker, .cramped #fast-note, .cramped #follow-chip, .cramped #pending-chip { display: none; }
 .ticker-kind { color: var(--accent); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; flex: none; }
 .ticker-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #map-tools { position: absolute; bottom: 12px; right: calc(var(--right-inset, 0px) + 12px); display: flex; gap: 4px; }
@@ -310,6 +310,28 @@ details.raw summary:hover { color: var(--ink); }
 details.raw pre { font-family: var(--mono); font-size: 11.5px; background: var(--plane); border: 1px solid var(--line); border-radius: 6px; padding: 8px; overflow: auto; max-height: 260px; margin: 6px 0 0; }
 details.raw p { margin-top: 6px; color: var(--ink-2); }
 
+.card.pending { border-color: rgba(250, 178, 25, 0.55); }
+.picker { margin: 8px 0; }
+.picker .row { margin: 0 0 6px; }
+.picker .input { flex: 1; }
+.picker-list { max-height: 190px; overflow-y: auto; border: 1px solid var(--line-2); border-radius: 7px; background: var(--plane); }
+.picker-row { display: grid; grid-template-columns: 18px minmax(120px, max-content) 1fr; gap: 8px; align-items: baseline; width: 100%; background: transparent; border: 0; border-bottom: 1px solid var(--line); padding: 5px 9px; text-align: left; cursor: pointer; }
+.picker-row:last-child { border-bottom: 0; }
+.picker-row:hover { background: var(--raised); }
+.picker-row.on { background: var(--hover); }
+.picker-mark { color: var(--accent); font-weight: 700; }
+.picker-name { font-weight: 600; }
+.picker-row .muted { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spread { margin: 6px 0 4px; }
+.spread-hist { display: flex; align-items: flex-end; gap: 2px; height: 44px; margin-top: 8px; border-bottom: 1px solid var(--line-2); }
+.spread-hist i { flex: 1; border-radius: 2px 2px 0 0; min-height: 1px; }
+.spread-hist i.pos { background: var(--pos); } .spread-hist i.neg { background: var(--neg); } .spread-hist i.mid { background: var(--ink-3); }
+.spread-axis { display: flex; justify-content: space-between; color: var(--ink-3); font-size: 11px; margin-top: 3px; }
+.spread-who { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.order .row { margin: 4px 0; }
+#pending-chip { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; background: rgba(34, 30, 20, 0.96); border: 1px solid rgba(250, 178, 25, 0.6); border-radius: 999px; padding: 5px 6px 5px 14px; font-size: 12.5px; white-space: nowrap; z-index: 2; }
+#fast-note { top: 48px !important; }
+
 /* ----------------------------------------------------------------- law */
 .thread { display: flex; flex-direction: column; gap: 12px; padding-bottom: 8px; }
 .msg-who { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-3); margin-bottom: 2px; }
@@ -429,4 +451,8 @@ details.raw p { margin-top: 6px; color: var(--ink-2); }
 #boot { background: var(--plane); }
 .busy-box, .boot-box { display: flex; align-items: center; gap: 12px; background: var(--raised); border: 1px solid var(--line-2); border-radius: 10px; padding: 14px 18px; max-width: 520px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5); }
 #boot.failed .spinner { display: none; }
+.boot-box.resume { flex-direction: column; align-items: stretch; gap: 8px; padding: 20px; min-width: min(380px, 90vw); }
+.boot-box.resume h2 { font-size: 16px; margin-bottom: 6px; }
+.resume-btn { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 9px 13px; text-align: left; white-space: normal; }
+.resume-btn span { font-size: 12px; font-weight: 400; opacity: 0.8; }
 @media (prefers-reduced-motion: reduce) { .meter > i, .dmeter > i, .scale > i { transition: none; } }

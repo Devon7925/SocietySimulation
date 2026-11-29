@@ -5,6 +5,7 @@ import { tabs, note, button, confirmButton, kv, section, empty, figures, seg, dm
 import { powerLabel, powerHint, courtText, shiftText, instrumentText, instrumentRule, billStateText, statuteStatus, fieldLabel } from '../words.js';
 import { civicChoices } from './civic.js';
 import { forecastView } from './law.js';
+import { peoplePicker, opinionSpread, directOrder } from './shared.js';
 
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
 
@@ -13,7 +14,7 @@ export class GovernmentSheet {
     this.app = app;
     this.sig = {};
     this.tabs = tabs([
-      { id: 'you', label: 'Your position', build: (el) => { this.youEl = el; } },
+      { id: 'you', label: 'Your position', build: (el) => { this.pendingEl = h('div'); this.youEl = h('div'); el.append(this.pendingEl, this.youEl); } },
       { id: 'institutions', label: 'Institutions', build: (el) => { this.instEl = el; } },
       { id: 'laws', label: 'Statute book', build: (el) => { this.lawsEl = el; this.lawList = h('div', { class: 'cards' }); this.lawNote = h('div'); el.append(this.lawNote, this.lawList); } },
       { id: 'bills', label: 'Bills', build: (el) => { this.billsEl = el; this.billList = h('div', { class: 'cards' }); this.billNote = h('div'); el.append(this.billNote, this.billList); } },
@@ -35,6 +36,9 @@ export class GovernmentSheet {
     if (!g) return;
     const open = (g.bills || []).filter((b) => b.state && b.state.state !== 'passed' && b.state.state !== 'failed').length;
     this.tabs.setCount('bills', open);
+    const ap = g.appointments || {};
+    this.tabs.setCount('you', (ap.seats || []).length + (ap.statuses || []).length);
+    if (this.pendingEl) this._pending(g);
     const tab = this.tabs.current();
     if (tab === 'you' && this.youEl) this._you(g, force);
     else if (tab === 'institutions' && this.instEl) this._institutions(g);
@@ -47,7 +51,7 @@ export class GovernmentSheet {
   _you(g) {
     const app = this.app;
     const pl = g.player || {};
-    const roster = pl.possessing || (pl.offices || []).length ? null : (app.roster || []).filter((p) => p.age >= 16).map((p) => [p.id, p.name]);
+    const roster = pl.possessing || (pl.offices || []).length ? null : (app.roster || []).filter((p) => p.job !== 'child').map((p) => [p.id, p.name]);
     const sig = JSON.stringify([pl, (g.jurisdictions || []).map((j) => [j.name, j.you_may_decree, j.you_may_propose, j.you_may_amend]), (g.offices || []).map((o) => [o.name, o.holder, o.powers]), (g.bills || []).map((b) => [b.id, b.you_may_vote, b.state && b.state.state]), roster ? roster.length : 0]);
     if (sig === this.sig.you) return;
     this.sig.you = sig;
@@ -103,6 +107,57 @@ export class GovernmentSheet {
     fill(this.youEl, parts);
   }
 
+  /** Seats and statuses that are the player's to give. Nothing fills them until the player does. */
+  _pending(g) {
+    const app = this.app;
+    const ap = g.appointments || {};
+    const seats = ap.seats || [], statuses = ap.statuses || [];
+    const sig = JSON.stringify([seats, statuses]);
+    if (sig === this.sig.pending) return;
+    this.sig.pending = sig;
+    if (!seats.length && !statuses.length) { fill(this.pendingEl); return; }
+    const cards = [];
+    for (const a of seats) {
+      const picker = peoplePicker(app, { max: 1 });
+      const out = h('div');
+      cards.push(h('article', { class: 'card pending' },
+        h('header', { class: 'card-head' }, h('h4', { text: a.kind === 'body' ? `Name a member of the ${a.name}` : `Name the ${a.name}` })),
+        h('p', { text: `This seat is in the gift of the ${a.by}, and so it is yours to fill. It has stood empty since day ${a.since_day + 1}.` }),
+        picker.el,
+        h('div', { class: 'card-actions' }, button('Appoint', () => {
+          const ids = picker.ids();
+          if (!ids.length) { fill(out, note('warn', 'Choose someone first.')); return; }
+          const r = app.ask({ cmd: 'appoint', kind: a.kind, id: a.id, person: ids[0] });
+          if (!r.ok) { fill(out, note('bad', `The appointment could not be made: ${r.error}`)); return; }
+          app.toast(`${app.nameOf(ids[0])} has been appointed.`, 'good');
+          app.changed();
+        }, 'primary')),
+        out));
+    }
+    for (const a of statuses) {
+      const picker = peoplePicker(app, { max: a.vacancies > 0 ? a.vacancies : 0 });
+      const out = h('div');
+      const what = String(a.status).replace(/_/g, ' ');
+      cards.push(h('article', { class: 'card pending' },
+        h('header', { class: 'card-head' }, h('h4', { text: `Confer the standing of “${what}”` })),
+        h('p', { text: `Under “${a.title || 'a statute'}” the ${a.office} confers this standing, and so the choice is yours${a.vacancies > 0 ? `: ${plural(a.vacancies, 'place')} to fill` : ', on as many as you like'}.` }),
+        picker.el,
+        h('div', { class: 'card-actions' }, button('Confer it', () => {
+          const ids = picker.ids();
+          if (!ids.length) { fill(out, note('warn', 'Choose at least one person first.')); return; }
+          const r = app.ask({ cmd: 'confer', statute: a.statute, clause: a.clause, people: ids });
+          if (!r.ok) { fill(out, note('bad', `It could not be conferred: ${r.error}`)); return; }
+          app.toast(`The standing of “${what}” was conferred on ${plural(r.appointed ?? ids.length, 'person', 'people')}.`, 'good');
+          this.sig.pending = '';
+          app.changed();
+        }, 'primary')),
+        out));
+    }
+    fill(this.pendingEl, section('Waiting on your decision',
+      note('warn', h('strong', { text: 'These are yours alone to decide. ' }), 'Nobody else will fill them, and what depends on them waits until you do.'),
+      h('div', { class: 'cards' }, cards)));
+  }
+
   _possess(id) {
     const app = this.app;
     const r = app.ask({ cmd: 'possess', id });
@@ -128,7 +183,7 @@ export class GovernmentSheet {
   _institutions(g) {
     const app = this.app;
     const round = (n) => Math.round(n);
-    const sig = JSON.stringify([(g.jurisdictions || []).map((j) => [j.name, round(j.treasury), round(j.amenity), j.court, j.procedure, j.amend]), g.offices, g.bodies, g.units, g.instruments, g.tech, g.statuses]);
+    const sig = JSON.stringify([(g.jurisdictions || []).map((j) => [j.name, round(j.treasury), round(j.amenity), j.court, j.procedure, j.amend]), g.offices, g.bodies, g.units, g.instruments, g.tech, g.statuses, g.assessments, app.myUnits().map((u) => u.name)]);
     if (sig === this.sig.inst) return;
     this.sig.inst = sig;
     const actor = (a) => (!a ? h('span', { class: 'muted', text: 'vacant' }) : a.player ? h('strong', { text: 'You' }) : app.personLink(a.person, a.name));
@@ -170,6 +225,7 @@ export class GovernmentSheet {
       h('div', { class: 'sub-title', text: 'Members' }),
       (b.members || []).length ? h('ul', { class: 'people-list cols' }, b.members.map((m) => h('li', null, actor(m)))) : empty('No members yet.')));
 
+    const commanded = new Set(app.myUnits().map((u) => u.name));
     const units = (g.units || []).map((u) => {
       const d = u.def || {};
       const pay = [`${fmt.perDay(d.wage)} each`];
@@ -186,7 +242,8 @@ export class GovernmentSheet {
           ['Enforces', (d.mandate || []).length ? d.mandate.join(', ') : 'Every statute of its jurisdiction'],
           ['Answers to', d.commander ? `The ${d.commander}` : 'Nobody: they follow the statute book as they see fit'],
         ]),
-        (u.staff || []).length ? h('ul', { class: 'people-list cols' }, u.staff.map((m) => h('li', null, app.personLink(m.id, m.name)))) : empty('Nobody has been hired yet.'));
+        (u.staff || []).length ? h('ul', { class: 'people-list cols' }, u.staff.map((m) => h('li', null, app.personLink(m.id, m.name)))) : empty('Nobody is serving: none has been hired, or they have left.'),
+        commanded.has(u.name) ? h('div', null, h('div', { class: 'sub-title', text: 'Your orders: they answer to you' }), directOrder(app, { unit: u })) : null);
     });
     const instruments = (g.instruments || []).map((i) => h('li', null, h('strong', { text: `${i.jurisdiction}: ` }), instrumentText(i.def),
       instrumentRule(i.def) ? h('span', null, ' Applies where ', withRules('`' + instrumentRule(i.def) + '`'), '.') : null));
@@ -199,6 +256,8 @@ export class GovernmentSheet {
       section('Enforcement', units.length ? h('div', { class: 'cards' }, units) : empty('There is no enforcement unit: nobody is paid to uphold the law.'),
         instruments.length ? h('div', null, h('div', { class: 'sub-title', text: 'Tools of detection' }), h('ul', { class: 'plain-list' }, instruments)) : null),
       (g.statuses || []).length ? section('Legal statuses in use', h('p', { text: g.statuses.map((s) => s.replace(/_/g, ' ')).join(', ') })) : null,
+      (g.assessments || []).length ? section('Official assessments', h('p', { text: g.assessments.map((s) => s.replace(/_/g, ' ')).join(', ') }),
+        h('p', { class: 'hint', text: 'Examinations the clerks carry out. A person’s results are on their record, under Law in their panel.' })) : null,
       section('What the town knows',
         h('p', { class: 'hint', text: 'Each field of knowledge multiplies what the town can do in it. Research funded by statute raises these, slowly and unevenly.' }),
         figures(tech.map(([label, value]) => [label, value]))));
@@ -229,7 +288,18 @@ export class GovernmentSheet {
     const stats = h('div');
     const actions = h('div', { class: 'card-actions' });
     const out = h('div');
-    const card = h('article', { class: 'card statute' }, head, dyn, stats, actions, out);
+    const spreadBody = h('div');
+    const spread = h('details', { class: 'raw' }, h('summary', { text: 'How the town divides on it' }), spreadBody);
+    let spreadDay = -1;
+    const drawSpread = () => {
+      if (!spread.open) return;
+      const day = this.app.frame ? this.app.frame.day : 0;
+      if (day === spreadDay) return;
+      spreadDay = day;
+      fill(spreadBody, opinionSpread(this.app, s0.id));
+    };
+    spread.addEventListener('toggle', drawSpread);
+    const card = h('article', { class: 'card statute' }, head, dyn, stats, spread, actions, out);
     let sigA = '', sigB = '', wasActive = null;
     card.update = (s) => {
       const a = JSON.stringify([s.title, s.status, s.jurisdiction, s.enacted_day, s.repealed_day, s.passed_by, s.sponsor, s.summary, s.lines, s.unmodeled, s.notes]);
@@ -256,6 +326,8 @@ export class GovernmentSheet {
           fill(actions, active ? confirmButton('Repeal', 'Strike this law from the book?', () => this._repeal(s.id, s.title, out), 'small danger') : null);
         }
       }
+      spread.hidden = s.status !== 'active';
+      drawSpread();
       const st = s.stats || {};
       const b = JSON.stringify([Math.round(st.revenue), Math.round(st.paid_out), st.offences, st.refrained, st.reported, st.punished, Math.round(st.fines), Math.round(st.evaded), st.bribes, st.ignored, Math.round((st.flout_rate || 0) * 100), Math.round((st.approval || 0) * 50)]);
       if (b !== sigB && s.status === 'active') {
@@ -307,11 +379,19 @@ export class GovernmentSheet {
   _billCard(b0) {
     const app = this.app;
     const dyn = h('div');
+    const spread = h('div');
     const actions = h('div', { class: 'card-actions' });
     const out = h('div');
-    const card = h('article', { class: 'card bill' }, dyn, actions, out);
-    let sig = '', actSig = '';
+    const card = h('article', { class: 'card bill' }, dyn, spread, actions, out);
+    let sig = '', actSig = '', spreadKey = '';
     card.update = (b, g) => {
+      // The town's views, read afresh each day while the bill is alive.
+      const alive = b.state && b.state.state !== 'passed' && b.state.state !== 'failed';
+      const key = alive ? `${app.frame ? app.frame.day : 0}:${b.state.state}` : 'done';
+      if (key !== spreadKey) {
+        spreadKey = key;
+        fill(spread, alive && b.statute != null ? [h('div', { class: 'sub-title', text: 'How the town divides on it' }), opinionSpread(app, b.statute)] : null);
+      }
       const s = JSON.stringify([b.state, b.history, b.forecast, b.step, b.title, b.lines]);
       if (s !== sig) {
         sig = s;
