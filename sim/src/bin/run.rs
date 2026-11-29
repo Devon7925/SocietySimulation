@@ -182,6 +182,7 @@ fn main() {
         }
         let coin0 = coin(&w);
         let mut clock = Clock::default();
+        let (mut slowest, mut over) = (0.0f64, 0u32);
         let t = Instant::now();
         if !many { println!("{:>4} {:>4} {:>6} {:>6} {:>6} {:>5} {:>5} {:>6} {:>6} {:>6} {:>6} {:>7} {:>5} {:>4} {:>4} {:>4} {:>4}", "day", "pop", "well", "trust", "wage", "unemp", "gini", "food", "wood", "wares", "ale", "treas", "money", "off", "pun", "home", "prot"); }
         let mut sum = Summary { pop: 0, wage: 0.0, food: 0.0, unemp: 0.0, treasury: 0.0, well: 0.0, protesters: 0, risings: 0, deaths_hunger: 0, evictions: 0, max_unemp: 0.0, min_treasury: f32::MAX };
@@ -191,7 +192,11 @@ fn main() {
         let (mut bought0, mut sold0) = (0.0f32, 0.0f32);
         for d in 0..days {
             for _ in 0..SLOTS_PER_DAY {
+                let t0 = Instant::now();
                 if flag("time") { timed_step(&mut w, &mut clock); } else { engine::step(&mut w); }
+                let dt = t0.elapsed().as_secs_f64() * 1000.0;
+                if dt > slowest { slowest = dt; }
+                if dt > 60.0 { over += 1; }
                 if w.slot_of_day() == 14 * SLOTS_PER_HOUR { prot_peak = prot_peak.max(w.persons.iter().filter(|p| p.present && p.civic.protesting).count() as u32); }
             }
             for f in &w.firms {
@@ -288,6 +293,7 @@ fn main() {
             println!("seed {seed:>3} day {days}: pop {:>3} wage {:>5.2} food {:>4.2} unemp {:>4.2} (max {:>4.2}) treasury {:>5.0} (min {:>5.0}) well {:>5.3} protesters {:>2} risings {} hunger deaths {} evictions(recent) {} | {:.2} ms/day", sum.pop, sum.wage, sum.food, sum.unemp, sum.max_unemp, sum.treasury, sum.min_treasury, sum.well, sum.protesters, sum.risings, sum.deaths_hunger, sum.evictions, el * 1000.0 / days.max(1) as f64);
         } else {
             println!("{days} days in {:.2}s ({:.2} ms/day); {} forks run; statutes in force {}; coin unaccounted for {:+.2}", el, el * 1000.0 / days.max(1) as f64, w.forecast.forks_run, w.statutes.iter().filter(|s| s.is_active()).count(), coin(&w) - coin0 - flows(&w));
+            println!("slowest single step {slowest:.1} ms; steps over 60 ms: {over}");
             if flag("time") {
                 let total: f64 = clock.parts.iter().map(|(_, d)| d.as_secs_f64()).sum();
                 let mut parts = clock.parts.clone();

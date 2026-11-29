@@ -378,7 +378,7 @@ fn settlement_value(w: &mut World, leader: PersonId, vacated: &[OfficeId], choic
             Change::Enact(s)
         }).collect()),
     };
-    if let Some(f) = forecast::try_forecast(w, &change) {
+    if let Some(f) = forecast::try_forecast_together(w, &change) {
         let v: f32 = draft::care_set(w, leader).iter().map(|(q, wt)| wt * f.of(*q)).sum();
         if v != 0.0 { return decide::perceive(w, leader, v); }
     }

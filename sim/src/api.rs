@@ -359,7 +359,7 @@ fn dispatch(slot: &mut Option<World>, c: &Value) -> Result<Value, String> {
                     s.proposed_day = w.day();
                     let sponsor = w.polity.player_actor();
                     s.sponsor = Some(sponsor);
-                    w.forecast.forks_today = 0; // the player's own proposals are always forecast
+                    forecast::unbudgeted(w); // the player's own proposals are always forecast
                     let before = w.statutes.len();
                     let bill = gov::introduce(w, s, sponsor, BillKind::Enact, None)?;
                     let enacted = w.statutes.len() > before;
@@ -369,7 +369,7 @@ fn dispatch(slot: &mut Option<World>, c: &Value) -> Result<Value, String> {
                     let id = StatuteId(c.get("id").and_then(|x| x.as_u64()).ok_or("missing \"id\"")? as u32);
                     let target = w.statute(id).filter(|s| s.is_active()).cloned().ok_or("no such statute in force")?;
                     let sponsor = w.polity.player_actor();
-                    w.forecast.forks_today = 0;
+                    forecast::unbudgeted(w);
                     let bill = gov::introduce(w, target, sponsor, BillKind::Repeal, Some(id))?;
                     Ok(json!({"bill": bill.0, "repealed": w.statute(id).map(|s| !s.is_active()).unwrap_or(true)}))
                 }
