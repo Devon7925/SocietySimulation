@@ -34,7 +34,7 @@ pub use draft::Proposal;
 pub use procedure::{next_sitting, sitting_days, sits_on};
 pub use selection::{alignment, office_worth, pending_appointments, player_appoint};
 pub use tally::Ballot;
-pub use unrest::{grievance, stake_in_change};
+pub use unrest::{grievance, grudges, protest_against, stake_in_change};
 
 /// An office or a body: something a person can be seated in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +167,10 @@ pub struct Unrest {
     /// Uprisings so far, and how many of them toppled the government.
     pub risings: u32,
     pub toppled: u32,
+    /// The statutes people stood in the plaza against yesterday, each with the share of adults out against it, largest first.
+    pub causes: Vec<(StatuteId, f32)>,
+    /// Protests already remarked on in the chronicle: the statute, the day, and how many were out.
+    pub noted: Vec<(StatuteId, i32, u32)>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -207,6 +211,12 @@ pub struct Civic {
     pub accustomed: f32,
     #[serde(default)]
     pub accustomed_set: bool,
+    /// Times they have gone out to protest today.
+    #[serde(default)]
+    pub stints_today: u8,
+    /// The statute they are out against, if it is one in particular.
+    #[serde(default)]
+    pub cause: Option<StatuteId>,
 }
 
 // ---- constitution (called by `law::enact`, `worldgen`, and uprisings)
@@ -308,6 +318,15 @@ pub fn on_slot(w: &mut World) {
     draft::on_slot(w);
     unrest::on_slot(w);
 }
+/// Inside a forecast there is no politics - no bills, no elections, no risings -
+/// but the parts of government that are only people being paid and people
+/// standing in the plaza go on, so that a forecast shows what an empty
+/// treasury or a hated rule does to them. `forecast` calls these as it runs
+/// a fork ahead: after the first slot of each day, after every slot, and
+/// after the last slot of each day.
+pub fn fork_morning(w: &mut World) { constitution::pay_salaries(w); }
+pub fn fork_slot(w: &mut World) { unrest::on_slot(w); }
+pub fn fork_night(w: &mut World) { unrest::tally(w); }
 /// Night: protest and unrest tallies, uprisings and their outcome.
 pub fn end_of_day(w: &mut World) {
     if w.is_fork() { return; }

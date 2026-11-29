@@ -46,11 +46,46 @@ pub struct ForecastState {
     /// Forecasts made today, by what was forecast (`key_of`): the same change is not forecast twice in a day.
     #[serde(default)]
     pub recent: Vec<(u64, i32, Forecast)>,
+    /// The town run ahead as it stands, with no change made: kept through the small hours so that
+    /// every forecast taken before the town wakes is set against the same future (see `baseline`).
+    #[serde(default)]
+    pub base: Vec<BaseRun>,
+}
+
+/// One run of the town ahead with nothing changed.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BaseRun {
+    /// The slot it was taken at, how far it ran, and which sample it is.
+    pub slot: u32,
+    pub horizon: u32,
+    pub sample: u32,
+    pub outcome: Outcome,
+}
+
+/// What a run ahead came to.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Outcome {
+    /// Mean total wellbeing of each person over the later part of the run.
+    pub well: Vec<f32>,
+    pub price: [f32; N_GOODS],
+    pub treasury: f32,
+    pub unemployment: f32,
+    pub population: u32,
+    pub wage: f32,
+    pub offences: f32,
+    /// Coins a day the treasuries owed (benefits, wages) and could not pay.
+    pub unpaid: f32,
+    /// Share of adults out in protest on an average day.
+    pub protest: f32,
 }
 
 /// Forks the town may run in one day on behalf of its people. The player's
 /// own proposals are always forecast (see `forecast_now`).
 pub const DAILY_FORK_BUDGET: u32 = 8;
+
+/// Before this hour of the morning the town is asleep: a future run ahead from midnight is as
+/// good a comparison at two o'clock as it was at midnight, and is not run again.
+const ASLEEP_UNTIL: f32 = 5.0;
 
 fn apply(w: &mut World, change: &Change) {
     match change {
@@ -86,31 +121,50 @@ fn fork_of(w: &World, seed: u64) -> World {
     f.chronicle.clear();
     f.history.clear();
     f.forecast.stored.clear();
+    f.forecast.recent.clear();
+    f.forecast.base.clear();
     for p in f.persons.iter_mut() { p.diary.clear(); }
     f
 }
 
-struct Outcome {
-    /// Mean total wellbeing of each person over the later part of the run.
-    well: Vec<f32>,
-    price: [f32; N_GOODS],
-    treasury: f32,
-    unemployment: f32,
-    population: u32,
-    wage: f32,
-    offences: f32,
+/// The seed of the `s`th pair of futures forecast today. It does not turn on the slot, so that a
+/// change weighed at two in the morning meets the same luck as the baseline run at midnight.
+fn seed_of(w: &World, s: u32) -> u64 {
+    w.seed ^ (w.day() as u64).wrapping_mul(0x9E37_79B9) ^ (s as u64 + 1).wrapping_mul(0xA24B_AED4_963E_E407)
 }
 
-fn run(mut f: World, days: u32) -> Outcome {
+/// Run a fork ahead to the slot `until`.
+///
+/// The two futures being compared must differ because of the change and not
+/// because the dice fell differently. All randomness comes from one stream,
+/// so a single extra draw in one branch would put every later draw out of
+/// step with the other; the stream is therefore begun afresh each slot from
+/// the seed and the slot's number. The branches then share their luck
+/// wherever people are doing the same things, and part only where the change
+/// makes them act differently.
+fn run(mut f: World, seed: u64, until: u32) -> Outcome {
     let n = f.persons.len();
     let mut well = vec![0.0f32; n];
-    let mut samples = 0u32;
-    let mut offences = 0.0;
+    let (mut samples, mut nights) = (0u32, 0u32);
+    let (mut offences, mut unpaid, mut protest) = (0.0f32, 0.0f32, 0.0f32);
+    let days = (until.saturating_sub(f.slot) / SLOTS_PER_DAY).max(1);
     let warmup = days / 3;
-    for d in 0..days {
-        for _ in 0..SLOTS_PER_DAY { engine::step(&mut f); }
+    while f.slot < until {
+        f.rng = Rng::new(seed ^ (f.slot as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let morning = f.slot_of_day() == 0;
+        let night = f.slot_of_day() == SLOTS_PER_DAY - 1;
+        // (What was owed and not paid is read before the night's books are closed; wages that fail at nightfall are not in it.)
+        if night { unpaid += f.polity.jurisdictions.iter().map(|j| j.shortfall_today).sum::<f32>(); }
+        engine::step(&mut f);
+        // Inside a fork there is no politics, but office is still paid and people still take to the plaza.
+        if morning { gov::fork_morning(&mut f); }
+        gov::fork_slot(&mut f);
+        if !night { continue; }
+        gov::fork_night(&mut f);
+        protest += f.gov.unrest.share_yesterday;
         offences += f.statutes.iter().map(|s| s.stats.today_offences as f32).sum::<f32>();
-        if d >= warmup {
+        nights += 1;
+        if nights > warmup {
             samples += 1;
             for i in 0..n.min(f.persons.len()) {
                 if f.persons[i].present { well[i] += life::wellbeing_now(&f, PersonId(i as u32)).total; }
@@ -119,24 +173,46 @@ fn run(mut f: World, days: u32) -> Outcome {
         }
     }
     for x in well.iter_mut() { *x /= samples.max(1) as f32; }
-    Outcome { well, price: f.stats.price, treasury: f.polity.jurisdictions.iter().map(|j| j.treasury).sum(), unemployment: f.stats.unemployment, population: f.stats.population, wage: f.stats.median_wage, offences: offences / days.max(1) as f32 }
+    let k = nights.max(1) as f32;
+    Outcome {
+        well, price: f.stats.price, treasury: f.polity.jurisdictions.iter().map(|j| j.treasury).sum(), unemployment: f.stats.unemployment, population: f.stats.population,
+        wage: f.stats.median_wage, offences: offences / k, unpaid: unpaid / k, protest: protest / k,
+    }
 }
 
 fn pct(a: f32, b: f32) -> f32 { if a.abs() < 1e-6 { 0.0 } else { (b - a) / a * 100.0 } }
 
-fn by_fork(w: &World, change: &Change, horizon: u32, samples: u32) -> Forecast {
+/// Is today's run of the unchanged town still to hand, and still a fair comparison?
+fn kept(w: &World, horizon: u32, s: u32) -> Option<&BaseRun> {
+    if w.hour() >= ASLEEP_UNTIL { return None; }
+    let today = w.slot / SLOTS_PER_DAY;
+    w.forecast.base.iter().find(|b| b.sample == s && b.horizon == horizon && b.slot / SLOTS_PER_DAY == today)
+}
+
+/// The town's future with nothing changed, for the `s`th sample: run now, or -
+/// in the small hours, while nothing in town is stirring - the one already run today.
+fn baseline(w: &World, horizon: u32, s: u32) -> BaseRun {
+    if let Some(b) = kept(w, horizon, s) { return b.clone(); }
+    let seed = seed_of(w, s);
+    BaseRun { slot: w.slot, horizon, sample: s, outcome: run(fork_of(w, seed), seed, w.slot + horizon * SLOTS_PER_DAY) }
+}
+
+/// The forecast proper. Also returns the baselines it was set against, for the caller to keep if it can.
+fn by_fork(w: &World, change: &Change, horizon: u32, samples: u32) -> (Forecast, Vec<BaseRun>) {
     let n = w.persons.len();
     let mut delta = vec![0.0f32; n];
     let mut notes = Vec::new();
     let samples = samples.max(1);
+    let mut bases = Vec::new();
     for s in 0..samples {
-        let seed = w.seed ^ (w.slot as u64).wrapping_mul(0x9E37_79B9) ^ (s as u64 + 1).wrapping_mul(0xA24B_AED4_963E_E407);
-        let base = fork_of(w, seed);
-        let mut alt = base.clone();
+        let base = baseline(w, horizon, s);
+        let seed = seed_of(w, s);
+        let mut alt = fork_of(w, seed);
         apply(&mut alt, change);
-        let a = run(base, horizon);
-        let b = run(alt, horizon);
-        for i in 0..n { delta[i] += (b.well[i] - a.well[i]) / samples as f32; }
+        // Both futures end on the same slot.
+        let b = run(alt, seed, base.slot + horizon * SLOTS_PER_DAY);
+        let a = &base.outcome;
+        for i in 0..n.min(a.well.len()).min(b.well.len()) { delta[i] += (b.well[i] - a.well[i]) / samples as f32; }
         if s == 0 {
             for g in ALL_GOODS {
                 let c = pct(a.price[g as usize], b.price[g as usize]);
@@ -148,13 +224,18 @@ fn by_fork(w: &World, change: &Change, horizon: u32, samples: u32) -> Forecast {
             if du.abs() >= 2.0 { notes.push(format!("unemployment {}{:.0} points", if du > 0.0 { "+" } else { "" }, du)); }
             let dt = (b.treasury - a.treasury) / horizon.max(1) as f32;
             if dt.abs() >= 1.0 { notes.push(format!("treasury {}{:.1} coins a day", if dt > 0.0 { "+" } else { "" }, dt)); }
+            let dun = b.unpaid - a.unpaid;
+            if dun.abs() >= 1.0 { notes.push(format!("the treasury {} {:.1} coins a day of what it owes", if dun > 0.0 { "fails to pay a further" } else { "pays a further" }, dun.abs())); }
             let dp = b.population as i32 - a.population as i32;
             if dp != 0 { notes.push(format!("population {}{}", if dp > 0 { "+" } else { "" }, dp)); }
             let dof = b.offences - a.offences;
             if dof.abs() >= 1.0 { notes.push(format!("offences {}{:.0} a day", if dof > 0.0 { "+" } else { "" }, dof)); }
+            let dpr = (b.protest - a.protest) * 100.0;
+            if dpr.abs() >= 3.0 { notes.push(format!("adults out in protest {}{:.0} points", if dpr > 0.0 { "+" } else { "" }, dpr)); }
         }
+        bases.push(base);
     }
-    finish(w, delta, horizon, notes)
+    (finish(w, delta, horizon, notes), bases)
 }
 
 fn finish(w: &World, delta: Vec<f32>, horizon: u32, notes: Vec<String>) -> Forecast {
@@ -168,29 +249,39 @@ fn finish(w: &World, delta: Vec<f32>, horizon: u32, notes: Vec<String>) -> Forec
 
 /// Forecast a change under the world's `Settings::forecast` mode. Inside a
 /// fork this never forks again: it falls back to first-order effects.
-pub fn forecast(w: &World, change: &Change) -> Forecast {
+pub fn forecast(w: &World, change: &Change) -> Forecast { forecast_with(w, change).0 }
+
+fn forecast_with(w: &World, change: &Change) -> (Forecast, Vec<BaseRun>) {
     let n = w.persons.len();
     let direct = || { let mut d = vec![0.0f32; n]; first_order(w, change, &mut d); d };
-    if w.is_fork() { return finish(w, direct(), 0, Vec::new()); }
+    if w.is_fork() { return (finish(w, direct(), 0, Vec::new()), Vec::new()); }
     match w.settings.forecast {
-        ForecastMode::Experience => finish(w, direct(), 0, vec!["judged by direct effects only".into()]),
+        ForecastMode::Experience => (finish(w, direct(), 0, vec!["judged by direct effects only".into()]), Vec::new()),
         ForecastMode::Fork { horizon_days, samples } => by_fork(w, change, horizon_days.clamp(1, 120), samples.clamp(1, 8)),
         ForecastMode::Blend { horizon_days, samples } => {
             // Each person follows the forecast as far as their schooling lets them and leans on the obvious for the rest.
-            let mut f = by_fork(w, change, horizon_days.clamp(1, 120), samples.clamp(1, 8));
+            let (mut f, bases) = by_fork(w, change, horizon_days.clamp(1, 120), samples.clamp(1, 8));
             let d = direct();
             for p in w.persons.iter().filter(|p| p.present) {
                 let follow = (0.35 + 0.65 * p.education).clamp(0.0, 1.0);
                 f.delta[p.id.ix()] = follow * f.delta[p.id.ix()] + (1.0 - follow) * d[p.id.ix()];
             }
             let (horizon, notes) = (f.summary.horizon_days, f.summary.notes);
-            finish(w, f.delta, horizon, notes)
+            (finish(w, f.delta, horizon, notes), bases)
         }
     }
 }
 
+/// Forks a forecast would cost just now: one future with the change for each
+/// sample, and one without unless today's is still to hand.
 fn cost(w: &World) -> u32 {
-    match w.settings.forecast { ForecastMode::Experience => 0, ForecastMode::Fork { samples, .. } | ForecastMode::Blend { samples, .. } => 2 * samples.clamp(1, 8) }
+    match w.settings.forecast {
+        ForecastMode::Experience => 0,
+        ForecastMode::Fork { samples, horizon_days } | ForecastMode::Blend { samples, horizon_days } => {
+            let (samples, h) = (samples.clamp(1, 8), horizon_days.clamp(1, 120));
+            2 * samples - (0..samples).filter(|s| kept(w, h, *s).is_some()).count() as u32
+        }
+    }
 }
 
 /// What a change is, for the purpose of not forecasting the same one twice in a day: the
@@ -217,13 +308,13 @@ fn remember(w: &mut World, change: &Change, f: &Forecast) {
 
 /// Forecast regardless of the daily budget (for the player's own proposals).
 pub fn forecast_now(w: &mut World, change: &Change) -> Forecast {
-    let f = forecast(w, change);
-    if !w.is_fork() {
-        let c = cost(w);
-        w.forecast.forks_run += c;
-        w.forecast.forks_today += c;
-        if c > 0 { remember(w, change, &f); }
-    }
+    if w.is_fork() { return forecast(w, change); }
+    let c = cost(w);
+    let (f, bases) = forecast_with(w, change);
+    w.forecast.forks_run += c;
+    w.forecast.forks_today += c;
+    if c > 0 { remember(w, change, &f); }
+    if !bases.is_empty() { w.forecast.base = bases; }
     f
 }
 
@@ -235,13 +326,19 @@ pub fn free_now(w: &World) -> bool {
     c == 0 || (w.forecast.forks_today + c <= DAILY_FORK_BUDGET && w.forecast.last_slot != Some(w.slot))
 }
 
+/// Has this change been forecast already today? (Asking about it again then costs nothing.)
+pub fn known_today(w: &World, change: &Change) -> bool {
+    let day = w.day();
+    key_of(change).is_some_and(|k| w.forecast.recent.iter().any(|(key, d, _)| *key == k && *d == day))
+}
+
 /// Like `forecast`, but returns None when today's budget of forks is spent or
 /// a forecast has already been run in this slot (callers should then fall
 /// back to `law::direct_impact`, or wait a slot or a day). A forecast is the
-/// costliest thing the simulation does - two copies of the town run forward
-/// for weeks - so townspeople's forecasts are taken one to a slot: whoever
-/// needs several (a legislator weighing drafts, candidates' platforms before
-/// a poll) asks over several slots. A change already forecast today costs
+/// costliest thing the simulation does - copies of the town run forward for
+/// weeks - so townspeople's forecasts are taken one to a slot: whoever needs
+/// several (a legislator weighing drafts, candidates' platforms before a
+/// poll) asks over several slots. A change already forecast today costs
 /// nothing to ask about again.
 pub fn try_forecast(w: &mut World, change: &Change) -> Option<Forecast> {
     if w.is_fork() { return Some(forecast(w, change)); }

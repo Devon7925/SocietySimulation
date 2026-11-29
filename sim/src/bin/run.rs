@@ -15,6 +15,10 @@
 //! * `seeds=a-b` run seeds a..=b and print one summary line each (no daily table)
 //! * `starve` / `triple`  on day 57 strike out the tithe / add two more tenths to it (does the town respond?)
 //! * `detect`   who keeps the books and walks the beat, and what a tax evader reckons their chances are
+//! * `aleban`   on day 29 the Sovereign decrees a ban on ale (does a single hated law bring a rising?)
+//! * `oppress`  on day 29 the Sovereign decrees a tithe of two-thirds, a curfew and a ban on ale together
+//! * `weakwatch` with either of the two above: the watch's pay is cut to one coin a day the same morning
+//! * `unrest`   at each printed day: who is aggrieved, who is out, and against what
 use society::statute::*;
 use society::types::*;
 use society::{demography, economy, engine, enforce, gov, law, life, research, stats, worldgen};
@@ -134,6 +138,43 @@ fn elected_council() -> Statute {
     s
 }
 
+/// The decrees of the `aleban` and `oppress` flags.
+fn decree_of(title: &str, summary: &str, clauses: Vec<Clause>) -> Statute {
+    let mut s = Statute::draft(title, clauses);
+    s.summary = summary.into();
+    s
+}
+fn ban(label: &str, action: Action, when: &str, fine: &str) -> Clause {
+    Clause::Conduct(Conduct { label: label.into(), mode: Mode::Forbid, action, who: "true".into(), when: when.into(), place: String::new(), hours_per_week: 0.0, sanction: Sanction { fine: fine.into(), ..Default::default() } })
+}
+fn hard_decrees(w: &mut World, oppress: bool, weak_watch: bool) {
+    let mut laws = vec![decree_of("A ban on ale", "Nobody may drink ale; fine 8.", vec![ban("ale", Action::Consume, "good == \"ale\"", "8")])];
+    if oppress {
+        laws.push(decree_of("A curfew", "Nobody may be out of doors at night; fine 8.", vec![ban("curfew", Action::BeOutside, "is_night", "8")]));
+        laws.push(decree_of("The Great Tithe", "A further 57 parts in a hundred of everyone's income go to the treasury: two-thirds in all.", vec![Clause::Levy(Levy { label: "great tithe".into(), base: LevyBase::Income, rate: "0.567".into(), who: "true".into(), good: None, evasion_fine_multiple: 2.0, evasion_jail_days: 0.0 })]));
+    }
+    if weak_watch {
+        let def = w.polity.units.iter().find(|u| !u.disbanded).map(|u| u.def.clone());
+        if let Some(d) = def { laws.push(decree_of("The Watch on Short Pay", "The watch is to serve for one coin a day.", vec![Clause::Unit(UnitDef { wage: 1.0, ..d })])); }
+    }
+    for s in laws { law::enact(w, s, "decree"); }
+}
+
+/// Who is aggrieved, who is out, and against what.
+fn unrest_table(w: &World) {
+    let adults = w.present_adults();
+    let u = &w.gov.unrest;
+    let g: Vec<f32> = adults.iter().map(|p| gov::grievance(w, *p)).collect();
+    let mean = g.iter().sum::<f32>() / g.len().max(1) as f32;
+    let staked = adults.iter().filter(|p| gov::stake_in_change(w, **p) > 0.1).count();
+    let out = adults.iter().filter(|p| w.person(**p).civic.days_out > 0).count();
+    println!("    unrest: grievance mean {mean:.2}, over 0.25: {}; with a stake {staked}; out yesterday {out} ({:.2}); streak {}; risings {} (toppled {})", g.iter().filter(|x| **x >= 0.25).count(), u.share_yesterday, u.streak, u.risings, u.toppled);
+    for s in w.statutes.iter().filter(|s| s.is_active()) {
+        let against = adults.iter().filter(|p| w.person(**p).opinion(s.id).unwrap_or(0.0) < -0.2).count();
+        println!("      \"{}\": approval {:+.2}, {against} against, flout {:.2}, offences {} punished {}", s.title, s.stats.approval, s.stats.flout_rate, s.stats.offences, s.stats.punished);
+    }
+}
+
 struct Summary { pop: u32, wage: f32, food: f32, unemp: f32, treasury: f32, well: f32, protesters: u32, risings: u32, deaths_hunger: u32, evictions: u32, max_unemp: f32, min_treasury: f32 }
 
 fn detect_table(w: &World) {
@@ -205,6 +246,7 @@ fn main() {
                     }
                 }
             }
+            if d == 28 && (flag("aleban") || flag("oppress")) { hard_decrees(&mut w, flag("oppress"), flag("weakwatch")); }
             for _ in 0..SLOTS_PER_DAY {
                 let t0 = Instant::now();
                 if flag("time") { timed_step(&mut w, &mut clock); } else { engine::step(&mut w); }
@@ -289,6 +331,7 @@ fn main() {
                 if flag("detect") { detect_table(&w); }
                 if flag("jobless") { jobless_table(&w); }
                 if flag("people") { people_table(&w); }
+                if flag("unrest") { unrest_table(&w); }
                 rev = 0.0;
                 spend = 0.0;
                 prot_peak = 0;
@@ -304,7 +347,7 @@ fn main() {
         sum.evictions = w.chronicle.iter().filter(|c| c.text.contains("evicted")).count() as u32;
         let el = t.elapsed().as_secs_f64();
         if many {
-            println!("seed {seed:>3} day {days}: pop {:>3} wage {:>5.2} food {:>4.2} unemp {:>4.2} (max {:>4.2}) treasury {:>5.0} (min {:>5.0}) well {:>5.3} protesters {:>2} risings {} hunger deaths {} evictions(recent) {} | {:.2} ms/day", sum.pop, sum.wage, sum.food, sum.unemp, sum.max_unemp, sum.treasury, sum.min_treasury, sum.well, sum.protesters, sum.risings, sum.deaths_hunger, sum.evictions, el * 1000.0 / days.max(1) as f64);
+            println!("seed {seed:>3} day {days}: pop {:>3} wage {:>5.2} food {:>4.2} unemp {:>4.2} (max {:>4.2}) treasury {:>5.0} (min {:>5.0}) well {:>5.3} protesters {:>2} risings {} hunger deaths {} evictions(recent) {} | {:.2} ms/day | trust {:.2} statutes {} toppled {} forks {}", sum.pop, sum.wage, sum.food, sum.unemp, sum.max_unemp, sum.treasury, sum.min_treasury, sum.well, sum.protesters, sum.risings, sum.deaths_hunger, sum.evictions, el * 1000.0 / days.max(1) as f64, w.history.last().map(|h| h.trust).unwrap_or(0.0), w.statutes.iter().filter(|s| s.is_active()).count(), w.gov.unrest.toppled, w.forecast.forks_run);
         } else {
             println!("{days} days in {:.2}s ({:.2} ms/day); {} forks run; statutes in force {}; coin unaccounted for {:+.2}", el, el * 1000.0 / days.max(1) as f64, w.forecast.forks_run, w.statutes.iter().filter(|s| s.is_active()).count(), coin(&w) - coin0 - flows(&w));
             println!("slowest single step {slowest:.1} ms; steps over 60 ms: {over}");
