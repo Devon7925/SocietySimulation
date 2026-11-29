@@ -10,11 +10,20 @@
 //! Layout:
 //!  * `market`   - the trader, offers, buying and selling, services, theft;
 //!  * `firms`    - the morning plan, the 08:00 round of dealings, production, payroll;
+//!  * `enterprise` - who sets up a business, buys a shut one, builds on, or gives up;
 //!  * `conduct`  - how a firm stands with the law (lawful, defying, complying);
 //!  * `labour`   - effort, reservation wages, vacancies, hiring and leaving;
 //!  * `housing`  - rents, evictions, the weekly housing market, building;
 //!  * `property` - changes of ownership and the founding of public bodies;
 //!  * `money`    - the few doors through which coins pass to and from `law`.
+//!
+//! Production is `productivity(kind) * yield_of(labour)`: every firm spends
+//! `OVERHEAD` of labour on itself before anything is made, with diminishing
+//! returns to the rest, so firms have a sensible size (see `OVERHEAD`). What
+//! the trader pays for exports (three quarters of the reference price) is the
+//! floor under prices and, through what a hand can make for him, under wages:
+//! when work is short at home, wage offers fall while anyone is idle until
+//! labour is worth employing for the trader.
 //!
 //! Money. Coins are only ever moved here, never made or unmade, with one
 //! exception: the travelling trader, through whom coins leave the town

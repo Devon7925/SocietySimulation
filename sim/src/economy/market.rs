@@ -6,16 +6,18 @@ use crate::law;
 use crate::statute::{Act, Action};
 
 /// The trader sells imports at `base * (1 + IMPORT_MARKUP / commerce)` and
-/// buys exports at `base * (1 - EXPORT_DISCOUNT / commerce)`: 1.9x and 0.6x
+/// buys exports at `base * (1 - EXPORT_DISCOUNT / commerce)`: 1.9x and 0.75x
 /// until research in commerce narrows the spread.
 ///
 /// What the trader pays is the floor under everything the town makes, and so
-/// under what its labour is worth: someone who can sell nothing at home can
-/// still work a plot for the trader. Calibrates that floor: at 0.6 of the
-/// reference price a holding worked alone for export clears about a hand's
-/// founding wage, so the town's wages and prices have somewhere to settle
-/// near where they began (at 0.5 they settled a third lower, after a long
-/// slide that emptied the treasury on the way down).
+/// under what its labour is worth: a firm that can sell no more at home can
+/// still put a hand to work for the trader, if the hand will work for what
+/// that fetches. Calibrates that floor: at three quarters of the reference
+/// price a founding-sized crew working for the trader earns a little under
+/// the founding wage, so wages and prices have somewhere to settle near where
+/// they began. (At half, the town slid for two years to wages a third lower,
+/// emptying the treasury on the way; at 0.85 the trader's custom paid better
+/// than the town's own and coin poured in.)
 const IMPORT_MARKUP: f32 = 0.9;
 const EXPORT_DISCOUNT: f32 = 0.25;
 /// Quantities below this are not worth a transaction.
