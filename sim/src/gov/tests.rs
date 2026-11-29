@@ -1056,17 +1056,17 @@ fn drafting_in_the_morning_is_modest() {
     w.settings.npc_legislation = true;
     let reeve = office(&mut w, "Reeve", Selection::Fixed, &t.joss.0.to_string());
     procedure(&mut w, false, vec![by_office("Reeve")], vec![assent("Reeve")], None);
-    // He sits down to it on his office's day, once a fortnight at most, and never inside a forecast.
+    // He sits down to it on his office's day, once in four weeks at most, and never inside a forecast.
     let day = (0..7).find(|d| sits_on(BodyId(reeve.0), *d)).unwrap();
     go(&mut w, day, 1.0);
     assert_eq!(w.gov.drafted, vec![(t.joss, day)]);
-    go(&mut w, day + 7, 1.0);
+    go(&mut w, day + 21, 1.0);
     assert_eq!(w.gov.drafted, vec![(t.joss, day)]);
-    go(&mut w, day + 14, 1.0);
-    assert_eq!(w.gov.drafted, vec![(t.joss, day + 14)]);
+    go(&mut w, day + 28, 1.0);
+    assert_eq!(w.gov.drafted, vec![(t.joss, day + 28)]);
     w.gov.drafted.clear();
     w.settings.npc_legislation = false;
-    go(&mut w, day + 28, 1.0);
+    go(&mut w, day + 56, 1.0);
     assert!(w.gov.drafted.is_empty());
 }
 

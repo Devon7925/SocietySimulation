@@ -38,11 +38,14 @@ pub const FIRST_ORDER: f32 = 0.3;
 /// How far what weighs on a legislator steers which schemas they look at.
 const PRIOR: f32 = 0.5;
 /// Days a legislator waits between drafts, and that much longer again for each bill of theirs that has lately fallen.
-const DRAFT_EVERY: i32 = 14;
+const DRAFT_EVERY: i32 = 28;
 /// Legislators who sit down to draft on any one morning.
 const DRAFTS_A_DAY: usize = 1;
 /// Candidates taken past the screen to be judged.
 const FINALISTS: usize = 2;
+/// How far down their list of promising drafts a legislator will go. If they have lately weighed all of these and found
+/// them wanting, they have nothing to bring until something changes.
+const SHORTLIST: usize = 4;
 /// Days for which a draft someone weighed and found wanting is not weighed by them again, and a fallen bill is held against its sponsor.
 const REMEMBERED: i32 = 28;
 /// Days for which a statute that was struck is remembered when the same matter comes up again.
@@ -849,8 +852,10 @@ pub(super) fn draft_for(w: &mut World, p: PersonId, jur: JurId, ordinary: bool, 
 fn finalists(w: &mut World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bool, care: &[(PersonId, f32)], sight: Sight) -> Vec<Proposal> {
     let mut offered = Vec::new();
     let day = w.day();
-    for c in search(w, p, jur, ordinary, constitutional, care, sight.impact) {
-        if offered.len() >= FINALISTS || c.score <= 0.0 { break; }
+    // Weighing a draft properly is work: only one whose plain promise is itself worth the bother gets that far.
+    let least = bother(w, p) / FIRST_ORDER;
+    for c in search(w, p, jur, ordinary, constitutional, care, sight.impact).into_iter().take(SHORTLIST) {
+        if offered.len() >= FINALISTS || c.score <= least { break; }
         // What they weighed not long ago and found wanting they do not weigh again.
         let key = key_of(&c.pr);
         if w.gov.weighed.iter().any(|(q, k, d)| *q == p && *k == key && day - *d < REMEMBERED) { continue; }

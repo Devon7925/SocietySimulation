@@ -310,7 +310,15 @@ fn remember(w: &mut World, change: &Change, f: &Forecast) {
 pub fn forecast_now(w: &mut World, change: &Change) -> Forecast {
     if w.is_fork() { return forecast(w, change); }
     let c = cost(w);
+    // The town's records - chronicle, history, diaries - are of no use to a fork: they are set aside while the
+    // forecast is made, so that they are not copied with every fork only to be thrown away.
+    let chronicle = std::mem::take(&mut w.chronicle);
+    let history = std::mem::take(&mut w.history);
+    let diaries: Vec<_> = w.persons.iter_mut().map(|p| std::mem::take(&mut p.diary)).collect();
     let (f, bases) = forecast_with(w, change);
+    w.chronicle = chronicle;
+    w.history = history;
+    for (p, d) in w.persons.iter_mut().zip(diaries) { p.diary = d; }
     w.forecast.forks_run += c;
     w.forecast.forks_today += c;
     if c > 0 { remember(w, change, &f); }

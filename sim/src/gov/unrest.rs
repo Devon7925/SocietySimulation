@@ -44,6 +44,8 @@ pub(super) const GRUDGE: f32 = 0.35;
 const LOST_PAY: f32 = 0.1;
 /// How much less there is to say each further time one goes out in a day.
 const SAID_ALREADY: f32 = 0.25;
+/// And each further day running that one has stood there.
+const WEARY: f32 = 0.02;
 /// What an unarmed townsperson brings to a confrontation, beside an enforcer's `enforce::force_of`.
 const CROWD_FORCE: f32 = 0.2;
 /// Statutes the rebels strike if they win, at most.
@@ -109,7 +111,7 @@ pub(super) fn wants_to_protest(w: &mut World, p: PersonId) -> bool {
     let nerve_needed = (0.9 - 0.7 * per.prefs[Pref::Risk]) * (1.0 - safety);
     // An afternoon in the plaza is an afternoon's pay forgone for anyone with work to go to today, and the less they have put by the less they can spare it.
     let pay = if per.job.is_some() && !w.is_rest_day() { LOST_PAY * decide::dearness(w, p) } else { 0.0 };
-    let said = SAID_ALREADY * per.civic.stints_today as f32;
+    let said = SAID_ALREADY * per.civic.stints_today as f32 + WEARY * per.civic.days_out.min(14) as f32;
     let goes = g + 0.3 * worst > nerve_needed + pay + said;
     if goes {
         let c = &mut w.person_mut(p).civic;
