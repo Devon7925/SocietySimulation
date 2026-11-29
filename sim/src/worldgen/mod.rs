@@ -1,140 +1,75 @@
-//! Founding the town: the map and its wards, the people and their
-//! households, the firms and who owns them, and the founding constitution.
+//! Founding the town: terrain, parcels, districts, and the founding itself -
+//! buildings, firms and households - from `Codex::founding`.
 //!
-//! OWNER: worldgen agent. Contract in docs/DESIGN.md §Worldgen.
+//! STATUS: contract and skeleton. `generate` returns the tiny hand-built
+//! world of `testkit` (re-seeded) until this module is written, so that the
+//! API, the runner and the engine have a world to run. v1's worldgen
+//! (`sim/legacy/worldgen/`) laid out one fixed village; little of it carries
+//! over beyond the founding charter.
 //!
-//! * `charter` - the polity (town, four wards, the Sovereign) and the founding statutes;
-//! * `map`     - tiles, lots, places, wards by position, walking times;
-//! * `people`  - households, people, ownership, tenancies, jobs, friendships;
-//! * `names`   - name lists.
+//! What `found` must deliver
+//! -------------------------
+//! A complete, ready-to-run `World`, deterministic in (codex, seed, settings), on which `testkit::check`
+//! finds nothing wrong. In the order things depend on each other:
+//!
+//!  1. **The polity.** The town jurisdiction (the root: `gov::create_jurisdiction(name, None)`) with a treasury;
+//!     the office "Sovereign" held by `Actor::Player` with every power and `Selection::Fixed`; ordinary and
+//!     amending procedures of proposer Sovereign, step Assent Sovereign. Districts are made in step 3.
+//!  2. **The map** (`Map::blank` then filled): about 130 tiles square per thousand people
+//!     (`Settings::population`); height and water; ground kinds (`space::ground`); a road net grown outward from
+//!     the first crossing (`Map::lay_road`; quality falls away from the centre); gates where roads leave the
+//!     map; `Map::centre` and `Map::heart` (an open square at the crossing, a `PlaceKind::Square` place or a
+//!     building of the landmark square type). No two seeds lay out alike.
+//!  3. **Districts and parcels.** Districts that follow how the town grew, each a child of the town
+//!     (`gov::create_jurisdiction`), each with a `PlaceKind::Street` place registered in `Map::streets`.
+//!     Parcels (`World::add_parcel`) fronting the roads, each in one district, each with its `door` on the road;
+//!     resources laid as deposits by each `ResourceDef`'s abundance, patchiness and liking for ground, with
+//!     `PlaceKind::Wilds` places (and unowned parcels) where a resource lies beyond the built town.
+//!  4. **The founding plan.** `Codex::founding` gives stations of each recipe per thousand people: scale it to the
+//!     population, put up the buildings those recipes are done in (`World::add_building`) on parcels that hold
+//!     the resource a recipe draws on, found a firm for each (`economy::found_firm`, `take_site`, `add_line`),
+//!     owned by founding households (some by one owner, some several sites under one firm - do not impose a
+//!     pattern the planner did not), stocked with a few days' inputs and tools, with coin in the till. Dwellings
+//!     of the landmark house type (and whatever other dwelling and lodging types are known) for everyone; the
+//!     landmark hall, watch-house, market, store and school where the charter's institutions need them, owned by
+//!     the town. There is no fixed list of public buildings.
+//!  5. **People.** Households (families with children, couples, singles, elders; `demography::new_household`,
+//!     `new_person`, kin tied, a taste per household with variation) housed: most owning their dwelling
+//!     (`housing::move_in(.., None)`), some leasing from households that own several (`move_in(.., Some(rent))`),
+//!     a few lodging or guests. Engaged at the firms (`economy::engage`) in the crafts the recipes ask for, with
+//!     mastery to match (`Person::skills`), standing terms at the culture's working hours, wages near
+//!     `Codex::base_wage` scaled by craft; owners engaged as owners. Leave some adults without engagements.
+//!     Friendships among neighbours and workmates. Preferences drawn independently: no correlation with wealth
+//!     or work is imposed. Purses and larders with some weeks' living.
+//!  6. **The charter.** Founding statutes through `law::enact(w, s, "founding charter")`: a common peace (theft
+//!     forbidden), a levy that covers what the founding agencies cost, a watch and clerks (`Clause::Unit`,
+//!     `Clause::Clerks` - which `law::enact` founds as agencies). The founding's "known" techs are already in
+//!     the codex (`Codex::known`).
+//!  7. **Finish.** `World::reindex()`, `law::rezone(w, None)`, `public::rebuild_reach(w)`, `stats::refresh(w)`.
+//!     The clock stands at `FOUNDING_SLOT` on day 0 with everyone at home.
 use crate::types::*;
 
-pub mod charter;
-pub mod map;
-pub mod names;
-pub mod people;
-#[cfg(test)]
-mod tests;
+/// Generate a world from a seed: this world's codex (`codex::gen::generate(seed, settings.gen)`), then the town
+/// founded on it. Deterministic in the seed and settings.
+pub fn generate(seed: u64, settings: &Settings) -> World {
+    let codex = crate::codex::gen::generate(seed, settings.gen);
+    found(codex, seed, settings)
+}
 
-pub use charter::founding_statutes;
-pub use map::{MAP_H, MAP_W};
-
-/// Build a complete, ready-to-run world from a seed.
+/// Found a town on a given codex. See the module comment for what it must deliver.
 ///
-/// The clock stands at 06:00 on day 0; everyone is at home. All chance is
-/// drawn from `World::rng`, so the same seed always founds the same town.
-pub fn generate(seed: u64) -> World {
-    let mut w = World::empty(seed);
-    w.town_name = names::TOWN_NAMES[w.rng.index(names::TOWN_NAMES.len())].to_string();
-    charter::found_polity(&mut w);
-    map::lay_out(&mut w);
-    people::settle(&mut w);
-    map::rebuild_travel(&mut w);
-    first_reckoning(&mut w);
-    people::furnish(&mut w);
-    let (souls, homes) = (w.persons.len(), w.households.len());
-    let town = w.town_name.clone();
-    w.chronicle("people", format!("{town} is founded: {souls} people in {homes} households, under a Sovereign."));
-    charter::enact_founding(&mut w);
-    people::staff_public(&mut w);
-    crate::stats::refresh(&mut w);
+/// STUB: ignores the codex it is handed and returns `testkit`'s tiny hand-built world (its own tiny codex, a dozen
+/// people), with the seed and settings set.
+pub fn found(_codex: Codex, seed: u64, settings: &Settings) -> World {
+    let (mut w, _) = crate::testkit::tiny_world();
+    w.seed = seed;
+    w.luck = seed;
+    w.rng = crate::rng::Rng::new(seed);
+    w.settings = settings.clone();
     w
 }
 
-/// Add a house to a living town on a free lot fronting a road: stamps the map
-/// and creates the place (unowned, in the ward it falls in). None if there is no room.
-///
-/// The lot is the free one nearest the centre of town, found from the tiles
-/// and the footprints of the places already standing. The new house also
-/// gets real walking times to everywhere else in `Map::travel`.
-pub fn add_home(w: &mut World, name: &str) -> Option<PlaceId> {
-    let (cx, cy) = map::centre(w);
-    let (lw, lh) = map::size_of(PlaceKind::Home);
-    let lot = map::find_lot(w, lw, lh, |x, y| -((x - cx) * (x - cx) + (y - cy) * (y - cy)).sqrt())?;
-    map::stamp_building(&mut w.map, lot.rect);
-    let ward = map::ward_at(w, lot.rect.x as f32 + lot.rect.w as f32 / 2.0, lot.rect.y as f32 + lot.rect.h as f32 / 2.0);
-    let id = map::push_place(w, PlaceKind::Home, if name.is_empty() { "House" } else { name }, lot.rect, lot.door, ward);
-    map::extend_travel(w);
-    Some(id)
-}
-
-/// Put up premises for a new business on a free lot and return them (no owner,
-/// no firm yet: that is the caller's to arrange and pay for). Workshops and
-/// breweries are built as near the middle of town as there is room; farms and
-/// timber yards take ground at its edge, a farm with a field beside it if one
-/// will fit. None if no lot is free.
-pub fn add_premises(w: &mut World, kind: PlaceKind, name: &str) -> Option<PlaceId> {
-    let (cx, cy) = map::centre(w);
-    let (lw, lh) = map::size_of(kind);
-    let outward = matches!(kind, PlaceKind::Farm | PlaceKind::Lumberyard);
-    let lot = map::find_lot(w, lw, lh, |x, y| {
-        let d = ((x - cx) * (x - cx) + (y - cy) * (y - cy)).sqrt();
-        if outward { -(d - 16.0).abs() } else { -d }
-    })?;
-    map::stamp_building(&mut w.map, lot.rect);
-    let ward = map::ward_at(w, lot.rect.x as f32 + lot.rect.w as f32 / 2.0, lot.rect.y as f32 + lot.rect.h as f32 / 2.0);
-    let id = map::push_place(w, kind, name, lot.rect, lot.door, ward);
-    if kind == PlaceKind::Farm { w.places[id.ix()].field = map::add_field(&mut w.map, lot.rect); }
-    map::extend_travel(w);
-    Some(id)
-}
-
-/// The most people the premises of a firm of this kind have room for when first built.
-pub fn firm_capacity(kind: FirmKind) -> u32 { people::capacity(kind) }
-
-fn median(mut v: Vec<f32>) -> f32 {
-    if v.is_empty() { return 0.0; }
-    v.sort_by(f32::total_cmp);
-    let m = v.len() / 2;
-    if v.len() % 2 == 1 { v[m] } else { (v[m - 1] + v[m]) / 2.0 }
-}
-
-/// Household wealth and ranks, and the town figures other modules read, as
-/// they stand at the founding - so that the founding statutes are enacted
-/// into a town that already knows its own numbers. `stats::refresh` keeps
-/// them from then on.
-fn first_reckoning(w: &mut World) {
-    let day = w.day();
-    let mut wealth: Vec<f32> = w.households.iter().map(|h| h.money).collect();
-    for pl in &w.places {
-        if let Owner::Household(h) = pl.owner { if let Some(x) = wealth.get_mut(h.ix()) { *x += pl.value; } }
-    }
-    let mut order: Vec<usize> = (0..wealth.len()).collect();
-    order.sort_by(|a, b| wealth[*b].total_cmp(&wealth[*a]).then(a.cmp(b)));
-    let n = order.len();
-    for (rank, &h) in order.iter().enumerate() {
-        let hh = &mut w.households[h];
-        hh.wealth = wealth[h];
-        hh.wealth_rank = rank as u32 + 1;
-        hh.wealth_pct = if n > 1 { 100.0 * (n - 1 - rank) as f32 / (n - 1) as f32 } else { 50.0 };
-    }
-
-    let adults: Vec<&Person> = w.persons.iter().filter(|p| p.present && p.age_on(day) >= ADULT_AGE).collect();
-    let workforce: Vec<&&Person> = adults.iter().filter(|p| p.age_on(day) < ELDER_AGE).collect();
-    let idle = workforce.iter().filter(|p| p.job.is_none()).count();
-    let mut pref_mean = [0.0; N_PREFS];
-    for p in &adults { for i in 0..N_PREFS { pref_mean[i] += p.prefs.0[i] / adults.len().max(1) as f32; } }
-    let treasury = w.polity.jurisdictions.get(w.polity.town.ix()).map(|j| j.treasury).unwrap_or(0.0);
-    let s = Stats {
-        day,
-        population: w.persons.iter().filter(|p| p.present).count() as u32,
-        adults: adults.len() as u32,
-        median_wage: median(adults.iter().filter_map(|p| p.job.as_ref()).filter(|j| !j.owner).map(|j| j.wage).collect()),
-        median_income: median(adults.iter().map(|p| p.income.avg).collect()),
-        median_wealth: median(wealth),
-        median_rent: median(w.places.iter().filter(|p| p.tenant.is_some()).map(|p| p.rent).collect()),
-        cost_of_living: 5.0,
-        unemployment: if workforce.is_empty() { 0.0 } else { idle as f32 / workforce.len() as f32 },
-        price: [Good::Food.base_price(), Good::Wood.base_price(), Good::Wares.base_price(), Good::Ale.base_price()],
-        drink_price: people::founding_price(FirmKind::Tavern),
-        clinic_price: people::founding_price(FirmKind::Clinic),
-        school_price: people::founding_price(FirmKind::School),
-        treasury,
-        trust: if adults.is_empty() { 0.0 } else { adults.iter().map(|p| p.trust).sum::<f32>() / adults.len() as f32 },
-        homeless: w.households.iter().filter(|h| h.home.is_none()).map(|h| h.members.len() as u32).sum(),
-        money_supply: w.households.iter().map(|h| h.money).sum::<f32>() + w.firms.iter().map(|f| f.cash).sum::<f32>() + w.polity.jurisdictions.iter().map(|j| j.treasury).sum::<f32>(),
-        pref_mean,
-        ..Stats::default()
-    };
-    w.stats = s;
-}
+/// The town grows at its edge: carve a new parcel beside the outermost road nearest `near` (extending the road
+/// if need be), in the district it falls in, owned by the town, unzoned until `law::rezone` is called for it.
+/// Called by `housing` when land inside is dear and nothing is free. None if the map has no room. STUB: none.
+pub fn subdivide(_w: &mut World, _near: (i32, i32), _size: (i32, i32)) -> Option<ParcelId> { None }

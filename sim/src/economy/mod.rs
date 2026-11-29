@@ -1,291 +1,631 @@
-//! Firms, markets, wages, rents and the labour market. Prices and wages are
-//! never set by rule: each firm nudges its own price toward what clears its
-//! stock and hires while one more pair of hands pays for itself - which they
-//! do only if what they would make can be sold (see `firms::market_view`: a
-//! manager judges that by what all the makers of the good sell between them,
-//! what they can make, and how their sheds stand).
+//! Production, stocks, selling and buying, prices and wages, hiring and gigs,
+//! the outside traders, lending.
 //!
-//! OWNER: economy agent. Contract in docs/DESIGN.md §Economy.
+//! STATUS: contract and skeleton. The doc comment on each function is what it
+//! must do when written. Bodies marked REAL already do it (they are the
+//! bookkeeping doors everything else stands on); bodies marked STUB do the
+//! least that is safe. v1's economy is in `sim/legacy/economy/`: its
+//! mechanics (firms learning prices, hiring while a hand pays, entry and
+//! exit, conduct toward the law) carry over; its four goods and fixed trades
+//! do not. Nothing here may name a good, a recipe or a craft: ask the codex.
 //!
-//! Layout:
-//!  * `market`   - the trader, offers, buying and selling, services, theft;
-//!  * `firms`    - the morning plan, the 08:00 round of dealings, production, payroll;
-//!  * `enterprise` - who sets up a business, buys a shut one, builds on, or gives up;
-//!  * `conduct`  - how a firm stands with the law (lawful, defying, complying);
-//!  * `labour`   - effort, reservation wages, vacancies, hiring and leaving;
-//!  * `housing`  - rents, evictions, the weekly housing market, building;
-//!  * `property` - changes of ownership and the founding of public bodies;
-//!  * `money`    - the few doors through which coins pass to and from `law`.
+//! What this module owns
+//! ---------------------
+//!  * `Firm` - everything on it (prices, wages, lines, stock, ledgers, `ext`); firms are made by `found_firm`
+//!    (agencies by `public::found_agency`, which calls it) and ended by `close_firm`;
+//!  * engagements: `Person::jobs` and `Firm::staff`, always through `engage` / `leave_engagement`; `Person::work`;
+//!  * `World::gigs` and `World::loans`; `Household::deposits`, `Household::loans`, `Bank::deposits`;
+//!  * `Household::stock` (through `give_stock` / `take_stock` and its own buying, perishing and wear) and `Household::econ`;
+//!  * `Parcel::resources` once the world is founded (drawn down by land-work, renewed daily);
+//!  * `Building::firms` / `Firm::sites` (`take_site` / `leave_site`; the lease itself is `housing`'s);
+//!  * the outside traders and `Flows::trade_*`.
 //!
-//! Production is `productivity(kind) * yield_of(labour)`: every firm spends
-//! `OVERHEAD` of labour on itself before anything is made, with diminishing
-//! returns to the rest, so firms have a sensible size (see `OVERHEAD`). What
-//! the trader pays for exports (three quarters of the reference price) is the
-//! floor under prices and, through what a hand can make for him, under wages:
-//! when work is short at home, wage offers fall while anyone is idle until
-//! labour is worth employing for the trader.
+//! How the pieces meet
+//! -------------------
+//!  * **Work.** `life` sends people to work: `World::shift_at` says which engagement has them now; they walk to
+//!    the line's site and stand there with `Activity::Work(i)`. When the stint ends (or is cut short) `life` calls
+//!    `work_done(p, i, slots)`. That one call is how labour reaches a firm: there is no per-slot tally. This
+//!    module turns the hours into output (by the recipe, the worker's mastery and `Person::vigour`, tools on hand,
+//!    the season, `public::effect_at(.., Bounty)` for land-work, `Codex::yield_now`), draws inputs and deposits,
+//!    and at the day's close pays wages for the slots worked through `law::pay_income`. A stint is lawful work
+//!    only if `law::attempt(Work)` (asked by `life` as the stint begins) allowed it.
+//!  * **Selling.** A person buys at a firm's premises: `life` picks a seller with `offer` (the household's short
+//!    remembered list, never a search of all firms), walks there, and calls `buy`. `buy` runs
+//!    `law::attempt(Buy)` for the buyer and the seller's side (`Sell`, price rules, `law::sale_tax`,
+//!    `law::subsidy`) itself. Services are bought with `buy_service` at the venue and are gone when done.
+//!  * **Prices and wages** are each firm's own (`Firm::price`, `Firm::wage`), nudged at the day's close by what
+//!    profit did after the last nudge. No rule here may look at how many sellers there are or what "the market
+//!    price" is in order to set anything: `stats.price` and `stats.concentration` are measurements.
+//!  * **Coin.** Every payment is a `World::transfer`; wages, dividends and gig pay go through `law::pay_income`.
+//!    Coin enters and leaves only through the traders (`World::mint` / `sink` with `Door::Trade`). A till never
+//!    goes below zero: what a firm cannot pay it owes (`FirmExt::wages_owed`), and staff unpaid for long leave.
+//!  * **Agencies** are firms like any other here: hired for, paid from their till, their lines run. What differs
+//!    is who fills the till (`public` grants the budget each morning) and what they are for (their manager follows
+//!    the mandate rather than profit: ask `public::pricing_of` before pricing an agency's goods, and never shut
+//!    an agency for making a loss).
 //!
-//! Money. Coins are only ever moved here, never made or unmade, with one
-//! exception: the travelling trader, through whom coins leave the town
-//! (imports, outside builders) and enter it (exports). Both flows are tallied
-//! in [`EconState`]. A firm's `cash` may dip a little below zero (a tab with
-//! its suppliers and hands); that debt stays on its books until it is repaid.
-//!
-//! For callers in other modules:
-//!  * `buy_good` runs the buyer's `law::attempt(Buy)` itself. `buy_service`
-//!    does not (it is not told what the service is worth to the buyer): run
-//!    `law::attempt` for Buy / Consume before calling it, and check
-//!    `staff_present` if someone must be there to serve. `steal_goods` only
-//!    moves the goods; the thief's `law::attempt(Steal)` is the caller's.
-//!  * Payroll here pays every employee of every firm, public bodies
-//!    included, `Job::wage` pro rata for `WorkState::slots_today`
-//!    (`FULL_PAY_SLOTS` earns the full day). Those in a public body are kept
-//!    by the day: they are paid for their day of rest too (`enforce::rest_day`
-//!    says which day that is for a member of a unit). A unit's fine shares,
-//!    bounties and quota penalties are extra and belong to `enforce`.
-//!  * A public body posts a vacancy only while its treasury could keep the
-//!    newcomer for a few days, so an empty chest does not hire and lose the
-//!    same people week after week.
-//!  * `qualifies` asks `enforce::eligible_for` as well as the firm's own rule.
-//!  * A public body's head-count is `Firm::capacity` and its wage
-//!    `Firm::wage_offer`; change them and the next morning's plan follows.
-//!    `FirmEcon::eligibility` (a person-scope expression) limits who may be
-//!    taken on. A works crew reads what it is building from the active
-//!    `PublicWorks` clause of its jurisdiction; its labour raises
-//!    `Jurisdiction::amenity` or goes toward public houses, built weekly.
-//!  * `apply_for` emits `EventKind::Hire`; plain `hire` does not.
-//!  * `reservation_wage` takes account of a `HoldJob` duty (`law::duty`).
-//!
-//! Where this departs from the prototype: a producer never prices below what
-//! the trader would pay for its good and values extra output at no less than
-//! that; a firm with room keeps lowering its wage offer until taking someone
-//! on pays (the prototype stopped short, so shed workers were never taken
-//! back); prices move a step or two in a hundred a day, never below cost
-//! unless the shed is overflowing and never above what the trader asks; a firm left with nobody to run it may hire a manager; wages for
-//! the part of a day worked are settled when someone leaves.
-//!
-//! Time. Plans that touch nobody else (prices, vacancies, the till) are made
-//! in `start_of_day`, at midnight. Dealings the law may care about - buying
-//! inputs, selling a glut, keeping someone on the payroll, charging above a
-//! ceiling - happen in business hours (the 08:00 round, or the moment of the
-//! sale or of the work itself), so that a rule about the hour or the place
-//! is judged at the hour and the place where the thing is actually done.
-use crate::statute::{Priced, Project};
+//! Cost: `on_slot` must be bounded by what happens in the slot (sales, stints ending), never by the number of
+//! firms or people. The morning and the close may walk all firms once.
+use crate::statute::Action;
 use crate::types::*;
 use serde::{Deserialize, Serialize};
 
-mod conduct;
-mod enterprise;
-mod firms;
-mod housing;
-mod labour;
-mod market;
-mod money;
-mod property;
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod town_test;
-
-pub use conduct::{LawCheck, Standing};
-pub use housing::{build_home, move_in};
-pub use labour::{apply_for, best_vacancy, effort_of, hire, leave_job, qualifies, reservation_wage, staff_present};
-pub use market::{buy_good, buy_service, export_price, import_price, market_price, steal_goods};
-pub use property::{found_public_firm, set_owner};
-
-/// Slots in a full working day (07:00-17:00 less the dinner break).
-pub const WORK_DAY_SLOTS: f32 = 36.0;
-/// Slots of work that earn a full day's wage.
-pub const FULL_PAY_SLOTS: f32 = 32.0;
-/// The slot of the day at which firms do their dealings with others (08:00).
-pub const BUSINESS_SLOT: u32 = 8 * SLOTS_PER_HOUR;
-
-/// Town-level economic state: the travelling trader's terms and tallies.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// Town-level economic state.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EconState {
-    /// The trader's terms for each good this week: a multiplier on the base price, drifting within 0.8..=1.25.
-    pub trader_mult: [f32; N_GOODS],
-    /// Coins that have left the town through the trader since the beginning (imports, outside builders).
-    pub trader_sold: f32,
-    /// Coins that have entered the town through the trader (exports, including any export duty he paid).
-    pub trader_bought: f32,
-    /// Units of each good the trader has sold in town so far today, and usually sells in a day
-    /// (a slow average). When townspeople are buying from him, the town's own makers are not
-    /// meeting the demand: this is what tells a manager that more would sell.
-    pub imported_today: [f32; N_GOODS],
-    pub import_rate: [f32; N_GOODS],
-    /// Businesses set up or bought and reopened by townspeople since the founding (`enterprise`).
+    /// The outside traders: the day they next call, the day they leave if they are in (None if away), and the
+    /// bulk they can still bring in and take out this call.
+    pub traders_due: i32,
+    pub traders_until: Option<i32>,
+    pub hold_in: f32,
+    pub hold_out: f32,
+    /// The id the next gig will be given.
+    pub next_gig: u32,
+    /// Firms founded by townspeople since the founding.
     pub founded: u32,
-    /// The least that anyone now without work would take for a day (0 when nobody is looking): firms
-    /// with room try offering less only while there is someone who might take it. Refreshed each morning.
-    pub idle_reserve: f32,
-    /// The day someone last wanted to build premises and found no ground free.
-    pub no_room_day: i32,
-}
-impl Default for EconState {
-    fn default() -> Self { EconState { trader_mult: [1.0; N_GOODS], trader_sold: 0.0, trader_bought: 0.0, imported_today: [0.0; N_GOODS], import_rate: [0.0; N_GOODS], founded: 0, idle_reserve: 0.0, no_room_day: -10_000 } }
 }
 
-/// Per-firm state private to this module.
+/// Per-firm state private to this module. Extend freely.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct FirmEcon {
-    /// Weeks running in which an owner working alone has cleared less than half a hand's wage.
-    pub lean_weeks: u32,
-    /// Shut by an owner who found it not worth their while (they will not reopen it; another may buy it).
-    pub given_up: bool,
-    /// The day a townsperson set it up or bought it shut (None for the founding firms).
-    pub founded_day: Option<i32>,
-    /// Hands the founder reckoned on taking on to begin with.
-    pub crew_plan: u32,
+pub struct FirmExt {
+    /// Not operating because operating would be unlawful and the manager complies.
+    pub suspended: bool,
+    /// Operating in defiance of a statute.
+    pub illicit: Option<StatuteId>,
+    /// Hours of each craft put in today and not yet turned into output or read by `research` (see `labour_today`).
+    pub labour: Vec<(SkillId, f32)>,
+    /// Wages earned by staff and not paid for want of coin.
+    pub wages_owed: f32,
     /// Days running at a loss (falls by one for each day without).
     pub loss_days: u32,
-    /// Days the current vacancy has stayed open.
-    pub unfilled: u32,
-    /// Days on which the last hand has not paid for themselves (or custom has been thin).
-    pub low_days: u32,
-    /// Whole days shut because the work is forbidden.
-    pub idle_days: u32,
-    pub closed_day: i32,
-    /// What one more worker would add to the day's takings, in coins.
-    pub mrp: f32,
-    /// How the firm stands with the law on making and on selling, as last judged.
-    pub produce: LawCheck,
-    pub sell: LawCheck,
-    /// The price ceiling (statute, clause) the manager has chosen to sell above.
-    pub cap: Option<(StatuteId, u32)>,
-    /// The last day on which the manager shut up shop rather than break a rule.
-    pub shut_day: Option<i32>,
-    /// A customer recently served: whom the manager has in mind when weighing a price rule.
-    pub last_buyer: Option<PersonId>,
-    /// Works crews: what they are building, and hours of labour put in toward the next house.
-    pub project: Project,
-    pub progress: f32,
-    /// Who may be taken on, as a person-scope expression ("" = anyone who qualifies).
-    /// Set by whoever founds a public body with a rule about its staff.
-    pub eligibility: String,
-    /// What the firm's good has usually fetched of late (a slow average of its selling price):
-    /// what the manager reckons on when deciding whether another hand would pay.
-    pub usual_price: f32,
-    /// Units usually sold, and usually made, in a day (slow averages over all days, rest days included).
-    pub sales_rate: f32,
-    pub made_rate: f32,
-    /// How much has usually stood in the shed of late.
-    pub shed: f32,
-    /// Mornings on which the manager has taken stock of these (a week passes before they are acted on).
-    pub watched: u32,
-    /// This week's sales and output so far, and the days counted.
-    pub week_sold: f32,
-    pub week_made: f32,
-    pub week_days: u32,
+    /// The day it shut, if it has.
+    pub closed_day: Option<i32>,
 }
 
-/// Per-household state private to this module.
+/// Per-household state private to this module. Extend freely.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct HouseholdEcon {
-    /// Coins spent today on goods, services and rent.
+pub struct HouseholdExt {
+    /// The few sellers of each thing it uses that it knows of (short: a handful per good). Buying is local and remembered.
+    pub known_sellers: Vec<(GoodId, FirmId)>,
+    /// Coins spent today on goods, services and rent; and a slow average of that.
     pub spend_today: f32,
-    /// Smoothed daily spending.
     pub spend_avg: f32,
 }
 
 /// Per-person working state.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WorkState {
-    /// Slots worked today (reset at payroll).
-    pub slots_today: u32,
-    /// Effective labour this person supplies per slot while working (effort x skill).
-    pub effort: f32,
+    /// Slots worked today at each engagement, by index into `Person::jobs` (cleared at the day's close, when they are paid for).
+    pub slots_today: Vec<(u8, u16)>,
+    /// Days running on which they were owed wages and not paid in full.
     pub unpaid_days: u32,
 }
 
-/// Morning: each firm reviews yesterday, sets prices, decides hiring and
-/// lay-offs, pays out profit. Workers review whether their job is still worth
-/// it. Refreshes `w.stats.price` and the service prices.
-pub fn start_of_day(w: &mut World) {
-    firms::plan_firms(w);
-    if w.weekday() == 1 { enterprise::weekly(w); }
-    labour::review_jobs(w);
-    market::refresh_prices(w);
+/// A seller's terms for one good, as a buyer finds them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Offer {
+    pub firm: FirmId,
+    /// Where to go to buy.
+    pub place: PlaceId,
+    /// Coins per unit, as posted (before any subsidy to this buyer).
+    pub price: f32,
 }
 
-/// Every slot: turn `Firm::effort_now` into output, then reset it. At 08:00
-/// firms also do the day's dealings: inputs, gluts for the trader, the payroll's lawfulness.
-pub fn on_slot(w: &mut World) {
-    if w.slot_of_day() == BUSINESS_SLOT {
-        firms::business_round(w);
-        market::refresh_prices(w);
-    }
-    firms::produce(w);
+/// Work on offer, as a seeker finds it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Opening {
+    pub firm: FirmId,
+    pub skill: SkillId,
+    pub terms: Terms,
+    /// Coins per hour offered.
+    pub wage: f32,
 }
 
-/// Night: payroll, rents, household upkeep; weekly housing market and construction.
+// ------------------------------------------------------------ time
+
+/// Morning (after `law`, `public` and `research`): each firm's manager looks at yesterday and plans today - what
+/// to make on which line, what inputs to buy, how many hands are wanted in which craft (`Firm::wanted`), whether a
+/// rule now makes the business unlawful (comply, defy or shut: v1's `conduct`); gigs are posted for the day;
+/// seasonal engagements lapse; the traders arrive or leave; deposits in land renew; weekly, townspeople weigh
+/// founding a firm or giving one up (v1's `enterprise`), and loans fall due. STUB.
+pub fn start_of_day(_w: &mut World) {}
+
+/// Every slot: only what the slot's own events need (none, if `buy` and `work_done` do their work when called). STUB.
+pub fn on_slot(_w: &mut World) {}
+
+/// The day's close: pay wages for the slots worked (`law::pay_income`, `law::payroll_tax`), profit to owners;
+/// close each firm's ledger (`today` -> `yesterday`, `sold_today` -> `sold_yesterday`, `avg_profit`); each firm
+/// learns (nudges a price or a wage, keeps what worked); stocks perish (`GoodDef::perish`, eased by
+/// `Capability::Storage` and `public::effect_at(.., Keeping)`), durables and tools wear; unfilled gigs lapse;
+/// firms that cannot pay their way shut. STUB: closes the ledgers and clears the day's tallies, so that
+/// `stats` and tests see days turn over.
 pub fn end_of_day(w: &mut World) {
-    firms::payroll(w);
-    housing::collect_rents(w);
-    housing::upkeep(w);
-    if w.weekday() == REST_DAY { housing::weekly(w); }
+    let day = w.day();
+    for f in w.firms.iter_mut() {
+        f.yesterday = std::mem::take(&mut f.today);
+        f.sold_yesterday = std::mem::take(&mut f.sold_today);
+        f.avg_profit += (f.yesterday.profit() - f.avg_profit) / DAYS_PER_WEEK as f32;
+        f.ext.labour.clear();
+    }
+    for p in w.persons.iter_mut() { p.work.slots_today.clear(); }
+    w.gigs.retain(|g| g.day > day);
 }
 
-/// Labour every producing firm spends on itself before anything is made:
-/// fetching and carrying, minding the stall, keeping tools and books. It is
-/// most of one person's day, however many work there.
-///
-/// This is what gives a firm a sensible size. Output is `A * yield_of(labour)`
-/// with diminishing returns to the labour that is left, so the first hands
-/// add a great deal and later ones less: a business worked alone is a thin
-/// living, three to six people share the overhead well, and a crowded one is
-/// worth splitting. (Without it one person alone was the most productive firm
-/// of all, and nobody could have paid a hand what the hand could make alone.)
-pub const OVERHEAD: f32 = 0.8;
+// ------------------------------------------------------------ firms
 
-/// What `labour` units of effective labour yield, before the firm's productivity is applied.
-pub fn yield_of(labour: f32) -> f32 { (labour - OVERHEAD).max(0.0).powf(0.7) }
-
-/// Not a positive amount (zero, negative or not a number): nothing to move.
-pub(crate) fn nothing(x: f32) -> bool { x.is_nan() || x <= 0.0 }
-
-// ------------------------------------------------------------ firm kinds
-
-/// Units of output per hour from one unit of effective labour (before diminishing returns and `Tech`).
-pub(crate) fn productivity(kind: FirmKind) -> f32 {
-    // Calibrates output per unit of labour: founding crews (four to a farm, a yard and a workshop, three
-    // to the brewery) make about what the town uses, after the labour every firm spends on itself.
-    match kind { FirmKind::Farm => 1.45, FirmKind::Lumberyard => 1.69, FirmKind::Workshop => 0.724, FirmKind::Brewery => 1.82, _ => 0.0 }
+/// Bring a firm into being: named, owned in these shares, managed by this person, with nothing else - no site,
+/// line, stock, staff or coin (the founder then takes a site, adds lines, puts in coin with `World::transfer`
+/// and engages themselves with `engage(.., owner = true)`). Does not ask the law: whoever decides to found one
+/// runs `law::attempt` for what the firm will do. REAL.
+pub fn found_firm(w: &mut World, name: &str, kind: FirmKind, shares: Vec<(Owner, f32)>, manager: Option<PersonId>) -> FirmId {
+    let id = w.add_firm(name, kind);
+    w.firms[id.ix()].manager = manager;
+    set_owners(w, id, kind, shares);
+    id
 }
-/// Units of input used per unit made (per cup, for a tavern).
-pub(crate) fn input_per_unit(kind: FirmKind) -> f32 {
-    // Calibrates food that goes into a unit of ale.
-    match kind { FirmKind::Workshop => 1.0, FirmKind::Brewery => 0.6, FirmKind::Tavern => 0.5, _ => 0.0 }
+
+/// Shut a firm for good: its staff are let go (`leave_engagement`), its lines stop, it leaves its sites (owned
+/// premises come on the market through `housing`; leases end), its debts and deposits are settled as far as its
+/// till and stock go (a bank's depositors lose what it cannot pay), what is left goes to its owners, and
+/// `law::emit(Closure)`. STUB: lets the staff go, leaves its sites and marks it shut; settles nothing.
+pub fn close_firm(w: &mut World, firm: FirmId, why: &str) {
+    let Some(f) = w.get_firm(firm) else { return };
+    if !f.open { return; }
+    let (staff, sites) = (f.staff.clone(), f.sites.clone());
+    for p in staff { leave_engagement(w, p, firm, why); }
+    for b in sites { leave_site(w, firm, b); }
+    let day = w.day();
+    let kind = w.firms[firm.ix()].kind;
+    set_owners(w, firm, kind, Vec::new());
+    let f = &mut w.firms[firm.ix()];
+    f.open = false;
+    f.lines.clear();
+    f.wanted.clear();
+    f.ext.closed_day = Some(day);
 }
-pub(crate) fn is_service(kind: FirmKind) -> bool { matches!(kind, FirmKind::Tavern | FirmKind::Clinic | FirmKind::School) }
-/// What research has done for this kind of firm's output.
-pub(crate) fn tech_factor(w: &World, kind: FirmKind) -> f32 {
-    match kind {
-        FirmKind::Farm => w.tech[Field::Agronomy],
-        FirmKind::Lumberyard => w.tech[Field::Forestry],
-        FirmKind::Workshop | FirmKind::Brewery => w.tech[Field::Craft],
-        _ => 1.0,
+
+/// Change who owns a firm (a sale, an inheritance, a seizure, workers taking it over). Shares are made to sum to 1.
+/// Taken by the state it becomes an agency of that jurisdiction; handed to its occupants, a co-op. No coin moves. REAL.
+pub fn set_owners(w: &mut World, firm: FirmId, kind: FirmKind, mut shares: Vec<(Owner, f32)>) {
+    if firm.ix() >= w.firms.len() { return; }
+    let total: f32 = shares.iter().map(|(_, s)| s.max(0.0)).sum();
+    if total > 0.0 { for (_, s) in shares.iter_mut() { *s = s.max(0.0) / total; } }
+    shares.retain(|(_, s)| *s > 0.0);
+    if !matches!(kind, FirmKind::Private) { shares.clear(); }
+    let old = std::mem::take(&mut w.firms[firm.ix()].shares);
+    for (o, _) in old { if let Owner::Household(h) = o { if let Some(hh) = w.households.get_mut(h.ix()) { hh.firms.retain(|f| *f != firm); } } }
+    for (o, _) in &shares { if let Owner::Household(h) = *o { if let Some(hh) = w.households.get_mut(h.ix()) { if !hh.firms.contains(&firm) { hh.firms.push(firm); } } } }
+    let f = &mut w.firms[firm.ix()];
+    f.kind = kind;
+    f.shares = shares;
+}
+
+/// A firm takes premises in a building (it owns it, or `housing::lease` has let it units there). Keeps
+/// `Firm::sites` and `Building::firms` in step. REAL.
+pub fn take_site(w: &mut World, firm: FirmId, building: BuildingId) -> bool {
+    if firm.ix() >= w.firms.len() || building.ix() >= w.buildings.len() { return false; }
+    if !w.firms[firm.ix()].sites.contains(&building) { w.firms[firm.ix()].sites.push(building); }
+    if !w.buildings[building.ix()].firms.contains(&firm) { w.buildings[building.ix()].firms.push(firm); }
+    true
+}
+/// A firm gives up its premises in a building: its lines there stop. REAL.
+pub fn leave_site(w: &mut World, firm: FirmId, building: BuildingId) {
+    if let Some(f) = w.firms.get_mut(firm.ix()) { f.sites.retain(|b| *b != building); f.lines.retain(|l| l.site != building); }
+    if let Some(b) = w.buildings.get_mut(building.ix()) { b.firms.retain(|f| *f != firm); }
+}
+
+/// A firm takes up a recipe at one of its sites, on so many stations. Refused (with the reason) if the recipe is
+/// not yet known to the town (or held privately by another: `research::may_use`), the building is not of the
+/// type the recipe is done in, the parcel lacks the resource it draws on, or zoning forbids the use
+/// (`law::may_use`). The manager's `law::attempt(Produce)` is the caller's to run. REAL.
+pub fn add_line(w: &mut World, firm: FirmId, recipe: RecipeId, site: BuildingId, stations: u16) -> Result<(), String> {
+    let Some(r) = w.codex.recipes.get(recipe.ix()) else { return Err("there is no such recipe".into()) };
+    let Some(f) = w.firms.get(firm.ix()) else { return Err("there is no such firm".into()) };
+    let Some(b) = w.buildings.get(site.ix()) else { return Err("there is no such building".into()) };
+    if !f.sites.contains(&site) { return Err(format!("{} has no premises at {}", f.name, b.name)); }
+    if !crate::research::may_use(w, firm, recipe) { return Err(format!("nobody here yet knows how to do {}", r.name)); }
+    if b.kind != r.building { return Err(format!("{} is not done in a {}", r.name, w.codex.building(b.kind).name)); }
+    if let Some((res, _)) = r.site { if w.parcels[b.parcel.ix()].deposit(res) <= 0.0 { return Err(format!("there is no {} on that ground", w.codex.resource(res).name)); } }
+    if crate::law::may_use(w, b.parcel, recipe).is_err() { return Err(format!("the zoning of that parcel does not allow {}", r.name)); }
+    let f = &mut w.firms[firm.ix()];
+    match f.lines.iter_mut().find(|l| l.recipe == recipe && l.site == site) { Some(l) => l.stations = stations, None => f.lines.push(Line { recipe, site, stations }) }
+    Ok(())
+}
+
+/// The share (0..=1) of yesterday's town sales of a good that a firm made. A measurement for the law's
+/// `share_of_market` and for `stats`; nothing in this module may steer by it. REAL.
+pub fn share_of_market(w: &World, firm: FirmId, good: GoodId) -> f32 {
+    let total = w.stats.sold.get(good.ix()).copied().unwrap_or(0.0);
+    if total <= 0.0 { return 0.0; }
+    (w.get_firm(firm).map(|f| f.sold_yesterday_of(good)).unwrap_or(0.0) / total).clamp(0.0, 1.0)
+}
+
+/// Hours of a craft put in at a firm so far today (from `work_done`). `research` reads the scholars' hours with
+/// this at the day's close, before `end_of_day` here clears them. REAL.
+pub fn labour_today(w: &World, firm: FirmId, skill: SkillId) -> f32 {
+    w.get_firm(firm).and_then(|f| f.ext.labour.iter().find(|(s, _)| *s == skill)).map(|(_, h)| *h).unwrap_or(0.0)
+}
+
+// ------------------------------------------------------------ engagements
+
+/// Bind a person to a firm: these hours, this craft, this wage. The bookkeeping under every hiring, founding and
+/// appointment - it asks nobody and checks only that the two exist, that the hours do not clash with what the
+/// person already holds, and that they do not already hold this craft there. `apply_for` is the door for an
+/// ordinary hiring. False if refused. REAL.
+pub fn engage(w: &mut World, firm: FirmId, p: PersonId, skill: SkillId, terms: Terms, wage: f32, owner: bool) -> bool {
+    if firm.ix() >= w.firms.len() || p.ix() >= w.persons.len() || !w.firms[firm.ix()].open { return false; }
+    let day = w.day();
+    let per = &w.persons[p.ix()];
+    if per.jobs.len() >= 250 || per.jobs.iter().any(|e| (e.firm == firm && e.skill == skill) || e.terms.clashes(&terms, day)) { return false; }
+    w.persons[p.ix()].jobs.push(Engagement { firm, skill, terms, wage, since: day, owner });
+    let f = &mut w.firms[firm.ix()];
+    if !f.staff.contains(&p) { f.staff.push(p); }
+    if owner && f.manager.is_none() { f.manager = Some(p); }
+    true
+}
+
+/// A person seeks an opening and the firm decides. Must: check `qualifies`; run `law::attempt(Work)` for the
+/// seeker and `law::attempt(Employ)` for the manager (with `Act::other`, `skill`, `wage`); respect
+/// `law::price_bounds(Priced::Wage(..))`; `engage`; lower `Firm::wanted`; `law::emit(Hire)`; note both diaries.
+/// False if they were not taken on. STUB: nobody is.
+pub fn apply_for(_w: &mut World, _p: PersonId, _opening: &Opening) -> bool { false }
+
+/// End a person's engagement(s) with a firm, whoever ends it ("left for better pay", "laid off", "the firm
+/// shut"). Wages for the part of today already worked there are settled on the spot (as far as the till goes);
+/// the manager is replaced if it was them; if they are at work there now, `life::interrupt`s them. The indices
+/// of `Person::jobs` shift when one is removed: a stint in progress at another engagement is re-pointed here, but
+/// anything else that remembers an engagement across slots (a `Plan` for a walk to work) must remember the firm,
+/// not the index. REAL.
+pub fn leave_engagement(w: &mut World, p: PersonId, firm: FirmId, _why: &str) {
+    let Some(per) = w.persons.get_mut(p.ix()) else { return };
+    let before = per.jobs.len();
+    let mut kept = Vec::new();
+    let mut slots = Vec::new();
+    let mut due = 0.0;
+    let mut now_at = None; // the engagement they are at work on now, under its new index
+    let working = match per.activity { Activity::Work(i) => Some(i as usize), _ => None };
+    for (i, e) in per.jobs.iter().enumerate() {
+        let done = per.work.slots_today.iter().find(|(j, _)| *j as usize == i).map(|(_, s)| *s).unwrap_or(0);
+        if e.firm == firm { due += e.wage * done as f32 / SLOTS_PER_HOUR as f32; continue; }
+        if done > 0 { slots.push((kept.len() as u8, done)); }
+        if working == Some(i) { now_at = Some(kept.len() as u8); }
+        kept.push(*e);
+    }
+    if kept.len() == before { return; }
+    let at_work_there = working.is_some() && now_at.is_none();
+    per.jobs = kept;
+    per.work.slots_today = slots;
+    if let Some(i) = now_at { per.activity = Activity::Work(i); }
+    if let Some(f) = w.firms.get_mut(firm.ix()) {
+        f.staff.retain(|x| *x != p);
+        if f.manager == Some(p) { f.manager = f.staff.first().copied(); }
+    }
+    if due > 0.0 {
+        let paid = crate::law::pay_income(w, Owner::Firm(firm), p, due, IncomeKind::Wage);
+        if let Some(f) = w.firms.get_mut(firm.ix()) { f.today.wages += paid; }
+    }
+    if at_work_there { crate::life::interrupt(w, p); }
+}
+
+/// End all of a person's engagements (they died, left town, were jailed for long). REAL.
+pub fn leave_all(w: &mut World, p: PersonId, why: &str) {
+    let Some(per) = w.get_person(p) else { return };
+    let firms: Vec<FirmId> = per.jobs.iter().map(|e| e.firm).collect();
+    for f in firms { leave_engagement(w, p, f, why); }
+}
+
+/// May this firm take this person on in this craft? Its own rule (mastery enough for the work), an agency's
+/// `eligibility` (`AgencyDef`, person scope), and for a watch `enforce::eligible_for`. STUB: anyone present and adult.
+pub fn qualifies(w: &World, _firm: FirmId, p: PersonId, _skill: SkillId) -> bool { w.get_person(p).is_some_and(|x| x.present) && w.is_adult(p) }
+
+/// The least this person would take for an hour of work just now: their own trade of coin against time. It rises
+/// with what the household has put by and with income that does not depend on working, falls with diligence, and
+/// takes account of the hours they already work and of a duty to hold a job (`law::duty(HoldJob)`). This is how
+/// transfers reduce the supply of labour, if they do. STUB: the codex's base wage.
+pub fn reservation_wage(w: &World, _p: PersonId) -> f32 { w.codex.base_wage }
+
+/// The best opening this person knows of that fits around what they already do and clears their reservation wage
+/// (net of `law::expected_tax`): from the few firms they know (where they shop, where kin and friends work, near
+/// home), never a search of all firms. STUB: none.
+pub fn best_opening(_w: &World, _p: PersonId) -> Option<Opening> { None }
+
+/// A stint of work has ended (or been cut short): `p` worked `slots` slots at engagement `job` (index into
+/// `Person::jobs`). Called by `life`, once per stint, when the activity ends. Must: add to
+/// `WorkState::slots_today`; credit the hours to the firm in that craft (`FirmExt::labour`) and turn them into
+/// output on its lines as the recipes say (see the module comment); let the person learn by doing
+/// (`life::learn`). STUB: keeps the tallies; makes nothing.
+pub fn work_done(w: &mut World, p: PersonId, job: u8, slots: u32) {
+    let Some(per) = w.persons.get_mut(p.ix()) else { return };
+    let Some(e) = per.jobs.get(job as usize).copied() else { return };
+    match per.work.slots_today.iter_mut().find(|(j, _)| *j == job) { Some(x) => x.1 = x.1.saturating_add(slots as u16), None => per.work.slots_today.push((job, slots as u16)) }
+    let hours = slots as f32 / SLOTS_PER_HOUR as f32;
+    if let Some(f) = w.firms.get_mut(e.firm.ix()) {
+        match f.ext.labour.iter_mut().find(|(s, _)| *s == e.skill) { Some(x) => x.1 += hours, None => f.ext.labour.push((e.skill, hours)) }
     }
 }
-/// The good a firm deals in as the law sees it: its output, or ale for a tavern.
-pub(crate) fn law_good(kind: FirmKind) -> Option<Good> {
-    if kind == FirmKind::Tavern { Some(Good::Ale) } else { kind.output() }
+
+/// How many of a firm's staff are at work in a building right now (someone must be there to serve). Bounded by
+/// the people in the building. REAL.
+pub fn staff_present(w: &World, firm: FirmId, building: BuildingId) -> u32 {
+    let Some(b) = w.get_building(building) else { return 0 };
+    w.people_at(b.place).iter().filter(|p| { let per = w.person(**p); matches!(per.activity, Activity::Work(i) if per.jobs.get(i as usize).is_some_and(|e| e.firm == firm)) }).count() as u32
 }
-/// What a price rule calls the thing this firm sells.
-pub(crate) fn priced_of(kind: FirmKind) -> Option<Priced> {
-    match kind {
-        FirmKind::Tavern => Some(Priced::Ale),
-        FirmKind::Clinic => Some(Priced::Healthcare),
-        FirmKind::School => Some(Priced::Education),
-        _ => kind.output().map(Priced::of_good),
+
+// ------------------------------------------------------------ gigs
+
+/// Post a piece of work for one day. Anyone may: a firm short of hands at harvest, a household wanting something
+/// hauled or mended, `housing` for a building going up, an agency. The poster pays `pay` when it is done
+/// (`gig_done`); nothing is held back meanwhile. REAL.
+pub fn post_gig(w: &mut World, poster: Owner, place: PlaceId, skill: SkillId, day: i32, from: u8, slots: u8, pay: f32) -> GigId {
+    let id = GigId(w.econ.next_gig);
+    w.econ.next_gig += 1;
+    w.gigs.push(Gig { id, poster, place, skill, day, from, slots, pay, taker: None });
+    id
+}
+
+/// The gig on today's board that suits this person best: untaken, in a craft they can do, at hours that do not
+/// clash with their engagements, worth their while against `reservation_wage`. May walk today's board (bounded by
+/// the day's postings). STUB: none.
+pub fn best_gig(_w: &World, _p: PersonId) -> Option<GigId> { None }
+
+/// `p` takes a gig. The caller (`life`) then walks them there for the hours with `Activity::Gig(id)`, after
+/// `law::attempt(Work)`. False if it is gone or taken. REAL.
+pub fn take_gig(w: &mut World, p: PersonId, gig: GigId) -> bool {
+    match w.gig_mut(gig) { Some(g) if g.taker.is_none() => { g.taker = Some(p); true } _ => false }
+}
+
+/// A gig has been worked (`slots` of its slots): the poster pays for the part done, through `law::pay_income`,
+/// and the gig comes off the board. If the poster asked for work on something (a building going up: `housing`
+/// keeps its own record of which gig serves what), they are told by reading the return: the coins paid.
+/// Called by `life` when `Activity::Gig` ends. REAL.
+pub fn gig_done(w: &mut World, p: PersonId, gig: GigId, slots: u32) -> f32 {
+    let Some(g) = w.gig(gig).copied() else { return 0.0 };
+    if g.taker != Some(p) { return 0.0; }
+    let share = if g.slots == 0 { 1.0 } else { (slots as f32 / g.slots as f32).clamp(0.0, 1.0) };
+    let paid = crate::law::pay_income(w, g.poster, p, g.pay * share, IncomeKind::Wage);
+    w.gigs.retain(|x| x.id != gig);
+    paid
+}
+
+// ------------------------------------------------------------ buying and selling
+
+/// What a unit of a good lately sold for in town (`stats.price`): a reference for anyone valuing a stock or a
+/// theft. Not what any particular seller asks. REAL.
+pub fn market_price(w: &World, good: GoodId) -> f32 { w.stats.price.get(good.ix()).copied().unwrap_or(0.0) }
+
+/// The seller this person would go to for a good (or a service) just now: from the short list their household
+/// remembers (`HouseholdExt::known_sellers`) and, now and then, one more they try - chosen by price, by distance
+/// from where they are, and (for consumables, durables and services) by how the seller's variant sits with their
+/// taste. Never a search of all firms. None if they know of nobody with any to sell. STUB: none.
+pub fn offer(_w: &World, _p: PersonId, _good: GoodId) -> Option<Offer> { None }
+
+/// As `offer`, for a service that must be had at premises of a given type (a practice with `Venue::At`). STUB: none.
+pub fn offer_at(_w: &World, _p: PersonId, _good: GoodId, _at: BuildingTypeId) -> Option<Offer> { None }
+
+/// `buyer`, standing at the firm's premises, buys up to `qty` of a good for their household at no more than
+/// `max_price` a unit. Must: run `law::attempt(Buy)` for the buyer; settle the seller's side (their
+/// `attempt(Sell)`, `law::price_bounds`, `law::subsidy`, then `law::sale_tax`); move the coin
+/// (`World::transfer`) and the goods (firm stock -> household stock); write both ledgers and `Firm::sold_today`;
+/// remember the seller. Returns the quantity bought (0 if none: too dear, sold out, forbidden, nobody serving).
+/// STUB: nothing is sold.
+pub fn buy(_w: &mut World, _buyer: PersonId, _firm: FirmId, _good: GoodId, _qty: f32, _max_price: f32) -> f32 { 0.0 }
+
+/// `buyer`, at the venue, buys one serving of a service from a firm (a seat, a night, a cure, a lesson). As `buy`,
+/// except nothing is stocked: the firm must have capacity left this slot (its service line's stations, staff
+/// present) and the buyer has had it when this returns true. `life` then applies the practice. STUB: false.
+pub fn buy_service(_w: &mut World, _buyer: PersonId, _firm: FirmId, _good: GoodId) -> bool { false }
+
+/// Put goods into a household's stock (a gift, a hand-out, a harvest of their own, loot). REAL.
+pub fn give_stock(w: &mut World, h: HouseholdId, good: GoodId, qty: f32) {
+    if qty.is_nan() || qty <= 0.0 { return; }
+    if let Some(s) = w.households.get_mut(h.ix()).and_then(|h| h.stock.get_mut(good.ix())) { *s += qty; }
+}
+/// Take up to `qty` of a good out of a household's stock (a practice using it up, a theft, a seizure). Returns
+/// what was taken. `life` calls this for every practice's inputs. REAL.
+pub fn take_stock(w: &mut World, h: HouseholdId, good: GoodId, qty: f32) -> f32 {
+    if qty.is_nan() || qty <= 0.0 { return 0.0; }
+    let Some(s) = w.households.get_mut(h.ix()).and_then(|h| h.stock.get_mut(good.ix())) else { return 0.0 };
+    let took = qty.min(s.max(0.0));
+    *s -= took;
+    took
+}
+/// As `give_stock` / `take_stock`, for a firm's stock (an agency's granary, a seizure, a builder's materials). REAL.
+pub fn give_firm_stock(w: &mut World, f: FirmId, good: GoodId, qty: f32) {
+    if qty.is_nan() || qty <= 0.0 { return; }
+    if let Some(s) = w.firms.get_mut(f.ix()).and_then(|f| f.stock.get_mut(good.ix())) { *s += qty; }
+}
+pub fn take_firm_stock(w: &mut World, f: FirmId, good: GoodId, qty: f32) -> f32 {
+    if qty.is_nan() || qty <= 0.0 { return 0.0; }
+    let Some(s) = w.firms.get_mut(f.ix()).and_then(|f| f.stock.get_mut(good.ix())) else { return 0.0 };
+    let took = qty.min(s.max(0.0));
+    *s -= took;
+    took
+}
+
+/// A buyer who is not a person at a counter - a firm after inputs, an agency filling a granary, `housing` after
+/// building materials - buys up to `qty` of a good at no more than `max_price`, from the sellers it knows or from
+/// the traders when they are in. Goods go to `into` (a firm's stock; None = they are used at once by the caller).
+/// Returns (quantity bought, coins paid). STUB: nothing.
+pub fn procure(_w: &mut World, _buyer: Owner, _good: GoodId, _qty: f32, _max_price: f32, _into: Option<FirmId>) -> (f32, f32) { (0.0, 0.0) }
+
+/// Goods are taken without payment from a firm's premises: only the goods move (to the thief's household). The
+/// thief's `law::attempt(Steal)` and `enforce::note_theft` are the caller's. Returns what was taken. STUB: nothing.
+pub fn steal(_w: &mut World, _thief: PersonId, _from: FirmId, _good: GoodId, _qty: f32) -> f32 { 0.0 }
+
+/// Are the outside traders in town today? REAL (reads `EconState`).
+pub fn traders_in(w: &World) -> bool { w.econ.traders_until.is_some_and(|d| w.day() <= d) }
+/// What the traders ask for a unit they bring in, and pay for one they take out, tariffs included
+/// (`GoodDef::outside_price` times `Outside::sell` / `buy`, narrowed by `Capability::Carriage`). None for goods
+/// they do not carry, or when they are away. STUB: none.
+pub fn import_price(_w: &World, _good: GoodId) -> Option<f32> { None }
+pub fn export_price(_w: &World, _good: GoodId) -> Option<f32> { None }
+
+// ------------------------------------------------------------ lending
+
+/// Make a loan: move `principal` from lender to borrower and record what is owed. Refused if the lender has not
+/// the coin. The parties' `law::attempt(Lend / Borrow)` and `law::price_bounds(Priced::Interest)` are the
+/// caller's (whoever arranged it: a bank's manager, an agency with a `lend` task, a neighbour). REAL.
+pub fn lend(w: &mut World, lender: Owner, borrower: Owner, principal: f32, rate: f32, weekly_due: f32, secured_on: Option<BuildingId>) -> Option<LoanId> {
+    if principal.is_nan() || principal <= 0.0 || w.purse(lender) + 1e-3 < principal { return None; }
+    let moved = w.transfer(lender, borrower, principal);
+    if moved <= 0.0 { return None; }
+    let day = w.day();
+    let id = w.add_loan(Loan { id: LoanId(0), lender, borrower, principal: moved, rate, weekly_due, secured_on, since: day, missed: 0, closed: false });
+    for o in [lender, borrower] {
+        match o { Owner::Household(h) => w.households[h.ix()].loans.push(id), Owner::Firm(f) => w.firms[f.ix()].loans.push(id), _ => {} }
+    }
+    Some(id)
+}
+
+/// Pay toward a loan: up to `amount` from the borrower to the lender, interest first (as `Interest` income to a
+/// lending household's head through `law::pay_income`, by plain transfer to a firm or a treasury), the rest off
+/// the principal; closes the loan when nothing is owed. Returns what was paid. STUB: pays principal only.
+pub fn repay(w: &mut World, loan: LoanId, amount: f32) -> f32 {
+    let Some(l) = w.get_loan(loan) else { return 0.0 };
+    if l.closed { return 0.0; }
+    let (lender, borrower, owed) = (l.lender, l.borrower, l.principal);
+    let paid = w.transfer(borrower, lender, amount.min(owed));
+    let l = &mut w.loans[loan.ix()];
+    l.principal -= paid;
+    if l.principal <= 1e-3 { l.principal = 0.0; l.closed = true; }
+    paid
+}
+
+/// The terms on which this borrower could have `amount` just now from the lenders they know (a bank they keep
+/// coin with, an agency that lends, kin): (lender, daily rate). A lender judges the risk by what it can see - a
+/// record of income and of loans kept or missed, something to secure it on - and the better the town's
+/// `Capability::Reckoning`, the better it sees. STUB: none.
+pub fn loan_offer(_w: &World, _borrower: Owner, _amount: f32, _secured_on: Option<BuildingId>) -> Option<(Owner, f32)> { None }
+
+/// Put coin on deposit with a bank: the coin goes into the bank's till and the depositor holds a claim. Returns
+/// what was deposited. REAL.
+pub fn deposit(w: &mut World, who: Owner, bank: FirmId, amount: f32) -> f32 {
+    if !w.get_firm(bank).is_some_and(|f| f.open && f.bank.is_some()) { return 0.0; }
+    let moved = w.transfer(who, Owner::Firm(bank), amount);
+    if moved <= 0.0 { return 0.0; }
+    let book = &mut w.firms[bank.ix()].bank.as_mut().expect("checked above").deposits;
+    match book.iter_mut().find(|(o, _)| *o == who) { Some(e) => e.1 += moved, None => book.push((who, moved)) }
+    if let Owner::Household(h) = who {
+        let d = &mut w.households[h.ix()].deposits;
+        match d.iter_mut().find(|(b, _)| *b == bank) { Some(e) => e.1 += moved, None => d.push((bank, moved)) }
+    }
+    moved
+}
+
+/// Draw coin out of a bank: up to `amount` of what the depositor is owed, and no more than the till holds.
+/// Returns what was paid out. A bank that pays less than was rightly asked has failed: when this module is
+/// written that must set off its failure (the run, the loss to depositors, `close_firm`). STUB: pays what it can
+/// and leaves the rest owed.
+pub fn withdraw(w: &mut World, who: Owner, bank: FirmId, amount: f32) -> f32 {
+    let Some(owed) = w.get_firm(bank).and_then(|f| f.bank.as_ref()).map(|b| b.deposit_of(who)) else { return 0.0 };
+    let paid = w.transfer(Owner::Firm(bank), who, amount.min(owed));
+    if paid <= 0.0 { return 0.0; }
+    let book = &mut w.firms[bank.ix()].bank.as_mut().expect("checked above").deposits;
+    if let Some(e) = book.iter_mut().find(|(o, _)| *o == who) { e.1 -= paid; }
+    book.retain(|(_, v)| *v > 1e-3);
+    if let Owner::Household(h) = who {
+        let d = &mut w.households[h.ix()].deposits;
+        if let Some(e) = d.iter_mut().find(|(b, _)| *b == bank) { e.1 -= paid; }
+        d.retain(|(_, v)| *v > 1e-3);
+    }
+    paid
+}
+
+/// The act a firm's manager is about to do, as the law should see it: for `law::attempt` on the firm's behalf
+/// (making, selling, employing, lending). Fills in the firm, the place of the site, the good and recipe, and
+/// the firm's share of the market for the good. REAL.
+pub fn firm_act(w: &World, firm: FirmId, action: Action, site: BuildingId, good: Option<GoodId>, recipe: Option<RecipeId>, value: f32) -> crate::statute::Act {
+    let place = w.get_building(site).map(|b| b.place).unwrap_or(w.map.heart);
+    let mut act = crate::statute::Act::new(action, place, value).firm(firm);
+    act.good = good;
+    act.recipe = recipe;
+    act.building = Some(site);
+    act.parcel = w.get_building(site).map(|b| b.parcel);
+    if let Some(g) = good { act.share_of_market = share_of_market(w, firm, g); act.price = w.get_firm(firm).and_then(|f| f.price_of(g)).unwrap_or(0.0); }
+    act
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::*;
+
+    #[test]
+    fn engagements_are_kept_on_both_sides() {
+        let (mut w, t) = tiny_world();
+        let common = w.codex.common;
+        let evening = Terms::Standing { days: 0b0000011, from: 72, slots: 8 };
+        assert!(!w.person(t.idle).works_for(t.venue));
+        assert!(engage(&mut w, t.venue, t.idle, common, evening, 1.0, false));
+        assert!(w.person(t.idle).works_for(t.venue) && w.firm(t.venue).staff.contains(&t.idle));
+        // The same hours again elsewhere would mean being in two places at once.
+        assert!(!engage(&mut w, t.works, t.idle, common, evening, 1.0, false));
+        leave_engagement(&mut w, t.idle, t.venue, "left");
+        assert!(w.person(t.idle).jobs.is_empty() && !w.firm(t.venue).staff.contains(&t.idle));
+        // Someone with two engagements can drop one and keep the other.
+        assert_eq!(w.person(t.two_jobs).jobs.len(), 2);
+        let keep = w.person(t.two_jobs).jobs[1].firm;
+        let drop = w.person(t.two_jobs).jobs[0].firm;
+        leave_engagement(&mut w, t.two_jobs, drop, "left");
+        assert_eq!(w.person(t.two_jobs).jobs.len(), 1);
+        assert_eq!(w.person(t.two_jobs).jobs[0].firm, keep);
+        assert!(check(&w).is_empty(), "{:?}", check(&w));
+    }
+
+    #[test]
+    fn stock_and_gigs_move_as_asked() {
+        let (mut w, t) = tiny_world();
+        let g = a_consumable(&w);
+        let h = w.person(t.tenant).household;
+        let had = w.household(h).has(g);
+        give_stock(&mut w, h, g, 3.0);
+        assert_eq!(take_stock(&mut w, h, g, 1e9), had + 3.0);
+        assert_eq!(w.household(h).has(g), 0.0);
+        let before = w.coin();
+        let day = w.day();
+        let (common, place) = (w.codex.common, w.map.heart);
+        let poster = Owner::Household(w.person(t.owner).household);
+        let gig = post_gig(&mut w, poster, place, common, day, 40, 8, 4.0);
+        assert!(take_gig(&mut w, t.idle, gig) && !take_gig(&mut w, t.tenant, gig));
+        assert_eq!(gig_done(&mut w, t.idle, gig, 4), 2.0); // half done, half paid
+        assert!(w.gig(gig).is_none());
+        assert!((w.coin() - before).abs() < 1e-3);
+    }
+
+    #[test]
+    fn deposits_and_loans_are_claims_not_coin() {
+        let (mut w, t) = tiny_world();
+        let before = w.coin();
+        let h = w.person(t.tenant).household;
+        let who = Owner::Household(h);
+        let put = deposit(&mut w, who, t.bank, 10.0);
+        assert_eq!(put, 10.0);
+        assert_eq!(w.household(h).deposited(), 10.0);
+        assert_eq!(w.firm(t.bank).bank.as_ref().unwrap().deposit_of(who), 10.0);
+        assert_eq!(deposit(&mut w, who, t.works, 5.0), 0.0); // not a bank
+        let loan = lend(&mut w, Owner::Firm(t.bank), Owner::Firm(t.works), 8.0, 0.001, 1.0, None).unwrap();
+        assert!(w.firm(t.works).loans.contains(&loan) && w.firm(t.bank).loans.contains(&loan));
+        assert_eq!(repay(&mut w, loan, 3.0), 3.0);
+        assert_eq!(w.loan(loan).principal, 5.0);
+        assert_eq!(withdraw(&mut w, who, t.bank, 4.0), 4.0);
+        assert_eq!(w.household(h).deposited(), 6.0);
+        assert!((w.coin() - before).abs() < 1e-3);
+        assert!(check(&w).is_empty(), "{:?}", check(&w));
+    }
+
+    #[test]
+    fn a_line_needs_the_right_premises() {
+        let (mut w, t) = tiny_world();
+        let line = w.firm(t.works).lines[0];
+        let other = w.codex.recipes.iter().find(|r| r.building != w.building(line.site).kind && w.codex.recipe_known(r.id)).unwrap().id;
+        assert!(add_line(&mut w, t.works, other, line.site, 1).is_err());
+        assert!(add_line(&mut w, t.works, line.recipe, line.site, 3).is_ok());
+        assert_eq!(w.firm(t.works).lines.iter().find(|l| l.recipe == line.recipe).unwrap().stations, 3);
+        let unknown = w.codex.recipes.iter().find(|r| !w.codex.recipe_known(r.id)).unwrap().id;
+        assert!(add_line(&mut w, t.works, unknown, line.site, 1).unwrap_err().contains("knows"));
     }
 }
-/// Reference price of what a firm sells: a unit of its good, a cup, a treatment, a day of school.
-pub(crate) fn base_price(kind: FirmKind) -> f32 {
-    match kind { FirmKind::Tavern => 2.2, FirmKind::Clinic => 7.0, FirmKind::School => 0.8, _ => kind.output().map(|g| g.base_price()).unwrap_or(0.0) }
-}
-/// A tavern measure is about half a unit of ale, so a legal price for ale binds a cup at this fraction.
-pub(crate) fn measure(kind: FirmKind) -> f32 { if kind == FirmKind::Tavern { 0.6 } else { 1.0 } }

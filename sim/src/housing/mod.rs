@@ -1,0 +1,450 @@
+//! Housing and land: tenure, letting and selling, lodging and sleeping rough,
+//! guests and their hosts, building and decay, land values, zoning as it binds.
+//!
+//! STATUS: contract and skeleton. Bodies marked REAL are the bookkeeping
+//! doors and already work; bodies marked STUB do the least that is safe.
+//! v1's `sim/legacy/economy/housing.rs` (rents, arrears, eviction, the weekly
+//! market, building) is the nearest thing to port; most of this is new.
+//!
+//! What this module owns
+//! ---------------------
+//!  * `Household::housing` and `Household::home` - how each household is housed (`move_in`, `vacate`, `take_in`,
+//!    `take_room`, `sleep_rough`). Housing is a state, not a fact: it changes when it suits the household
+//!    (`seek`: nearer work, a district whose rules they prefer, something they can afford) or is forced on it.
+//!  * `Unit::tenure` and `Unit::ask`; `Building::condition`, `Building::value`, `Building::standing`;
+//!    `Parcel::land_value`, `Parcel::ext`; `World::housing`.
+//!  * Changes of ownership of land and buildings *by sale* (`convey`). (`World::set_parcel_owner` is the
+//!    bookkeeping under it; `law` uses the same door for seizures.)
+//!  * Building (`build`), upkeep and decay (`repair`, `damage`, the nightly wear), and the growth of the town:
+//!    vacant parcels built on, the edge subdivided when land inside is dear (`worldgen::subdivide`).
+//!
+//! How the pieces meet
+//! -------------------
+//!  * **Rent** is collected here at the day's close: from the tenant's purse to the building's owner - through
+//!    `law::pay_income(.., IncomeKind::Rent)` when the owner is a household (to its head), by `World::transfer`
+//!    when a firm or a jurisdiction - after `law::price_bounds(Priced::Rent, ..)` and `law::subsidy`. Unpaid rent
+//!    is `Tenure::Lease::arrears`; a landlord decides for themselves when to evict (`law::attempt(Let)` governs
+//!    letting; eviction emits `EventKind::Eviction`).
+//!  * **Asking rents and prices** are each owner's own, adjusted by how long a thing has stood empty or how many
+//!    came asking. No rule may set a rent from "the market".
+//!  * **Search is short.** A household looks at a handful of units on offer (`HousingState::to_let`), never all.
+//!  * **Guests.** A household with nowhere to go asks kin and friends; hosts decide by their regard for the
+//!    guests (`decide::regard`), how crowded they would be and how long it has been. Nobody is obliged.
+//!  * **What a home does for people** reaches them only through `life`: it asks `home_quality` and `crowding`
+//!    when someone rests or sleeps, and `public::effect_at(.., Amenity)` for the neighbourhood.
+//!  * **Building** is done by whoever finds it worth the cost: `build` checks the law (`law::may_build`,
+//!    `law::attempt(Build)`), the storeys the town knows how to raise (`storey_limit`), and then needs materials
+//!    (`economy::procure`) and builder-hours (gigs: `economy::post_gig` in the builder's craft at the parcel)
+//!    before `World::add_building` stands it up.
+//!  * **Decay.** Every building loses condition each night unless its upkeep is met. Private owners meet it (or
+//!    not) here; a public work is kept up by an agency or by subscription (`public`), which call `repair`.
+//!
+//! Cost: the day's routines may walk all buildings and households once. Nothing here runs per slot.
+use crate::types::*;
+use serde::{Deserialize, Serialize};
+
+/// A building going up.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Site {
+    pub parcel: ParcelId,
+    pub kind: BuildingTypeId,
+    pub storeys: u8,
+    pub name: String,
+    /// Who is having it built (and will own it; they must own the parcel).
+    pub owner: Owner,
+    /// Builder-hours and materials still wanted.
+    pub hours_left: f32,
+    pub materials_left: Vec<(GoodId, f32)>,
+    pub started: i32,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HousingState {
+    /// Dwellings and rooms standing empty and on offer: what a searching household draws its handful from.
+    pub to_let: Vec<UnitId>,
+    /// Parcels (with whatever stands on them) on offer for sale, each at its `ParcelExt::ask`.
+    pub for_sale: Vec<ParcelId>,
+    /// Buildings going up.
+    pub sites: Vec<Site>,
+    /// Who has each nightly room tonight.
+    pub rooms_taken: Vec<(UnitId, HouseholdId)>,
+}
+
+/// Per-parcel state private to this module. Extend freely.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParcelExt {
+    /// What its owner asks for it (land and building together), if it is for sale.
+    pub ask: Option<f32>,
+    /// Days it has stood for sale, or vacant.
+    pub idle_days: u32,
+}
+
+/// Per-household state private to this module. Extend freely.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HouseholdExt {
+    /// Households staying with this one as guests. Mirrors their `Housing::Guest`.
+    pub guests: Vec<HouseholdId>,
+    /// The day it last looked for somewhere (else) to live.
+    pub looked_day: i32,
+}
+
+/// What it takes to put up (or keep up) so much floor of a building type.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cost {
+    pub materials: Vec<(GoodId, f32)>,
+    /// Hours in the builder's craft.
+    pub hours: f32,
+    pub skill: SkillId,
+    /// What that comes to at the codex's base prices and wage: a yardstick, not a quote.
+    pub coins: f32,
+}
+
+// ------------------------------------------------------------ how a household is housed
+
+/// The household that lives in a dwelling or has a room tonight (not counting guests). Looks at the unit's tenure
+/// and its owner's own housing: cheap. REAL.
+pub fn occupant(w: &World, unit: UnitId) -> Option<HouseholdId> {
+    let u = w.get_unit(unit)?;
+    match u.tenure {
+        Tenure::Lease { tenant: Owner::Household(h), .. } => Some(h),
+        Tenure::Held => match w.unit_owner(unit) { Owner::Household(h) if w.households[h.ix()].housing == (Housing::Unit { unit }) => Some(h), _ => None },
+        Tenure::Nightly => w.housing.rooms_taken.iter().find(|(r, _)| *r == unit).map(|(_, h)| *h),
+        _ => None,
+    }
+}
+
+/// A household makes a dwelling its home: as its owner (`rent` None; they must own the building) or on a lease
+/// at `rent` coins a day. It leaves wherever it was first (`vacate`). No coin moves and nobody is asked here:
+/// the search, the landlord's consent, `law::attempt(Dwell)` / `(Let)` and rent bounds are `seek`'s business.
+/// False if the unit is not a dwelling, is taken, or (for an owner) is not theirs. REAL.
+pub fn move_in(w: &mut World, h: HouseholdId, unit: UnitId, rent: Option<f32>) -> bool {
+    let (Some(u), true) = (w.get_unit(unit), h.ix() < w.households.len()) else { return false };
+    if u.kind != UnitKind::Dwelling || occupant(w, unit).is_some_and(|o| o != h) { return false; }
+    let owner = w.unit_owner(unit);
+    let tenure = match rent {
+        None if owner == Owner::Household(h) => Tenure::Held,
+        None => return false,
+        Some(r) => Tenure::Lease { tenant: Owner::Household(h), rent: r.max(0.0), since: w.day(), arrears: 0.0 },
+    };
+    if w.households[h.ix()].housing != (Housing::Unit { unit }) { vacate(w, h, "moved"); }
+    w.units[unit.ix()].tenure = tenure;
+    w.households[h.ix()].housing = Housing::Unit { unit };
+    w.housing.to_let.retain(|x| *x != unit);
+    true
+}
+
+/// A household leaves wherever it is housed and is, for the moment, without a roof (`Housing::Rough`): its lease
+/// ends (arrears are written off - a landlord who wants them must have had them before the door closed), its
+/// dwelling stands vacant, its room is free, its hosts are rid of it. Its own guests stay where they are, housed
+/// for as long as whoever next holds the dwelling will have them: `home_place_of` follows the host. REAL.
+pub fn vacate(w: &mut World, h: HouseholdId, _why: &str) {
+    let Some(hh) = w.households.get(h.ix()) else { return };
+    match hh.housing {
+        Housing::Unit { unit } => if let Some(u) = w.units.get_mut(unit.ix()) { u.tenure = Tenure::Vacant; if !w.housing.to_let.contains(&unit) { w.housing.to_let.push(unit); } },
+        Housing::Nightly { unit } => w.housing.rooms_taken.retain(|(r, x)| !(*r == unit && *x == h)),
+        Housing::Guest { host, .. } => if let Some(x) = w.households.get_mut(host.ix()) { x.home.guests.retain(|g| *g != h); },
+        Housing::Rough => {}
+    }
+    w.households[h.ix()].housing = Housing::Rough;
+}
+
+/// A household takes another in as guests. The asking and the hosts' consent are `seek`'s. False if the host has
+/// no roof of its own to share or the two are the same. REAL.
+pub fn take_in(w: &mut World, host: HouseholdId, guest: HouseholdId) -> bool {
+    if host == guest || guest.ix() >= w.households.len() || w.home_unit_of(host).is_none() { return false; }
+    if matches!(w.households[host.ix()].housing, Housing::Guest { host: x, .. } if x == guest) { return false; }
+    vacate(w, guest, "taken in");
+    let day = w.day();
+    w.households[guest.ix()].housing = Housing::Guest { host, since: day };
+    if !w.households[host.ix()].home.guests.contains(&guest) { w.households[host.ix()].home.guests.push(guest); }
+    true
+}
+
+/// A household takes a room for tonight at what its keeper asks. Must: `law::attempt(Lodge)`; the night is a
+/// service bought from the firm that runs the lodging (`economy::buy_service` for the service good its recipe
+/// yields), so the keeper's price, the law's bounds and the tax are settled there; then the room is theirs until
+/// morning. STUB: takes the room if it is free; nothing is paid.
+pub fn take_room(w: &mut World, h: HouseholdId, unit: UnitId) -> bool {
+    let (Some(u), true) = (w.get_unit(unit), h.ix() < w.households.len()) else { return false };
+    if u.kind != UnitKind::Room || u.tenure != Tenure::Nightly || w.housing.rooms_taken.iter().any(|(r, _)| *r == unit) { return false; }
+    vacate(w, h, "took a room");
+    w.housing.rooms_taken.push((unit, h));
+    w.households[h.ix()].housing = Housing::Nightly { unit };
+    true
+}
+
+/// Let a unit to a firm (stations, a stall, an office) at `rent` a day; the firm takes the site
+/// (`economy::take_site`). As with `move_in`, the bargain itself is the caller's. False if the unit is not free. REAL.
+pub fn lease(w: &mut World, unit: UnitId, firm: FirmId, rent: f32) -> bool {
+    let (Some(u), true) = (w.get_unit(unit), firm.ix() < w.firms.len()) else { return false };
+    if !matches!(u.tenure, Tenure::Vacant) || matches!(u.kind, UnitKind::Dwelling | UnitKind::Room) { return false; }
+    let building = u.building;
+    w.units[unit.ix()].tenure = Tenure::Lease { tenant: Owner::Firm(firm), rent: rent.max(0.0), since: w.day(), arrears: 0.0 };
+    w.housing.to_let.retain(|x| *x != unit);
+    crate::economy::take_site(w, firm, building)
+}
+
+/// The household looks for somewhere (better) to live, by what it can afford and what would better its members'
+/// lives: a handful of units on offer, buying against leasing, a room by the night, kin or friends who would take
+/// them in, or the street. Called by `life` when someone spends an hour at it (`Activity::Seek`), and from this
+/// module's morning for households newly without a home. True if they moved. STUB: nobody moves.
+pub fn seek(_w: &mut World, _h: HouseholdId) -> bool { false }
+
+/// How good a place to rest the household's home is, about 0..=1 and more for the best: the unit's quality, worn
+/// by the building's condition, shared out as it is crowded. 0 for those sleeping rough. `life` reads this when
+/// someone sleeps or rests at home (it scales what the practice yields in Rest and Comfort). REAL.
+pub fn home_quality(w: &World, h: HouseholdId) -> f32 {
+    let Some(unit) = w.home_unit_of(h) else { return 0.0 };
+    let u = &w.units[unit.ix()];
+    let b = &w.buildings[u.building.ix()];
+    u.quality * (0.4 + 0.6 * b.condition.clamp(0.0, 1.0)) / crowding(w, unit).max(1.0).sqrt()
+}
+
+/// How crowded a dwelling is: people living in it (the household and any guests) for each four it comfortably
+/// holds (1.0 = comfortably full). REAL.
+pub fn crowding(w: &World, unit: UnitId) -> f32 {
+    let Some(h) = occupant(w, unit) else { return 0.0 };
+    let hh = &w.households[h.ix()];
+    let people = hh.members.len() + hh.home.guests.iter().filter_map(|g| w.households.get(g.ix())).map(|g| g.members.len()).sum::<usize>();
+    people as f32 / 4.0
+}
+
+/// How many units (of every kind) an owner holds, in all their buildings. What the law's `units_owned` reads. REAL.
+pub fn units_owned(w: &World, o: Owner) -> u32 {
+    w.holdings_of(o).map(|h| h.buildings.iter().filter_map(|b| w.buildings.get(b.ix())).filter(|b| b.standing).map(|b| b.units.len() as u32).sum()).unwrap_or(0)
+}
+
+/// Does this owner let anything to anyone? (A landlord, as the record shows it.) REAL.
+pub fn is_landlord(w: &World, o: Owner) -> bool {
+    w.holdings_of(o).is_some_and(|h| h.buildings.iter().filter_map(|b| w.buildings.get(b.ix())).any(|b| b.units.iter().any(|u| matches!(w.units[u.ix()].tenure, Tenure::Lease { .. } | Tenure::Nightly))))
+}
+
+// ------------------------------------------------------------ land and buildings
+
+/// Sell a parcel, with whatever stands on it, to a new owner for `price` coins: the coin goes from buyer to
+/// seller (`World::transfer`; refused if the buyer has not got it), the parcel and building change hands, units
+/// the seller held pass to the buyer as held, leases run on with the new owner as landlord. A household that
+/// sells its own home is housed there no longer (`vacate`) unless the buyer lets it stay. The parties'
+/// `law::attempt(OwnProperty)` (with `units_owned` as it would then be) is the caller's. `price` 0 is a gift or a
+/// seizure. False if refused. REAL.
+pub fn convey(w: &mut World, parcel: ParcelId, to: Owner, price: f32) -> bool {
+    let Some(pc) = w.get_parcel(parcel) else { return false };
+    let (from, building) = (pc.owner, pc.building);
+    if from == to { return false; }
+    if price > 0.0 {
+        if w.purse(to) + 1e-3 < price { return false; }
+        if from != Owner::None { w.transfer(to, from, price); }
+    }
+    // A seller living in what is sold has sold the roof over their head.
+    if let (Owner::Household(h), Some(b)) = (from, building) {
+        if let Housing::Unit { unit } = w.households[h.ix()].housing { if w.units[unit.ix()].building == b && w.units[unit.ix()].tenure == Tenure::Held { vacate(w, h, "sold"); } }
+    }
+    w.set_parcel_owner(parcel, to);
+    if let Some(b) = building {
+        w.set_building_owner(b, to);
+        // What stood empty in the seller's hands is the buyer's to use; if nobody owns it now, it stands vacant.
+        let units = w.buildings[b.ix()].units.clone();
+        for u in units {
+            let t = &mut w.units[u.ix()].tenure;
+            if to == Owner::None && *t == Tenure::Held { *t = Tenure::Vacant; }
+            if to != Owner::None && *t == Tenure::Vacant && w.buildings[b.ix()].firms.is_empty() { *t = Tenure::Held; }
+        }
+    }
+    w.parcels[parcel.ix()].ext.ask = None;
+    w.housing.for_sale.retain(|x| *x != parcel);
+    true
+}
+
+/// The most storeys the town knows how to raise for a building type: the type's own limit plus what
+/// `Capability::Storeys` has added. REAL.
+pub fn storey_limit(w: &World, kind: BuildingTypeId) -> u8 {
+    w.codex.buildings.get(kind.ix()).map(|t| t.max_storeys.max(1).saturating_add(w.codex.level(crate::codex::Capability::Storeys))).unwrap_or(1)
+}
+
+/// What it takes to put up `floor` tiles (footprint times storeys) of a building type: its materials and
+/// builder-hours per ten tiles, scaled, the hours eased by `Capability::Raising`. REAL.
+pub fn build_cost(w: &World, kind: BuildingTypeId, floor: f32) -> Cost {
+    let Some(t) = w.codex.buildings.get(kind.ix()) else { return Cost { materials: Vec::new(), hours: 0.0, skill: w.codex.common, coins: 0.0 } };
+    let k = floor.max(0.0) / 10.0;
+    let ease = 1.0 + 0.2 * w.codex.level(crate::codex::Capability::Raising) as f32;
+    Cost { materials: t.materials.iter().map(|(g, q)| (*g, q * k)).collect(), hours: t.build_hours * k / ease, skill: t.builder, coins: w.codex.build_cost(kind) * k }
+}
+
+/// What a day's upkeep of a standing building takes: `BuildingType::upkeep` of its building cost each year. REAL.
+pub fn upkeep_cost(w: &World, building: BuildingId) -> Cost {
+    let Some(b) = w.get_building(building) else { return Cost { materials: Vec::new(), hours: 0.0, skill: w.codex.common, coins: 0.0 } };
+    let t = w.codex.building(b.kind);
+    let full = build_cost(w, b.kind, b.rect.area() as f32 * b.storeys as f32);
+    let k = t.upkeep / DAYS_PER_YEAR as f32;
+    Cost { materials: full.materials.iter().map(|(g, q)| (*g, q * k)).collect(), hours: full.hours * k, skill: full.skill, coins: full.coins * k }
+}
+
+/// Begin putting up a building on a parcel the owner holds. Must: refuse a parcel that is built on or not
+/// theirs, a type not yet known (`Codex::building_known`), more storeys than `storey_limit`, a footprint the
+/// parcel cannot hold, and whatever `law::may_build` refuses (unless the permit is bought:
+/// `enforce::offer_bribe`); run the owner's `law::attempt(Build)`; then open a `Site` and, morning by morning,
+/// buy its materials (`economy::procure`) and post gigs for its builder-hours at the parcel, paying as it goes;
+/// when nothing is left wanting, `World::add_building` and chronicle it. Err says why not, in words for the
+/// player or a diary. STUB: checks, and opens the site; nothing yet works on it.
+pub fn build(w: &mut World, owner: Owner, parcel: ParcelId, kind: BuildingTypeId, storeys: u8, name: &str) -> Result<(), String> {
+    let Some(pc) = w.get_parcel(parcel) else { return Err("there is no such parcel".into()) };
+    let Some(t) = w.codex.buildings.get(kind.ix()) else { return Err("there is no such kind of building".into()) };
+    if pc.owner != owner { return Err("that land is not theirs to build on".into()); }
+    if pc.building.is_some() || w.housing.sites.iter().any(|s| s.parcel == parcel) { return Err("that parcel is already built on".into()); }
+    if !w.codex.building_known(kind) { return Err(format!("nobody here yet knows how to build a {}", t.name)); }
+    if storeys > storey_limit(w, kind) { return Err(format!("nobody here can raise a {} of {} storeys", t.name, storeys)); }
+    if pc.rect.w < t.min_size.0 as i32 || pc.rect.h < t.min_size.1 as i32 { return Err(format!("the parcel is too small for a {}", t.name)); }
+    let floor = pc.rect.area() as f32 * storeys.max(1) as f32;
+    let units = if UnitKind::of_class(t.class).is_some() { ((t.units_per_10 * floor / 10.0).round() as u32).max(1) } else { 0 };
+    if let Err((sid, _)) = crate::law::may_build(w, parcel, kind, storeys.max(1), units) {
+        return Err(match w.statute(sid) { Some(s) => format!("\"{}\" does not allow a {} there", s.title, t.name), None => format!("the zoning does not allow a {} there", t.name) });
+    }
+    let cost = build_cost(w, kind, floor);
+    let day = w.day();
+    w.housing.sites.push(Site { parcel, kind, storeys: storeys.max(1), name: name.to_string(), owner, hours_left: cost.hours, materials_left: cost.materials, started: day });
+    Ok(())
+}
+
+/// Work and materials have been put into a standing building's upkeep: its condition rises by `amount` (to at
+/// most 1). Called by this module for private owners and by `public` for works kept up by agencies and
+/// subscriptions, after they have spent what `upkeep_cost` says. REAL.
+pub fn repair(w: &mut World, building: BuildingId, amount: f32) {
+    if let Some(b) = w.buildings.get_mut(building.ix()) { if b.standing && amount > 0.0 { b.condition = (b.condition + amount).min(1.0); } }
+}
+
+/// Harm done to a building at a stroke (a hazard of ruin, a rising): it loses `share` of full condition; at
+/// nothing it falls (`fall`). Stocks kept in it are `public`'s and `economy`'s to spoil. REAL.
+pub fn damage(w: &mut World, building: BuildingId, share: f32) {
+    let Some(b) = w.buildings.get_mut(building.ix()) else { return };
+    if !b.standing || share.is_nan() || share <= 0.0 { return; }
+    b.condition = (b.condition - share).max(0.0);
+    if b.condition <= 0.0 { fall(w, building); }
+}
+
+/// A building falls or is pulled down: those who lived in it are without a roof (`vacate`), firms lose their
+/// premises there (`economy::leave_site`), anyone inside is put out into the street of the district, and the
+/// parcel is free to build on again. The record stays, `standing == false`. REAL.
+pub fn fall(w: &mut World, building: BuildingId) {
+    let Some(b) = w.get_building(building) else { return };
+    if !b.standing { return; }
+    let (units, firms, place, parcel, name) = (b.units.clone(), b.firms.clone(), b.place, b.parcel, b.name.clone());
+    for u in &units {
+        if let Some(h) = occupant(w, *u) { vacate(w, h, "the building fell"); }
+        w.units[u.ix()].tenure = Tenure::Vacant;
+        w.housing.to_let.retain(|x| x != u);
+    }
+    w.housing.rooms_taken.retain(|(r, _)| !units.contains(r));
+    for f in firms { crate::economy::leave_site(w, f, building); }
+    let street = w.street_of(w.jur_of_place(place));
+    let inside: Vec<PersonId> = w.people_at(place).to_vec();
+    for p in inside { w.set_loc(p, street); crate::life::interrupt(w, p); }
+    let b = &mut w.buildings[building.ix()];
+    b.standing = false;
+    b.condition = 0.0;
+    b.value = 0.0;
+    if w.parcels[parcel.ix()].building == Some(building) { w.parcels[parcel.ix()].building = None; }
+    w.chronicle("land", format!("{name} has fallen."));
+}
+
+// ------------------------------------------------------------ time
+
+/// Morning: households without a roof look for one (`seek`); landlords with arrears decide whether to evict;
+/// owners reprice what stands empty; sites are worked on (materials bought, gigs posted); those with coin and
+/// reason weigh building or buying; land values are reckoned (from what nearby parcels fetch, the amenity of
+/// the place, the roads); when land inside is dear, the edge is subdivided. Nightly rooms are freed. STUB:
+/// frees the rooms.
+pub fn start_of_day(w: &mut World) {
+    let taken = std::mem::take(&mut w.housing.rooms_taken);
+    for (_, h) in taken { if let Some(hh) = w.households.get_mut(h.ix()) { if matches!(hh.housing, Housing::Nightly { .. }) { hh.housing = Housing::Rough; } } }
+}
+
+/// The day's close: rents fall due and are paid or go to arrears (see the module comment for the doors);
+/// owners pay for upkeep or let things slide; every building wears a little, and what reaches nothing falls. STUB.
+pub fn end_of_day(_w: &mut World) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::*;
+
+    #[test]
+    fn households_move_between_the_ways_of_being_housed() {
+        let (mut w, t) = tiny_world();
+        let tenants = w.person(t.tenant).household;
+        let guests = w.person(t.idle).household;
+        let Housing::Unit { unit } = w.household(tenants).housing else { panic!("the tenants lease a dwelling") };
+        assert!(matches!(w.unit(unit).tenure, Tenure::Lease { .. }));
+        assert_eq!(occupant(&w, unit), Some(tenants));
+        assert!(matches!(w.household(guests).housing, Housing::Guest { .. }));
+        assert!(w.home_place_of(guests).is_some());
+        assert!(home_quality(&w, tenants) > 0.0);
+        // The guests take the lease over; the tenants are on the street, then taken in by the guests in turn.
+        vacate(&mut w, tenants, "left");
+        assert_eq!(w.household(tenants).housing, Housing::Rough);
+        assert_eq!(w.unit(unit).tenure, Tenure::Vacant);
+        assert!(w.home_place_of(tenants).is_none() && home_quality(&w, tenants) == 0.0);
+        assert!(move_in(&mut w, guests, unit, Some(1.0)));
+        assert!(!move_in(&mut w, tenants, unit, Some(1.0))); // taken
+        assert!(!move_in(&mut w, tenants, unit, None)); // and not theirs
+        assert!(take_in(&mut w, guests, tenants));
+        assert_eq!(w.home_place_of(tenants), w.home_place_of(guests));
+        assert!(crowding(&w, unit) > 0.5);
+        assert!(check(&w).is_empty(), "{:?}", check(&w));
+    }
+
+    #[test]
+    fn land_changes_hands_for_coin() {
+        let (mut w, t) = tiny_world();
+        let before = w.coin();
+        let buyer = Owner::Household(w.person(t.tenant).household);
+        let seller = w.parcel(t.vacant_parcel).owner;
+        let had = w.purse(buyer);
+        assert!(!convey(&mut w, t.vacant_parcel, buyer, had + 1.0)); // cannot pay
+        assert!(convey(&mut w, t.vacant_parcel, buyer, 5.0));
+        assert_eq!(w.parcel(t.vacant_parcel).owner, buyer);
+        assert!(w.holdings_of(buyer).unwrap().parcels.contains(&t.vacant_parcel));
+        assert!(!w.holdings_of(seller).is_some_and(|h| h.parcels.contains(&t.vacant_parcel)));
+        assert!((w.coin() - before).abs() < 1e-3);
+        assert!(is_landlord(&w, Owner::Household(w.person(t.owner).household)));
+        assert!(units_owned(&w, Owner::Household(w.person(t.owner).household)) >= 2);
+    }
+
+    #[test]
+    fn building_asks_the_law_and_the_codex() {
+        let (mut w, t) = tiny_world();
+        let house = w.codex.landmarks.house;
+        let owner = w.parcel(t.vacant_parcel).owner;
+        assert!(build(&mut w, Owner::None, t.vacant_parcel, house, 1, "x").is_err() || owner == Owner::None);
+        assert!(build(&mut w, owner, t.vacant_parcel, house, 99, "x").unwrap_err().contains("storeys"));
+        let unknown = w.codex.buildings.iter().find(|b| !w.codex.building_known(b.id)).map(|b| b.id);
+        if let Some(u) = unknown { assert!(build(&mut w, owner, t.vacant_parcel, u, 1, "x").is_err()); }
+        w.parcel_mut(t.vacant_parcel).zone.forbid_types.push(house);
+        assert!(build(&mut w, owner, t.vacant_parcel, house, 1, "x").unwrap_err().contains("zoning"));
+        w.parcel_mut(t.vacant_parcel).zone = ZoneRules::default();
+        assert!(build(&mut w, owner, t.vacant_parcel, house, 1, "x").is_ok());
+        assert!(build(&mut w, owner, t.vacant_parcel, house, 1, "x").is_err()); // already going up
+        let c = build_cost(&w, house, 20.0);
+        assert!(c.hours > 0.0 && c.coins > 0.0);
+    }
+
+    #[test]
+    fn a_building_that_falls_puts_everyone_out() {
+        let (mut w, t) = tiny_world();
+        let tenants = w.person(t.tenant).household;
+        let Housing::Unit { unit } = w.household(tenants).housing else { panic!() };
+        let b = w.unit(unit).building;
+        let place = w.building(b).place;
+        w.set_loc(t.tenant, place);
+        damage(&mut w, b, 0.4);
+        assert!(w.building(b).standing);
+        damage(&mut w, b, 0.7);
+        assert!(!w.building(b).standing);
+        assert_eq!(w.household(tenants).housing, Housing::Rough);
+        assert_ne!(w.person(t.tenant).loc, place);
+        assert!(w.parcel(w.building(b).parcel).building.is_none());
+        assert!(check(&w).is_empty(), "{:?}", check(&w));
+    }
+}

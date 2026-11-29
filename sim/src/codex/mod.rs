@@ -683,3 +683,55 @@ fn norm(s: &str) -> String {
     let t = s.trim().to_lowercase().replace(['_', '-'], " ");
     t.strip_suffix('s').map(|x| x.to_string()).unwrap_or(t)
 }
+
+// ------------------------------------------------- additions for the core
+//
+// Small conveniences the core data model and the scopes need. Nothing above
+// is changed by them; they only read the tables.
+
+impl GoodClass {
+    pub fn name(self) -> &'static str { match self { GoodClass::Raw => "raw", GoodClass::Material => "material", GoodClass::Consumable => "consumable", GoodClass::Durable => "durable", GoodClass::Tool => "tool", GoodClass::Service => "service" } }
+}
+pub const ALL_BUILDING_CLASSES: [BuildingClass; 8] = [BuildingClass::Dwelling, BuildingClass::Lodging, BuildingClass::Works, BuildingClass::Ground, BuildingClass::Venue, BuildingClass::Store, BuildingClass::Hall, BuildingClass::Infra];
+impl BuildingClass {
+    pub fn name(self) -> &'static str {
+        match self { BuildingClass::Dwelling => "dwelling", BuildingClass::Lodging => "lodging", BuildingClass::Works => "works", BuildingClass::Ground => "ground", BuildingClass::Venue => "venue", BuildingClass::Store => "store", BuildingClass::Hall => "hall", BuildingClass::Infra => "infra" }
+    }
+    pub fn from_name(s: &str) -> Option<BuildingClass> { let n = norm(s); ALL_BUILDING_CLASSES.iter().copied().find(|c| norm(c.name()) == n) }
+}
+impl HazardKind {
+    pub fn name(self) -> &'static str { match self { HazardKind::Blight => "blight", HazardKind::Sickness => "sickness", HazardKind::Ruin => "ruin", HazardKind::Inundation => "inundation", HazardKind::Incursion => "incursion", HazardKind::Derangement => "derangement" } }
+}
+impl Capability {
+    pub fn from_name(s: &str) -> Option<Capability> { let n = s.trim().to_lowercase(); ALL_CAPABILITIES.iter().copied().find(|c| c.name() == n) }
+}
+
+impl Codex {
+    #[inline] pub fn resource(&self, r: ResourceId) -> &ResourceDef { &self.resources[r.ix()] }
+    #[inline] pub fn hazard(&self, h: HazardId) -> &HazardDef { &self.hazards[h.ix()] }
+    #[inline] pub fn field(&self, f: FieldId) -> &FieldDef { &self.fields[f.ix()] }
+    pub fn resource_named(&self, name: &str) -> Option<ResourceId> { let n = norm(name); self.resources.iter().find(|g| norm(&g.name) == n).map(|g| g.id) }
+    pub fn season_named(&self, name: &str) -> Option<SeasonId> { let n = norm(name); self.seasons.iter().find(|g| norm(&g.name) == n).map(|g| g.id) }
+    /// Is this recipe / practice / building type usable with what the town knows?
+    pub fn recipe_known(&self, r: RecipeId) -> bool { self.recipes.get(r.ix()).is_some_and(|x| self.has(x.tech)) }
+    pub fn practice_known(&self, p: PracticeId) -> bool { self.practices.get(p.ix()).is_some_and(|x| self.has(x.tech)) }
+    pub fn building_known(&self, b: BuildingTypeId) -> bool { self.buildings.get(b.ix()).is_some_and(|x| self.has(x.tech)) }
+    /// The multiple of an input a recipe needs with what is known (1.0 where no thrift has been found).
+    pub fn thrift(&self, r: RecipeId, g: GoodId) -> f32 { self.thrift_of.iter().filter(|(rr, gg, _)| *rr == r && *gg == g).map(|(_, _, f)| *f).product() }
+    /// What a recipe yields with what is known, as a multiple (1.0 where nothing has been found).
+    pub fn yield_now(&self, r: RecipeId) -> f32 { self.yield_of.get(r.ix()).copied().filter(|y| *y > 0.0).unwrap_or(1.0) }
+    /// Coins to put up ten tiles of floor of a building type at the base prices and the base wage.
+    pub fn build_cost(&self, b: BuildingTypeId) -> f32 {
+        let Some(t) = self.buildings.get(b.ix()) else { return 0.0 };
+        t.materials.iter().map(|(g, q)| self.goods.get(g.ix()).map(|d| d.base_price).unwrap_or(0.0) * q).sum::<f32>() + t.build_hours * self.base_wage
+    }
+    /// How much a recipe troubles its neighbours, as one number: how far it lowers the pleasantness of the
+    /// place (`Effect::Amenity` below 1) plus how far it spreads sickness (`Effect::Contagion` above 1), per batch.
+    /// What a zone's `nuisance_max` is measured against.
+    pub fn nuisance_of(&self, r: RecipeId) -> f32 {
+        let Some(x) = self.recipes.get(r.ix()) else { return 0.0 };
+        x.nuisance.iter().map(|e| match e { Effect::Amenity { factor } => (1.0 - factor).max(0.0), Effect::Contagion { factor } => (factor - 1.0).max(0.0), _ => 0.0 }).sum()
+    }
+    /// What one who follows a craft is called ("glasswright"); "hand" for a craft the codex does not hold.
+    pub fn role_of(&self, s: SkillId) -> &str { self.skills.get(s.ix()).map(|d| d.role.as_str()).unwrap_or("hand") }
+}

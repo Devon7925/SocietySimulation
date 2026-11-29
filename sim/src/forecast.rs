@@ -1,7 +1,39 @@
 //! Foresight. People judge things they have not lived through by a forecast:
 //! the world is forked, the change applied, both branches run forward, and
 //! each person's wellbeing compared. How (and whether) this is done is a
-//! world setting, so different notions of foresight can be tried.
+//! world setting (`Settings::forecast`), so different notions of foresight
+//! can be tried.
+//!
+//! Forecasts are jobs with deadlines
+//! ---------------------------------
+//! A forecast is the costliest thing the simulation does - copies of the
+//! town run forward for weeks - so nobody waits on one. It is *requested*
+//! (`request(w, change, due_slot) -> JobId`) and *read* at its due slot
+//! (`result` / `take`): a legislator commissions one in the morning and has
+//! it the next morning; the player's is due a few slots on.
+//!
+//! **A job is always forecast from the town as it stood at the end of the
+//! slot it was requested in** (`Job::as_of`), whenever and wherever the
+//! computing is done. That is what makes these three paths give the same
+//! answer, and a run the same on any machine:
+//!
+//!  * No host helping (the default): the job is computed inline at the end of that very step.
+//!  * A host helping (`set_hosted(w, true)`): at the end of the step a snapshot of the town is kept
+//!    (`ForecastState::snaps`, one per slot in which anything was requested, saved with the world); the host
+//!    copies the world after the step, computes `compute(&copy, id)` on other threads, and hands the answer in
+//!    with `deliver`.
+//!  * A hosted job not delivered by its due slot is computed inline then, from the snapshot.
+//!
+//! Whichever happens, the result is not readable before the due slot, so nothing in the town can come to depend
+//! on how fast the host was.
+//!
+//! Inside a fork (`w.is_fork()`) nothing forks again: a forecast there is the plain first-order reading of the
+//! change (`law::direct_impact`), ready at once.
+//!
+//! The two futures of a forecast share their luck: the engine begins the random stream afresh each slot from
+//! `World::luck` and the slot's number, and both forks carry the same `luck` (one of the forecast's own, not the
+//! real world's: a forecast does not foresee the real dice). They differ by what the change makes people do and
+//! not by how the dice fell.
 use crate::polity::{Actor, ForecastSummary};
 use crate::rng::Rng;
 use crate::statute::Statute;
@@ -9,8 +41,11 @@ use crate::types::*;
 use crate::{decide, engine, gov, law, life};
 use serde::{Deserialize, Serialize};
 
+id_type!(JobId);
+
 /// Something whose consequences can be forecast.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Change {
     Enact(Statute),
     Repeal(StatuteId),
@@ -21,7 +56,7 @@ pub enum Change {
 }
 
 /// Predicted effect of a change on each person.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Forecast {
     /// Change in total wellbeing for each person, indexed by `PersonId` (0 for the absent).
     pub delta: Vec<f32>,
@@ -31,32 +66,32 @@ impl Forecast {
     pub fn of(&self, p: PersonId) -> f32 { self.delta.get(p.ix()).copied().unwrap_or(0.0) }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct ForecastState {
-    /// Number of forks run so far (for profiling and the UI).
-    pub forks_run: u32,
-    /// Forks run today, against the daily budget.
-    pub forks_today: u32,
-    /// Forecasts kept for bills and statutes people still have to form a view on.
-    pub stored: Vec<(StatuteId, Forecast)>,
-    /// The slot in which the town last ran a forecast on its people's behalf: at most one is run in
-    /// any slot, so that no single step of the clock carries the cost of several (see `try_forecast`).
-    #[serde(default)]
-    pub last_slot: Option<u32>,
-    /// Forecasts made today, by what was forecast (`key_of`): the same change is not forecast twice in a day.
-    #[serde(default)]
-    pub recent: Vec<(u64, i32, Forecast)>,
-    /// The town run ahead as it stands, with no change made: kept through the small hours so that
-    /// every forecast taken before the town wakes is set against the same future (see `baseline`).
-    #[serde(default)]
-    pub base: Vec<BaseRun>,
+/// A forecast asked for and not yet read.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Job {
+    pub id: JobId,
+    pub change: Change,
+    /// The slot boundary it is forecast from: the town as it stood when `World::slot` became this.
+    pub as_of: u32,
+    /// The slot from which its result may be read.
+    pub due: u32,
+    pub result: Option<Forecast>,
+    /// What was forecast, for not forecasting the same thing twice from the same moment (`key_of`).
+    pub key: Option<u64>,
+}
+
+/// The town as it stood at one slot boundary, kept for jobs a host is computing.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Snap {
+    pub as_of: u32,
+    pub world: Box<World>,
 }
 
 /// One run of the town ahead with nothing changed.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BaseRun {
-    /// The slot it was taken at, how far it ran, and which sample it is.
-    pub slot: u32,
+    /// The slot boundary it was run from, how far it ran, and which sample it is.
+    pub as_of: u32,
     pub horizon: u32,
     pub sample: u32,
     pub outcome: Outcome,
@@ -65,13 +100,16 @@ pub struct BaseRun {
 /// What a run ahead came to.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Outcome {
-    /// Mean total wellbeing of each person over the later part of the run.
+    /// Mean total wellbeing of each person over the later part of the run (NaN for those not compared).
     pub well: Vec<f32>,
-    pub price: [f32; N_GOODS],
+    /// What each good sold for at the end, by `GoodId`.
+    pub price: Vec<f32>,
     pub treasury: f32,
     pub unemployment: f32,
     pub population: u32,
     pub wage: f32,
+    /// Households sleeping rough at the end.
+    pub rough: u32,
     pub offences: f32,
     /// Coins a day the treasuries owed (benefits, wages) and could not pay.
     pub unpaid: f32,
@@ -79,13 +117,207 @@ pub struct Outcome {
     pub protest: f32,
 }
 
-/// Forks the town may run in one day on behalf of its people. The player's
-/// own proposals are always forecast (see `forecast_now`).
-pub const DAILY_FORK_BUDGET: u32 = 8;
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ForecastState {
+    pub jobs: Vec<Job>,
+    pub next_job: u32,
+    /// Kept only while a host is helping and jobs from that moment are unanswered.
+    pub snaps: Vec<Snap>,
+    /// A host has undertaken to compute jobs and `deliver` them. Affects when the work is done, never its result.
+    pub hosted: bool,
+    /// Forks run inline so far (for profiling and the UI), and jobs requested today against the daily budget.
+    pub forks_run: u32,
+    pub requested_today: u32,
+    pub budget_day: i32,
+    /// Forecasts kept for bills and statutes people still have to form a view on (`store` / `stored`).
+    pub stored: Vec<(StatuteId, Forecast)>,
+    /// The unchanged town run ahead from recent moments, kept so that every job from the same moment is set
+    /// against the same future without running it again.
+    pub base: Vec<BaseRun>,
+    /// True while `engine::step` is running: a request made now is as of the end of this step.
+    #[serde(skip)]
+    pub in_step: bool,
+}
 
-/// Before this hour of the morning the town is asleep: a future run ahead from midnight is as
-/// good a comparison at two o'clock as it was at midnight, and is not run again.
-const ASLEEP_UNTIL: f32 = 5.0;
+/// Forecasts the townspeople may commission in one day between them (`try_request`). The player's own are not counted.
+pub const DAILY_JOB_BUDGET: u32 = 8;
+
+// ------------------------------------------------------------ the job API
+
+/// What a change is, for the purpose of not forecasting the same one twice from the same moment: the
+/// clauses and where they apply, or the statute struck. (Programmes of several changes are not matched.)
+fn key_of(change: &Change) -> Option<u64> {
+    let text = match change {
+        Change::Enact(s) => format!("enact|{}|{}", s.jurisdiction, serde_json::to_string(&s.clauses).ok()?),
+        Change::Repeal(id) => format!("repeal|{}", id.0),
+        _ => return None,
+    };
+    // FNV-1a: stable across runs and platforms, which a save's determinism needs.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() { h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3); }
+    Some(h)
+}
+
+/// Ask for a forecast of a change, to be read from `due_slot` on. Returns at once. The same change asked for
+/// again from the same moment is the same job (its due slot the earlier of the two). The player's requests and
+/// anything that must not be refused come here; townspeople go through `try_request`.
+pub fn request(w: &mut World, change: Change, due_slot: u32) -> JobId {
+    let as_of = if w.forecast.in_step { w.slot + 1 } else { w.slot };
+    let due = due_slot.max(as_of);
+    let key = key_of(&change);
+    if let Some(j) = w.forecast.jobs.iter_mut().find(|j| j.as_of == as_of && key.is_some() && j.key == key) { j.due = j.due.min(due); return j.id; }
+    let id = JobId(w.forecast.next_job);
+    w.forecast.next_job += 1;
+    // Inside a fork there is no forking: the plain first-order reading, at once.
+    let result = if w.is_fork() { Some(first_order_forecast(w, &change)) } else { None };
+    w.forecast.jobs.push(Job { id, change, as_of, due, result, key });
+    if !w.forecast.in_step { settle(w); }
+    id
+}
+
+/// As `request`, for townspeople: None when today's budget of forecasts is spent (the caller falls back on
+/// `law::direct_impact`, or waits a day). Asking again for something already asked from this moment costs nothing.
+pub fn try_request(w: &mut World, change: Change, due_slot: u32) -> Option<JobId> {
+    let day = w.day();
+    if w.forecast.budget_day != day { w.forecast.budget_day = day; w.forecast.requested_today = 0; }
+    let as_of = if w.forecast.in_step { w.slot + 1 } else { w.slot };
+    let key = key_of(&change);
+    let known = key.is_some() && w.forecast.jobs.iter().any(|j| j.as_of == as_of && j.key == key);
+    if !known && !w.is_fork() && costs_forks(w) {
+        if w.forecast.requested_today >= DAILY_JOB_BUDGET { return None; }
+        w.forecast.requested_today += 1;
+    }
+    Some(request(w, change, due_slot))
+}
+
+/// Does a forecast under the present settings fork the world at all?
+fn costs_forks(w: &World) -> bool { !matches!(w.settings.forecast, ForecastMode::Experience) }
+
+/// A host undertakes (or gives up) computing jobs. See the module comment.
+pub fn set_hosted(w: &mut World, hosted: bool) {
+    w.forecast.hosted = hosted;
+    if !hosted { settle(w); }
+}
+
+/// Jobs still without a result: what a host should be computing. Each with the moment it is forecast from.
+pub fn pending(w: &World) -> Vec<(JobId, u32)> { w.forecast.jobs.iter().filter(|j| j.result.is_none()).map(|j| (j.id, j.as_of)).collect() }
+
+/// Jobs whose results became readable in this slot.
+pub fn due(w: &World) -> Vec<JobId> { w.forecast.jobs.iter().filter(|j| j.due == w.slot).map(|j| j.id).collect() }
+
+/// Compute a job's forecast from a copy of the world, without changing anything: what a host's worker calls.
+/// `w` must hold the job and either stand at the moment the job is as of (a copy taken right after the step
+/// that requested it) or hold the snapshot for that moment. None if it can do neither.
+pub fn compute(w: &World, id: JobId) -> Option<Forecast> {
+    let job = w.forecast.jobs.iter().find(|j| j.id == id)?;
+    if let Some(r) = &job.result { return Some(r.clone()); }
+    let base: &World = if w.slot == job.as_of { w } else { &w.forecast.snaps.iter().find(|s| s.as_of == job.as_of)?.world };
+    Some(forecast_from(base, &job.change, &w.forecast.base).0)
+}
+
+/// A host hands in a job's result. False if there is no such job or it already has one.
+pub fn deliver(w: &mut World, id: JobId, f: Forecast) -> bool {
+    let Some(j) = w.forecast.jobs.iter_mut().find(|j| j.id == id) else { return false };
+    if j.result.is_some() { return false; }
+    j.result = Some(f);
+    prune(w);
+    true
+}
+
+/// Is a job's result readable now?
+pub fn ready(w: &World, id: JobId) -> bool { w.forecast.jobs.iter().any(|j| j.id == id && j.due <= w.slot && j.result.is_some()) }
+
+/// A job's result, once its due slot has come (None before, whenever it was computed).
+pub fn result(w: &World, id: JobId) -> Option<&Forecast> { w.forecast.jobs.iter().find(|j| j.id == id && j.due <= w.slot).and_then(|j| j.result.as_ref()) }
+
+/// Read a job's result and be done with the job. None if it is not due yet (the job stays).
+pub fn take(w: &mut World, id: JobId) -> Option<Forecast> {
+    let i = w.forecast.jobs.iter().position(|j| j.id == id && j.due <= w.slot && j.result.is_some())?;
+    let j = w.forecast.jobs.remove(i);
+    prune(w);
+    j.result
+}
+
+/// Forecast a change from the world as it stands, here and now, recording nothing: for tests, tools and the
+/// headless runner. Game logic uses jobs. Inside a fork: first-order effects only.
+pub fn now(w: &World, change: &Change) -> Forecast {
+    if w.is_fork() { return first_order_forecast(w, change); }
+    forecast_from(w, change, &[]).0
+}
+
+/// Called by the engine as a step begins. Any job due by now and still unanswered (a host that did not deliver)
+/// is computed here, from its snapshot.
+pub fn begin_slot(w: &mut World) {
+    w.forecast.in_step = true;
+    let slot = w.slot;
+    if w.forecast.jobs.iter().any(|j| j.due <= slot && j.result.is_none()) { compute_inline(w, |j| j.due <= slot); }
+}
+
+/// Called by the engine when a step has ended (the slot already advanced): jobs requested during it are settled.
+pub fn end_slot(w: &mut World) {
+    w.forecast.in_step = false;
+    if !w.forecast.jobs.is_empty() { settle(w); }
+}
+
+/// Deal with the jobs that are as of this very moment: compute them now, or (hosted) keep the snapshot they will
+/// be computed from. Then drop what is no longer needed.
+fn settle(w: &mut World) {
+    let slot = w.slot;
+    if w.is_fork() || !w.forecast.jobs.iter().any(|j| j.as_of == slot && j.result.is_none()) { prune(w); return; }
+    if w.forecast.hosted {
+        if !w.forecast.snaps.iter().any(|s| s.as_of == slot) { let snap = snapshot(w); w.forecast.snaps.push(Snap { as_of: slot, world: Box::new(snap) }); }
+    } else {
+        compute_inline(w, |j| j.as_of == slot);
+    }
+    prune(w);
+}
+
+/// Compute, here and now, every unanswered job the filter picks. Each from the moment it is as of: the present
+/// world if that is now, else its snapshot (a job with neither - a save from which the snapshot was lost - is
+/// forecast from the present, the nearest thing left).
+fn compute_inline(w: &mut World, pick: impl Fn(&Job) -> bool) {
+    // The town's records - chronicle, history, diaries - are of no use to a fork: they are set aside while the
+    // forecasts are made, so that they are not copied with every fork only to be thrown away.
+    let chronicle = std::mem::take(&mut w.chronicle);
+    let history = std::mem::take(&mut w.history);
+    let diaries: Vec<_> = w.persons.iter_mut().map(|p| std::mem::take(&mut p.diary)).collect();
+    let ids: Vec<JobId> = w.forecast.jobs.iter().filter(|j| j.result.is_none() && pick(j)).map(|j| j.id).collect();
+    for id in ids {
+        let Some(job) = w.forecast.jobs.iter().find(|j| j.id == id) else { continue };
+        let (f, bases) = {
+            let base: &World = if job.as_of == w.slot { w } else { w.forecast.snaps.iter().find(|s| s.as_of == job.as_of).map(|s| &*s.world).unwrap_or(w) };
+            forecast_from(base, &job.change, &w.forecast.base)
+        };
+        w.forecast.forks_run += bases.len() as u32 + 1;
+        for b in bases { if !w.forecast.base.iter().any(|x| x.as_of == b.as_of && x.horizon == b.horizon && x.sample == b.sample) { w.forecast.base.push(b); } }
+        if let Some(j) = w.forecast.jobs.iter_mut().find(|j| j.id == id) { j.result = Some(f); }
+    }
+    w.chronicle = chronicle;
+    w.history = history;
+    for (p, d) in w.persons.iter_mut().zip(diaries) { p.diary = d; }
+}
+
+/// Forget what nothing waits on: snapshots and baselines of moments with no unanswered job, and jobs nobody has
+/// come for two days after they fell due.
+fn prune(w: &mut World) {
+    let slot = w.slot;
+    let f = &mut w.forecast;
+    f.jobs.retain(|j| j.due + 2 * SLOTS_PER_DAY > slot);
+    let waiting: Vec<u32> = f.jobs.iter().filter(|j| j.result.is_none()).map(|j| j.as_of).collect();
+    f.snaps.retain(|s| waiting.contains(&s.as_of));
+    f.base.retain(|b| waiting.contains(&b.as_of) || b.as_of == slot);
+}
+
+/// Keep a forecast so that opinions about `sid` can be formed from it (`life::form_opinions` reads `stored`).
+pub fn store(w: &mut World, sid: StatuteId, f: Forecast) {
+    w.forecast.stored.retain(|(id, _)| *id != sid);
+    w.forecast.stored.push((sid, f));
+    if w.forecast.stored.len() > 40 { w.forecast.stored.remove(0); }
+}
+pub fn stored(w: &World, sid: StatuteId) -> Option<&Forecast> { w.forecast.stored.iter().find(|(id, _)| *id == sid).map(|(_, f)| f) }
+
+// ------------------------------------------------------------ fork and compare
 
 fn apply(w: &mut World, change: &Change) {
     match change {
@@ -112,37 +344,40 @@ fn first_order(w: &World, change: &Change, out: &mut [f32]) {
         Change::Many(list) => for c in list { first_order(w, c, out) },
     }
 }
+fn first_order_forecast(w: &World, change: &Change) -> Forecast {
+    let mut d = vec![0.0f32; w.persons.len()];
+    first_order(w, change, &mut d);
+    finish(w, d, 0, Vec::new())
+}
 
-/// A copy of the world fit to run ahead in: no diaries, no chronicle, no history.
-fn fork_of(w: &World, seed: u64) -> World {
+/// A copy of the world as it stands, fit to be forecast from later: no diaries, no chronicle, no history, no
+/// forecasts of its own. Not yet a fork (`depth` is unchanged).
+fn snapshot(w: &World) -> World {
     let mut f = w.clone();
-    f.depth = w.depth + 1;
-    f.rng = Rng::new(seed);
     f.chronicle.clear();
     f.history.clear();
-    f.forecast.stored.clear();
-    f.forecast.recent.clear();
-    f.forecast.base.clear();
+    f.forecast = ForecastState::default();
     for p in f.persons.iter_mut() { p.diary.clear(); }
     f
 }
 
-/// The seed of the `s`th pair of futures forecast today. It does not turn on the slot, so that a
-/// change weighed at two in the morning meets the same luck as the baseline run at midnight.
-fn seed_of(w: &World, s: u32) -> u64 {
-    w.seed ^ (w.day() as u64).wrapping_mul(0x9E37_79B9) ^ (s as u64 + 1).wrapping_mul(0xA24B_AED4_963E_E407)
+/// A copy of the world fit to run ahead in.
+fn fork_of(w: &World, luck: u64) -> World {
+    let mut f = snapshot(w);
+    f.depth = w.depth + 1;
+    f.luck = luck;
+    f.rng = Rng::new(luck);
+    f
 }
 
-/// Run a fork ahead to the slot `until`.
-///
-/// The two futures being compared must differ because of the change and not
-/// because the dice fell differently. All randomness comes from one stream,
-/// so a single extra draw in one branch would put every later draw out of
-/// step with the other; the stream is therefore begun afresh each slot from
-/// the seed and the slot's number. The branches then share their luck
-/// wherever people are doing the same things, and part only where the change
-/// makes them act differently.
-fn run(mut f: World, seed: u64, until: u32) -> Outcome {
+/// The luck of the `s`th pair of futures forecast from a moment.
+fn luck_of(w: &World, s: u32) -> u64 {
+    w.seed ^ (w.slot as u64).wrapping_mul(0x9E37_79B9) ^ (s as u64 + 1).wrapping_mul(0xA24B_AED4_963E_E407)
+}
+
+/// Run a fork ahead to the slot `until`, taking each person's wellbeing nightly over the later part of the run
+/// (only for those `compared`, if a mask is given).
+fn run(mut f: World, until: u32, compared: Option<&[bool]>) -> Outcome {
     let n = f.persons.len();
     let mut well = vec![0.0f32; n];
     let (mut samples, mut nights) = (0u32, 0u32);
@@ -150,13 +385,12 @@ fn run(mut f: World, seed: u64, until: u32) -> Outcome {
     let days = (until.saturating_sub(f.slot) / SLOTS_PER_DAY).max(1);
     let warmup = days / 3;
     while f.slot < until {
-        f.rng = Rng::new(seed ^ (f.slot as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let morning = f.slot_of_day() == 0;
         let night = f.slot_of_day() == SLOTS_PER_DAY - 1;
-        // (What was owed and not paid is read before the night's books are closed; wages that fail at nightfall are not in it.)
+        // (What was owed and not paid is read before the night's books are closed.)
         if night { unpaid += f.polity.jurisdictions.iter().map(|j| j.shortfall_today).sum::<f32>(); }
         engine::step(&mut f);
-        // Inside a fork there is no politics, but office is still paid and people still take to the plaza.
+        // Inside a fork there is no politics, but office is still paid and people still gather in protest.
         if morning { gov::fork_morning(&mut f); }
         gov::fork_slot(&mut f);
         if !night { continue; }
@@ -167,219 +401,226 @@ fn run(mut f: World, seed: u64, until: u32) -> Outcome {
         if nights > warmup {
             samples += 1;
             for i in 0..n.min(f.persons.len()) {
+                if compared.is_some_and(|m| !m.get(i).copied().unwrap_or(false)) { continue; }
                 if f.persons[i].present { well[i] += life::wellbeing_now(&f, PersonId(i as u32)).total; }
                 else { well[i] += -1.0; } // dead or gone: as bad as it gets
             }
         }
     }
-    for x in well.iter_mut() { *x /= samples.max(1) as f32; }
+    for (i, x) in well.iter_mut().enumerate() { if compared.is_some_and(|m| !m.get(i).copied().unwrap_or(false)) { *x = f32::NAN; } else { *x /= samples.max(1) as f32; } }
     let k = nights.max(1) as f32;
     Outcome {
-        well, price: f.stats.price, treasury: f.polity.jurisdictions.iter().map(|j| j.treasury).sum(), unemployment: f.stats.unemployment, population: f.stats.population,
-        wage: f.stats.median_wage, offences: offences / k, unpaid: unpaid / k, protest: protest / k,
+        well, price: f.stats.price.clone(), treasury: f.polity.jurisdictions.iter().map(|j| j.treasury).sum(), unemployment: f.stats.unemployment, population: f.stats.population,
+        wage: f.stats.median_wage, rough: f.stats.housing.rough, offences: offences / k, unpaid: unpaid / k, protest: protest / k,
     }
 }
 
 fn pct(a: f32, b: f32) -> f32 { if a.abs() < 1e-6 { 0.0 } else { (b - a) / a * 100.0 } }
 
-/// Is today's run of the unchanged town still to hand, and still a fair comparison?
-fn kept(w: &World, horizon: u32, s: u32) -> Option<&BaseRun> {
-    if w.hour() >= ASLEEP_UNTIL { return None; }
-    let today = w.slot / SLOTS_PER_DAY;
-    w.forecast.base.iter().find(|b| b.sample == s && b.horizon == horizon && b.slot / SLOTS_PER_DAY == today)
+/// Which people are compared when only a share of households is: the same households whoever asks, by a
+/// hash of the household and the world's seed.
+fn compared_mask(w: &World, share: f32) -> Vec<bool> {
+    let share = share.clamp(0.02, 1.0);
+    w.persons.iter().map(|p| {
+        let mut h = (p.household.0 as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ w.seed;
+        h ^= h >> 29;
+        h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        h ^= h >> 32;
+        ((h & 0xFFFF) as f32 / 65536.0) < share
+    }).collect()
 }
 
-/// The town's future with nothing changed, for the `s`th sample: run now, or -
-/// in the small hours, while nothing in town is stirring - the one already run today.
-fn baseline(w: &World, horizon: u32, s: u32) -> BaseRun {
-    if let Some(b) = kept(w, horizon, s) { return b.clone(); }
-    let seed = seed_of(w, s);
-    BaseRun { slot: w.slot, horizon, sample: s, outcome: run(fork_of(w, seed), seed, w.slot + horizon * SLOTS_PER_DAY) }
-}
-
-/// The forecast proper. Also returns the baselines it was set against, for the caller to keep if it can.
-fn by_fork(w: &World, change: &Change, horizon: u32, samples: u32) -> (Forecast, Vec<BaseRun>) {
+/// The forecast proper, from the world `w` as it stands. Also returns the baselines it had to run, for the caller
+/// to keep if it can (`kept` are those already to hand).
+fn by_fork(w: &World, change: &Change, horizon: u32, samples: u32, compared: Option<&[bool]>, kept: &[BaseRun]) -> (Forecast, Vec<BaseRun>) {
     let n = w.persons.len();
     let mut delta = vec![0.0f32; n];
     let mut notes = Vec::new();
     let samples = samples.max(1);
-    let mut bases = Vec::new();
+    let until = w.slot + horizon * SLOTS_PER_DAY;
+    let mut ran = Vec::new();
     for s in 0..samples {
-        let base = baseline(w, horizon, s);
-        let seed = seed_of(w, s);
-        let mut alt = fork_of(w, seed);
+        let luck = luck_of(w, s);
+        // A baseline kept from a comparison of everyone serves a comparison of some; not the other way about.
+        let found = kept.iter().find(|b| b.as_of == w.slot && b.horizon == horizon && b.sample == s && (compared.is_some() || !b.outcome.well.iter().any(|x| x.is_nan())));
+        let fresh;
+        let a = match found { Some(b) => &b.outcome, None => { fresh = run(fork_of(w, luck), until, compared); ran.push(BaseRun { as_of: w.slot, horizon, sample: s, outcome: fresh.clone() }); &fresh } };
+        let mut alt = fork_of(w, luck);
         apply(&mut alt, change);
-        // Both futures end on the same slot.
-        let b = run(alt, seed, base.slot + horizon * SLOTS_PER_DAY);
-        let a = &base.outcome;
-        for i in 0..n.min(a.well.len()).min(b.well.len()) { delta[i] += (b.well[i] - a.well[i]) / samples as f32; }
+        let b = run(alt, until, compared);
+        for i in 0..n.min(a.well.len()).min(b.well.len()) { let d = b.well[i] - a.well[i]; delta[i] += if d.is_nan() { f32::NAN } else { d / samples as f32 }; }
         if s == 0 {
-            for g in ALL_GOODS {
-                let c = pct(a.price[g as usize], b.price[g as usize]);
-                if c.abs() >= 4.0 { notes.push(format!("{} price {}{:.0}%", g.name(), if c > 0.0 { "+" } else { "" }, c)); }
-            }
+            // What changed most, said plainly. Bounded by the number of goods.
+            let mut moved: Vec<(f32, usize)> = (0..a.price.len().min(b.price.len())).map(|g| (pct(a.price[g], b.price[g]), g)).filter(|(c, _)| c.abs() >= 4.0).collect();
+            moved.sort_by(|x, y| y.0.abs().partial_cmp(&x.0.abs()).unwrap_or(std::cmp::Ordering::Equal));
+            for (c, g) in moved.into_iter().take(4) { notes.push(format!("the price of {} {}{:.0}%", w.codex.goods.get(g).map(|d| d.name.as_str()).unwrap_or("?"), if c > 0.0 { "+" } else { "" }, c)); }
             let dw = pct(a.wage, b.wage);
             if dw.abs() >= 3.0 { notes.push(format!("median wage {}{:.0}%", if dw > 0.0 { "+" } else { "" }, dw)); }
             let du = (b.unemployment - a.unemployment) * 100.0;
-            if du.abs() >= 2.0 { notes.push(format!("unemployment {}{:.0} points", if du > 0.0 { "+" } else { "" }, du)); }
+            if du.abs() >= 2.0 { notes.push(format!("adults without work {}{:.0} points", if du > 0.0 { "+" } else { "" }, du)); }
             let dt = (b.treasury - a.treasury) / horizon.max(1) as f32;
-            if dt.abs() >= 1.0 { notes.push(format!("treasury {}{:.1} coins a day", if dt > 0.0 { "+" } else { "" }, dt)); }
+            if dt.abs() >= 0.5 * w.day_wage() { notes.push(format!("treasury {}{:.1} coins a day", if dt > 0.0 { "+" } else { "" }, dt)); }
             let dun = b.unpaid - a.unpaid;
-            if dun.abs() >= 1.0 { notes.push(format!("the treasury {} {:.1} coins a day of what it owes", if dun > 0.0 { "fails to pay a further" } else { "pays a further" }, dun.abs())); }
+            if dun.abs() >= 0.5 * w.day_wage() { notes.push(format!("the treasury {} {:.1} coins a day of what it owes", if dun > 0.0 { "fails to pay a further" } else { "pays a further" }, dun.abs())); }
             let dp = b.population as i32 - a.population as i32;
             if dp != 0 { notes.push(format!("population {}{}", if dp > 0 { "+" } else { "" }, dp)); }
+            let dr = b.rough as i32 - a.rough as i32;
+            if dr != 0 { notes.push(format!("households sleeping rough {}{}", if dr > 0 { "+" } else { "" }, dr)); }
             let dof = b.offences - a.offences;
             if dof.abs() >= 1.0 { notes.push(format!("offences {}{:.0} a day", if dof > 0.0 { "+" } else { "" }, dof)); }
             let dpr = (b.protest - a.protest) * 100.0;
             if dpr.abs() >= 3.0 { notes.push(format!("adults out in protest {}{:.0} points", if dpr > 0.0 { "+" } else { "" }, dpr)); }
         }
-        bases.push(base);
     }
-    (finish(w, delta, horizon, notes), bases)
+    (Forecast { delta, summary: ForecastSummary { horizon_days: horizon, notes, ..Default::default() } }, ran)
 }
 
+/// Fill in the summary from the per-person changes.
 fn finish(w: &World, delta: Vec<f32>, horizon: u32, notes: Vec<String>) -> Forecast {
-    let adults = w.present_adults();
+    let day = w.day();
+    let adults: Vec<usize> = w.persons.iter().filter(|p| p.present && p.age_on(day) >= ADULT_AGE).map(|p| p.id.ix()).collect();
     let n = adults.len().max(1) as f32;
-    let mean = adults.iter().map(|p| delta[p.ix()]).sum::<f32>() / n;
-    let better = adults.iter().filter(|p| delta[p.ix()] > 0.01).count() as f32 / n;
-    let worse = adults.iter().filter(|p| delta[p.ix()] < -0.01).count() as f32 / n;
+    let mean = adults.iter().map(|p| delta[*p]).sum::<f32>() / n;
+    let better = adults.iter().filter(|p| delta[**p] > 0.01).count() as f32 / n;
+    let worse = adults.iter().filter(|p| delta[**p] < -0.01).count() as f32 / n;
     Forecast { delta, summary: ForecastSummary { horizon_days: horizon, mean_delta: mean, share_better: better, share_worse: worse, notes } }
 }
 
-/// Forecast a change under the world's `Settings::forecast` mode. Inside a
-/// fork this never forks again: it falls back to first-order effects.
-pub fn forecast(w: &World, change: &Change) -> Forecast { forecast_with(w, change).0 }
-
-fn forecast_with(w: &World, change: &Change) -> (Forecast, Vec<BaseRun>) {
+/// Forecast a change from `w` as it stands under its `Settings::forecast` mode. Pure: `w` is not changed.
+fn forecast_from(w: &World, change: &Change, kept: &[BaseRun]) -> (Forecast, Vec<BaseRun>) {
     let n = w.persons.len();
     let direct = || { let mut d = vec![0.0f32; n]; first_order(w, change, &mut d); d };
     if w.is_fork() { return (finish(w, direct(), 0, Vec::new()), Vec::new()); }
     match w.settings.forecast {
         ForecastMode::Experience => (finish(w, direct(), 0, vec!["judged by direct effects only".into()]), Vec::new()),
-        ForecastMode::Fork { horizon_days, samples } => by_fork(w, change, horizon_days.clamp(1, 120), samples.clamp(1, 8)),
+        ForecastMode::Fork { horizon_days, samples } => {
+            let (f, ran) = by_fork(w, change, horizon_days.clamp(1, 120), samples.clamp(1, 8), None, kept);
+            (finish(w, f.delta, f.summary.horizon_days, f.summary.notes), ran)
+        }
         ForecastMode::Blend { horizon_days, samples } => {
             // Each person follows the forecast as far as their schooling lets them and leans on the obvious for the rest.
-            let (mut f, bases) = by_fork(w, change, horizon_days.clamp(1, 120), samples.clamp(1, 8));
+            let (mut f, ran) = by_fork(w, change, horizon_days.clamp(1, 120), samples.clamp(1, 8), None, kept);
             let d = direct();
             for p in w.persons.iter().filter(|p| p.present) {
                 let follow = (0.35 + 0.65 * p.education).clamp(0.0, 1.0);
                 f.delta[p.id.ix()] = follow * f.delta[p.id.ix()] + (1.0 - follow) * d[p.id.ix()];
             }
-            let (horizon, notes) = (f.summary.horizon_days, f.summary.notes);
-            (finish(w, f.delta, horizon, notes), bases)
+            (finish(w, f.delta, f.summary.horizon_days, f.summary.notes), ran)
+        }
+        ForecastMode::Sampled { horizon_days, samples, share } => {
+            // Everyone is simulated; only some households are compared. The rest take the plain first-order
+            // reading plus what the compared were found to gain or lose beyond theirs, on average.
+            let mask = compared_mask(w, share);
+            let (mut f, ran) = by_fork(w, change, horizon_days.clamp(1, 120), samples.clamp(1, 8), Some(&mask), kept);
+            let d = direct();
+            let (mut beyond, mut k) = (0.0f32, 0u32);
+            for p in w.persons.iter().filter(|p| p.present && mask[p.id.ix()]) { let x = f.delta[p.id.ix()]; if !x.is_nan() { beyond += x - d[p.id.ix()]; k += 1; } }
+            let beyond = beyond / k.max(1) as f32;
+            for i in 0..n { if !mask[i] || f.delta[i].is_nan() { f.delta[i] = if w.persons[i].present { d[i] + beyond } else { 0.0 }; } }
+            let mut notes = f.summary.notes;
+            notes.push(format!("{k} people compared"));
+            (finish(w, f.delta, f.summary.horizon_days, notes), ran)
         }
     }
 }
 
-/// Forks a forecast would cost just now: one future with the change for each
-/// sample, and one without unless today's is still to hand.
-fn cost(w: &World) -> u32 {
-    match w.settings.forecast {
-        ForecastMode::Experience => 0,
-        ForecastMode::Fork { samples, horizon_days } | ForecastMode::Blend { samples, horizon_days } => {
-            let (samples, h) = (samples.clamp(1, 8), horizon_days.clamp(1, 120));
-            2 * samples - (0..samples).filter(|s| kept(w, h, *s).is_some()).count() as u32
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::statute::Action;
+    use crate::testkit::*;
+
+    fn quick(w: &mut World) { w.settings.forecast = ForecastMode::Fork { horizon_days: 2, samples: 1 }; }
+    fn change() -> Change { Change::Enact(ban(Action::Protest, "is_night", 2.0)) }
+
+    #[test]
+    fn a_job_is_requested_now_and_read_when_due() {
+        let (mut w, _) = tiny_world();
+        quick(&mut w);
+        let due = w.slot + 8;
+        let id = request(&mut w, change(), due);
+        assert_eq!(request(&mut w, change(), due + 5), id); // the same thing asked again is the same job
+        assert_eq!(w.forecast.jobs.len(), 1);
+        // No host: it was computed at once, but may not be read before it is due.
+        assert!(w.forecast.jobs[0].result.is_some());
+        assert!(!ready(&w, id) && result(&w, id).is_none() && take(&mut w, id).is_none());
+        for _ in 0..8 { engine::step(&mut w); }
+        assert_eq!(due(&w), vec![id]);
+        assert!(ready(&w, id));
+        let f = take(&mut w, id).unwrap();
+        assert_eq!(f.delta.len(), w.persons.len());
+        assert_eq!(f.summary.horizon_days, 2);
+        assert!(w.forecast.jobs.is_empty() && w.forecast.snaps.is_empty());
+    }
+
+    #[test]
+    fn a_host_may_do_the_work_and_the_answer_is_the_same() {
+        // Three towns, the same in everything but who computes: inline at once; a host on a copy; a host that never delivers.
+        let towns: Vec<World> = (0..3).map(|_| { let (mut w, _) = tiny_world(); quick(&mut w); w }).collect();
+        let mut answers = Vec::new();
+        for (k, mut w) in towns.into_iter().enumerate() {
+            if k > 0 { set_hosted(&mut w, true); }
+            for _ in 0..3 { engine::step(&mut w); }
+            let due = w.slot + 6;
+            let id = request(&mut w, change(), due);
+            if k > 0 {
+                assert!(w.forecast.jobs[0].result.is_none(), "a hosted job waits for its host");
+                assert_eq!(pending(&w), vec![(id, w.slot)]);
+                assert_eq!(w.forecast.snaps.len(), 1);
+            }
+            if k == 1 {
+                let copy = w.clone(); // as a host's worker would have it
+                engine::step(&mut w);
+                engine::step(&mut w);
+                let f = compute(&copy, id).unwrap();
+                assert!(deliver(&mut w, id, f.clone()) && !deliver(&mut w, id, f));
+                assert!(w.forecast.snaps.is_empty(), "the snapshot is dropped once nothing waits on it");
+            }
+            while w.slot < due { engine::step(&mut w); }
+            engine::step(&mut w); // the undelivered job is computed as this step begins, from its snapshot
+            answers.push(take(&mut w, id).expect("ready when due"));
         }
+        assert_eq!(answers[0], answers[1]);
+        assert_eq!(answers[0], answers[2]);
+    }
+
+    #[test]
+    fn a_change_that_does_nothing_is_forecast_as_nothing() {
+        let (mut w, _) = tiny_world();
+        quick(&mut w);
+        let f = now(&w, &Change::Many(Vec::new()));
+        assert!(f.delta.iter().all(|d| d.abs() < 1e-6), "the two futures share their luck");
+        assert!(f.summary.notes.is_empty());
+        // The world itself was not touched.
+        let before = serde_json::to_string(&w).unwrap();
+        let _ = now(&w, &change());
+        assert_eq!(before, serde_json::to_string(&w).unwrap());
+    }
+
+    #[test]
+    fn modes_and_budgets() {
+        let (mut w, _) = tiny_world();
+        w.settings.forecast = ForecastMode::Experience;
+        let f = now(&w, &change());
+        assert_eq!(f.summary.horizon_days, 0);
+        w.settings.forecast = ForecastMode::Sampled { horizon_days: 1, samples: 1, share: 0.5 };
+        let f = now(&w, &change());
+        assert!(f.delta.iter().all(|d| !d.is_nan()));
+        assert!(f.summary.notes.iter().any(|n| n.contains("compared")));
+        w.settings.forecast = ForecastMode::Blend { horizon_days: 1, samples: 1 };
+        assert_eq!(now(&w, &change()).delta.len(), w.persons.len());
+        // Townspeople share a day's budget; the same question twice is asked once.
+        w.settings.forecast = ForecastMode::Fork { horizon_days: 1, samples: 1 };
+        let due = w.slot + 4;
+        let mut got = 0;
+        for i in 0..DAILY_JOB_BUDGET + 3 { if try_request(&mut w, Change::Repeal(StatuteId(1000 + i)), due).is_some() { got += 1; } }
+        assert_eq!(got, DAILY_JOB_BUDGET);
+        assert!(try_request(&mut w, Change::Repeal(StatuteId(1000)), due).is_some());
+        // Inside a fork nothing forks: the answer is the first-order one, at once.
+        let mut fork = fork_of(&w, 1);
+        let id = request(&mut fork, change(), fork.slot);
+        assert!(ready(&fork, id));
+        store(&mut w, StatuteId(5), Forecast::default());
+        assert!(stored(&w, StatuteId(5)).is_some() && stored(&w, StatuteId(6)).is_none());
     }
 }
-
-/// What a change is, for the purpose of not forecasting the same one twice in a day: the
-/// clauses and where they apply, or the statute struck. (Programmes of several changes are not kept.)
-fn key_of(change: &Change) -> Option<u64> {
-    let text = match change {
-        Change::Enact(s) => format!("enact|{}|{}", s.jurisdiction, serde_json::to_string(&s.clauses).ok()?),
-        Change::Repeal(id) => format!("repeal|{}", id.0),
-        _ => return None,
-    };
-    // FNV-1a: stable across runs and platforms, which a save's determinism needs.
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in text.bytes() { h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3); }
-    Some(h)
-}
-
-fn remember(w: &mut World, change: &Change, f: &Forecast) {
-    let Some(k) = key_of(change) else { return };
-    let day = w.day();
-    w.forecast.recent.retain(|(key, d, _)| *d == day && *key != k);
-    w.forecast.recent.push((k, day, f.clone()));
-    if w.forecast.recent.len() > 12 { w.forecast.recent.remove(0); }
-}
-
-/// Forecast regardless of the daily budget (for the player's own proposals).
-pub fn forecast_now(w: &mut World, change: &Change) -> Forecast {
-    if w.is_fork() { return forecast(w, change); }
-    let c = cost(w);
-    // The town's records - chronicle, history, diaries - are of no use to a fork: they are set aside while the
-    // forecast is made, so that they are not copied with every fork only to be thrown away.
-    let chronicle = std::mem::take(&mut w.chronicle);
-    let history = std::mem::take(&mut w.history);
-    let diaries: Vec<_> = w.persons.iter_mut().map(|p| std::mem::take(&mut p.diary)).collect();
-    let (f, bases) = forecast_with(w, change);
-    w.chronicle = chronicle;
-    w.history = history;
-    for (p, d) in w.persons.iter_mut().zip(diaries) { p.diary = d; }
-    w.forecast.forks_run += c;
-    w.forecast.forks_today += c;
-    if c > 0 { remember(w, change, &f); }
-    if !bases.is_empty() { w.forecast.base = bases; }
-    f
-}
-
-/// May the town run a forecast for one of its people in this slot? Not if
-/// today's budget is spent, and not if one has already been run in this slot.
-pub fn free_now(w: &World) -> bool {
-    if w.is_fork() { return true; }
-    let c = cost(w);
-    c == 0 || (w.forecast.forks_today + c <= DAILY_FORK_BUDGET && w.forecast.last_slot != Some(w.slot))
-}
-
-/// Has this change been forecast already today? (Asking about it again then costs nothing.)
-pub fn known_today(w: &World, change: &Change) -> bool {
-    let day = w.day();
-    key_of(change).is_some_and(|k| w.forecast.recent.iter().any(|(key, d, _)| *key == k && *d == day))
-}
-
-/// Like `forecast`, but returns None when today's budget of forks is spent or
-/// a forecast has already been run in this slot (callers should then fall
-/// back to `law::direct_impact`, or wait a slot or a day). A forecast is the
-/// costliest thing the simulation does - copies of the town run forward for
-/// weeks - so townspeople's forecasts are taken one to a slot: whoever needs
-/// several (a legislator weighing drafts, candidates' platforms before a
-/// poll) asks over several slots. A change already forecast today costs
-/// nothing to ask about again.
-pub fn try_forecast(w: &mut World, change: &Change) -> Option<Forecast> {
-    if w.is_fork() { return Some(forecast(w, change)); }
-    if cost(w) == 0 { return Some(forecast_now(w, change)); }
-    if let Some(k) = key_of(change) {
-        let day = w.day();
-        if let Some((_, _, f)) = w.forecast.recent.iter().find(|(key, d, _)| *key == k && *d == day) { return Some(f.clone()); }
-    }
-    if !free_now(w) { return None; }
-    w.forecast.last_slot = Some(w.slot);
-    Some(forecast_now(w, change))
-}
-
-/// As `try_forecast`, but not held to one a slot: for the rare moment when
-/// several courses must be weighed against each other at once and on the same
-/// footing (the leader of a successful rising settling what comes next).
-pub fn try_forecast_together(w: &mut World, change: &Change) -> Option<Forecast> {
-    if w.is_fork() { return Some(forecast(w, change)); }
-    let c = cost(w);
-    if c > 0 && w.forecast.forks_today + c > DAILY_FORK_BUDGET { return None; }
-    Some(forecast_now(w, change))
-}
-
-/// The player's own proposals are always forecast: lift today's budget and the one-a-slot rule for the next call.
-pub fn unbudgeted(w: &mut World) {
-    w.forecast.forks_today = 0;
-    w.forecast.last_slot = None;
-}
-
-/// Keep a forecast so that opinions about `sid` can be formed from it.
-pub fn store(w: &mut World, sid: StatuteId, f: Forecast) {
-    w.forecast.stored.retain(|(id, _)| *id != sid);
-    w.forecast.stored.push((sid, f));
-    if w.forecast.stored.len() > 40 { w.forecast.stored.remove(0); }
-}
-pub fn stored(w: &World, sid: StatuteId) -> Option<&Forecast> { w.forecast.stored.iter().find(|(id, _)| *id == sid).map(|(_, f)| f) }

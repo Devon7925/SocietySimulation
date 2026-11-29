@@ -1,6 +1,11 @@
-//! Birth, death, marriage, inheritance of preferences, upbringing, migration.
+//! Birth, death, marriage, inheritance of preferences and taste, upbringing,
+//! households forming and dissolving, migration.
 //!
-//! OWNER: demography agent. Contract in docs/DESIGN.md §Demography.
+//! STATUS: contract and skeleton. Making people and households, names, kin
+//! and the bare bookkeeping of death and departure are REAL; everything that
+//! *decides* (who dies, who marries, who has a child, who comes and goes) is
+//! a STUB that does nothing. v1's implementation is in
+//! `sim/legacy/demography/` and carries over nearly whole.
 //!
 //! Nothing here decides what a policy "results in". People die by a hazard
 //! that depends on their age and health; couples have a child when one more
@@ -8,26 +13,39 @@
 //! miserable leave and outsiders come when the town looks better than the
 //! road. Whatever a law does to the population it does through those.
 //!
-//! Layout: `people` (creating people, inheritance, upbringing), `death`
-//! (mortality, estates, departures), `family` (births, marriage, coming of
-//! age, leaving home), `migration`, `households` (shared bookkeeping).
+//! What this module owns
+//! ---------------------
+//!  * `Person::{alive, present, household, genes, prefs, taste, spouse, mother, father, children, immigrant}`;
+//!  * `Household::members`, and the making and emptying of households; `World::demo`.
+//!
+//! How the pieces meet
+//! -------------------
+//!  * **Health** is the want (`life::want_now(.., Want::Health)`); mortality reads it, age, anything on the
+//!    person (`Person::mortality`), `Capability::Healing`, and how sickness passes where they live
+//!    (`public::effect_at(.., Contagion)`). Sickness itself is a dose (`life::dose`).
+//!  * **A death or departure** ties off every loose end through the owning module: engagements
+//!    (`economy::leave_all`), offices (`gov::seat(.., None, ..)`), party (`gov::join_party(.., None)`), jail
+//!    (`enforce::release`), the estate (`law::inheritance_tax`, then heirs: coin by `World::transfer`, land by
+//!    `housing::convey` at price 0, shares by `economy::set_owners`), the household's home when its last member
+//!    goes (`housing::vacate`), and `law::emit(Death)`.
+//!  * **Coin at the gates.** What an arriving household carries is `World::mint(.., Door::Gate)`; what a leaving
+//!    one carries is `World::sink(.., Door::Gate)`. Nothing else here makes or loses coin.
+//!  * **Each act the law may care about** goes to `law::attempt`: `HaveChild`, `Marry`, `Emigrate`,
+//!    `Immigrate`. Events are emitted with `law::emit`: Birth, Death, Marriage, ComingOfAge, Immigration.
+//!  * **Inheritance of preferences** (`inherit`): the only way the distribution of desires in the town changes.
+//!
+//! Cost: everything here runs once a morning and may walk all people.
 use crate::types::*;
 use serde::{Deserialize, Serialize};
 
-mod death;
-mod family;
-mod households;
-mod migration;
-pub mod names;
-mod people;
-#[cfg(test)]
-mod tests;
-
-pub use death::death_hazard;
-pub use family::{birth, child_worth, marriage_gain};
-pub use households::{close_kin, vacant_homes};
-pub use migration::{town_appeal, OUTSIDE_WAGE};
-pub use people::{gene_means, pref_means, pref_means_of};
+/// Spread of heritable values among people drawn at random.
+pub const GENE_SD: f32 = 0.2;
+/// Mutation around the mean of two parents: puts back about the variance that averaging takes away.
+pub const MUTATION_SD: f32 = 0.13;
+/// Mutation when only the mother is known: wider, standing in for the unknown father.
+pub const LONE_MUTATION_SD: f32 = 0.2;
+/// Chance in how parents' ways are passed on.
+pub const UPBRINGING_SD: f32 = 0.1;
 
 /// A household that has decided to leave and is on its way to a gate.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -45,50 +63,297 @@ pub struct DemoState {
     pub deaths: u32,
     pub arrivals: u32,
     pub departures: u32,
-    /// The same, since this morning.
+    /// The same, since this morning. (`stats` reads these at night.)
     pub births_today: u32,
     pub deaths_today: u32,
     pub arrivals_today: u32,
     pub departures_today: u32,
-    /// Coin carried into town by arrivals, and out of it by those who left, since the founding.
-    pub coin_in: f32,
-    pub coin_out: f32,
-    /// For each household (by id): days in a row its adults have been faring very badly.
-    pub low_days: Vec<u16>,
     /// Households walking to a gate to leave for good.
     pub leaving: Vec<Leaving>,
 }
-
 impl DemoState {
     pub fn is_leaving(&self, h: HouseholdId) -> bool { self.leaving.iter().any(|l| l.household == h) }
 }
 
-/// Morning: ageing, illness and death, births, courtship and marriage,
-/// coming of age, households forming and dissolving, arrivals and departures;
-/// weekly, the slow shaping of the young by family, school and friends.
+#[inline]
+fn clamp01(x: f32) -> f32 { x.clamp(0.0, 1.0) }
+
+// ------------------------------------------------------------ names
+
+/// A syllable or two from the sounds of the place (a plain fallback where the codex gives none).
+fn stem(w: &mut World) -> String {
+    const ONSETS: [&str; 8] = ["b", "d", "k", "l", "m", "n", "r", "t"];
+    const VOWELS: [&str; 5] = ["a", "e", "i", "o", "u"];
+    let pick = |w: &mut World, own: fn(&crate::codex::Tongue) -> &Vec<String>, fallback: &[&str]| -> String {
+        let n = own(&w.codex.culture.tongue).len();
+        if n > 0 { let i = w.rng.index(n); own(&w.codex.culture.tongue)[i].clone() } else { fallback[w.rng.index(fallback.len())].to_string() }
+    };
+    let mut s = String::new();
+    for _ in 0..w.rng.int(1, 2) { s += &pick(w, |t| &t.onsets, &ONSETS); s += &pick(w, |t| &t.vowels, &VOWELS); }
+    s
+}
+fn capital(s: &str) -> String { let mut c = s.chars(); match c.next() { Some(f) => f.to_uppercase().collect::<String>() + c.as_str(), None => String::new() } }
+fn ending(w: &mut World, own: fn(&crate::codex::Tongue) -> &Vec<String>) -> String {
+    let n = own(&w.codex.culture.tongue).len();
+    if n > 0 { let i = w.rng.index(n); own(&w.codex.culture.tongue)[i].clone() } else { String::new() }
+}
+/// A given name in the tongue of the place. REAL.
+pub fn given_name(w: &mut World, sex: Sex) -> String {
+    let s = stem(w);
+    let e = ending(w, if sex == Sex::Female { |t| &t.given_a } else { |t| &t.given_b });
+    capital(&(s + &e))
+}
+/// A family name in the tongue of the place. REAL.
+pub fn family_name(w: &mut World) -> String {
+    let s = stem(w) + &stem(w);
+    let e = ending(w, |t| &t.family);
+    capital(&(s + &e))
+}
+
+// ------------------------------------------------------------ making people
+
+/// A new, empty household (no home, no coin, no stock). REAL.
+pub fn new_household(w: &mut World, name: &str) -> HouseholdId { w.add_household(name) }
+
+/// Create a person of this age and add them to a household: a name in the place's tongue, heritable values
+/// drawn at random (use `inherit` for a child of known parents and overwrite `genes` / `prefs` / `taste`), wants
+/// comfortably met, schooling and trust plausible for their age. They stand at the household's home (the town's
+/// heart if it has none) and will be woken at the next slot. No correlation with wealth or work is imposed. REAL.
+pub fn new_person(w: &mut World, household: HouseholdId, sex: Option<Sex>, age_years: f32, surname: &str) -> PersonId {
+    let household = if household.ix() < w.households.len() { household } else { new_household(w, surname) };
+    let sex = sex.unwrap_or_else(|| if w.rng.chance(0.5) { Sex::Female } else { Sex::Male });
+    let name = given_name(w, sex);
+    let age = if age_years.is_finite() { age_years.clamp(0.0, 110.0) } else { 0.0 };
+    let birth_day = w.day() - (age * DAYS_PER_YEAR as f32).round() as i32;
+    let loc = w.home_place_of(household).unwrap_or(w.map.heart);
+    let mut p = Person::new(PersonId(0), &name, surname, sex, birth_day, household, loc);
+    for i in 0..N_PREFS {
+        let g = clamp01(w.rng.gauss(0.5, GENE_SD));
+        p.genes.0[i] = g;
+        p.prefs.0[i] = clamp01(g + w.rng.gauss(0.0, 0.08));
+    }
+    for t in p.taste.iter_mut() { *t = w.rng.range(-1.0, 1.0); }
+    p.wants[Want::Sustenance as usize] = w.rng.range(60.0, 90.0);
+    p.wants[Want::Rest as usize] = w.rng.range(70.0, 100.0);
+    p.wants[Want::Health as usize] = w.rng.gauss(85.0 - (age - 45.0).max(0.0) * 0.6, 8.0).clamp(30.0, 100.0);
+    p.education = if age < 6.0 { 0.0 } else { clamp01(w.rng.gauss(((age - 6.0) * 0.055).min(0.55), 0.15)) };
+    p.trust = clamp01(0.45 + (p.prefs[Pref::Conformity] - 0.5) * 0.4);
+    w.add_person(p)
+}
+
+/// Genes and expressed preferences for a child of these parents under `Settings::heritability`: genes are the
+/// mean of the parents' plus mutation; expressed preferences are that share of the genes and the rest upbringing,
+/// which starts as the parents' own expressed ways plus chance. REAL (as v1).
+pub fn inherit(w: &mut World, mother: PersonId, father: Option<PersonId>) -> (Prefs, Prefs) {
+    let h = w.settings.heritability.clamp(0.0, 1.0);
+    let of = |w: &World, id: PersonId| w.persons.get(id.ix()).map(|p| (p.genes, p.prefs));
+    let (mg, mp) = of(w, mother).unwrap_or_default();
+    let dad = father.and_then(|f| of(w, f));
+    let (mut genes, mut prefs) = (Prefs::default(), Prefs::default());
+    for i in 0..N_PREFS {
+        let (gene_mid, ways_mid, sd) = match dad {
+            Some((fg, fp)) => (0.5 * (mg.0[i] + fg.0[i]), 0.5 * (mp.0[i] + fp.0[i]), MUTATION_SD),
+            None => (mg.0[i], mp.0[i], LONE_MUTATION_SD),
+        };
+        let g = clamp01(w.rng.gauss(gene_mid, sd));
+        let ways = clamp01(w.rng.gauss(ways_mid, UPBRINGING_SD));
+        genes.0[i] = g;
+        prefs.0[i] = clamp01(h * g + (1.0 - h) * ways);
+    }
+    (genes, prefs)
+}
+
+/// The taste a child begins with: between the parents', with chance (and thereafter picked up from the table
+/// they grow up at: the weekly upbringing pass). REAL.
+pub fn inherit_taste(w: &mut World, mother: PersonId, father: Option<PersonId>) -> Taste {
+    let m = w.persons.get(mother.ix()).map(|p| p.taste).unwrap_or_default();
+    let f = father.and_then(|f| w.persons.get(f.ix())).map(|p| p.taste).unwrap_or(m);
+    let mut t = [0.0; TASTE_DIMS];
+    for i in 0..TASTE_DIMS { t[i] = (0.5 * (m[i] + f[i]) + w.rng.gauss(0.0, 0.2)).clamp(-1.0, 1.0); }
+    t
+}
+
+// ------------------------------------------------------------ kin
+
+/// Are two people too close to marry: the same person, parent and child, siblings, grandparent and grandchild,
+/// aunt or uncle and niece or nephew? REAL (as v1).
+pub fn close_kin(w: &World, a: PersonId, b: PersonId) -> bool {
+    if a == b { return true; }
+    let parents = |x: PersonId| -> [Option<PersonId>; 2] { w.persons.get(x.ix()).map(|p| [p.mother, p.father]).unwrap_or([None, None]) };
+    let shares_parent = |x: PersonId, y: PersonId| { let (px, py) = (parents(x), parents(y)); px.iter().flatten().any(|p| py.contains(&Some(*p))) };
+    let (pa, pb) = (parents(a), parents(b));
+    if pa.contains(&Some(b)) || pb.contains(&Some(a)) || shares_parent(a, b) { return true; }
+    for x in pa.iter().flatten() { if parents(*x).contains(&Some(b)) || shares_parent(*x, b) { return true; } }
+    for y in pb.iter().flatten() { if parents(*y).contains(&Some(a)) || shares_parent(*y, a) { return true; } }
+    false
+}
+
+// ------------------------------------------------------------ leaving the world
+
+/// A person dies. Must tie off every loose end (see the module comment), write the grief of those who cared,
+/// count it and chronicle it. Called by this module's mortality, by `enforce` (execution), by `public` (a
+/// hazard), by `gov` (a rising's dead). STUB: the bare bookkeeping - they are no longer alive, present, at any
+/// place, engaged by anyone or counted in their household; the death is counted and `law::emit`ted; nothing is
+/// inherited.
+pub fn die(w: &mut World, p: PersonId, cause: &str) {
+    if p.ix() >= w.persons.len() || !w.persons[p.ix()].alive { return; }
+    let name = w.persons[p.ix()].full_name();
+    crate::law::emit(w, crate::statute::EventKind::Death, p);
+    gone(w, p, "died");
+    w.persons[p.ix()].alive = false;
+    w.demo.deaths += 1;
+    w.demo.deaths_today += 1;
+    w.chronicle_about("people", format!("{name} has died ({cause})."), vec![p], None);
+}
+
+/// A person leaves town for good (emigration, exile). Handles the same loose ends; the last of a household to
+/// go carries its purse out through the gate (`World::sink(.., Door::Gate)`). STUB: the bare bookkeeping.
+pub fn depart(w: &mut World, p: PersonId, why: &str) {
+    if p.ix() >= w.persons.len() || !w.persons[p.ix()].present { return; }
+    let h = w.persons[p.ix()].household;
+    gone(w, p, why);
+    w.demo.departures += 1;
+    w.demo.departures_today += 1;
+    if w.households[h.ix()].members.is_empty() {
+        let carried = w.households[h.ix()].money;
+        w.sink(Owner::Household(h), carried, Door::Gate);
+        crate::housing::vacate(w, h, "left town");
+    }
+}
+
+/// What death and departure share: off the map, out of work, out of office, out of the household's roll.
+fn gone(w: &mut World, p: PersonId, why: &str) {
+    crate::economy::leave_all(w, p, why);
+    let actor = crate::polity::Actor::Person(p);
+    for o in w.polity.offices_of(actor) { crate::gov::seat(w, o, None, why); }
+    for b in w.polity.bodies_of(actor) { w.polity.body_mut(b).seats.retain(|s| s.member != actor); }
+    crate::gov::join_party(w, p, None);
+    w.enforce.prisoners.retain(|x| *x != p);
+    w.unplace(p);
+    let h = w.persons[p.ix()].household;
+    w.households[h.ix()].members.retain(|m| *m != p);
+    let per = &mut w.persons[p.ix()];
+    per.present = false;
+    per.jailed_until = None;
+    per.travel = None;
+    per.next = None;
+    if let Some(s) = per.spouse.take() { if let Some(x) = w.persons.get_mut(s.ix()) { x.spouse = None; } }
+}
+
+// ------------------------------------------------------------ what people weigh
+
+/// The chance this person dies today: rising with age and falling health, eased by `Capability::Healing`,
+/// multiplied by anything on them (`Person::mortality`). STUB: 0.
+pub fn death_hazard(_w: &World, _p: PersonId) -> f32 { 0.0 }
+/// What one more child would be worth to a couple, in wellbeing (their care for family against the cost of
+/// keeping a child and the room they have). STUB: 0.
+pub fn child_worth(_w: &World, _mother: PersonId) -> f32 { 0.0 }
+/// What marrying `b` would be worth to `a`, in wellbeing. STUB: 0.
+pub fn marriage_gain(_w: &World, _a: PersonId, _b: PersonId) -> f32 { 0.0 }
+/// How the town looks from the road, against what a household could expect elsewhere: what draws newcomers
+/// (wages against the cost of living, room to live, how those already here fare). STUB: 0.
+pub fn town_appeal(_w: &World) -> f32 { 0.0 }
+/// A child is born to this mother (and father, if known): makes the person (`inherit`, `inherit_taste`), ties
+/// the kin, `law::emit(Birth)`, counts it. The decision and `law::attempt(HaveChild)` come before. REAL.
+pub fn birth(w: &mut World, mother: PersonId, father: Option<PersonId>) -> Option<PersonId> {
+    let m = w.get_person(mother)?;
+    if !m.present { return None; }
+    let (h, surname) = (m.household, m.surname.clone());
+    let (genes, prefs) = inherit(w, mother, father);
+    let taste = inherit_taste(w, mother, father);
+    let child = new_person(w, h, None, 0.0, &surname);
+    let c = &mut w.persons[child.ix()];
+    c.genes = genes;
+    c.prefs = prefs;
+    c.taste = taste;
+    c.mother = Some(mother);
+    c.father = father;
+    w.persons[mother.ix()].children.push(child);
+    if let Some(f) = father { if let Some(x) = w.persons.get_mut(f.ix()) { x.children.push(child); } }
+    w.demo.births += 1;
+    w.demo.births_today += 1;
+    crate::law::emit(w, crate::statute::EventKind::Birth, child);
+    Some(child)
+}
+
+/// Mean of each heritable value, and of each expressed preference, over living adults: for the history charts. REAL.
+pub fn pref_means(w: &World) -> [f32; N_PREFS] {
+    let day = w.day();
+    let (mut sum, mut n) = ([0.0f32; N_PREFS], 0u32);
+    for p in w.persons.iter().filter(|p| p.present && p.age_on(day) >= ADULT_AGE) { for k in 0..N_PREFS { sum[k] += p.prefs.0[k]; } n += 1; }
+    for s in sum.iter_mut() { *s /= n.max(1) as f32; }
+    sum
+}
+
+// ------------------------------------------------------------ time
+
+/// Morning (first of the modules, after `stats`): mortality; coming of age; births; courtship and marriage;
+/// the young leaving home; emigration by the miserable and immigration when the town looks better than the road
+/// (if `Settings::immigration`); weekly, the slow shaping of the young by family, lessons and friends
+/// (preferences and taste). STUB: resets the day's counts.
 pub fn start_of_day(w: &mut World) {
     w.demo.births_today = 0;
     w.demo.deaths_today = 0;
     w.demo.arrivals_today = 0;
     w.demo.departures_today = 0;
-    death::mortality(w);
-    family::coming_of_age(w);
-    family::births(w);
-    family::courtship(w);
-    family::leaving_home(w);
-    migration::emigration(w);
-    migration::seeking_fortune(w);
-    migration::immigration(w);
-    if w.weekday() == 0 { people::upbringing(w); }
 }
 
-/// A person dies. Handles the estate, the household, their job and offices, grief.
-pub fn die(w: &mut World, p: PersonId, cause: &str) { death::die(w, p, cause) }
-/// A person leaves town for good (emigration, exile). Handles the same loose ends.
-pub fn depart(w: &mut World, p: PersonId, why: &str) { death::depart(w, p, why) }
-/// Create a person and add them to a household. Preferences are random draws
-/// (use `inherit` for a child of known parents).
-pub fn new_person(w: &mut World, household: HouseholdId, sex: Option<Sex>, age_years: f32, surname: &str) -> PersonId { people::new_person(w, household, sex, age_years, surname) }
-/// Genes and expressed preferences for a child of these parents under `Settings::heritability`.
-pub fn inherit(w: &mut World, mother: PersonId, father: Option<PersonId>) -> (Prefs, Prefs) { people::inherit(w, mother, father) }
-pub fn new_household(w: &mut World, name: &str) -> HouseholdId { people::new_household(w, name) }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::*;
+
+    #[test]
+    fn people_are_made_and_unmade_without_loose_ends() {
+        let (mut w, t) = tiny_world();
+        let h = w.person(t.owner).household;
+        let n = w.present().len();
+        let baby = birth(&mut w, t.spouse, Some(t.owner)).unwrap();
+        assert_eq!(w.present().len(), n + 1);
+        assert!(w.person(baby).mother == Some(t.spouse) && w.person(t.owner).children.contains(&baby));
+        assert!(close_kin(&w, baby, t.child) && close_kin(&w, baby, t.owner) && !close_kin(&w, baby, t.tenant));
+        assert_eq!(w.person(baby).household, h);
+        assert!(!w.person(baby).name.is_empty());
+        assert!(check(&w).is_empty(), "{:?}", check(&w));
+        // The owner of a firm and holder of land dies: nobody is left on a payroll or in a room they are not in.
+        let firm = w.person(t.owner).jobs[0].firm;
+        die(&mut w, t.owner, "a fall");
+        assert!(!w.person(t.owner).alive && !w.person(t.owner).present);
+        assert!(!w.firm(firm).staff.contains(&t.owner) && w.firm(firm).manager != Some(t.owner));
+        assert!(w.person(t.spouse).spouse.is_none());
+        assert_eq!(w.demo.deaths_today, 1);
+        assert!(check(&w).is_empty(), "{:?}", check(&w));
+        die(&mut w, t.owner, "again"); // once is enough
+        assert_eq!(w.demo.deaths, 1);
+    }
+
+    #[test]
+    fn the_last_to_leave_carries_the_purse_out() {
+        let (mut w, t) = tiny_world();
+        let h = w.person(t.idle).household;
+        let before = w.coin();
+        let purse = w.household(h).money;
+        let members = w.members(h);
+        for m in members { depart(&mut w, m, "sought their fortune elsewhere"); }
+        assert_eq!(w.household(h).money, 0.0);
+        assert!((before - w.coin() - purse as f64).abs() < 1e-3);
+        assert!((w.flows.gate_out - purse).abs() < 1e-3);
+        assert_eq!(w.household(h).housing, Housing::Rough);
+        assert!(check(&w).is_empty(), "{:?}", check(&w));
+    }
+
+    #[test]
+    fn children_take_after_their_parents() {
+        let (mut w, t) = tiny_world();
+        w.persons[t.owner.ix()].genes = Prefs([0.9; N_PREFS]);
+        w.persons[t.spouse.ix()].genes = Prefs([0.9; N_PREFS]);
+        w.persons[t.owner.ix()].prefs = Prefs([0.9; N_PREFS]);
+        w.persons[t.spouse.ix()].prefs = Prefs([0.9; N_PREFS]);
+        let mut mean = 0.0;
+        for _ in 0..40 { let (g, _) = inherit(&mut w, t.spouse, Some(t.owner)); mean += g.0.iter().sum::<f32>() / N_PREFS as f32 / 40.0; }
+        assert!(mean > 0.75, "{mean}");
+        let a = given_name(&mut w, Sex::Female);
+        let b = family_name(&mut w);
+        assert!(!a.is_empty() && !b.is_empty() && a.chars().next().unwrap().is_uppercase());
+    }
+}

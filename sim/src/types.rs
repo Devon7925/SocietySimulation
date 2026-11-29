@@ -3,9 +3,31 @@
 //! serde-serialisable (saves, and the JSON API to the browser).
 //!
 //! Entities live in `Vec`s indexed by their id; ids are never reused. Dead
-//! people and defunct firms stay in place with a flag so indices stay valid.
+//! people, defunct firms and fallen buildings stay in place with a flag so
+//! indices stay valid.
+//!
+//! What is particular to a world - its goods, crafts, buildings, pastimes -
+//! is in `World::codex` and is referred to here only by id. Space is in
+//! `space.rs`, firms and work in `firm.rs`; both are re-exported from here, so
+//! `use crate::types::*` brings the whole model into scope. (The codex's
+//! `Effect` is *not* re-exported, because `statute::Effect` is a different
+//! thing: write `codex::Effect`.)
+//!
+//! Who may write what. Most fields have one owning module (named beside the
+//! field); everyone else changes them through that module's functions. A few
+//! things are shared by all and have a single door here on `World`:
+//!
+//!  * where a person is       - [`World::set_loc`] (keeps `World::here` true);
+//!  * when a person next acts - [`World::wake_at`] (keeps the time wheel true);
+//!  * who owns land and walls - [`World::set_parcel_owner`], [`World::set_building_owner`];
+//!  * coin                    - [`World::transfer`] between purses, [`World::mint`] and
+//!    [`World::sink`] for the few places coin enters or leaves the town.
 use crate::rng::Rng;
 use serde::{Deserialize, Serialize};
+
+pub use crate::codex::{BuildingTypeId, Codex, FieldId, GoodId, HazardId, PracticeId, RecipeId, ResourceId, SeasonId, SkillId, Taste, TechId, Want, ALL_WANTS, N_WANT, TASTE_DIMS};
+pub use crate::firm::*;
+pub use crate::space::*;
 
 // ------------------------------------------------------------------- time
 
@@ -14,18 +36,17 @@ pub const SLOT_MINUTES: u32 = 15;
 pub const SLOTS_PER_HOUR: u32 = 4;
 pub const SLOTS_PER_DAY: u32 = 96;
 pub const DAYS_PER_WEEK: u32 = 7;
-/// Weekday 6 is the customary rest day.
-pub const REST_DAY: u32 = 6;
 pub const DAYS_PER_YEAR: u32 = 28;
 pub const ADULT_AGE: f32 = 16.0;
 pub const ELDER_AGE: f32 = 60.0;
-pub const WEEKDAYS: [&str; 7] = ["Moonday", "Tillday", "Midweek", "Thatchday", "Fairday", "Marketday", "Restday"];
+/// The slot of day 0 at which a newly founded world's clock stands (06:00).
+pub const FOUNDING_SLOT: u32 = 6 * SLOTS_PER_HOUR;
 
 // -------------------------------------------------------------------- ids
 
 macro_rules! id_type {
     ($name:ident) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize, Default)]
         #[serde(transparent)]
         pub struct $name(pub u32);
         impl $name {
@@ -34,24 +55,25 @@ macro_rules! id_type {
         }
     };
 }
+pub(crate) use id_type;
+
 id_type!(PersonId);
 id_type!(HouseholdId);
-id_type!(PlaceId);
-id_type!(FirmId);
 id_type!(JurId);
 id_type!(OfficeId);
 id_type!(BodyId);
 id_type!(StatuteId);
 id_type!(BillId);
-id_type!(UnitId);
+// An enforcement unit (`polity::Squad`). (v1 called this `UnitId`; in v2 a `UnitId` is a unit of a building.)
+id_type!(SquadId);
 
 // ------------------------------------------------------------ preferences
 
 /// The base preferences and dispositions every person has, each in 0..=1.
 ///
-/// This is the *only* place individual desires are specified. Everything else
-/// a person wants - a job, an office, a law, a revolt - is derived by asking
-/// what serves these, never assigned directly.
+/// This (with `Person::taste`) is the *only* place individual desires are
+/// specified. Everything else a person wants - a job, an office, a law, a
+/// revolt - is derived by asking what serves these, never assigned directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[repr(usize)]
@@ -86,7 +108,7 @@ pub enum Pref {
     Conformity,
     /// Willingness to work (inverse of the felt cost of labour).
     Diligence,
-    /// Restraint with drink and other indulgences.
+    /// Restraint with indulgences (what the codex marks as vice).
     Temperance,
     /// Appetite for company.
     Sociability,
@@ -96,12 +118,14 @@ pub const ALL_PREFS: [Pref; N_PREFS] = [
     Pref::Comfort, Pref::Leisure, Pref::Wealth, Pref::Family, Pref::Community, Pref::Autonomy, Pref::Fairness, Pref::Security,
     Pref::Continuity, Pref::Esteem, Pref::Risk, Pref::Patience, Pref::Conformity, Pref::Diligence, Pref::Temperance, Pref::Sociability,
 ];
-/// The first ten preferences are the weights on wellbeing components.
-pub const N_WANTS: usize = 10;
+/// The first ten preferences are the weights on the ten parts of wellbeing.
+/// (v1 called this `N_WANTS`; renamed so as not to be taken for the codex's eight material wants, `N_WANT`.)
+pub const N_PARTS: usize = 10;
 impl Pref {
     pub fn name(self) -> &'static str {
         ["comfort", "leisure", "wealth", "family", "community", "autonomy", "fairness", "security", "continuity", "esteem", "risk", "patience", "conformity", "diligence", "temperance", "sociability"][self as usize]
     }
+    pub fn from_name(s: &str) -> Option<Pref> { ALL_PREFS.iter().copied().find(|p| p.name() == s) }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -123,11 +147,11 @@ impl std::ops::IndexMut<Pref> for Prefs {
 /// A person's wellbeing, component by component. Components are roughly in
 /// -1..=1 (0 = neutral). `own` is the self-regarding part (what others'
 /// altruism looks at); `total` is the full weighted sum the person maximises.
-/// Maintained by `life::wellbeing`; see docs/DESIGN.md for the definitions.
+/// Maintained by `life`; see docs/DESIGN-v1.md for the definitions of the parts.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct Wellbeing {
-    /// Smoothed components, indexed like the first `N_WANTS` preferences.
-    pub parts: [f32; N_WANTS],
+    /// Smoothed components, indexed like the first `N_PARTS` preferences.
+    pub parts: [f32; N_PARTS],
     pub own: f32,
     pub total: f32,
 }
@@ -159,52 +183,55 @@ pub struct Felt {
 #[serde(rename_all = "snake_case")]
 pub enum Sex { Female, Male }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct Needs {
-    /// 0 = full, 100 = starving.
-    pub hunger: f32,
-    /// 100 = rested.
-    pub energy: f32,
-    /// 100 = content with company.
-    pub social: f32,
-    /// 100 = entertained.
-    pub fun: f32,
-    /// 100 = healthy; 0 = dead.
-    pub health: f32,
-}
-impl Default for Needs {
-    fn default() -> Self { Needs { hunger: 25.0, energy: 85.0, social: 65.0, fun: 65.0, health: 90.0 } }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Role { Farmer, Lumberjack, Crafter, Brewer, Tavernkeeper, Healer, Teacher, Enforcer, Clerk, Laborer, Scholar }
-impl Role {
-    pub fn name(self) -> &'static str {
-        match self { Role::Farmer => "farmer", Role::Lumberjack => "lumberjack", Role::Crafter => "crafter", Role::Brewer => "brewer", Role::Tavernkeeper => "tavernkeeper", Role::Healer => "healer", Role::Teacher => "teacher", Role::Enforcer => "enforcer", Role::Clerk => "clerk", Role::Laborer => "laborer", Role::Scholar => "scholar" }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Job {
-    pub firm: FirmId,
-    /// Coins per full day. 0 for an owner-manager, who lives on the profit.
-    pub wage: f32,
-    pub role: Role,
-    pub since_day: i32,
-    pub owner: bool,
-}
-
 /// What a person is doing right now. `Person::doing` holds the human-readable line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// The variants are kinds of activity, never particular pastimes: a meal, a
+/// night's sleep taken as a practice, an evening's amusement, a rite and a
+/// lesson are all `Practice(id)`, and the codex says which.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Activity {
-    Idle, Travel, Sleep, Eat, Work, Patrol, School, Shop, Tavern, Visit, Host, Stroll, Play, Garden, Home, Chapel,
-    Protest, Vote, Apply, Treatment, Forage, Beg, Steal, Corvee, Attend, Jailed, Campaign, Rebel, Leaving,
+    #[default]
+    Idle,
+    Travel,
+    /// Asleep where there is no practice to name (sleeping rough, dozing in a cell). Ordinary sleep is a practice.
+    Sleep,
+    Practice(PracticeId),
+    /// At one of their engagements: the index into `Person::jobs`.
+    Work(u8),
+    Gig(GigId),
+    Shop,
+    /// Looking for work or for lodging.
+    Seek,
+    Patrol,
+    Attend,
+    Vote,
+    Protest,
+    Rebel,
+    Campaign,
+    Corvee,
+    Jailed,
+    /// Taking what is not theirs, or some other act the law will want a word about.
+    Crime,
+    Leaving,
+}
+/// Names of the activity codes, in code order (the client's legend; see [`Activity::code`]).
+pub const ACTIVITY_NAMES: [&str; 18] = ["idle", "travel", "sleep", "practice", "work", "gig", "shop", "seek", "patrol", "attend", "vote", "protest", "rebel", "campaign", "corvee", "jailed", "crime", "leaving"];
+impl Activity {
+    /// A small number for the kind of activity (index into [`ACTIVITY_NAMES`]), for flat arrays sent to the client.
+    pub fn code(self) -> u8 {
+        match self {
+            Activity::Idle => 0, Activity::Travel => 1, Activity::Sleep => 2, Activity::Practice(_) => 3, Activity::Work(_) => 4, Activity::Gig(_) => 5, Activity::Shop => 6, Activity::Seek => 7,
+            Activity::Patrol => 8, Activity::Attend => 9, Activity::Vote => 10, Activity::Protest => 11, Activity::Rebel => 12, Activity::Campaign => 13, Activity::Corvee => 14, Activity::Jailed => 15,
+            Activity::Crime => 16, Activity::Leaving => 17,
+        }
+    }
+    pub fn name(self) -> &'static str { ACTIVITY_NAMES[self.code() as usize] }
 }
 
-/// A walk in progress. While travelling, `Person::loc` is the destination's
-/// ward street (`Map::streets`), so "who is in this building" stays truthful.
+/// A walk in progress. While travelling, `Person::loc` is the street place of
+/// the destination's district (`World::street_of`), so "who is in this
+/// building" stays truthful.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Travel {
     pub from: PlaceId,
@@ -225,23 +252,35 @@ pub struct Plan {
     pub arg: i64,
 }
 
+/// Something at work on a person for a while: a draught, a sickness, a rite's
+/// afterglow, the world's stranger weather. `life` adds and expires these
+/// (`life::dose`); anyone may read them through the `Person` methods below.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Dose {
+    pub effect: crate::codex::Effect,
+    /// Absolute slot at which it wears off.
+    pub until: u32,
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct Income {
+    // Received so far today, before tax, by kind. Written only by `law::pay_income`; cleared nightly by `stats`.
     pub wage: f32,
     pub profit: f32,
     pub rent: f32,
+    pub interest: f32,
     pub transfer: f32,
     pub other: f32,
     /// Taxes paid today.
     pub tax: f32,
     /// Smoothed total gross income per day.
     pub avg: f32,
-    /// Smoothed income per day not earned by labour (rent, profit, transfers).
+    /// Smoothed income per day not earned by labour (rent, profit, interest, transfers).
     pub unearned_avg: f32,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum IncomeKind { Wage, Profit, Rent, Transfer, Other }
+pub enum IncomeKind { Wage, Profit, Rent, Interest, Transfer, Other }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DiaryEntry {
@@ -267,58 +306,80 @@ pub struct Person {
     /// May be negative for people born before the game began.
     pub birth_day: i32,
     pub alive: bool,
-    /// False once they have died, emigrated or been exiled.
+    /// False once they have died, emigrated or been exiled. (Owner: `demography`.)
     pub present: bool,
+    /// (Owner: `demography`.)
     pub household: HouseholdId,
 
     /// Heritable values behind the preferences (never observable in-world).
     pub genes: Prefs,
-    /// Expressed base preferences: genes shaped by upbringing, schooling and peers.
+    /// Expressed base preferences: genes shaped by upbringing, lessons and peers. (Owner: `demography`.)
     pub prefs: Prefs,
-    pub needs: Needs,
-    /// 0..=1
-    pub education: f32,
-    /// 0..=1 experience at work.
-    pub skill: f32,
-    pub job: Option<Job>,
+    /// The corner of flavour space they like best: partly inherited, partly picked up at home. (Owner: `demography`.)
+    #[serde(default)]
+    pub taste: Taste,
 
+    /// The eight material wants, each 0..=100 (100 = sated), as they stood at slot `wants_at`. They fall at the
+    /// want's rate and are raised by practices; nobody keeps them current slot by slot. To read one as of now use
+    /// `life::want_now`; `life::catch_up` writes them forward. `wants[Want::Health]` at 0 is death's door. (Owner: `life`.)
+    pub wants: [f32; N_WANT],
+    pub wants_at: u32,
+    /// 0..=1 book-learning: how far they can follow a forecast or a ledger. (Owner: `life`, through `life::learn`.)
+    pub education: f32,
+    /// Mastery 0..=1 of each craft they have any of. Common labour is implicit at 1: use `World::skill_of`.
+    /// Learned by doing and by lessons. (Owner: `life`, through `life::learn`.)
+    #[serde(default)]
+    pub skills: Vec<(SkillId, f32)>,
+    /// Their engagements: all the work they are at present bound to. Nobody is "a farmer"; they are someone whose
+    /// engagements at present are these. (Owner: `economy`: `engage`, `leave_engagement`. `Firm::staff` mirrors it.)
+    #[serde(default)]
+    pub jobs: Vec<Engagement>,
+    /// (Owner: `life`.)
+    #[serde(default)]
+    pub doses: Vec<Dose>,
+
+    /// Where they are. Never write this directly: `World::set_loc`.
     pub loc: PlaceId,
+    /// What they are doing, and the absolute slot at which it ends and they choose again. (Owner: `life`; `until` is
+    /// written only through `World::wake_at`, which also files them on the time wheel.)
     pub activity: Activity,
-    /// Absolute slot at which the current activity ends.
     pub until: u32,
     pub doing: String,
     pub thought: String,
     pub travel: Option<Travel>,
     pub next: Option<Plan>,
 
+    // Kin. (Owner: `demography`.)
     pub spouse: Option<PersonId>,
     pub mother: Option<PersonId>,
     pub father: Option<PersonId>,
     pub children: Vec<PersonId>,
+    /// (Owner: `life`; `demography` seeds it for newcomers.)
     pub friends: Vec<Friend>,
 
-    /// Bitset over `World::status_names` (legal statuses defined by statutes).
+    /// Bitset over `World::status_names` (legal statuses defined by statutes). (Owner: `law::set_status`.)
     pub statuses: u64,
+    /// (Owner: `enforce`.)
     pub convictions: u32,
-    /// Absolute slot of release, if in jail.
+    /// Absolute slot of release, if in jail. (Owner: `enforce`.)
     pub jailed_until: Option<u32>,
     pub sterile: bool,
     pub immigrant: bool,
-    pub enrolled: bool,
 
+    /// (Owner: `law::pay_income` writes the day's sums; `stats` folds and clears them nightly.)
     pub income: Income,
     pub felt: Felt,
+    /// (Owner: `life`.)
     pub wellbeing: Wellbeing,
-    /// 0..=1: how far they regard the government as rightful. Derived from how
-    /// they have fared under it and how they have been treated by it.
+    /// 0..=1: how far they regard the government as rightful. (Owner: `life`.)
     pub trust: f32,
-    /// Their view of each live statute or pending bill, -1..=1.
+    /// Their view of each live statute or pending bill, -1..=1. (Owner: `life`.)
     pub opinions: Vec<(StatuteId, f32)>,
     pub diary: Vec<DiaryEntry>,
-    /// Recent occasions on which they did, or wanted to do, something (newest last, capped).
+    /// Recent occasions on which they did, or wanted to do, something (newest last, capped). (Owner: `law::attempt`.)
     #[serde(default)]
     pub wishes: Vec<crate::statute::Wish>,
-    /// Official test results on record: (index into `World::assessment_names`, score 0..=1, day taken).
+    /// Official test results on record: (index into `World::assessment_names`, score 0..=1, day taken). (Owner: `law`.)
     #[serde(default)]
     pub scores: Vec<(u16, f32, i32)>,
 
@@ -336,14 +397,15 @@ pub struct Person {
 }
 
 impl Person {
-    /// A newborn-blank person; callers fill in what they know.
+    /// A newborn-blank person; callers fill in what they know. Wants start comfortably met.
     pub fn new(id: PersonId, name: &str, surname: &str, sex: Sex, birth_day: i32, household: HouseholdId, loc: PlaceId) -> Person {
         Person {
             id, name: name.to_string(), surname: surname.to_string(), sex, birth_day, alive: true, present: true, household,
-            genes: Prefs::default(), prefs: Prefs::default(), needs: Needs::default(), education: 0.0, skill: 0.0, job: None,
+            genes: Prefs::default(), prefs: Prefs::default(), taste: [0.0; TASTE_DIMS],
+            wants: [75.0; N_WANT], wants_at: 0, education: 0.0, skills: Vec::new(), jobs: Vec::new(), doses: Vec::new(),
             loc, activity: Activity::Idle, until: 0, doing: String::new(), thought: String::new(), travel: None, next: None,
             spouse: None, mother: None, father: None, children: Vec::new(), friends: Vec::new(),
-            statuses: 0, convictions: 0, jailed_until: None, sterile: false, immigrant: false, enrolled: false,
+            statuses: 0, convictions: 0, jailed_until: None, sterile: false, immigrant: false,
             income: Income::default(), felt: Felt::default(), wellbeing: Wellbeing::default(), trust: 0.5, opinions: Vec::new(), diary: Vec::new(), wishes: Vec::new(), scores: Vec::new(),
             mind: Default::default(), fiscal: Default::default(), civic: Default::default(), legal: Default::default(), work: Default::default(),
         }
@@ -367,211 +429,97 @@ impl Person {
             None => self.friends.push(Friend { id: other, affinity: delta.clamp(0.0, 1.0) }),
         }
     }
+    /// Mastery of a craft as recorded (0 if none). Does not know which craft is common labour: prefer `World::skill_of`.
+    pub fn mastery(&self, s: SkillId) -> f32 { self.skills.iter().find(|(k, _)| *k == s).map(|(_, v)| *v).unwrap_or(0.0) }
+    /// Their engagement with a firm, if any (the first, should they hold two there in different crafts).
+    pub fn job_at(&self, f: FirmId) -> Option<&Engagement> { self.jobs.iter().find(|e| e.firm == f) }
+    pub fn works_for(&self, f: FirmId) -> bool { self.jobs.iter().any(|e| e.firm == f) }
+    /// The engagement that pays them most by the week: what "their job" means where one must be named.
+    pub fn main_job(&self) -> Option<&Engagement> {
+        self.jobs.iter().max_by(|a, b| (a.wage * a.terms.hours_per_week()).partial_cmp(&(b.wage * b.terms.hours_per_week())).unwrap_or(std::cmp::Ordering::Equal))
+    }
+    /// Hours a week their standing and seasonal engagements bind them to.
+    pub fn hours_per_week(&self) -> f32 { self.jobs.iter().map(|e| e.terms.hours_per_week()).sum() }
+
+    // ---- doses: the product of every unexpired dose of one kind (1.0 when there is none).
+    // Each loops over `doses`, which is short (bounded by `life::dose`'s cap).
+    fn dose_product(&self, slot: u32, f: impl Fn(&crate::codex::Effect) -> Option<f32>) -> f32 {
+        self.doses.iter().filter(|d| d.until > slot).filter_map(|d| f(&d.effect)).product()
+    }
+    /// How fast a want falls for them just now, as a multiple of its usual rate.
+    pub fn want_rate(&self, want: Want, slot: u32) -> f32 { self.dose_product(slot, |e| match e { crate::codex::Effect::WantRate { want: w, factor, .. } if *w == want => Some(*factor), _ => None }) }
+    pub fn vigour(&self, slot: u32) -> f32 { self.dose_product(slot, |e| match e { crate::codex::Effect::Vigour { factor, .. } => Some(*factor), _ => None }) }
+    pub fn aptitude(&self, slot: u32) -> f32 { self.dose_product(slot, |e| match e { crate::codex::Effect::Aptitude { factor, .. } => Some(*factor), _ => None }) }
+    pub fn pace(&self, slot: u32) -> f32 { self.dose_product(slot, |e| match e { crate::codex::Effect::Pace { factor, .. } => Some(*factor), _ => None }) }
+    pub fn might(&self, slot: u32) -> f32 { self.dose_product(slot, |e| match e { crate::codex::Effect::Might { factor, .. } => Some(*factor), _ => None }) }
+    pub fn mortality(&self, slot: u32) -> f32 { self.dose_product(slot, |e| match e { crate::codex::Effect::Mortality { factor, .. } => Some(*factor), _ => None }) }
+    pub fn fertility(&self, slot: u32) -> f32 { self.dose_product(slot, |e| match e { crate::codex::Effect::Fertility { factor, .. } => Some(*factor), _ => None }) }
+    pub fn foresight(&self, slot: u32) -> f32 { self.dose_product(slot, |e| match e { crate::codex::Effect::Foresight { factor, .. } => Some(*factor), _ => None }) }
 }
 
 // ------------------------------------------------------------- households
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[repr(usize)]
-pub enum Good { Food = 0, Wood, Wares, Ale }
-pub const N_GOODS: usize = 4;
-pub const ALL_GOODS: [Good; N_GOODS] = [Good::Food, Good::Wood, Good::Wares, Good::Ale];
-impl Good {
-    pub fn name(self) -> &'static str { ["food", "wood", "wares", "ale"][self as usize] }
-    pub fn from_name(s: &str) -> Option<Good> { ALL_GOODS.iter().copied().find(|g| g.name() == s) }
-    /// Reference price in coins per unit, used to seed markets and anchor outside trade.
-    pub fn base_price(self) -> f32 { [2.0, 2.0, 6.5, 3.0][self as usize] }
+/// How a household is housed. A state, not a fact: it changes when it suits
+/// them or when it is forced on them. (Owner: `housing`.)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "housing")]
+pub enum Housing {
+    /// A dwelling they own or lease: the unit's `tenure` says which (`Held` by an owner who is this household, or a `Lease` to it).
+    Unit { unit: UnitId },
+    /// Staying with another household for as long as the hosts will have them.
+    Guest { host: HouseholdId, since: i32 },
+    /// A room taken by the night.
+    Nightly { unit: UnitId },
+    /// Sleeping rough.
+    #[default]
+    Rough,
+}
+impl Housing {
+    pub fn name(self) -> &'static str { match self { Housing::Unit { .. } => "unit", Housing::Guest { .. } => "guest", Housing::Nightly { .. } => "nightly", Housing::Rough => "rough" } }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Household {
     pub id: HouseholdId,
     pub name: String,
+    /// (Owner: `demography`.)
     pub members: Vec<PersonId>,
-    pub home: Option<PlaceId>,
-    /// The common purse. Individuals earn; the household holds and spends.
+    /// The common purse. Individuals earn; the household holds and spends. Moved only by `World::transfer` and the money doors built on it.
     pub money: f32,
-    /// Stocks of each good, indexed by `Good as usize`.
-    pub stock: [f32; N_GOODS],
-    /// Days of rent unpaid.
-    pub arrears: f32,
-    /// Money plus property value (refreshed daily by `stats`).
+    /// Stocks of each good, indexed by `GoodId` (always `codex.n_goods()` long; services stay 0). (Owner: `economy`:
+    /// `give_stock`, `take_stock`, and its own buying, perishing and wear.)
+    pub stock: Vec<f32>,
+    /// (Owner: `housing`.)
+    pub housing: Housing,
+    /// What it has on deposit, by bank: a claim on that bank's till, not coin. Mirrors `Bank::deposits`. (Owner: `economy`.)
+    #[serde(default)]
+    pub deposits: Vec<(FirmId, f32)>,
+    /// Loans it owes or is owed (`World::loans`). (Owner: `economy`.)
+    #[serde(default)]
+    pub loans: Vec<LoanId>,
+    /// Land and buildings it owns. Kept true by `World::set_parcel_owner` / `set_building_owner`; never write it directly.
+    #[serde(default)]
+    pub holdings: Holdings,
+    /// Firms it holds shares in. Mirrors `Firm::shares`. (Owner: `economy`: `found_firm`, `set_owners`, `close_firm`.)
+    #[serde(default)]
+    pub firms: Vec<FirmId>,
+    /// Money plus deposits plus property value less debts (refreshed daily by `stats`).
     pub wealth: f32,
     /// 1 = richest household (refreshed daily).
     pub wealth_rank: u32,
     /// 0 = poorest, 100 = richest (refreshed daily).
     pub wealth_pct: f32,
     #[serde(default)]
-    pub econ: crate::economy::HouseholdEcon,
-}
-
-// ------------------------------------------------------------------ places
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PlaceKind {
-    Home, Farm, Lumberyard, Workshop, Brewery, Tavern, Clinic, School, Academy, Market, Townhall, Watchhouse, Chapel,
-    Plaza, Park, Forest, Street, Gate,
-}
-impl PlaceKind {
-    pub fn name(self) -> &'static str {
-        match self {
-            PlaceKind::Home => "home", PlaceKind::Farm => "farm", PlaceKind::Lumberyard => "lumberyard", PlaceKind::Workshop => "workshop", PlaceKind::Brewery => "brewery",
-            PlaceKind::Tavern => "tavern", PlaceKind::Clinic => "clinic", PlaceKind::School => "school", PlaceKind::Academy => "academy", PlaceKind::Market => "market",
-            PlaceKind::Townhall => "townhall", PlaceKind::Watchhouse => "watchhouse", PlaceKind::Chapel => "chapel", PlaceKind::Plaza => "plaza", PlaceKind::Park => "park",
-            PlaceKind::Forest => "forest", PlaceKind::Street => "street", PlaceKind::Gate => "gate",
-        }
-    }
-    /// Out of doors: anyone present can see what happens here.
-    pub fn outdoor(self) -> bool { matches!(self, PlaceKind::Plaza | PlaceKind::Park | PlaceKind::Forest | PlaceKind::Street | PlaceKind::Gate | PlaceKind::Market) }
-    /// Open to the public (as opposed to a private home or a workplace).
-    pub fn public(self) -> bool { self.outdoor() || matches!(self, PlaceKind::Tavern | PlaceKind::Chapel | PlaceKind::Townhall | PlaceKind::Clinic | PlaceKind::School) }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "kind", content = "id")]
-pub enum Owner {
-    None,
-    Household(HouseholdId),
-    /// Public property of a jurisdiction.
-    State(JurId),
-    /// Held in common by the workers of the firm that occupies it.
-    Coop(FirmId),
-}
-impl Owner {
-    pub fn kind_name(self) -> &'static str { match self { Owner::None => "none", Owner::Household(_) => "private", Owner::State(_) => "state", Owner::Coop(_) => "coop" } }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Rect { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Place {
-    pub id: PlaceId,
-    pub kind: PlaceKind,
-    pub name: String,
-    /// The ward (lowest-level jurisdiction) this place lies in.
-    pub ward: JurId,
-    /// Footprint in tiles.
-    pub rect: Rect,
-    /// The road tile people step onto when leaving.
-    pub door: (i32, i32),
-    pub owner: Owner,
-    /// The household renting it, if it is a rented home.
-    pub tenant: Option<HouseholdId>,
-    /// Coins per day asked of the tenant.
-    pub rent: f32,
-    pub value: f32,
-    pub firm: Option<FirmId>,
-    /// A farm's field, where its people actually work.
-    pub field: Option<Rect>,
-}
-
-/// Tile kinds for the renderer and for walking distances.
-pub mod tile {
-    pub const GRASS: u8 = 0;
-    pub const ROAD: u8 = 1;
-    pub const WATER: u8 = 2;
-    pub const TREE: u8 = 3;
-    pub const FIELD: u8 = 4;
-    pub const BUILDING: u8 = 5;
-    pub const PLAZA: u8 = 6;
-    pub const PARK: u8 = 7;
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct Map {
-    pub w: i32,
-    pub h: i32,
-    /// Row-major tile kinds (`tile::*`).
-    pub tiles: Vec<u8>,
-    /// `travel[a * n + b]`: slots needed to walk from place a to place b (n = number of places at generation; see `travel_slots`).
-    pub travel: Vec<u8>,
-    pub travel_n: usize,
-    /// One street pseudo-place per ward, indexed by ward order in `Polity::wards`.
-    pub streets: Vec<PlaceId>,
-    pub gates: Vec<PlaceId>,
-    pub plaza: PlaceId,
-    pub market: PlaceId,
-    pub forest: PlaceId,
-}
-
-// ------------------------------------------------------------------- firms
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FirmKind {
-    Farm, Lumberyard, Workshop, Brewery, Tavern, Clinic, School,
-    /// An enforcement unit (see `polity::Unit`); wages come from its jurisdiction.
-    Watch,
-    /// Clerks of a jurisdiction: keep registers and audit taxes.
-    Office,
-    /// A public works crew.
-    Works,
-    /// Scholars funded to do research.
-    Academy,
-}
-impl FirmKind {
-    pub fn name(self) -> &'static str {
-        match self { FirmKind::Farm => "farm", FirmKind::Lumberyard => "lumberyard", FirmKind::Workshop => "workshop", FirmKind::Brewery => "brewery", FirmKind::Tavern => "tavern", FirmKind::Clinic => "clinic", FirmKind::School => "school", FirmKind::Watch => "watch", FirmKind::Office => "office", FirmKind::Works => "works", FirmKind::Academy => "academy" }
-    }
-    /// Public bodies that sell nothing and are paid from a treasury.
-    pub fn is_org(self) -> bool { matches!(self, FirmKind::Watch | FirmKind::Office | FirmKind::Works | FirmKind::Academy) }
-    pub fn output(self) -> Option<Good> { match self { FirmKind::Farm => Some(Good::Food), FirmKind::Lumberyard => Some(Good::Wood), FirmKind::Workshop => Some(Good::Wares), FirmKind::Brewery => Some(Good::Ale), _ => None } }
-    pub fn input(self) -> Option<Good> { match self { FirmKind::Workshop => Some(Good::Wood), FirmKind::Brewery => Some(Good::Food), FirmKind::Tavern => Some(Good::Ale), _ => None } }
-    pub fn role(self) -> Role {
-        match self { FirmKind::Farm => Role::Farmer, FirmKind::Lumberyard => Role::Lumberjack, FirmKind::Workshop => Role::Crafter, FirmKind::Brewery => Role::Brewer, FirmKind::Tavern => Role::Tavernkeeper, FirmKind::Clinic => Role::Healer, FirmKind::School => Role::Teacher, FirmKind::Watch => Role::Enforcer, FirmKind::Office => Role::Clerk, FirmKind::Works => Role::Laborer, FirmKind::Academy => Role::Scholar }
-    }
-}
-
-/// A firm's books for one day.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
-pub struct Ledger {
-    pub sold: f32,
-    pub revenue: f32,
-    pub produced: f32,
-    pub wages: f32,
-    pub input_cost: f32,
-    pub tax: f32,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Firm {
-    pub id: FirmId,
-    pub kind: FirmKind,
-    pub name: String,
-    pub place: PlaceId,
-    pub owner: Owner,
-    /// The jurisdiction that pays for it, for public bodies and state firms.
-    pub jur: JurId,
-    pub manager: Option<PersonId>,
-    pub workers: Vec<PersonId>,
-    pub open: bool,
-    /// Not operating because operating would be unlawful and the manager complies.
-    pub suspended: bool,
-    /// Operating in defiance of a statute.
-    pub illicit: Option<StatuteId>,
-    pub cash: f32,
-    /// Output inventory.
-    pub stock: f32,
-    /// Input inventory.
-    pub input: f32,
-    /// The price the firm would like to charge.
-    pub price: f32,
-    /// The price it actually sells at today (after any legal limit it honours).
-    pub sell_price: f32,
-    pub wage_offer: f32,
-    pub vacancies: u32,
-    pub capacity: u32,
-    pub today: Ledger,
-    pub yesterday: Ledger,
-    pub avg_sales: f32,
-    pub avg_profit: f32,
-    /// Effort of workers on site this slot (reset by `economy::on_slot`).
-    pub effort_now: f32,
+    pub econ: crate::economy::HouseholdExt,
     #[serde(default)]
-    pub econ: crate::economy::FirmEcon,
+    pub home: crate::housing::HouseholdExt,
+}
+impl Household {
+    pub fn new(id: HouseholdId, name: &str, n_goods: usize) -> Household {
+        Household { id, name: name.to_string(), members: Vec::new(), money: 0.0, stock: vec![0.0; n_goods], housing: Housing::Rough, deposits: Vec::new(), loans: Vec::new(), holdings: Holdings::default(), firms: Vec::new(), wealth: 0.0, wealth_rank: 0, wealth_pct: 50.0, econ: Default::default(), home: Default::default() }
+    }
+    pub fn has(&self, g: GoodId) -> f32 { self.stock.get(g.ix()).copied().unwrap_or(0.0) }
+    pub fn deposited(&self) -> f32 { self.deposits.iter().map(|(_, v)| *v).sum() }
 }
 
 // --------------------------------------------------------- world settings
@@ -588,11 +536,15 @@ pub enum ForecastMode {
     /// Fork, but each person trusts the forecast only as far as their education
     /// lets them follow it, leaning on experience for the rest.
     Blend { horizon_days: u32, samples: u32 },
+    /// Fork and run everyone, but compare only this share of households; the rest take the plain first-order
+    /// reading of the change plus what the compared found it to do beyond that, on average.
+    Sampled { horizon_days: u32, samples: u32, share: f32 },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
-    /// Share of a child's preferences set by inheritance (the rest by upbringing, schooling, peers and chance).
+    /// Share of a child's preferences set by inheritance (the rest by upbringing, lessons, peers and chance).
     pub heritability: f32,
     pub forecast: ForecastMode,
     /// Spread of individual error in reading a forecast (shrinks with education).
@@ -600,97 +552,117 @@ pub struct Settings {
     /// Whether townspeople in office draft their own bills.
     pub npc_legislation: bool,
     pub immigration: bool,
+    /// How many people the founding town is to have (worldgen sizes the map and the founding plan to it).
+    pub population: u32,
+    /// How large and how strange a world the codex generator is asked for.
+    pub gen: crate::codex::gen::GenOptions,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { heritability: 0.5, forecast: ForecastMode::Blend { horizon_days: 21, samples: 1 }, forecast_noise: 0.35, npc_legislation: true, immigration: true }
+        Settings { heritability: 0.5, forecast: ForecastMode::Blend { horizon_days: 21, samples: 1 }, forecast_noise: 0.35, npc_legislation: true, immigration: true, population: 2000, gen: Default::default() }
     }
 }
 
-/// Multipliers that research moves. Everything starts at 1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[repr(usize)]
-pub enum Field {
-    /// Farm output per unit of effort.
-    Agronomy = 0,
-    /// Lumberyard output.
-    Forestry,
-    /// Workshop and brewery output.
-    Craft,
-    /// Recovery from illness; lower mortality.
-    Medicine,
-    /// How much a day of school teaches.
-    Pedagogy,
-    /// Cheaper construction.
-    Building,
-    /// Record-keeping: how well clerks audit and registers work.
-    Administration,
-    /// How much a watcher, post or checkpoint notices.
-    Surveillance,
-    /// The force an armed enforcer brings to bear.
-    Arms,
-    /// Better terms from the travelling trader.
-    Commerce,
-}
-pub const N_FIELDS: usize = 10;
-pub const ALL_FIELDS: [Field; N_FIELDS] = [Field::Agronomy, Field::Forestry, Field::Craft, Field::Medicine, Field::Pedagogy, Field::Building, Field::Administration, Field::Surveillance, Field::Arms, Field::Commerce];
-impl Field {
-    pub fn name(self) -> &'static str { ["agronomy", "forestry", "craft", "medicine", "pedagogy", "building", "administration", "surveillance", "arms", "commerce"][self as usize] }
-    pub fn from_name(s: &str) -> Option<Field> { ALL_FIELDS.iter().copied().find(|f| f.name() == s) }
-}
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct Tech(pub [f32; N_FIELDS]);
-impl Default for Tech { fn default() -> Self { Tech([1.0; N_FIELDS]) } }
-impl std::ops::Index<Field> for Tech { type Output = f32; fn index(&self, f: Field) -> &f32 { &self.0[f as usize] } }
-impl std::ops::IndexMut<Field> for Tech { fn index_mut(&mut self, f: Field) -> &mut f32 { &mut self.0[f as usize] } }
-
 // ------------------------------------------------------------------- stats
 
-/// Town-wide aggregates, refreshed at the end of each day by `stats`.
+/// Households by how they are housed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HousingCount {
+    pub owned: u32,
+    pub leased: u32,
+    pub guest: u32,
+    pub nightly: u32,
+    pub rough: u32,
+}
+
+/// Town-wide aggregates, refreshed each day by `stats` (see there for when each
+/// part is current). Per-good and per-skill vectors are indexed by `GoodId` /
+/// `SkillId` and are always as long as the codex's lists.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Stats {
     pub day: i32,
     pub population: u32,
     pub adults: u32,
+    pub households: u32,
     pub mean_wellbeing: f32,
+    /// Mean trust in the government, 0..=1.
+    pub trust: f32,
+
+    /// Coins per HOUR: the median over all engagements that are not an owner's own.
     pub median_wage: f32,
+    /// Coins per day.
     pub median_income: f32,
     pub median_wealth: f32,
+    /// Coins per day, over leased dwellings.
     pub median_rent: f32,
+    /// What a day's ordinary living costs one adult (from `life::cost_of_living`).
     pub cost_of_living: f32,
-    pub unemployment: f32,
     pub gini: f32,
-    /// Cheapest price on offer for each good.
-    pub price: [f32; N_GOODS],
-    pub drink_price: f32,
-    pub clinic_price: f32,
-    pub school_price: f32,
+
+    // Work, by engagements.
+    /// Adults of working age with at least one engagement / with none / all engagements held.
+    pub engaged: u32,
+    pub idle: u32,
+    pub engagements: u32,
+    /// `idle` as a share of adults of working age.
+    pub unemployment: f32,
+    /// Mean hours a week that adults of working age are engaged for.
+    pub hours_week: f32,
+    /// Median hourly wage by craft (0 where nobody is engaged in it).
+    pub wage: Vec<f32>,
+
+    // Markets, per good.
+    /// What a unit lately sold for: the mean of sellers' posted prices weighted by what each sold yesterday
+    /// (unweighted if none sold; the codex's base price until anyone posts one).
+    pub price: Vec<f32>,
+    /// Units sold in town yesterday.
+    pub sold: Vec<f32>,
+    /// How concentrated yesterday's sales were among sellers: the sum of squared shares (1 = one seller, near 0 = many; 0 if none sold).
+    /// A measure, never an input: nothing in the simulation reads it to decide anything.
+    pub concentration: Vec<f32>,
+
+    // Housing.
+    pub housing: HousingCount,
+    pub vacant_dwellings: u32,
+    pub firms: u32,
+
+    // The public purse (all jurisdictions together, except `treasury`, which is the town's own).
     pub treasury: f32,
     pub revenue: f32,
     pub spending: f32,
+
+    // Order.
     pub offences: u32,
     pub punished: u32,
     pub bribes: u32,
     pub thefts: u32,
     pub protesters: u32,
-    /// Mean trust in the government, 0..=1.
-    pub trust: f32,
+    pub enforcers: u32,
+
+    // People coming and going.
     pub births: u32,
     pub deaths: u32,
     pub arrivals: u32,
     pub departures: u32,
-    pub enforcers: u32,
-    pub homeless: u32,
+
+    // Money.
+    /// All coin in purses, tills and treasuries.
     pub money_supply: f32,
-    /// Mean of each expressed preference across living adults.
+    /// Claims on banks, and loans outstanding (neither is coin).
+    pub deposits: f32,
+    pub lent: f32,
+
+    pub techs_known: u32,
+    /// Mean of each expressed preference across living adults, and of each want's level across everyone.
     pub pref_mean: [f32; N_PREFS],
+    pub want_mean: [f32; N_WANT],
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChronicleEntry {
     pub slot: u32,
-    /// law | politics | economy | crime | people | research | unrest
+    /// law | politics | economy | crime | people | research | unrest | hazard | land
     pub kind: String,
     pub text: String,
     #[serde(default)]
@@ -699,25 +671,141 @@ pub struct ChronicleEntry {
     pub statute: Option<StatuteId>,
 }
 
+// ------------------------------------------------------------------- wheel
+
+/// The time wheel: who is to be woken at which slot (design principle 9).
+///
+/// Nobody is visited between the end of one activity and the end of the next.
+/// When a person's activity is set to end at slot `s` they are filed under
+/// `s`; each slot the engine takes that slot's people and no others.
+///
+/// Entries are never removed when plans change: a person re-filed for another
+/// slot simply has a stale entry left behind, and the engine ignores anyone
+/// it wakes whose `Person::until` is still in the future. Use
+/// [`World::wake_at`] rather than this directly, so `until` and the wheel
+/// agree.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Wheel {
+    /// The next slot not yet taken.
+    now: u32,
+    /// `ring[s % SPAN]`: those due at slot `s`, for `now <= s < now + SPAN`.
+    ring: Vec<Vec<PersonId>>,
+    /// Those due further off than the ring reaches (long sentences, long absences), re-filed as the ring comes round.
+    far: Vec<(u32, PersonId)>,
+}
+impl Wheel {
+    /// Slots the ring covers (about two and a half days).
+    pub const SPAN: u32 = 256;
+    pub fn new(now: u32) -> Wheel { Wheel { now, ring: vec![Vec::new(); Self::SPAN as usize], far: Vec::new() } }
+    /// File `p` to be woken at `slot`. A slot already past means the very next one taken.
+    pub fn schedule(&mut self, p: PersonId, slot: u32) {
+        let slot = slot.max(self.now);
+        if slot - self.now < Self::SPAN { self.ring[(slot % Self::SPAN) as usize].push(p); } else { self.far.push((slot, p)); }
+    }
+    /// Everyone filed for `slot` or earlier and not yet taken, in id order, each once.
+    /// Cost: the number taken, plus (once every `SPAN` slots) the length of the far list.
+    pub fn take_due(&mut self, slot: u32) -> Vec<PersonId> {
+        let mut out = Vec::new();
+        while self.now <= slot {
+            let s = self.now;
+            if s % Self::SPAN == 0 && !self.far.is_empty() {
+                // The ring has come round: everything within its new reach is brought in from the far list.
+                let mut i = 0;
+                while i < self.far.len() {
+                    if self.far[i].0 < s + Self::SPAN { let (at, p) = self.far.swap_remove(i); self.ring[(at.max(s) % Self::SPAN) as usize].push(p); } else { i += 1; }
+                }
+            }
+            out.append(&mut self.ring[(s % Self::SPAN) as usize]);
+            self.now = s + 1;
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+    /// How many entries (stale ones included) are waiting.
+    pub fn len(&self) -> usize { self.ring.iter().map(|b| b.len()).sum::<usize>() + self.far.len() }
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
+    /// Is `p` filed for exactly `slot`? (For tests and invariants; scans one bucket or the far list.)
+    pub fn is_filed(&self, p: PersonId, slot: u32) -> bool {
+        if slot < self.now { return false; }
+        if slot - self.now < Self::SPAN { self.ring[(slot % Self::SPAN) as usize].contains(&p) } else { self.far.contains(&(slot, p)) }
+    }
+}
+impl Default for Wheel {
+    fn default() -> Self { Wheel::new(0) }
+}
+
+// ------------------------------------------------------------------- coin
+
+/// The doors through which coin enters or leaves the town. Everything else only moves it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Door {
+    /// The outside traders (`economy`).
+    Trade,
+    /// What migrants carry in and out at the gates (`demography`).
+    Gate,
+    /// `Clause::Mint` (`law`).
+    Mint,
+    /// Coin lost for good with nobody the richer: taken by an incursion, burnt with a building (`public`).
+    Loss,
+}
+
+/// Running totals of coin that has entered and left the town since the founding. With these,
+/// `World::coin()` at any moment equals the founding coin plus `Flows::net()`: the conservation test.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Flows {
+    pub trade_in: f32,
+    pub trade_out: f32,
+    pub gate_in: f32,
+    pub gate_out: f32,
+    pub minted: f32,
+    pub lost: f32,
+}
+impl Flows {
+    pub fn net(&self) -> f64 { self.trade_in as f64 - self.trade_out as f64 + self.gate_in as f64 - self.gate_out as f64 + self.minted as f64 - self.lost as f64 }
+}
+
 // ------------------------------------------------------------------- world
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct World {
     pub seed: u64,
+    /// All chance is drawn from here. The engine begins it afresh each slot from the seed and the slot's number
+    /// (`rng::Rng::for_slot`), so that a fork and its twin share their luck and a run is the same on any machine.
     pub rng: Rng,
+    /// What the per-slot streams are begun from: the seed, in the real world; in a forecast fork, a seed of the
+    /// forecast's own, so that a fork does not foresee the real world's dice.
+    #[serde(default)]
+    pub luck: u64,
     /// Absolute slot count since the first midnight.
     pub slot: u32,
     pub town_name: String,
     pub settings: Settings,
     /// 0 for the real world; >0 inside a forecast fork. Forks must not fork again,
-    /// must not write to the chronicle, and skip NPC legislation.
+    /// must not write to the chronicle or diaries, and have no politics.
     pub depth: u8,
 
+    /// The generated world: what there is to make, do, build, learn and fear. Immutable except for what research moves.
+    pub codex: Codex,
+
     pub map: Map,
+    pub parcels: Vec<Parcel>,
+    pub buildings: Vec<Building>,
+    pub units: Vec<Unit>,
     pub places: Vec<Place>,
+    /// Who is at each place, indexed by `PlaceId` (those walking count at the street of the district they are
+    /// bound for). Kept by `World::set_loc`; order within a place is arbitrary but the same on every run.
+    pub here: Vec<Vec<PersonId>>,
+
     pub persons: Vec<Person>,
     pub households: Vec<Household>,
     pub firms: Vec<Firm>,
+    /// Every loan ever made, by `LoanId` (repaid ones stay, `closed`). (Owner: `economy`.)
+    pub loans: Vec<Loan>,
+    /// Work posted for the day and not yet done or lapsed, in ascending id order. (Owner: `economy`.)
+    pub gigs: Vec<Gig>,
     pub polity: crate::polity::Polity,
     pub statutes: Vec<crate::statute::Statute>,
     /// Names of legal statuses; a person's `statuses` bitset indexes this.
@@ -725,7 +813,11 @@ pub struct World {
     /// Names of official assessments; `Person::scores` indexes this.
     #[serde(default)]
     pub assessment_names: Vec<String>,
-    pub tech: Tech,
+
+    #[serde(default)]
+    pub wheel: Wheel,
+    #[serde(default)]
+    pub flows: Flows,
 
     pub stats: Stats,
     pub history: Vec<Stats>,
@@ -737,6 +829,10 @@ pub struct World {
     /// Per-module state. Each struct is owned by the named module.
     #[serde(default)]
     pub econ: crate::economy::EconState,
+    #[serde(default)]
+    pub housing: crate::housing::HousingState,
+    #[serde(default)]
+    pub public: crate::public::PublicState,
     #[serde(default)]
     pub law: crate::law::LawState,
     #[serde(default)]
@@ -755,93 +851,426 @@ pub struct World {
 
 fn minus_one() -> i32 { -1 }
 
+/// How far a walker gets in one slot over open ground in fair going, in tiles; a made road is up to
+/// `ROAD_GAIN` times quicker. With these a town of two thousand is some five or six slots across.
+pub const WALK_TILES_PER_SLOT: f32 = 36.0;
+pub const ROAD_GAIN: f32 = 1.6;
+/// Streets do not run straight: how much longer the way is than the crow's.
+pub const DETOUR: f32 = 1.3;
+
 impl World {
-    /// A world with nothing in it: no map, no people, no government.
-    pub fn empty(seed: u64) -> World {
+    /// A world of this codex with nothing in it: no map, no people, no government. The clock stands at 06:00 on day 0.
+    pub fn new(codex: Codex, seed: u64) -> World {
+        let (goods, skills) = (codex.goods.len(), codex.skills.len());
+        let mut stats = Stats::default();
+        stats.price = codex.goods.iter().map(|g| g.base_price).collect();
+        stats.sold = vec![0.0; goods];
+        stats.concentration = vec![0.0; goods];
+        stats.wage = vec![0.0; skills];
+        stats.median_wage = codex.base_wage;
         World {
-            seed, rng: Rng::new(seed), slot: 6 * SLOTS_PER_HOUR, town_name: String::new(), settings: Settings::default(), depth: 0,
-            map: Map::default(), places: Vec::new(), persons: Vec::new(), households: Vec::new(), firms: Vec::new(),
-            polity: Default::default(), statutes: Vec::new(), status_names: Vec::new(), assessment_names: Vec::new(), tech: Tech::default(),
-            stats: Stats::default(), history: Vec::new(), chronicle: Vec::new(), day_begun: -1,
-            econ: Default::default(), law: Default::default(), enforce: Default::default(), gov: Default::default(), life: Default::default(),
-            demo: Default::default(), research: Default::default(), forecast: Default::default(),
+            seed, rng: Rng::new(seed), luck: seed, slot: FOUNDING_SLOT, town_name: String::new(), settings: Settings::default(), depth: 0,
+            codex,
+            map: Map::default(), parcels: Vec::new(), buildings: Vec::new(), units: Vec::new(), places: Vec::new(), here: Vec::new(),
+            persons: Vec::new(), households: Vec::new(), firms: Vec::new(), loans: Vec::new(), gigs: Vec::new(),
+            polity: Default::default(), statutes: Vec::new(), status_names: Vec::new(), assessment_names: Vec::new(),
+            wheel: Wheel::new(FOUNDING_SLOT), flows: Flows::default(),
+            stats, history: Vec::new(), chronicle: Vec::new(), day_begun: -1,
+            econ: Default::default(), housing: Default::default(), public: Default::default(), law: Default::default(), enforce: Default::default(), gov: Default::default(),
+            life: Default::default(), demo: Default::default(), research: Default::default(), forecast: Default::default(),
         }
     }
+    /// As `new`, with an empty codex (for tests of things that need no codex).
+    pub fn empty(seed: u64) -> World { World::new(Codex::default(), seed) }
+
     /// Active statutes' clauses: (statute, clause index, clause).
     pub fn active_clauses(&self) -> impl Iterator<Item = (&crate::statute::Statute, usize, &crate::statute::Clause)> {
         self.statutes.iter().filter(|s| s.is_active()).flat_map(|s| s.clauses.iter().enumerate().map(move |(i, c)| (s, i, c)))
     }
     pub fn statute(&self, id: StatuteId) -> Option<&crate::statute::Statute> { self.statutes.iter().find(|s| s.id == id) }
     pub fn statute_mut(&mut self, id: StatuteId) -> Option<&mut crate::statute::Statute> { self.statutes.iter_mut().find(|s| s.id == id) }
-    /// The ward a place lies in, and the jurisdictions whose statutes bind there (ward first, then ancestors).
-    pub fn jurs_at(&self, place: PlaceId) -> Vec<JurId> { self.polity.chain(self.places[place.ix()].ward) }
 
     // ---- time
     #[inline] pub fn day(&self) -> i32 { (self.slot / SLOTS_PER_DAY) as i32 }
     #[inline] pub fn slot_of_day(&self) -> u32 { self.slot % SLOTS_PER_DAY }
     #[inline] pub fn hour(&self) -> f32 { self.slot_of_day() as f32 / SLOTS_PER_HOUR as f32 }
     #[inline] pub fn weekday(&self) -> u32 { (self.slot / SLOTS_PER_DAY) % DAYS_PER_WEEK }
-    #[inline] pub fn is_rest_day(&self) -> bool { self.weekday() == REST_DAY }
-    #[inline] pub fn is_night(&self) -> bool { let h = self.hour(); !(5.0..22.0).contains(&h) }
+    /// What the people here call today (the culture's name for the weekday; "day N" if it has none).
+    pub fn weekday_name(&self) -> String { self.codex.culture.weekdays.get(self.weekday() as usize).cloned().unwrap_or_else(|| format!("day {}", self.weekday() + 1)) }
+    #[inline] pub fn day_of_year(&self) -> u32 { (self.slot / SLOTS_PER_DAY) % DAYS_PER_YEAR }
+    /// Years since the founding, from 0.
+    #[inline] pub fn year(&self) -> u32 { self.slot / SLOTS_PER_DAY / DAYS_PER_YEAR }
+    /// The season today falls in (`SeasonId(0)` on a codex with no seasons).
+    pub fn season(&self) -> SeasonId { self.codex.season_on(self.day_of_year()) }
+    pub fn season_def(&self) -> Option<&crate::codex::SeasonDef> { self.codex.seasons.get(self.season().ix()) }
+    /// Getting about today, as a multiple of the usual pace (the season's going).
+    pub fn going(&self) -> f32 { self.season_def().map(|s| s.going).filter(|g| *g > 0.0).unwrap_or(1.0) }
+    /// Is today a day of rest by the custom of the place? (Some places keep none.)
+    pub fn is_rest_day(&self) -> bool { self.is_rest_weekday(self.weekday()) }
+    pub fn is_rest_weekday(&self, weekday: u32) -> bool { self.codex.culture.rest_days.contains(&(weekday as u8)) }
+    /// The hour people here rise by custom (06:00 on a codex that does not say).
+    pub fn rise_hour(&self) -> f32 { let r = self.codex.culture.rise; if r > 0.0 && r < 24.0 { r } else { 6.0 } }
+    /// The customary working day: (first hour, last hour). 07:00-17:00 on a codex that does not say.
+    pub fn work_hours(&self) -> (f32, f32) { let c = &self.codex.culture; if c.work_to > c.work_from { (c.work_from, c.work_to) } else { (7.0, 17.0) } }
+    /// Night: from sixteen hours after the customary rising until the next rising.
+    pub fn is_night(&self) -> bool { self.is_night_at(self.hour()) }
+    pub fn is_night_at(&self, hour: f32) -> bool { (hour - self.rise_hour()).rem_euclid(24.0) >= 16.0 }
     /// Absolute slot for `hour` today.
     pub fn slot_at(&self, hour: f32) -> u32 { self.day() as u32 * SLOTS_PER_DAY + (hour * SLOTS_PER_HOUR as f32).round() as u32 }
     pub fn is_fork(&self) -> bool { self.depth > 0 }
+    /// What a customary day's work pays at the median hourly wage: the yardstick for "a day's coin"
+    /// where someone has no income of their own to go by.
+    pub fn day_wage(&self) -> f32 { let (a, b) = self.work_hours(); self.stats.median_wage.max(self.codex.base_wage) * (b - a - 1.0).max(1.0) }
 
-    // ---- access
+    // ---- access (unchecked: for ids that came from the world itself)
     #[inline] pub fn person(&self, id: PersonId) -> &Person { &self.persons[id.ix()] }
     #[inline] pub fn person_mut(&mut self, id: PersonId) -> &mut Person { &mut self.persons[id.ix()] }
     #[inline] pub fn household(&self, id: HouseholdId) -> &Household { &self.households[id.ix()] }
     #[inline] pub fn household_mut(&mut self, id: HouseholdId) -> &mut Household { &mut self.households[id.ix()] }
-    #[inline] pub fn place(&self, id: PlaceId) -> &Place { &self.places[id.ix()] }
-    #[inline] pub fn place_mut(&mut self, id: PlaceId) -> &mut Place { &mut self.places[id.ix()] }
     #[inline] pub fn firm(&self, id: FirmId) -> &Firm { &self.firms[id.ix()] }
     #[inline] pub fn firm_mut(&mut self, id: FirmId) -> &mut Firm { &mut self.firms[id.ix()] }
+    #[inline] pub fn place(&self, id: PlaceId) -> &Place { &self.places[id.ix()] }
+    #[inline] pub fn place_mut(&mut self, id: PlaceId) -> &mut Place { &mut self.places[id.ix()] }
+    #[inline] pub fn parcel(&self, id: ParcelId) -> &Parcel { &self.parcels[id.ix()] }
+    #[inline] pub fn parcel_mut(&mut self, id: ParcelId) -> &mut Parcel { &mut self.parcels[id.ix()] }
+    #[inline] pub fn building(&self, id: BuildingId) -> &Building { &self.buildings[id.ix()] }
+    #[inline] pub fn building_mut(&mut self, id: BuildingId) -> &mut Building { &mut self.buildings[id.ix()] }
+    #[inline] pub fn unit(&self, id: UnitId) -> &Unit { &self.units[id.ix()] }
+    #[inline] pub fn unit_mut(&mut self, id: UnitId) -> &mut Unit { &mut self.units[id.ix()] }
+    #[inline] pub fn loan(&self, id: LoanId) -> &Loan { &self.loans[id.ix()] }
+    #[inline] pub fn loan_mut(&mut self, id: LoanId) -> &mut Loan { &mut self.loans[id.ix()] }
+    // ---- access (checked: for ids that came from outside - the API, a statute, a save)
+    pub fn get_person(&self, id: PersonId) -> Option<&Person> { self.persons.get(id.ix()) }
+    pub fn get_household(&self, id: HouseholdId) -> Option<&Household> { self.households.get(id.ix()) }
+    pub fn get_firm(&self, id: FirmId) -> Option<&Firm> { self.firms.get(id.ix()) }
+    pub fn get_place(&self, id: PlaceId) -> Option<&Place> { self.places.get(id.ix()) }
+    pub fn get_parcel(&self, id: ParcelId) -> Option<&Parcel> { self.parcels.get(id.ix()) }
+    pub fn get_building(&self, id: BuildingId) -> Option<&Building> { self.buildings.get(id.ix()) }
+    pub fn get_unit(&self, id: UnitId) -> Option<&Unit> { self.units.get(id.ix()) }
+    pub fn get_loan(&self, id: LoanId) -> Option<&Loan> { self.loans.get(id.ix()) }
+    /// A gig still on the board (binary search: `gigs` is in id order).
+    pub fn gig(&self, id: GigId) -> Option<&Gig> { self.gigs.binary_search_by_key(&id, |g| g.id).ok().map(|i| &self.gigs[i]) }
+    pub fn gig_mut(&mut self, id: GigId) -> Option<&mut Gig> { self.gigs.binary_search_by_key(&id, |g| g.id).ok().map(move |i| &mut self.gigs[i]) }
+
     pub fn hh_of(&self, p: PersonId) -> &Household { &self.households[self.persons[p.ix()].household.ix()] }
     pub fn hh_of_mut(&mut self, p: PersonId) -> &mut Household { let h = self.persons[p.ix()].household; &mut self.households[h.ix()] }
     pub fn age(&self, p: PersonId) -> f32 { self.persons[p.ix()].age_on(self.day()) }
     pub fn is_adult(&self, p: PersonId) -> bool { self.age(p) >= ADULT_AGE }
+    /// Mastery of a craft, 0..=1. Common labour is 1 for everyone.
+    pub fn skill_of(&self, p: PersonId, s: SkillId) -> f32 { if s == self.codex.common { 1.0 } else { self.persons[p.ix()].mastery(s) } }
 
-    /// Ids of everyone alive and in town.
+    /// Ids of everyone alive and in town. Walks all people: for the day's routines, never per slot.
     pub fn present(&self) -> Vec<PersonId> { self.persons.iter().filter(|p| p.present).map(|p| p.id).collect() }
+    /// As `present`, adults only. Walks all people.
     pub fn present_adults(&self) -> Vec<PersonId> { let d = self.day(); self.persons.iter().filter(|p| p.present && p.age_on(d) >= ADULT_AGE).map(|p| p.id).collect() }
     /// Present members of a household.
     pub fn members(&self, h: HouseholdId) -> Vec<PersonId> { self.households[h.ix()].members.iter().copied().filter(|m| self.persons[m.ix()].present).collect() }
     pub fn adults_of(&self, h: HouseholdId) -> Vec<PersonId> { let d = self.day(); self.households[h.ix()].members.iter().copied().filter(|m| { let p = &self.persons[m.ix()]; p.present && p.age_on(d) >= ADULT_AGE }).collect() }
     /// The eldest present adult of a household: who answers for it.
     pub fn head_of(&self, h: HouseholdId) -> Option<PersonId> { self.adults_of(h).into_iter().min_by_key(|m| self.persons[m.ix()].birth_day) }
-    pub fn properties_of(&self, h: HouseholdId) -> Vec<PlaceId> { self.places.iter().filter(|p| p.owner == Owner::Household(h)).map(|p| p.id).collect() }
-    pub fn home_of(&self, p: PersonId) -> Option<PlaceId> { self.hh_of(p).home }
-    /// People currently inside/at a place (not counting those still walking to it).
-    pub fn people_at(&self, place: PlaceId) -> Vec<PersonId> { self.persons.iter().filter(|p| p.present && p.loc == place && p.travel.is_none()).map(|p| p.id).collect() }
-    pub fn firm_of_kind(&self, kind: FirmKind) -> Option<FirmId> { self.firms.iter().find(|f| f.kind == kind && f.open).map(|f| f.id) }
-    pub fn place_of_kind(&self, kind: PlaceKind) -> Option<PlaceId> { self.places.iter().find(|p| p.kind == kind).map(|p| p.id) }
+    /// The person who answers for an owner: a household's head, a firm's manager, nobody for the state (ask `polity` for an office).
+    pub fn answerable(&self, o: Owner) -> Option<PersonId> {
+        match o { Owner::Household(h) => self.households.get(h.ix()).and_then(|_| self.head_of(h)), Owner::Firm(f) => self.firms.get(f.ix()).and_then(|f| f.manager), _ => None }
+    }
 
-    /// Slots to walk between two places (at least 1 if they differ).
+    // ---- space
+    /// The building a place is, if it is one.
+    pub fn place_building(&self, place: PlaceId) -> Option<BuildingId> { match self.places.get(place.ix())?.kind { PlaceKind::Building(b) => Some(b), _ => None } }
+    /// The codex type of the building a place is.
+    pub fn place_type(&self, place: PlaceId) -> Option<BuildingTypeId> { self.place_building(place).and_then(|b| self.buildings.get(b.ix())).map(|b| b.kind) }
+    pub fn building_type(&self, b: BuildingId) -> &crate::codex::BuildingType { self.codex.building(self.buildings[b.ix()].kind) }
+    /// The place people are at when they are in a unit (its building's).
+    pub fn unit_place(&self, u: UnitId) -> PlaceId { self.buildings[self.units[u.ix()].building.ix()].place }
+    /// Who owns the building a unit is part of.
+    pub fn unit_owner(&self, u: UnitId) -> Owner { self.buildings[self.units[u.ix()].building.ix()].owner }
+    /// The parcel a tile lies in, if any.
+    pub fn parcel_at(&self, x: i32, y: i32) -> Option<ParcelId> { self.map.parcel_at(x, y) }
+    /// The lowest-level district a place lies in.
+    pub fn jur_of_place(&self, place: PlaceId) -> JurId { self.places.get(place.ix()).map(|p| p.jur).unwrap_or(self.polity.town) }
+    /// The jurisdictions whose statutes bind at a place: its district first, then each ancestor up to the town.
+    pub fn jurs_at(&self, place: PlaceId) -> Vec<JurId> { self.polity.chain(self.jur_of_place(place)) }
+    /// People at a place just now (those still walking to it are not: they are at a street).
+    pub fn people_at(&self, place: PlaceId) -> &[PersonId] { self.here.get(place.ix()).map(|v| v.as_slice()).unwrap_or(&[]) }
+    /// The street place of a district: where people on their way to somewhere in it are while they walk.
+    /// A district with none of its own (newly drawn) uses its parent's; failing all, the town's heart.
+    pub fn street_of(&self, jur: JurId) -> PlaceId {
+        let mut cur = Some(jur);
+        let mut guard = 0;
+        while let Some(j) = cur {
+            if let Some((_, p)) = self.map.streets.iter().find(|(d, _)| *d == j) { return *p; }
+            cur = self.polity.jurisdictions.get(j.ix()).and_then(|x| x.parent);
+            guard += 1;
+            if guard > 16 { break; }
+        }
+        self.map.heart
+    }
+    /// Where a household lives, as a place: its dwelling's building, its room's, or its hosts' home. None if it sleeps rough
+    /// (or its hosts do).
+    pub fn home_place_of(&self, h: HouseholdId) -> Option<PlaceId> { self.home_unit_of(h).map(|u| self.unit_place(u)) }
+    /// The unit a household sleeps in: its own, its room for the night, or its hosts' (followed through at most a few hosts).
+    pub fn home_unit_of(&self, h: HouseholdId) -> Option<UnitId> {
+        let mut cur = h;
+        for _ in 0..4 {
+            match self.households.get(cur.ix())?.housing {
+                Housing::Unit { unit } | Housing::Nightly { unit } => return self.units.get(unit.ix()).map(|u| u.id),
+                Housing::Guest { host, .. } => cur = host,
+                Housing::Rough => return None,
+            }
+        }
+        None
+    }
+    pub fn home_of(&self, p: PersonId) -> Option<PlaceId> { self.home_place_of(self.persons[p.ix()].household) }
+    /// The district a household lives in (which local laws reach it at home). None for those sleeping rough, who answer only to the town.
+    pub fn home_jur_of(&self, h: HouseholdId) -> Option<JurId> { self.home_place_of(h).map(|p| self.jur_of_place(p)) }
+
+    /// Slots to walk between two places (at least 1 if they differ). O(1): the straight-line distance between
+    /// their doors times [`DETOUR`], over the pace of the day - walking pace, the season's going, and how good the
+    /// roads are along the way (sampled at each end and in the middle). There is no travel matrix; the client
+    /// finds a path over the tiles for show.
     pub fn travel_slots(&self, a: PlaceId, b: PlaceId) -> u32 {
         if a == b { return 0; }
-        let n = self.map.travel_n;
-        if a.ix() < n && b.ix() < n { return self.map.travel[a.ix() * n + b.ix()].max(1) as u32; }
-        // Places built after generation: estimate from door positions (about 15 tiles per slot).
-        let (pa, pb) = (&self.places[a.ix()], &self.places[b.ix()]);
-        let d = (pa.door.0 - pb.door.0).abs() + (pa.door.1 - pb.door.1).abs();
-        ((d as f32 / 13.0).ceil() as u32).max(1)
+        let (Some(pa), Some(pb)) = (self.places.get(a.ix()), self.places.get(b.ix())) else { return 1 };
+        let (dx, dy) = ((pa.pos.0 - pb.pos.0) as f32, (pa.pos.1 - pb.pos.1) as f32);
+        let dist = (dx * dx + dy * dy).sqrt() * DETOUR;
+        let mid = ((pa.pos.0 + pb.pos.0) / 2, (pa.pos.1 + pb.pos.1) / 2);
+        let road = (self.map.road_near(pa.pos.0, pa.pos.1) + self.map.road_near(pb.pos.0, pb.pos.1) + self.map.road_near(mid.0, mid.1)) / 3.0;
+        let pace = WALK_TILES_PER_SLOT * (1.0 + (ROAD_GAIN - 1.0) * road) * self.going();
+        ((dist / pace.max(1.0)).ceil() as u32).max(1)
     }
-    /// The street pseudo-place of a ward.
-    pub fn street_of(&self, ward: JurId) -> PlaceId {
-        let ix = self.polity.wards.iter().position(|w| *w == ward).unwrap_or(0);
-        self.map.streets.get(ix).copied().unwrap_or(self.map.plaza)
+    /// As `travel_slots`, for one person: anything quickening or slowing them (`Effect::Pace`) is reckoned in.
+    pub fn travel_slots_for(&self, p: PersonId, a: PlaceId, b: PlaceId) -> u32 {
+        let base = self.travel_slots(a, b);
+        if base == 0 { return 0; }
+        let pace = self.persons[p.ix()].pace(self.slot).max(0.1);
+        ((base as f32 / pace).ceil() as u32).max(1)
+    }
+
+    /// Put a person at a place. The one way `Person::loc` changes.
+    pub fn set_loc(&mut self, p: PersonId, place: PlaceId) {
+        if place.ix() >= self.places.len() || p.ix() >= self.persons.len() { return; }
+        let old = self.persons[p.ix()].loc;
+        if old == place && self.here[place.ix()].contains(&p) { return; }
+        if let Some(v) = self.here.get_mut(old.ix()) { if let Some(i) = v.iter().position(|x| *x == p) { v.swap_remove(i); } }
+        self.here[place.ix()].push(p);
+        self.persons[p.ix()].loc = place;
+    }
+    /// Take a person off the map altogether (dead, emigrated, exiled): they are at no place and will not be woken.
+    pub fn unplace(&mut self, p: PersonId) {
+        let old = self.persons[p.ix()].loc;
+        if let Some(v) = self.here.get_mut(old.ix()) { if let Some(i) = v.iter().position(|x| *x == p) { v.swap_remove(i); } }
+    }
+    /// Set the slot at which a person's present activity ends and file them on the wheel for it. The one way
+    /// `Person::until` changes. A slot not after the present one means the next slot.
+    pub fn wake_at(&mut self, p: PersonId, slot: u32) {
+        let slot = slot.max(self.slot + 1);
+        self.persons[p.ix()].until = slot;
+        self.wheel.schedule(p, slot);
+    }
+    /// Which of a person's engagements, if any, has them at work at `slot`: (index into `jobs`, the absolute slot
+    /// at which that stint ends). Engagements must not clash; should two cover the slot, the first is given.
+    pub fn shift_at(&self, p: PersonId, slot: u32) -> Option<(usize, u32)> {
+        let (day, sod) = ((slot / SLOTS_PER_DAY) as i32, slot % SLOTS_PER_DAY);
+        self.persons[p.ix()].jobs.iter().enumerate().find_map(|(i, e)| e.terms.stint_at(day, sod).map(|left| (i, slot + left)))
+    }
+
+    // ---- ownership
+    /// The land and buildings an owner holds.
+    pub fn holdings_of(&self, o: Owner) -> Option<&Holdings> {
+        match o {
+            Owner::Household(h) => self.households.get(h.ix()).map(|h| &h.holdings),
+            Owner::Firm(f) => self.firms.get(f.ix()).map(|f| &f.holdings),
+            Owner::State(j) => self.polity.jurisdictions.get(j.ix()).map(|j| &j.holdings),
+            Owner::None => None,
+        }
+    }
+    fn holdings_mut(&mut self, o: Owner) -> Option<&mut Holdings> {
+        match o {
+            Owner::Household(h) => self.households.get_mut(h.ix()).map(|h| &mut h.holdings),
+            Owner::Firm(f) => self.firms.get_mut(f.ix()).map(|f| &mut f.holdings),
+            Owner::State(j) => self.polity.jurisdictions.get_mut(j.ix()).map(|j| &mut j.holdings),
+            Owner::None => None,
+        }
+    }
+    /// Change who owns a parcel (the land only: a building on it is separate, though normally in the same hands).
+    /// No coin moves and nobody is asked: this is the bookkeeping under `housing::convey` and the law's seizures.
+    pub fn set_parcel_owner(&mut self, parcel: ParcelId, to: Owner) {
+        if parcel.ix() >= self.parcels.len() { return; }
+        let old = self.parcels[parcel.ix()].owner;
+        if let Some(h) = self.holdings_mut(old) { h.parcels.retain(|x| *x != parcel); }
+        if let Some(h) = self.holdings_mut(to) { if !h.parcels.contains(&parcel) { h.parcels.push(parcel); } }
+        self.parcels[parcel.ix()].owner = to;
+    }
+    /// Change who owns a building. Units `Held` by the old owner pass to the new one as they stand; leases run on.
+    pub fn set_building_owner(&mut self, building: BuildingId, to: Owner) {
+        if building.ix() >= self.buildings.len() { return; }
+        let old = self.buildings[building.ix()].owner;
+        if let Some(h) = self.holdings_mut(old) { h.buildings.retain(|x| *x != building); }
+        if let Some(h) = self.holdings_mut(to) { if !h.buildings.contains(&building) { h.buildings.push(building); } }
+        self.buildings[building.ix()].owner = to;
+    }
+    /// Move a parcel (and the place of any building on it) into another lowest-level district. Called by `law` when districts are redrawn.
+    pub fn assign_district(&mut self, parcel: ParcelId, jur: JurId) {
+        let Some(pc) = self.parcels.get_mut(parcel.ix()) else { return };
+        pc.jur = jur;
+        if let Some(b) = pc.building { let place = self.buildings[b.ix()].place; self.places[place.ix()].jur = jur; }
+    }
+    /// What to call an owner in a sentence: "the Ashdown household", a firm's name, a jurisdiction's, "nobody".
+    pub fn owner_name(&self, o: Owner) -> String {
+        match o {
+            Owner::None => "nobody".to_string(),
+            Owner::Household(h) => self.households.get(h.ix()).map(|h| format!("the {} household", h.name)).unwrap_or_else(|| "a household".into()),
+            Owner::Firm(f) => self.firms.get(f.ix()).map(|f| f.name.clone()).unwrap_or_else(|| "a firm".into()),
+            Owner::State(j) => self.polity.jurisdictions.get(j.ix()).map(|j| j.name.clone()).unwrap_or_else(|| "the town".into()),
+        }
+    }
+
+    // ---- coin
+    /// The coin an owner has to hand (a household's purse, a firm's till, a jurisdiction's treasury). 0 for nobody.
+    pub fn purse(&self, o: Owner) -> f32 {
+        match o {
+            Owner::Household(h) => self.households.get(h.ix()).map(|h| h.money).unwrap_or(0.0),
+            Owner::Firm(f) => self.firms.get(f.ix()).map(|f| f.cash).unwrap_or(0.0),
+            Owner::State(j) => self.polity.jurisdictions.get(j.ix()).map(|j| j.treasury).unwrap_or(0.0),
+            Owner::None => 0.0,
+        }
+    }
+    fn purse_mut(&mut self, o: Owner) -> Option<&mut f32> {
+        match o {
+            Owner::Household(h) => self.households.get_mut(h.ix()).map(|h| &mut h.money),
+            Owner::Firm(f) => self.firms.get_mut(f.ix()).map(|f| &mut f.cash),
+            Owner::State(j) => self.polity.jurisdictions.get_mut(j.ix()).map(|j| &mut j.treasury),
+            Owner::None => None,
+        }
+    }
+    /// Move coin from one purse to another: as much of `amount` as the payer has, never more, never to or from
+    /// nobody. Returns what moved. Coin is neither made nor lost here; this is the only way it changes hands.
+    /// (It records nothing - no income, no tax, no ledger: the money doors of `law` and `economy` do that around it.)
+    pub fn transfer(&mut self, from: Owner, to: Owner, amount: f32) -> f32 {
+        if amount.is_nan() || amount <= 0.0 || from == to { return 0.0; }
+        if self.purse_mut(to).is_none() { return 0.0; }
+        let Some(src) = self.purse_mut(from) else { return 0.0 };
+        let moved = amount.min(src.max(0.0));
+        if moved <= 0.0 { return 0.0; }
+        *src -= moved;
+        if let Some(dst) = self.purse_mut(to) { *dst += moved; }
+        moved
+    }
+    /// Coin comes into the town from outside, or is struck: `amount` appears in `to`'s purse and is tallied in `flows`.
+    pub fn mint(&mut self, to: Owner, amount: f32, door: Door) -> f32 {
+        if amount.is_nan() || amount <= 0.0 { return 0.0; }
+        let Some(dst) = self.purse_mut(to) else { return 0.0 };
+        *dst += amount;
+        match door { Door::Trade => self.flows.trade_in += amount, Door::Gate => self.flows.gate_in += amount, Door::Mint => self.flows.minted += amount, Door::Loss => self.flows.lost -= amount }
+        amount
+    }
+    /// Coin leaves the town: as much of `amount` as `from` has goes out through `door` and is tallied. Returns what left.
+    pub fn sink(&mut self, from: Owner, amount: f32, door: Door) -> f32 {
+        if amount.is_nan() || amount <= 0.0 { return 0.0; }
+        let Some(src) = self.purse_mut(from) else { return 0.0 };
+        let gone = amount.min(src.max(0.0));
+        if gone <= 0.0 { return 0.0; }
+        *src -= gone;
+        match door { Door::Trade => self.flows.trade_out += gone, Door::Gate => self.flows.gate_out += gone, Door::Mint => self.flows.minted -= gone, Door::Loss => self.flows.lost += gone }
+        gone
+    }
+    /// All the coin in town: purses, tills and treasuries. (Deposits and loans are claims, not coin.)
+    pub fn coin(&self) -> f64 {
+        self.households.iter().map(|h| h.money as f64).sum::<f64>() + self.firms.iter().map(|f| f.cash as f64).sum::<f64>() + self.polity.jurisdictions.iter().map(|j| j.treasury as f64).sum::<f64>()
+    }
+
+    // ---- making things (bookkeeping only: nobody is charged, asked or told)
+    /// Add a place. `pos` is the tile people step onto there (a building's door).
+    pub fn add_place(&mut self, kind: PlaceKind, name: &str, pos: (i32, i32), rect: Rect, jur: JurId, public: bool, outdoor: bool) -> PlaceId {
+        let id = PlaceId(self.places.len() as u32);
+        self.places.push(Place { id, kind, name: name.to_string(), pos, rect, jur, public, outdoor });
+        self.here.push(Vec::new());
+        id
+    }
+    /// Add a parcel of land and mark its tiles on the map. Its door is the middle of its lower edge until someone says otherwise.
+    pub fn add_parcel(&mut self, rect: Rect, jur: JurId, owner: Owner) -> ParcelId {
+        let id = ParcelId(self.parcels.len() as u32);
+        self.parcels.push(Parcel { id, rect, jur, owner: Owner::None, resources: Vec::new(), building: None, door: (rect.x + rect.w / 2, rect.y + rect.h), land_value: 0.0, zone: ZoneRules::default(), ext: Default::default() });
+        self.map.stamp_parcel(id, rect);
+        self.set_parcel_owner(id, owner);
+        id
+    }
+    /// Stand a finished building of a codex type on a parcel (covering the whole parcel), with its place and its
+    /// units, all in the parcel owner's hands. The number and kind of units follow the type (`units_per_10` of its
+    /// floor over all storeys; `UnitKind::of_class`); they begin `Held` by the owner (`Vacant` if nobody owns it).
+    /// Its value is what it would cost to put up at the codex's base prices. Nothing is paid and no law is asked:
+    /// `housing::build` is the process, this is the result. None if the parcel is taken or the ids are bad.
+    pub fn add_building(&mut self, kind: BuildingTypeId, parcel: ParcelId, name: &str, storeys: u8) -> Option<BuildingId> {
+        if kind.ix() >= self.codex.buildings.len() || parcel.ix() >= self.parcels.len() || self.parcels[parcel.ix()].building.is_some() { return None; }
+        let (rect, jur, owner, door) = { let p = &self.parcels[parcel.ix()]; (p.rect, p.jur, p.owner, p.door) };
+        let t = self.codex.building(kind).clone();
+        let storeys = storeys.max(1);
+        let id = BuildingId(self.buildings.len() as u32);
+        let outdoor = t.class == crate::codex::BuildingClass::Ground || [self.codex.landmarks.square, self.codex.landmarks.green, self.codex.landmarks.market].contains(&kind);
+        let public = !matches!(t.class, crate::codex::BuildingClass::Dwelling | crate::codex::BuildingClass::Works | crate::codex::BuildingClass::Ground | crate::codex::BuildingClass::Store) || outdoor && t.class != crate::codex::BuildingClass::Ground;
+        let place = self.add_place(PlaceKind::Building(id), name, door, rect, jur, public, outdoor);
+        let floor = (rect.w * rect.h).max(1) as f32 * storeys as f32;
+        let value = self.codex.build_cost(kind) * floor / 10.0;
+        self.buildings.push(Building { id, kind, parcel, place, name: name.to_string(), rect, storeys, condition: 1.0, owner: Owner::None, units: Vec::new(), built_day: self.day(), value, firms: Vec::new(), standing: true });
+        self.parcels[parcel.ix()].building = Some(id);
+        self.set_building_owner(id, owner);
+        if let Some(uk) = UnitKind::of_class(t.class) {
+            let n = ((t.units_per_10 * floor / 10.0).round() as usize).max(1);
+            let tenure = if owner == Owner::None { Tenure::Vacant } else { Tenure::Held };
+            for _ in 0..n { self.add_unit(id, uk, tenure, t.quality); }
+        }
+        Some(id)
+    }
+    /// Add one unit to a building.
+    pub fn add_unit(&mut self, building: BuildingId, kind: UnitKind, tenure: Tenure, quality: f32) -> UnitId {
+        let id = UnitId(self.units.len() as u32);
+        self.units.push(Unit { id, building, kind, tenure, ask: 0.0, quality });
+        self.buildings[building.ix()].units.push(id);
+        id
+    }
+    /// Add an empty household with nothing (stock sized to the codex).
+    pub fn add_household(&mut self, name: &str) -> HouseholdId {
+        let id = HouseholdId(self.households.len() as u32);
+        self.households.push(Household::new(id, name, self.codex.n_goods()));
+        id
+    }
+    /// Add a firm with nothing: no owners, sites, lines, staff or coin (stock sized to the codex). `economy::found_firm` is the fuller door.
+    pub fn add_firm(&mut self, name: &str, kind: FirmKind) -> FirmId {
+        let id = FirmId(self.firms.len() as u32);
+        self.firms.push(Firm::new(id, name, kind, self.codex.n_goods(), self.day()));
+        id
+    }
+    /// Add a person to the world and to their household, standing at `loc`, to be woken at the next slot. Sets the
+    /// id; everything else is as given. (`demography::new_person` is the fuller door: it draws preferences and a name.)
+    pub fn add_person(&mut self, mut p: Person) -> PersonId {
+        let id = PersonId(self.persons.len() as u32);
+        p.id = id;
+        p.wants_at = self.slot;
+        let (h, loc) = (p.household, p.loc);
+        self.persons.push(p);
+        if let Some(hh) = self.households.get_mut(h.ix()) { if !hh.members.contains(&id) { hh.members.push(id); } }
+        if let Some(v) = self.here.get_mut(loc.ix()) { v.push(id); }
+        self.wake_at(id, self.slot);
+        id
+    }
+    /// Record a loan (the coin itself is moved by `economy::lend`).
+    pub fn add_loan(&mut self, mut l: Loan) -> LoanId {
+        let id = LoanId(self.loans.len() as u32);
+        l.id = id;
+        self.loans.push(l);
+        id
     }
 
     // ---- logging
-    /// A line in a person's own diary.
+    /// A line in a person's own diary. Nothing is written inside a fork.
     pub fn note(&mut self, p: PersonId, kind: &str, text: impl Into<String>) {
         if self.depth > 0 { return; }
         let slot = self.slot;
-        let d = &mut self.persons[p.ix()].diary;
+        let Some(per) = self.persons.get_mut(p.ix()) else { return };
+        let d = &mut per.diary;
         d.push(DiaryEntry { slot, text: text.into(), kind: kind.to_string() });
         if d.len() > 120 { let cut = d.len() - 120; d.drain(0..cut); }
     }
-    /// A line in the town chronicle.
+    /// A line in the town chronicle. Nothing is written inside a fork.
     pub fn chronicle(&mut self, kind: &str, text: impl Into<String>) {
         self.chronicle_about(kind, text, Vec::new(), None);
     }
@@ -859,5 +1288,75 @@ impl World {
         if self.status_names.len() >= 64 { return None; }
         self.status_names.push(name.to_string());
         Some(self.status_names.len() - 1)
+    }
+
+    /// Rebuild what can be rebuilt from the rest: who is where (`here`), and everyone's place on the wheel.
+    /// For worldgen's last step and after loading a save made by an older build.
+    pub fn reindex(&mut self) {
+        self.here = vec![Vec::new(); self.places.len()];
+        self.wheel = Wheel::new(self.slot);
+        for i in 0..self.persons.len() {
+            if !self.persons[i].present { continue; }
+            let (id, loc, until) = (self.persons[i].id, self.persons[i].loc, self.persons[i].until);
+            if let Some(v) = self.here.get_mut(loc.ix()) { v.push(id); }
+            self.wheel.schedule(id, until.max(self.slot));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wheel_gives_each_their_slot_once_and_in_order() {
+        let mut wh = Wheel::new(10);
+        wh.schedule(PersonId(3), 12);
+        wh.schedule(PersonId(1), 12);
+        wh.schedule(PersonId(1), 12); // filed twice: woken once
+        wh.schedule(PersonId(2), 11);
+        wh.schedule(PersonId(9), 5); // already past: the next slot taken
+        assert_eq!(wh.take_due(10), vec![PersonId(9)]);
+        assert_eq!(wh.take_due(11), vec![PersonId(2)]);
+        assert_eq!(wh.take_due(12), vec![PersonId(1), PersonId(3)]);
+        assert!(wh.take_due(13).is_empty());
+        assert!(wh.is_empty());
+    }
+
+    #[test]
+    fn the_wheel_keeps_far_appointments() {
+        let mut wh = Wheel::new(0);
+        let far = Wheel::SPAN * 3 + 7;
+        wh.schedule(PersonId(4), far);
+        wh.schedule(PersonId(5), Wheel::SPAN - 1);
+        wh.schedule(PersonId(6), Wheel::SPAN);
+        assert!(wh.is_filed(PersonId(4), far));
+        let mut woken = Vec::new();
+        for s in 0..=far { for p in wh.take_due(s) { woken.push((s, p)); } }
+        assert_eq!(woken, vec![(Wheel::SPAN - 1, PersonId(5)), (Wheel::SPAN, PersonId(6)), (far, PersonId(4))]);
+    }
+
+    #[test]
+    fn the_wheel_catches_up_over_skipped_slots() {
+        let mut wh = Wheel::new(0);
+        wh.schedule(PersonId(1), 3);
+        wh.schedule(PersonId(2), 700);
+        assert_eq!(wh.take_due(5), vec![PersonId(1)]);
+        assert_eq!(wh.take_due(800), vec![PersonId(2)]);
+    }
+
+    #[test]
+    fn coin_only_moves() {
+        let mut w = World::empty(1);
+        let a = w.add_household("A");
+        let b = w.add_household("B");
+        w.mint(Owner::Household(a), 10.0, Door::Mint);
+        assert_eq!(w.transfer(Owner::Household(a), Owner::Household(b), 4.0), 4.0);
+        assert_eq!(w.transfer(Owner::Household(a), Owner::Household(b), 40.0), 6.0); // only what is there
+        assert_eq!(w.transfer(Owner::Household(a), Owner::None, 1.0), 0.0);
+        assert_eq!(w.transfer(Owner::Household(b), Owner::Firm(FirmId(99)), 1.0), 0.0); // nobody there: nothing leaves
+        assert_eq!(w.sink(Owner::Household(b), 3.0, Door::Trade), 3.0);
+        assert!((w.coin() - 7.0).abs() < 1e-6);
+        assert!((w.flows.net() - 7.0).abs() < 1e-6);
     }
 }

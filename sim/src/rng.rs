@@ -14,6 +14,13 @@ impl Rng {
         r.next_u64();
         r
     }
+    /// The stream for one slot of a run: begun afresh from the run's luck and the slot's number. The engine starts
+    /// every slot this way, so that two copies of a world that have done the same things so far draw the same
+    /// numbers whatever either did with the dice in earlier slots (a forecast's two futures share their luck),
+    /// and a run is the same on any machine however the host schedules its work.
+    pub fn for_slot(luck: u64, slot: u32) -> Self {
+        Rng::new(luck ^ (slot as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+    }
     /// splitmix64
     pub fn next_u64(&mut self) -> u64 {
         self.s = self.s.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -60,5 +67,41 @@ impl Rng {
     /// An independent stream, for work that must not disturb the main sequence.
     pub fn split(&mut self) -> Rng {
         Rng::new(self.next_u64())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_seed_gives_the_same_numbers() {
+        let (mut a, mut b) = (Rng::new(7), Rng::new(7));
+        for _ in 0..50 { assert_eq!(a.next_u64(), b.next_u64()); }
+        let mut c = Rng::new(8);
+        assert_ne!(Rng::new(7).next_u64(), c.next_u64());
+        assert_eq!(Rng::for_slot(3, 40).next_u64(), Rng::for_slot(3, 40).next_u64());
+        assert_ne!(Rng::for_slot(3, 40).next_u64(), Rng::for_slot(3, 41).next_u64());
+    }
+
+    #[test]
+    fn draws_stay_in_their_ranges() {
+        let mut r = Rng::new(1);
+        for _ in 0..1000 {
+            let x = r.f32();
+            assert!((0.0..1.0).contains(&x));
+            let y = r.range(2.0, 3.0);
+            assert!((2.0..3.0).contains(&y));
+            let i = r.int(-2, 2);
+            assert!((-2..=2).contains(&i));
+            assert!(r.index(5) < 5);
+        }
+        assert_eq!(r.index(0), 0);
+        assert_eq!(r.int(4, 1), 4);
+        assert!(r.pick::<u8>(&[]).is_none());
+        let mut v: Vec<u32> = (0..20).collect();
+        r.shuffle(&mut v);
+        v.sort();
+        assert_eq!(v, (0..20).collect::<Vec<_>>());
     }
 }

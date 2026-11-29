@@ -1,18 +1,24 @@
 //! Shared psychology: how base preferences turn into the small decisions that
 //! every system needs (obey or break, report or look away, enforce or let
-//! pass, take the bribe or not).
+//! pass, offer the bribe or not, take it or not, sue or not, strike or not).
 //!
 //! Every module must use these rather than inventing its own, so that one
 //! person behaves as one person everywhere. All "costs" and "gains" are in
 //! coin-equivalents for that person; `daily_scale` converts.
-use crate::statute::Sanction;
+//!
+//! Nothing here knows what anyone does for a living: a person's coin is
+//! whatever comes in from all their engagements, rents, profits and
+//! stipends together (`Income::avg`).
+use crate::polity::Actor;
+use crate::statute::{Sanction, Statute};
 use crate::types::*;
 
-/// The number of coins a day that matters to this person: their usual income,
-/// or the going wage if they have none.
+/// The number of coins a day that matters to this person: their usual income from every source,
+/// or what a customary day's work pays at the going wage if they have none.
 pub fn daily_scale(w: &World, pid: PersonId) -> f32 {
     let inc = w.person(pid).income.avg;
-    (if inc > 0.5 { inc } else { w.stats.median_wage }).max(4.0)
+    let going = w.day_wage();
+    (if inc > 0.05 * going { inc } else { going }).max(0.25 * going).max(1e-3)
 }
 
 /// How much heavier a coin weighs with this person than it would if their
@@ -27,20 +33,7 @@ pub fn dearness(w: &World, pid: PersonId) -> f32 {
 
 /// The sum a household likes to have put by before it spends freely: some days' living for everyone in the house.
 pub fn cushion(w: &World, h: &Household) -> f32 {
-    // Calibrates days of living a household keeps by before coin feels spare: sets how freely wages are spent again.
-    4.0 * w.stats.cost_of_living.max(1.0) * h.members.len().max(1) as f32
-}
-
-/// How well a household means to keep itself in household goods, in units:
-/// one a head for a household getting by, and more as it has coin beyond its
-/// cushion to turn into better pots, cloth and tools - a part of what it has
-/// to spare, so that a purse does not go on growing with nothing to show for it.
-pub fn wares_wanted(w: &World, h: &Household) -> f32 {
-    let n = h.members.len().max(1) as f32;
-    let beyond = (h.money - cushion(w, h)).max(0.0);
-    let price = w.stats.price[Good::Wares as usize].max(0.5);
-    // Calibrates how much spare coin it takes for a household to want one more unit of wares: keeps owners' profits flowing back to the workshops.
-    n + beyond / (price * 4.0)
+    4.0 * w.stats.cost_of_living.max(1e-3) * h.members.len().max(1) as f32
 }
 
 /// A person's standing view of a statute, -1..=1 (0 if they have none).
@@ -175,7 +168,9 @@ pub fn lenience(w: &World, judge: PersonId, accused: PersonId, sid: StatuteId, s
 
 /// Would this judge or juror find the charge proved? `bar` is how much
 /// lenience it takes for them to let the accused go (a lone judge needs more
-/// than a juror among others).
+/// than a juror among others). Where what is said is truer than usual
+/// (`public::effect_at(.., Candour)` below 1), the caller narrows the doubt by passing `baseless` truthfully and
+/// scaling its own error; this function does not know where the court sits.
 pub fn would_convict(w: &mut World, judge: PersonId, accused: PersonId, sid: StatuteId, severity: f32, baseless: bool, bar: f32) -> bool {
     lenience(w, judge, accused, sid, severity, baseless) < bar + w.rng.range(-CONVICT_WOBBLE, CONVICT_WOBBLE)
 }
@@ -186,16 +181,15 @@ pub fn convict_propensity(w: &World, judge: PersonId, accused: PersonId, sid: St
 
 // ------------------------------------------------------------ baseless charges
 
-/// How easily this person could make an enforcer regret wronging them:
+/// How easily this person could make an official regret wronging them:
 /// office, a seat, a place in the state's service, money, friends.
 pub fn reprisal(w: &World, t: PersonId) -> f32 {
-    use crate::polity::Actor;
     let p = w.person(t);
     let actor = Actor::Person(t);
     let mut r = 0.6 * (w.household(p.household).wealth_pct / 100.0).clamp(0.0, 1.0) + 0.04 * p.friends.len().min(10) as f32;
     if w.polity.offices.iter().any(|o| !o.abolished && o.holder == Some(actor)) { r += 1.0; }
-    if w.polity.bodies.iter().any(|b| !b.abolished && b.members.contains(&actor)) { r += 0.6; }
-    if matches!(p.job.as_ref().map(|j| j.role), Some(Role::Enforcer | Role::Clerk)) { r += 0.6; }
+    if w.polity.bodies.iter().any(|b| !b.abolished && b.has_member(actor)) { r += 0.6; }
+    if p.jobs.iter().any(|e| w.firms.get(e.firm.ix()).is_some_and(|f| f.is_agency())) { r += 0.6; }
     r
 }
 
@@ -222,23 +216,90 @@ pub fn would_frame(w: &mut World, score: f32) -> bool {
     score > ENFORCE_BAR + w.rng.range(-ENFORCE_WOBBLE, ENFORCE_WOBBLE)
 }
 
-/// Would an enforcer pocket `bribe` coins to forget what they saw?
-pub fn would_take_bribe(w: &mut World, enforcer: PersonId, bribe: f32, p_caught: f32, cost_if_caught: f32) -> bool {
-    let p = w.person(enforcer);
-    let daily = daily_scale(w, enforcer);
-    let pay = p.job.as_ref().map(|j| j.wage).unwrap_or(0.0);
-    let underpaid = (1.3 - pay / w.stats.median_wage.max(1.0)).clamp(0.2, 1.3);
+// ------------------------------------------------------------ buying officials
+//
+// Any official discretion can be bought: an arrest, a verdict, a permit, a licence, an assessment, an
+// inspection, a contract, a vote. Whoever stands to gain decides whether to offer (`would_bribe`,
+// `bribe_offer`); the official decides whether to take (`would_take_bribe`). `enforce::offer_bribe` runs the
+// exchange; these are the two minds.
+
+/// The most someone would pay to have a decision go their way, when that is worth `stake` coins to them: a part
+/// of the stake, and no more than a good part of what the household has to hand.
+pub fn bribe_offer(w: &World, payer: PersonId, stake: f32) -> f32 {
+    let money = w.hh_of(payer).money.max(0.0);
+    (stake.max(0.0) * 0.45).min(money * 0.6)
+}
+
+/// Would this person offer `bribe` coins to an official to gain `stake`? They weigh what they keep of the stake
+/// against the chance the offer itself is found out and what that would cost them, and against their own
+/// scruple about going round the rule (`sid`: the rule being bent, if it is one; their sense of duty to it counts).
+pub fn would_bribe(w: &mut World, payer: PersonId, stake: f32, bribe: f32, p_caught: f32, cost_if_caught: f32, sid: Option<StatuteId>) -> bool {
+    if bribe <= 0.0 || stake <= bribe { return false; }
+    let p = w.person(payer);
+    let daily = daily_scale(w, payer);
+    let gain = (stake - bribe) / daily;
+    let bound = sid.map(|s| duty(w, payer, s)).unwrap_or(p.prefs[Pref::Conformity] * (0.3 + 0.7 * p.trust));
+    let scruple = bound * (0.3 + 0.5 * p.prefs[Pref::Fairness]);
+    let fear = p_caught.clamp(0.0, 1.0) * (cost_if_caught / daily) * (1.7 - 1.3 * p.prefs[Pref::Risk]);
+    gain * (0.5 + 0.5 * p.prefs[Pref::Wealth]) > scruple + fear + w.rng.range(-0.1, 0.1)
+}
+
+/// Would an official pocket `bribe` coins to decide someone's way? For: the sum, weighed more by the greedy and by
+/// those the state pays poorly. Against: how bound they feel by the rule they would be bending (`sid`, if it is a
+/// statute's; otherwise their general sense of what office asks), and the chance of being found out times what
+/// that would cost them.
+pub fn would_take_bribe(w: &mut World, official: PersonId, bribe: f32, p_caught: f32, cost_if_caught: f32, sid: Option<StatuteId>) -> bool {
+    if bribe <= 0.0 { return false; }
+    let p = w.person(official);
+    let daily = daily_scale(w, official);
+    // What the state pays them an hour, against the going wage: the worse paid, the readier.
+    let pay = p.jobs.iter().filter(|e| w.firms.get(e.firm.ix()).is_some_and(|f| f.is_agency())).map(|e| e.wage).fold(f32::NAN, f32::max);
+    let underpaid = if pay.is_nan() { 1.0 } else { (1.3 - pay / w.stats.median_wage.max(1e-3)).clamp(0.2, 1.3) };
     let gain = (bribe / daily) * (0.4 + 0.8 * p.prefs[Pref::Wealth]) * underpaid;
-    let scruple = p.prefs[Pref::Conformity] * (0.4 + 0.6 * p.trust) * (0.6 + 0.6 * p.prefs[Pref::Fairness]);
-    let fear = p_caught * (cost_if_caught / daily) * (1.7 - 1.3 * p.prefs[Pref::Risk]);
+    let bound = sid.map(|s| duty(w, official, s).min(1.3)).unwrap_or(p.prefs[Pref::Conformity] * (0.4 + 0.6 * p.trust));
+    let scruple = bound * (0.6 + 0.6 * p.prefs[Pref::Fairness]);
+    let fear = p_caught.clamp(0.0, 1.0) * (cost_if_caught / daily) * (1.7 - 1.3 * p.prefs[Pref::Risk]);
     gain > scruple + fear + w.rng.range(-0.1, 0.1)
 }
 
-/// The most an offender would pay to make a charge go away.
-pub fn bribe_offer(w: &World, offender: PersonId, cost_if_convicted: f32) -> f32 {
-    let money = w.hh_of(offender).money.max(0.0);
-    (cost_if_convicted * 0.45).min(money * 0.6)
+// ------------------------------------------------------------ the courts and the constitution
+
+/// Would this person go to court against a statute that costs them `burden` coins a day, when bringing the suit
+/// costs `cost` coins and the bother of it? They look some weeks ahead, as far as they are patient; coin they can
+/// ill spare weighs heavier (`dearness`); and it takes some nerve to sue the government one lives under.
+pub fn would_challenge(w: &mut World, p: PersonId, sid: StatuteId, burden: f32, cost: f32) -> bool {
+    if burden <= 0.0 { return false; }
+    let per = w.person(p);
+    let daily = daily_scale(w, p);
+    let weeks = 2.0 + 6.0 * per.prefs[Pref::Patience];
+    let gain = burden * weeks * DAYS_PER_WEEK as f32 * (0.5 - 0.5 * opinion(w, p, sid)).clamp(0.2, 1.0);
+    let price = cost * dearness(w, p) + daily * (1.5 - per.prefs[Pref::Risk]) * (0.5 + per.prefs[Pref::Conformity] * per.trust);
+    gain * w.rng.range(0.8, 1.2) > price
 }
+
+/// Would this judge strike a statute (or the clause of it named in `offence`) that offends a right or exceeds a
+/// competence? That it offends is given (`law::offends` found it); whether a judge acts on that is theirs to
+/// decide. For striking: how bound they feel by the constitution (for a right, their sense of duty to the
+/// statute that declares it) and their own dislike of the statute. Against: their own liking for it, and what the
+/// power that appoints or may remove them might do - which weighs only on a judge who can be removed or whose
+/// term will end, and less on one with nerve.
+pub fn would_strike(w: &mut World, judge: PersonId, statute: &Statute, offence: &crate::law::Offends) -> bool {
+    let p = w.person(judge);
+    let op = opinion(w, judge, statute.id);
+    let bound = match &offence.ground {
+        crate::law::Ground::Right { statute: charter, .. } => duty(w, judge, *charter).min(1.3),
+        crate::law::Ground::Competence { .. } => p.prefs[Pref::Conformity] * (0.3 + 0.7 * p.trust),
+    };
+    let actor = Actor::Person(judge);
+    let exposed = w.polity.offices.iter().any(|o| !o.abolished && o.holder == Some(actor) && (!o.def.removal.is_empty() || o.term_ends.is_some()))
+        || w.polity.bodies.iter().any(|b| !b.abolished && b.has_member(actor) && (!b.def.removal.is_empty() || b.seat_of(actor).is_some_and(|s| s.term_ends.is_some())));
+    // A statute the town at large approves of is one whose makers are strong.
+    let backing = (0.5 + 0.5 * statute.stats.approval).clamp(0.0, 1.0);
+    let fear = if exposed { backing * (0.3 + 0.5 * p.prefs[Pref::Esteem]) * (1.5 - p.prefs[Pref::Risk]) } else { 0.0 };
+    0.9 * bound + 0.6 * (-op) - fear > 0.3 + w.rng.range(-0.1, 0.1)
+}
+
+// ------------------------------------------------------------ reading the future
 
 /// What a view of a statute (-1..=1) says living under it has done to the
 /// person's wellbeing: the reverse of how `life` turns a change in wellbeing
@@ -248,12 +309,138 @@ pub fn felt_change(view: f32) -> f32 {
 }
 
 /// How a person reads a forecast change in their wellbeing: with error that
-/// shrinks with schooling, and discounted by their patience when the effect
-/// lies in the future.
+/// shrinks with schooling (and with anything that sharpens their foresight: `Effect::Foresight`), and discounted
+/// by their patience when the effect lies in the future.
 pub fn perceive(w: &mut World, pid: PersonId, delta: f32) -> f32 {
     let p = w.person(pid);
-    let noise = w.settings.forecast_noise * (1.2 - p.education);
+    let noise = w.settings.forecast_noise * (1.2 - p.education) * p.foresight(w.slot);
     let patience = 0.6 + 0.4 * p.prefs[Pref::Patience];
-    let n = w.rng.gauss(0.0, noise);
+    let n = w.rng.gauss(0.0, noise.max(0.0));
     delta * patience * (1.0 + n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::statute::Action;
+    use crate::testkit::*;
+
+    /// How often something comes out true over many throws of the dice.
+    fn rate(w: &mut World, mut f: impl FnMut(&mut World) -> bool) -> f32 { (0..400).filter(|_| f(w)).count() as f32 / 400.0 }
+
+    #[test]
+    fn a_day_of_coin_is_everything_that_comes_in() {
+        let (mut w, t) = tiny_world();
+        assert!(w.person(t.idle).jobs.is_empty());
+        assert_eq!(daily_scale(&w, t.idle), w.day_wage()); // nothing coming in: the going day's wage
+        w.person_mut(t.idle).income.avg = 3.0 * w.day_wage(); // rents, say: no engagement needed
+        assert_eq!(daily_scale(&w, t.idle), 3.0 * w.day_wage());
+        let h = w.person(t.idle).household;
+        w.households[h.ix()].money = 0.0;
+        assert_eq!(dearness(&w, t.idle), 4.0);
+        w.households[h.ix()].money = 1e6;
+        assert_eq!(dearness(&w, t.idle), 1.0);
+    }
+
+    #[test]
+    fn rules_are_broken_for_gain_and_kept_for_fear_or_conscience() {
+        let (mut w, t) = tiny_world();
+        let sid = crate::law::enact(&mut w, ban(Action::Protest, "true", 5.0), "decree");
+        let day = w.day_wage();
+        assert!(!would_break(&mut w, t.tenant, sid, 0.0, 0.0, 0.0));
+        w.person_mut(t.tenant).prefs[Pref::Conformity] = 0.0;
+        assert!(rate(&mut w, |w| would_break(w, t.tenant, sid, day, 0.0, 0.0)) > 0.95); // nothing to fear, no scruple
+        assert!(rate(&mut w, |w| would_break(w, t.tenant, sid, day, 1.0, 50.0 * day)) < 0.05); // certain ruin
+        w.person_mut(t.tenant).prefs[Pref::Conformity] = 1.0;
+        w.person_mut(t.tenant).trust = 1.0;
+        w.person_mut(t.tenant).set_opinion(sid, 1.0);
+        assert!(rate(&mut w, |w| would_break(w, t.tenant, sid, 0.2 * day, 0.0, 0.0)) < 0.05); // conscience alone holds
+        let s = Sanction { fine: "0".into(), jail_days: 2.0, exile: true, ..Default::default() };
+        assert!(sanction_cost(&w, t.tenant, &s, 10.0) > 10.0 + 40.0 * daily_scale(&w, t.tenant));
+    }
+
+    #[test]
+    fn people_care_most_for_their_own() {
+        let (w, t) = tiny_world();
+        assert_eq!(regard(&w, t.owner, t.owner), 1.0);
+        assert!(regard(&w, t.owner, t.child) > regard(&w, t.owner, t.tenant));
+        assert!(regard(&w, t.owner, t.spouse) >= 0.5);
+    }
+
+    #[test]
+    fn witnesses_and_enforcers_lean_as_their_views_and_ties_lean() {
+        let (mut w, t) = tiny_world();
+        let sid = crate::law::enact(&mut w, ban(Action::Protest, "true", 5.0), "decree");
+        let day = w.day_wage();
+        assert!(!would_report(&mut w, t.tenant, t.tenant, sid, 100.0, 1.0));
+        let stranger = report_propensity(&w, t.owner, t.tenant, sid, 0.0, 5.0 * day);
+        let own_child = report_propensity(&w, t.owner, t.child, sid, 0.0, 5.0 * day);
+        assert!(own_child <= stranger);
+        assert!(report_score(&w, t.owner, t.tenant, sid, 5.0 * day, day) > report_score(&w, t.owner, t.tenant, sid, 0.0, day));
+        w.person_mut(t.official).set_opinion(sid, -1.0);
+        let hates = enforce_score(&w, t.official, t.tenant, sid, 0.0, 0.0, 0.0, day);
+        w.person_mut(t.official).set_opinion(sid, 1.0);
+        let likes = enforce_score(&w, t.official, t.tenant, sid, 0.0, 0.0, 0.0, day);
+        assert!(likes > hates);
+        assert!(enforce_score(&w, t.official, t.tenant, sid, 0.0, 1.0, 10.0 * day, day) > likes); // watched, they act
+        assert!(lenience(&w, t.official, t.tenant, sid, day, true) > lenience(&w, t.official, t.tenant, sid, day, false));
+        assert!(convict_propensity(&w, t.official, t.tenant, sid, day, 0.5) > 0.5);
+        // Framing someone who can hit back is worth less than framing someone who cannot.
+        assert!(reprisal(&w, t.official) > reprisal(&w, t.idle));
+    }
+
+    #[test]
+    fn any_official_can_be_offered_coin_and_may_take_it() {
+        let (mut w, t) = tiny_world();
+        let day = w.day_wage();
+        let h = w.person(t.owner).household;
+        w.households[h.ix()].money = 1000.0 * day;
+        assert_eq!(bribe_offer(&w, t.owner, 10.0 * day), 4.5 * day);
+        assert!(!would_bribe(&mut w, t.owner, day, 2.0 * day, 0.0, 0.0, None)); // paying more than it is worth
+        w.person_mut(t.owner).prefs[Pref::Conformity] = 0.0;
+        assert!(rate(&mut w, |w| would_bribe(w, t.owner, 20.0 * day, 5.0 * day, 0.0, 0.0, None)) > 0.9);
+        assert!(rate(&mut w, |w| would_bribe(w, t.owner, 20.0 * day, 5.0 * day, 1.0, 500.0 * day, None)) < 0.1);
+        // The official: greedy, unscrupled and unwatched takes; upright or watched does not.
+        w.person_mut(t.official).prefs[Pref::Conformity] = 0.0;
+        w.person_mut(t.official).prefs[Pref::Wealth] = 1.0;
+        assert!(rate(&mut w, |w| would_take_bribe(w, t.official, 5.0 * day, 0.0, 0.0, None)) > 0.9);
+        assert!(rate(&mut w, |w| would_take_bribe(w, t.official, 5.0 * day, 1.0, 500.0 * day, None)) < 0.1);
+        w.person_mut(t.official).prefs[Pref::Conformity] = 1.0;
+        w.person_mut(t.official).prefs[Pref::Fairness] = 1.0;
+        w.person_mut(t.official).trust = 1.0;
+        assert!(rate(&mut w, |w| would_take_bribe(w, t.official, 0.2 * day, 0.0, 0.0, None)) < 0.1);
+        assert!(!would_take_bribe(&mut w, t.official, 0.0, 0.0, 0.0, None));
+    }
+
+    #[test]
+    fn judges_strike_when_bound_and_unafraid() {
+        let (mut w, t) = tiny_world();
+        let charter = crate::law::enact(&mut w, Statute::draft("Charter", vec![]), "referendum");
+        let sid = crate::law::enact(&mut w, ban(Action::Protest, "true", 5.0), "decree");
+        let s = w.statute(sid).unwrap().clone();
+        let off = crate::law::Offends { ground: crate::law::Ground::Right { statute: charter, clause: 0, name: "assembly".into() }, clause_ix: 0 };
+        let j = t.official;
+        w.person_mut(j).prefs[Pref::Conformity] = 1.0;
+        w.person_mut(j).trust = 1.0;
+        w.person_mut(j).set_opinion(sid, -1.0);
+        assert!(rate(&mut w, |w| would_strike(w, j, &s, &off)) > 0.9);
+        w.person_mut(j).prefs[Pref::Conformity] = 0.0;
+        w.person_mut(j).set_opinion(sid, 1.0);
+        assert!(rate(&mut w, |w| would_strike(w, j, &s, &off)) < 0.1);
+        // Someone a statute costs dearly sues; someone it costs nothing does not.
+        let day = w.day_wage();
+        assert!(!would_challenge(&mut w, t.tenant, sid, 0.0, day));
+        assert!(rate(&mut w, |w| would_challenge(w, t.tenant, sid, 2.0 * day, day)) > 0.9);
+    }
+
+    #[test]
+    fn forecasts_are_read_through_a_fog() {
+        let (mut w, t) = tiny_world();
+        assert!((felt_change(0.5) + felt_change(-0.5)).abs() < 1e-6);
+        w.settings.forecast_noise = 0.0;
+        w.person_mut(t.tenant).prefs[Pref::Patience] = 1.0;
+        assert!((perceive(&mut w, t.tenant, 0.2) - 0.2).abs() < 1e-6);
+        w.person_mut(t.tenant).prefs[Pref::Patience] = 0.0;
+        assert!((perceive(&mut w, t.tenant, 0.2) - 0.12).abs() < 1e-6);
+    }
 }
