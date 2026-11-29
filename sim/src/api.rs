@@ -458,18 +458,6 @@ fn dispatch(slot: &mut Option<World>, c: &Value) -> Result<Value, String> {
                     let n = law::resolve_appointment(w, sid, clause, &people)?;
                     Ok(json!({"appointed": n}))
                 }
-                "direct" => {
-                    // A commander's order: post a unit at a place for some days: {unit: name, place: id, days}.
-                    let unit = c.get("unit").and_then(|x| x.as_str()).ok_or("missing \"unit\"")?.to_string();
-                    let place = PlaceId(c.get("place").and_then(|x| x.as_u64()).ok_or("missing \"place\"")? as u32);
-                    let days = c.get("days").and_then(|x| x.as_f64()).unwrap_or(3.0) as f32;
-                    let u = w.polity.units.iter().find(|u| !u.disbanded && u.def.name.eq_ignore_ascii_case(unit.trim())).ok_or("there is no such unit")?;
-                    let commander = w.polity.office_by_name(u.jur, &u.def.commander);
-                    let me = w.polity.player_actor();
-                    if commander.map(|o| w.polity.office(o).holder != Some(me)).unwrap_or(true) { return Err(format!("the {} does not answer to you", u.def.name)); }
-                    if !crate::enforce::direct(w, &unit, place, days) { return Err("that order could not be given".into()); }
-                    Ok(json!({}))
-                }
                 "names" => {
                     // Names for any people by id, including the dead and departed.
                     let ids: Vec<u64> = c.get("ids").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|v| v.as_u64()).collect()).unwrap_or_default();
