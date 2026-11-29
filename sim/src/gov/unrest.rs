@@ -39,7 +39,7 @@ const FIZZLE_SHARE: f32 = 0.1;
 // Calibrates how aggrieved someone must be before they take to the square with no particular law to blame: ordinary discontent stays at home.
 const MIN_GRIEVANCE: f32 = 0.25;
 /// A view of a statute below minus this is something held against the government.
-pub(super) const GRUDGE: f32 = 0.25;
+pub(super) const GRUDGE: f32 = 0.35;
 // Calibrates what an afternoon away from work costs someone with a comfortable sum put by, against the nerve it takes to stand in the plaza; four times this for someone with nothing.
 const LOST_PAY: f32 = 0.1;
 /// How much less there is to say each further time one goes out in a day.
@@ -48,6 +48,10 @@ const SAID_ALREADY: f32 = 0.25;
 const CROWD_FORCE: f32 = 0.2;
 /// Statutes the rebels strike if they win, at most.
 const MAX_STRUCK: usize = 6;
+// Calibrates what the day of a rising and the weeks after cost someone who cares wholly for safety or for continuity (in wellbeing): about what the disorder and the struck statutes do to those parts.
+const UPHEAVAL: f32 = 0.03;
+// Calibrates what someone of ordinary nerve who finds the government wholly rightful reckons they put at hazard by pulling it down.
+const HAZARD: f32 = 0.2;
 /// How a view of a statute (-1..=1) is read back as the change in wellbeing behind it (the reverse of how `life` forms views).
 const VIEW_SCALE: f32 = 8.0;
 
@@ -101,13 +105,14 @@ pub(super) fn wants_to_protest(w: &mut World, p: PersonId) -> bool {
     // Nor does someone with more to lose by a change of rules than to gain.
     if stake_in_change(w, p) < 0.0 { return false; }
     let worst = cause.map(|(_, x)| x).unwrap_or(0.0);
-    // It takes less nerve to join a crowd than to start one, and conformists follow a crowd soonest.
-    let pull = crowd_share(w) * (0.6 + 1.2 * per.prefs[Pref::Conformity]);
-    let nerve_needed = 0.9 - 0.7 * per.prefs[Pref::Risk];
+    // It takes less nerve to join a crowd than to start one, and conformists take heart from a crowd soonest.
+    // But a crowd gives nobody a quarrel they do not have, nor pays them for the afternoon.
+    let safety = (crowd_share(w) * (1.2 + 2.4 * per.prefs[Pref::Conformity])).min(0.9);
+    let nerve_needed = (0.9 - 0.7 * per.prefs[Pref::Risk]) * (1.0 - safety);
     // An afternoon in the plaza is an afternoon's pay forgone for anyone with work to go to today, and the less they have put by the less they can spare it.
     let pay = if per.job.is_some() && !w.is_rest_day() { LOST_PAY * decide::dearness(w, p) } else { 0.0 };
     let said = SAID_ALREADY * per.civic.stints_today as f32;
-    let goes = g + 0.3 * worst + pull > nerve_needed + pay + said;
+    let goes = g + 0.3 * worst > nerve_needed + pay + said;
     if goes {
         let c = &mut w.person_mut(p).civic;
         c.stints_today = c.stints_today.saturating_add(1);
@@ -230,16 +235,20 @@ fn gain_from_rising(w: &mut World, p: PersonId, programme: &[StatuteId], foresee
 /// What it would cost them: the danger of the day itself - slight if the
 /// crowd is overwhelming or nobody will stand against it, grave if the watch
 /// is likely to win - felt the more by those who shun risk and have a good
-/// life to lose; and the upheaval, as far as they care for safety and for
-/// things staying as they are.
+/// life to lose; the upheaval, as far as they care for safety and for
+/// things staying as they are; and the hazard of whatever government comes
+/// next, which weighs with them as far as they still find this one rightful.
+/// Someone who trusts the government will shout against a law of its making,
+/// but will not pull it down over that law.
 fn cost_of_rising(w: &World, p: PersonId, for_change: f32, for_regime: f32) -> f32 {
     let per = w.person(p);
+    let wary = 1.7 - 1.3 * per.prefs[Pref::Risk];
     let danger = if for_regime <= 0.0 { 0.0 } else {
         let p_win = for_change / (for_change + for_regime);
         let killed_losing = (0.05 * for_regime / for_change.max(0.1)).clamp(0.02, 0.3);
-        (p_win * 0.02 + (1.0 - p_win) * killed_losing) * (1.0 + per.wellbeing.total.max(-1.0)) * (1.7 - 1.3 * per.prefs[Pref::Risk])
+        (p_win * 0.02 + (1.0 - p_win) * killed_losing) * (1.0 + per.wellbeing.total.max(-1.0)) * wary
     };
-    danger + 0.03 * (per.prefs[Pref::Security] + per.prefs[Pref::Continuity])
+    danger + UPHEAVAL * (per.prefs[Pref::Security] + per.prefs[Pref::Continuity]) + HAZARD * per.trust * wary
 }
 
 /// The plaza has been full for days. Each of those in it asks whether to go
@@ -258,9 +267,11 @@ fn consider(w: &mut World, outs: &[PersonId]) {
         ready = gains.iter().filter(|(p, g)| ready.contains(p) && (*g > cost_of_rising(w, *p, for_change, for_regime) || (w.polity.player.possessing == Some(*p) && w.polity.player.overrides.rebel == Some(true)))).map(|(p, _)| *p).collect();
     }
     if (ready.len() as f32) < RISING_SHARE * adults || ready.is_empty() {
-        // They go on as they were; the question is not asked again for a few days.
-        w.gov.unrest.quiet_until = day + UPRISING_DAYS as i32;
-        w.chronicle_about("unrest", format!("For {} days the plaza has been full, but when it came to it only {} of the {} there were ready to go further than shouting.", w.gov.unrest.streak, ready.len(), crowd.len()), crowd, None);
+        // They go on as they were; the question is not asked again for a week.
+        w.gov.unrest.quiet_until = day + DAYS_PER_WEEK as i32;
+        if w.gov.unrest.streak < UPRISING_DAYS + DAYS_PER_WEEK {
+            w.chronicle_about("unrest", format!("For {} days the plaza has been full, but when it came to it only {} of the {} there were ready to go further than shouting.", w.gov.unrest.streak, ready.len(), crowd.len()), crowd, None);
+        }
         return;
     }
     begin(w, &ready, &programme);
