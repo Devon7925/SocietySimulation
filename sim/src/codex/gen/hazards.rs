@@ -27,13 +27,14 @@ pub(crate) fn build(g: &mut Gen) {
         let id = HazardId(g.c.hazards.len() as u16);
         let name = g.nm.fresh(&mut g.rng);
         // Seasons it comes in: one or two bad ones, the rest nearly safe.
+        // Chance a day in its bad season: between them a town's hazards strike most years.
         let per_day = match kind {
-            Blight => g.rng.range(0.006, 0.02),
-            Sickness => g.rng.range(0.004, 0.012),
-            Ruin => g.rng.range(0.003, 0.009),
-            Inundation => g.rng.range(0.006, 0.02),
-            Incursion => g.rng.range(0.003, 0.008),
-            Derangement => g.rng.range(0.005, 0.015),
+            Blight => g.rng.range(0.015, 0.05),
+            Sickness => g.rng.range(0.01, 0.03),
+            Ruin => g.rng.range(0.008, 0.02),
+            Inundation => g.rng.range(0.015, 0.05),
+            Incursion => g.rng.range(0.008, 0.02),
+            Derangement => g.rng.range(0.012, 0.04),
         };
         let worst = match kind {
             // Sickness with the cold, fire with the heat, flood with the bad going; the rest as it falls.
