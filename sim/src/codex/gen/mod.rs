@@ -142,6 +142,8 @@ pub(crate) struct Gen {
     /// Shields and town-wide effects that wait to be made into techs.
     pub shield_techs: Vec<(HazardId, f32)>,
     pub town_effects: Vec<Effect>,
+    /// How many times each kind of strange effect has been handed out.
+    pub kind_uses: [u16; 16],
 
     /// This world's premises for each kind of shop (several kinds may share one).
     pub shop_alias: Vec<Shop>,
@@ -165,6 +167,8 @@ impl Gen {
         let mut rng = Rng::new(seed.wrapping_mul(0x2545_F491_4F6C_DD1D).wrapping_add(attempt.wrapping_mul(0x9E37_79B9)) ^ 0xC0DE_C0DE);
         let nm = Namer::new(&mut rng);
         let broad = rng.f32();
+        // Worlds are not all equally rich: a tenth or so either side of what was asked.
+        let opt = GenOptions { goods: (opt.goods as f32 * rng.range(0.88, 1.12)).round() as u16, ..opt };
         let hardship = rng.range(0.465, 0.535);
         let mut want_gain = [1.0; N_WANT];
         for w in want_gain.iter_mut() {
@@ -205,6 +209,7 @@ impl Gen {
             btarget: Vec::new(),
             shield_techs: Vec::new(),
             town_effects: Vec::new(),
+            kind_uses: [0; 16],
             shop_alias: Vec::new(),
             shops: Vec::new(),
             craft_skill: [None; N_CRAFT],

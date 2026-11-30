@@ -43,13 +43,20 @@ fn natures(kind: ResKind, strange: f32) -> Vec<(K, f32)> {
 /// Output through the year for work on a holding: best in the weather it likes, and the more so the stronger its season.
 fn season_pattern(g: &mut Gen, strength: f32) -> Vec<f32> {
     let likes = g.rng.range(-0.4, 0.6);
-    let mut v: Vec<f32> = g.c.seasons.iter().map(|s| (-(strength * 3.2) * (s.harshness - likes).abs()).exp().max(0.04)).collect();
+    // Its best season is the one whose weather suits it; the further round the year from that, and the worse the weather, the less it gives.
+    let n = g.c.seasons.len();
+    let peak = (0..n).min_by(|a, b| (g.c.seasons[*a].harshness - likes).abs().total_cmp(&(g.c.seasons[*b].harshness - likes).abs())).unwrap_or(0);
+    let mut v: Vec<f32> = (0..n)
+        .map(|i| {
+            let round = (i as i32 - peak as i32).unsigned_abs().min((n as i32 - (i as i32 - peak as i32).abs()).unsigned_abs()) as f32;
+            (-strength * (2.2 * (g.c.seasons[i].harshness - g.c.seasons[peak].harshness).abs() + 1.6 * round)).exp().max(0.04)
+        })
+        .collect();
     let mean: f32 = v.iter().zip(&g.c.seasons).map(|(x, s)| x * s.days as f32).sum::<f32>() / 28.0;
     for x in v.iter_mut() {
         *x = round2(*x / mean);
     }
     // Rounding must not move the year's mean: the last season takes up the slack.
-    let n = v.len();
     let rest: f32 = v.iter().zip(&g.c.seasons).take(n - 1).map(|(x, s)| x * s.days as f32).sum();
     v[n - 1] = ((28.0 - rest) / g.c.seasons[n - 1].days as f32).max(0.0);
     v
@@ -206,7 +213,7 @@ pub(crate) fn land(g: &mut Gen) {
         let id = g.add_good(k, name.clone(), name, noun, founding, true, None);
         g.gres[id.ix()] = Some(ResourceId(r as u16));
         let strength = match kinds[r] {
-            ResKind::Soil => g.rng.range(0.55, 1.0),
+            ResKind::Soil => g.rng.range(0.7, 1.1),
             ResKind::Stand => g.rng.range(0.2, 0.6),
             ResKind::Water => g.rng.range(0.1, 0.4),
             ResKind::Run => g.rng.range(0.1, 0.5),
@@ -567,6 +574,10 @@ pub(crate) fn network(g: &mut Gen) {
                 make_fine(g, id);
             }
         }
+    }
+    // No world is without a vice: where neither drink nor smoke fell to it by chance, it gets one.
+    if !g.has_kind(Liquor) && !g.has_kind(Smoke) && make(g, Liquor, true, None).is_none() {
+        make(g, Smoke, true, None);
     }
     // Further variants of the forms the world has, until it is as rich as asked.
     let present: Vec<&'static Spec> = specs.iter().copied().filter(|s| g.has_kind(s.k) && !s.routes.is_empty() && s.more > 0.0).collect();

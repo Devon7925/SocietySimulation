@@ -115,11 +115,25 @@ pub(crate) fn build(g: &mut Gen) {
     let cold: Vec<SeasonId> = g.c.seasons.iter().filter(|s| s.harshness < 0.0).map(|s| s.id).collect();
 
     // ---- sustenance
-    for s in of(g, Staple) {
+    for (i, s) in of(g, Staple).into_iter().enumerate() {
         let frame = ["a meal of", "a bowl of", "a helping of"][g.rng.index(3)];
         let mut p = base(format!("{frame} {}", name(g, s)), format!("ate {}", name(g, s)), "Eating", Venue::Home, Company::Household, 2, &[(W::Sustenance, meal)]);
         p.inputs = vec![(s, 1.0)];
         add(g, p);
+        // The same warmed through at one's own hearth: better, and it wants a pot and a fire.
+        if i < 2 {
+            let found = g.gfound[s.ix()];
+            let mut p = base(format!("a hot supper of {}", name(g, s)), format!("supped on hot {}", name(g, s)), "Cooking and eating", Venue::Home, Company::Household, 3, &[(W::Sustenance, meal * 1.15), (W::Comfort, 3.0)]);
+            p.inputs = vec![(s, 1.0)];
+            if let Some(f) = turn(g, Fuel, i + 2, found) {
+                p.inputs.push((f, 0.1));
+            }
+            if let Some(pot) = turn(g, Pot, i + 1, found) {
+                p.kit = vec![pot];
+            }
+            (p.from_hour, p.to_hour) = evening;
+            add(g, p);
+        }
     }
     for (i, r) in g.goods_of(&[Root, Grain, Fungus]).into_iter().enumerate().take(4) {
         let mut p = base(format!("a pot of boiled {}", name(g, r)), format!("boiled and ate {}", name(g, r)), "Cooking and eating", Venue::Home, Company::Household, 3, &[(W::Sustenance, meal * 0.85)]);
@@ -175,11 +189,22 @@ pub(crate) fn build(g: &mut Gen) {
     let mut p = base("a night's sleep at home".into(), "slept at home".into(), "Sleeping", Venue::Home, Company::Household, 32, &[(W::Rest, 85.0)]);
     (p.from_hour, p.to_hour) = night;
     add(g, p);
-    for b in of(g, Bedding) {
+    for (i, b) in of(g, Bedding).into_iter().enumerate() {
         let mut p = base(format!("a night on {} {}", article(&name(g, b)), name(g, b)), format!("slept on {} {}", article(&name(g, b)), name(g, b)), "Sleeping", Venue::Home, Company::Household, 32, &[(W::Rest, 100.0), (W::Comfort, 4.0)]);
         p.kit = vec![b];
         (p.from_hour, p.to_hour) = night;
         add(g, p);
+        // In the cold seasons, the same with the fire banked for the night.
+        if i == 0 && !cold.is_empty() && cold.len() < g.c.seasons.len() {
+            if let Some(f) = turn(g, Fuel, 1, g.gfound[b.ix()]) {
+                let mut p = base(format!("a night on {} {} with the fire banked", article(&name(g, b)), name(g, b)), "slept warm".into(), "Sleeping", Venue::Home, Company::Household, 32, &[(W::Rest, 100.0), (W::Comfort, 9.0)]);
+                p.kit = vec![b];
+                p.inputs = vec![(f, 0.2)];
+                p.seasons = cold.clone();
+                (p.from_hour, p.to_hour) = night;
+                add(g, p);
+            }
+        }
     }
     for x in of(g, Night) {
         let v = venue_of(g, x);

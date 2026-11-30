@@ -131,6 +131,7 @@ pub(crate) fn write(g: &mut Gen) {
         let mut s = match (g.gres[i], g.gmade[i], g.gfine_of[i]) {
             (Some(res), _, _) => {
                 let won = match g.res_kind[res.ix()] {
+                    _ if k == K::Potent => "drawn off at",
                     ResKind::Soil => "grown on",
                     ResKind::Stand => "gathered in",
                     ResKind::Seam => "dug from",
@@ -267,7 +268,8 @@ pub(crate) fn write(g: &mut Gen) {
                             made.push(out);
                         }
                     } else if g.gmade[out.ix()] == Some(*recipe) {
-                        parts.push(format!("how to make {}: {}", g.c.goods[out.ix()].name, g.c.goods[out.ix()].gloss));
+                        let how = if r.site.is_some() { "how to win" } else if g.c.goods[out.ix()].class == GoodClass::Service { "how to offer" } else { "how to make" };
+                        parts.push(format!("{how} {}: {}", g.c.goods[out.ix()].name, g.c.goods[out.ix()].gloss));
                     } else if let Some((res, _)) = r.site {
                         parts.push(format!("how to win {} from {} as well", g.c.goods[out.ix()].name, g.c.resources[res.ix()].name));
                     } else {

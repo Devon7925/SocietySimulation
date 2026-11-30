@@ -119,8 +119,8 @@ fn capability_theme(c: Capability) -> Theme {
 }
 
 /// The techs that raise one capability, each resting on the one before. Returns the first.
-fn capability_chain(b: &mut Build, cap: Capability, n_known: usize) -> usize {
-    let levels = 1 + b.g.weighted(&[0.35, 0.45, 0.2]);
+fn capability_chain(b: &mut Build, cap: Capability, n_known: usize, most: usize) -> usize {
+    let levels = (1 + b.g.weighted(&[0.35, 0.45, 0.2])).min(most.max(1));
     let word = b.g.nm.fresh(&mut b.g.rng);
     let theme = capability_theme(cap);
     let mut prev: Option<usize> = None;
@@ -182,8 +182,14 @@ pub(crate) fn build(g: &mut Gen) {
     // ---- the old lore: what the town knows how to make on the first day, a trade at a time.
     let mut old: Vec<usize> = (0..nr).filter(|r| b.g.rfound[*r] && b.g.c.recipes[*r].site.is_none()).collect();
     old.sort_by_key(|r| (b.g.c.recipes[*r].building, *r));
-    let unknown_guess = (0..ng).filter(|i| !b.g.gfound[*i]).count() + (0..nr).filter(|r| !b.g.rfound[*r] && b.g.ralt[*r]).count() + 40;
-    let n_known = ((unknown_guess as f32 / 2.6).round() as usize).clamp(14, 38).min(old.len().max(1));
+    // The graph is to hold no more than a hundred and fifty techs. What must each have one of its own is counted
+    // first: new goods, building types, the capabilities (two apiece at most on average), shields, town-wide findings.
+    let new_goods = (0..ng).filter(|i| !b.g.gfound[*i] && b.g.gmade[*i].map(|r| b.g.c.recipes[r.ix()].outputs[0].0.ix() == *i).unwrap_or(false)).count();
+    let new_ways = (0..nr).filter(|r| !b.g.rfound[*r] && b.g.ralt[*r]).count();
+    let fixed = (0..nb).filter(|i| !b.g.bfound[*i]).count() + 2 * N_CAPABILITY + 4 + b.g.shield_techs.len() + b.g.town_effects.len() + 6;
+    let n_known = (((new_goods + new_ways + 40) as f32 / 3.4).round() as usize).clamp(15, 32).min(old.len().max(1));
+    // Where new goods alone would crowd the graph, a good made from another new good is found along with it.
+    let mut to_fold = (new_goods + fixed + n_known + 10).saturating_sub(150);
     let per = (old.len() as f32 / n_known as f32).ceil().max(1.0) as usize;
     let mut chunk: Vec<usize> = Vec::new();
     let flush = |b: &mut Build, chunk: &mut Vec<usize>| {
@@ -216,7 +222,7 @@ pub(crate) fn build(g: &mut Gen) {
 
     // Keeping accounts for others waits on a step in reckoning, where the town does not begin with the art.
     let reckoning = match b.g.c.lending {
-        Some(l) if !b.g.gfound[l.ix()] => Some(capability_chain(&mut b, Capability::Reckoning, n_known)),
+        Some(l) if !b.g.gfound[l.ix()] => Some(capability_chain(&mut b, Capability::Reckoning, n_known, 3)),
         _ => None,
     };
 
@@ -234,6 +240,23 @@ pub(crate) fn build(g: &mut Gen) {
         let rec = b.g.c.recipes[r.ix()].clone();
         let theme = Theme::of(b.g.rcraft[r.ix()]);
         let mut requires = b.needs(&rec);
+        let new_place = !b.g.bfound[rec.building.ix()] && b.building[rec.building.ix()].is_none();
+        if let (true, Some(t), false, false) = (to_fold > 0, requires.iter().copied().max(), new_place, b.g.c.lending == Some(GoodId(i as u16))) {
+            to_fold -= 1;
+            requires.retain(|x| *x != t);
+            b.d[t].requires.extend(requires);
+            b.d[t].requires.sort();
+            b.d[t].requires.dedup();
+            b.d[t].grants.push(TechGrant::Recipe { recipe: r });
+            b.d[t].cost *= 1.5;
+            b.recipe[r.ix()] = Some(t);
+            for (o, _) in &rec.outputs {
+                if !b.g.gfound[o.ix()] && b.good[o.ix()].is_none() {
+                    b.good[o.ix()] = Some(t);
+                }
+            }
+            continue;
+        }
         requires.extend(b.roots(theme, n_known));
         if b.g.c.lending == Some(GoodId(i as u16)) {
             requires.extend(reckoning);
@@ -260,7 +283,7 @@ pub(crate) fn build(g: &mut Gen) {
     // ---- further ways of making things. Where a world has a great many, they are found two at a time.
     let alts: Vec<usize> = (0..nr).filter(|r| !b.g.rfound[*r] && b.recipe[*r].is_none()).collect();
     // The graph is to stay under a hundred and fifty: what else is to come needs some forty places.
-    let room = 138usize.saturating_sub(b.d.len() + 40).max(6);
+    let room = 144usize.saturating_sub(b.d.len() + fixed).max(3);
     let group = alts.len().div_ceil(room);
     let pair = group > 1;
     let mut last: Option<(usize, Theme)> = None;
@@ -348,9 +371,12 @@ pub(crate) fn build(g: &mut Gen) {
     // ---- the capabilities, a level at a time.
     let mut caps = ALL_CAPABILITIES.to_vec();
     b.g.rng.shuffle(&mut caps);
-    for cap in caps {
+    let after = b.g.shield_techs.len() + b.g.town_effects.len() + 6;
+    for (i, cap) in caps.into_iter().enumerate() {
         if cap != Capability::Reckoning || reckoning.is_none() {
-            capability_chain(&mut b, cap, n_known);
+            // Each capability gets its first step whatever happens; further steps only while the graph has room.
+            let room = 150usize.saturating_sub(b.d.len() + after + (N_CAPABILITY - i));
+            capability_chain(&mut b, cap, n_known, 1 + room);
         }
     }
 
@@ -448,6 +474,21 @@ pub(crate) fn build(g: &mut Gen) {
     for i in 0..n {
         b.d[i].requires.retain(|x| *x < i);
         depth[i] = b.d[i].requires.iter().filter(|x| !b.d[**x].known).map(|x| depth[*x] + 1).max().unwrap_or(0);
+    }
+    // Whatever else, there is something cheap to find and something very dear: two orders of magnitude between them.
+    let unknown: Vec<usize> = (0..n).filter(|i| !b.d[*i].known).collect();
+    let cost_of = |b: &Build, i: usize| (b.d[i].cost * (1.0 + 0.3 * depth[i] as f32)).round().max(8.0);
+    let dearest = unknown.iter().map(|i| cost_of(&b, *i)).fold(0.0f32, f32::max);
+    let mut cheap: Vec<usize> = unknown.iter().copied().filter(|i| b.d[*i].plain && depth[*i] == 0).collect();
+    if cheap.is_empty() {
+        cheap = unknown.iter().copied().filter(|i| depth[*i] == 0).collect();
+    }
+    cheap.sort_by(|x, y| cost_of(&b, *x).total_cmp(&cost_of(&b, *y)));
+    for (j, i) in cheap.into_iter().take(3).enumerate() {
+        let most = dearest / (130.0 - 25.0 * j as f32);
+        if cost_of(&b, i) > most {
+            b.d[i].cost = most.max(8.0);
+        }
     }
     let founding_goods: Vec<GoodId> = [K::Page, K::Ink, K::Light, K::Book, K::Extract, K::Essence, K::Potent, K::Dye, K::Metal, K::Glass]
         .iter()

@@ -111,10 +111,17 @@ fn draw(g: &mut Gen, k: Kind, c: Carrier) -> Effect {
     }
 }
 
-/// A kind from the palette that suits the carrier.
+/// A kind from the palette that suits the carrier: the less used so far the likelier, so that a world's
+/// strangeness is spread over its palette and not all of one kind.
 fn from_palette(g: &mut Gen, palette: &[Kind], c: Carrier) -> Option<Kind> {
     let fit: Vec<Kind> = palette.iter().copied().filter(|k| suits(*k, c)).collect();
-    g.rng.pick(&fit).copied()
+    if fit.is_empty() {
+        return None;
+    }
+    let w: Vec<f32> = fit.iter().map(|k| 1.0 / (1.0 + g.kind_uses[*k as usize] as f32).powi(2)).collect();
+    let k = fit[g.weighted(&w)];
+    g.kind_uses[k as usize] += 1;
+    Some(k)
 }
 
 pub(crate) fn build(g: &mut Gen) {
@@ -168,10 +175,12 @@ fn strange(g: &mut Gen) {
     // The palette: the kinds of strangeness this world has. Small in a mild world, most of the list in a wild one.
     let mut all = ALL_KINDS.to_vec();
     g.rng.shuffle(&mut all);
-    let palette: Vec<Kind> = all.into_iter().take((2.0 + s * 7.0).round() as usize).collect();
+    let palette: Vec<Kind> = all.into_iter().take((3.0 + s * 7.0).round() as usize).collect();
     let things = g.c.goods.len() + g.c.practices.len() + g.c.buildings.len() + 110;
-    let budget = (s * 0.2 * things as f32).round() as usize;
-    let (n_goods, n_practices, n_works, n_town) = ((budget as f32 * 0.4) as usize, (budget as f32 * 0.2) as usize, (budget as f32 * 0.2) as usize, (budget as f32 * 0.2) as usize);
+    let budget = (s * 0.34 * things as f32).round() as usize;
+    // Standing works and town-wide findings are few however strange the world: each is a building type or a tech of its own.
+    let (n_practices, n_works, n_town) = ((budget as f32 * 0.2) as usize, ((budget as f32 * 0.2) as usize).min(12), ((budget as f32 * 0.2) as usize).min(10));
+    let n_goods = budget.saturating_sub(n_practices + n_works + n_town);
 
     // Goods: every draught and charm has its virtue; the rest go on what is eaten, drunk, burnt or worn.
     let mut done = 0;
@@ -259,7 +268,12 @@ fn strange(g: &mut Gen) {
         };
         let lodging = first == Some(Night);
         let fit: Vec<Kind> = fit.iter().copied().filter(|k| palette.contains(k)).collect();
-        let Some(k) = g.rng.pick(&fit).copied() else { continue };
+        if fit.is_empty() {
+            continue;
+        }
+        let w: Vec<f32> = fit.iter().map(|k| 1.0 / (1.0 + g.kind_uses[*k as usize] as f32).powi(2)).collect();
+        let k = fit[g.weighted(&w)];
+        g.kind_uses[k as usize] += 1;
         let mut e = draw(g, k, Carrier::Practice);
         if let (true, Effect::WantRate { want, factor, .. }) = (lodging, &mut e) {
             // A good bed: sleep lasts longer.
