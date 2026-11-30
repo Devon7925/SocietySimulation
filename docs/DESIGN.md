@@ -229,3 +229,11 @@ As v1 (fork, change, run both, compare), with two changes for scale:
 * Every loop in a per-slot path must be bounded by events or by a constant. Say in a comment what bounds it.
 * Unit tests beside the code; whole-town tests in `sim/tests/`.
 * Comments say what a thing is for in the town's terms, in the plain style of the existing code.
+
+### Working on one module while the others are being written
+
+* Each module's `mod.rs` head comment and its functions' doc comments are its contract. A function marked STUB has a neutral body until its owner writes it; call it as if it worked, and test your own logic with drivers of your own (a test that plays the part of the neighbouring module).
+* You own your module's directory. In another module's directory, change nothing; if its contract is wrong or lacks something you need, say so in your report with the exact signature you want.
+* The shared files (`types.rs`, `space.rs`, `firm.rs`, `statute.rs`, `polity.rs`, `scope.rs`, `decide.rs`, `engine.rs`, `stats.rs`, `api.rs`, `testkit.rs`, `codex/mod.rs`) may only be *added to*: new fields at the end of a struct under a `// <module>:` comment with `#[serde(default)]`, new helper functions, new enum variants at the end. Never rename, remove or reorder. List every such addition in your report.
+* Books kept in two places are kept by the `World` methods that own them (`set_loc`, `wake_at`, `transfer`/`mint`/`sink`, `set_parcel_owner`, ...). Module tests end on `testkit::check(&w)`.
+* `cargo run --release --bin codex -- <seed>` prints a generated world. Founding means `codex.has(x.tech)` (many founding recipes carry a known tech), a station is one pair of hands for eight hours, a service recipe has one output whose quantity is customers per batch, kit is one per household.
