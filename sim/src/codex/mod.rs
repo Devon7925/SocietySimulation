@@ -639,6 +639,15 @@ pub struct Codex {
     pub founding: Vec<(RecipeId, f32)>,
     /// The founding wage for an hour of common labour, in coins: the yardstick `base_price` was reckoned in.
     pub base_wage: f32,
+    /// Points each want falls by in a day on this world (indexed by `Want as usize`): the rates the generator
+    /// sized its practices' yields and the founding plan against. A world where company fades fast is one
+    /// whose people spend more of their evenings seeking it.
+    #[serde(default)]
+    pub want_fall: [f32; N_WANT],
+    /// The service that is a loan's handling on this world. Whoever can run a recipe that yields it
+    /// (in the premises that recipe names, once any tech it needs is known) can keep accounts: take deposits and lend.
+    #[serde(default)]
+    pub lending: Option<GoodId>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
