@@ -283,7 +283,7 @@ fn strange(g: &mut Gen) {
                 Some(Bath) => &[Kind::Vigour, Kind::Mortality, Kind::WantRate],
                 Some(Show) | Some(Play) | Some(Cup) | Some(Board) | Some(Trim) => &[Kind::Disposition, Kind::Vigour, Kind::WantRate],
                 Some(Night) => &[Kind::WantRate],
-                None if matches!(p.venue, Venue::Outdoors) && p.slots == 4 && p.max_age > 60.0 => &[Kind::Vigour, Kind::WantRate],
+                None if matches!(p.venue, Venue::Outdoors) && p.company == Company::Alone && p.slots == 4 => &[Kind::Vigour, Kind::WantRate],
                 _ => &[],
             }
         };

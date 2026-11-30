@@ -309,6 +309,19 @@ fn survey() {
         row.push(with as f32 / of as f32);
         rows.push(row);
     }
+    // How often the first draw fails the proof at other sizes and strangenesses (a failed draw is redrawn).
+    for (goods, strangeness) in [(40u16, 0.5f32), (60, 0.0), (60, 1.0), (140, 0.0), (140, 1.0), (200, 0.5), (220, 1.0)] {
+        let mut fails = Vec::new();
+        for seed in 1..=150u64 {
+            let g = attempt_world(seed, 0, GenOptions { goods, strangeness });
+            let mut why = planner::liveability(&g.c).problems;
+            why.extend(validate(&g.c));
+            if !why.is_empty() {
+                fails.push(format!("{seed}: {}", why[0]));
+            }
+        }
+        println!("goods {goods} strangeness {strangeness}: {} of 150 first draws fail {:?}", fails.len(), fails.iter().take(4).collect::<Vec<_>>());
+    }
     println!("first draws failing: {bad}/200; the planner's factor on hours {lo:.2}..{hi:.2}, mean {:.2}", sum / 200.0);
     for (i, name) in names.iter().enumerate() {
         let col: Vec<f32> = rows.iter().map(|r| r[i] * 100.0).collect();
