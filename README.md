@@ -2,6 +2,8 @@
 
 A town of about ninety people with an economy and a government. You write laws in plain English; a clerk (a language model) turns each into a statute the simulation can run; the townspeople - each with their own preferences - obey, evade, inform, enforce, vote, legislate and, sometimes, revolt. You can follow any one of them through their day.
 
+> **Second version under way.** The simulation core is being rebuilt for a town of thousands on a generated world (see [docs/DESIGN.md](docs/DESIGN.md)). `sim/` now holds the new core and the contracts of its modules; the first version's modules are under `sim/legacy/` for reference. Until the browser client is rebuilt against the new interface, `web/` and `server/` do not run against it; `npm test` and `npm run sim -- <seed> <days> <population> <print-every>` do.
+
 ## Running it
 
 You need Node 20+ and a Rust toolchain with the `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`).

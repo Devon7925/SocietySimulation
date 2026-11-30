@@ -14,19 +14,23 @@
 //!  * `static` - what does not change from slot to slot: the codex, the map (tiles, parcels, buildings with
 //!    type, rect, storeys and style), places, districts, the legend of activity codes.
 //!  * `codex` - the codex alone (after a discovery the client asks again).
+//!
 //! Running it:
 //!  * `step {slots?, view?, follow?}` - advance, then reply as `frame`.
 //!  * `frame {view: [x, y, w, h]?, follow?}` - the clock, headline stats, and the people in the viewport as one
 //!    flat array, eight numbers a person: id, place, activity code, flags, from, to, depart, arrive (the last
 //!    four are a walk in progress: places and slots; -1 when not walking). Flags: 1 protesting, 2 rebelling,
 //!    4 jailed, 8 child, 16 elder, 32 enforcer, 64 female. Without `view`, nobody is listed.
+//!
 //! Looking closer (each a panel's worth, on demand):
 //!  * `roster {offset?, limit?}`, `person {id}`, `household {id}`, `place {id}`, `parcel {id}` / `parcel {x, y}`,
 //!    `firm {id}`, `market`, `government`, `statutes`, `history`, `chronicle {since?}`, `names {ids}`, `brief`, `manual`.
+//!
 //! Law and government:
 //!  * `validate {statute}`, `propose {statute, text?}`, `repeal {id}`, `assent {bill, approve}`, `appoint`,
 //!    `confer`, `direct {unit, place, days}`, `possess {id?}`, `possess_random`, `override {overrides}`,
 //!    `opinions {id, refresh?}`, `settings {set?}`.
+//!
 //! Forecasts (jobs: see `forecast.rs`):
 //!  * `forecast {statute, due_in?}` -> `{job, due}`; `forecast_result {job}` -> `{ready, summary?, spread?}`.
 //!  * For a host that computes jobs on other threads: `forecast_host {on}`, `forecast_pending` ->
@@ -398,7 +402,7 @@ fn brief(w: &World) -> String {
     o
 }
 
-fn need<'a>(w: &'a mut Option<World>) -> Result<&'a mut World, String> { w.as_mut().ok_or_else(|| "no world yet: send {\"cmd\":\"new\"} first".to_string()) }
+fn need(w: &mut Option<World>) -> Result<&mut World, String> { w.as_mut().ok_or_else(|| "no world yet: send {\"cmd\":\"new\"} first".to_string()) }
 fn pid(v: &Value, key: &str) -> Option<PersonId> { v.get(key).and_then(|x| x.as_u64()).map(|x| PersonId(x as u32)) }
 fn num(v: &Value, key: &str) -> Result<u32, String> { v.get(key).and_then(|x| x.as_u64()).map(|x| x as u32).ok_or_else(|| format!("missing \"{key}\"")) }
 

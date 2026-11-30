@@ -248,6 +248,7 @@ pub fn next_id(w: &mut World) -> StatuteId {
 ///  * `Zone`: `rezone`. `Districts`: `redistrict`. `Property`: `execute_transfer`. One-off `Mint`. `Repeal`. `Declaration`.
 ///  * `Status` rules and event rules that fire on enactment; `emit_about(Enactment)`.
 ///  * `Competence` narrowing: statutes left outside their level's competence lapse (repeal them, "lapsed").
+///
 /// And rebuild the index.
 ///
 /// STUB: does the bookkeeping (id, jurisdiction, status, date, the book) and applies no clause.

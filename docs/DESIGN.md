@@ -36,15 +36,26 @@ sim/src/
   gov/          selection, procedure, townspeople's bills, unrest
   demography/   birth, death, marriage, households, migration
   research/     scholars, progress, discovery; private research
-sim/legacy/     the v1 modules, not compiled: reference for porting
+sim/legacy/     the v1 modules, not compiled: reference for porting (`legacy/core/` holds v1's types, statute, polity, scope, decide)
+sim/tests/      whole-town tests through the public interface
 web/ server/    browser client (simulation in workers) and the clerk endpoint
 ```
 
-Each module's `mod.rs` holds its public contract; other modules call only those functions. A module's own state lives in its struct on `World` (`w.econ`, `w.housing`, ...) and in the per-person / per-household / per-firm extension structs it owns.
+Each module's `mod.rs` holds its public contract; other modules call only those functions. A module's own state lives in its struct on `World` (`w.econ`, `w.housing`, ...) and in the per-person / per-household / per-firm extension structs it owns. The doc comment at the head of each `mod.rs` says what the module owns and how it meets the others; a function marked STUB there is still to be written, one marked REAL is bookkeeping the rest already stands on. Official assessments (v1's `assess.rs`) belong to `law`.
+
+### Doors
+
+A few things are shared by every module and have exactly one way in. Nothing else may write the fields behind them.
+
+* **Where a person is**: `World::set_loc` (keeps `World::here`, who is at each place, true). **When they next act**: `World::wake_at` (keeps the time wheel true). Other modules move and stop people through `life::go`, `life::hold`, `life::interrupt`.
+* **Who owns land and buildings**: `World::set_parcel_owner` / `set_building_owner` (keep each owner's `Holdings` true); sales go through `housing::convey`.
+* **Coin**: `World::transfer` between purses (a household's, a firm's till, a treasury); `World::mint` / `World::sink` for the only places coin enters or leaves (the traders, the gates, the mint, loss), tallied in `World::flows`, so that `coin() == founding coin + flows.net()` always. All income reaches a person through `law::pay_income(payer, person, gross, kind)`; all treasury movements through `law::treasury_pay` / `treasury_collect`.
+* **Work**: engagements through `economy::engage` / `leave_engagement`; labour reaches a firm by one call when a stint ends (`economy::work_done`), never slot by slot.
+* **The books that are kept twice** (jobs and staff, sites and premises, deposits, guests, holdings, party rolls) are checked by `testkit::check`, which every module's tests should end on and worldgen's founding must pass.
 
 ## Time
 
-15-minute slots, 96 a day, 7-day weeks, a 28-day year, as v1. The year is divided into the codex's seasons (two to five). Rest days, weekday names and usual hours are the culture's (`Codex::culture`), not constants. Adult at 16, elder at 60.
+15-minute slots, 96 a day, 7-day weeks, a 28-day year, as v1. The year is divided into the codex's seasons (two to five). Rest days, weekday names and usual hours are the culture's (`Codex::culture`), not constants. Adult at 16, elder at 60. A new world's clock stands at 06:00 on day 0.
 
 ## The codex
 
@@ -66,20 +77,24 @@ See `sim/src/codex/mod.rs`, which is the contract; read all of it. In brief:
 
 ```rust
 ParcelId, BuildingId, UnitId, PlaceId            // u32 ids, never reused
-struct Map { w, h, height: Vec<i8>, ground: Vec<u8>, parcel_at: Vec<u32>, road: Vec<u8> /* 0 none, else quality 1..=255 */ }
+struct Map { w, h, height: Vec<i8>, ground: Vec<u8>, parcel_at: Vec<u32>, road: Vec<u8> /* 0 none, else quality 1..=255 */,
+             streets: Vec<(JurId, PlaceId)>, gates, centre, heart: PlaceId /* the open place at the first crossing */ }
 struct Parcel { id, rect, jur: JurId /* its district */, owner: Owner, resources: Vec<Deposit{res, amount, cap}>,
                 building: Option<BuildingId>, door: (i32,i32), land_value: f32, zone: ZoneRules /* cache, law's */, ext: housing::ParcelExt }
 struct Building { id, kind: BuildingTypeId, parcel, place: PlaceId, name, rect, storeys: u8, condition: f32 /* 0..1 */,
-                  owner: Owner, units: Vec<UnitId>, built_day, value: f32 }
+                  owner: Owner, units: Vec<UnitId>, built_day, value: f32, firms: Vec<FirmId> /* with premises here */, standing: bool }
 struct Unit { id, building, kind: UnitKind /* Dwelling, Room, Station, Stall, Office */, tenure: Tenure, ask: f32, quality: f32 }
 enum Tenure { Vacant, Held /* used by the building's owner */, Lease { tenant: Owner, rent: f32 /* per day */, since: i32, arrears: f32 }, Nightly }
-struct Place { id, kind: PlaceKind /* Building(BuildingId), Square, Green, Street, Gate, Wilds */, name, pos: (i32,i32), rect, jur, public: bool }
+struct Place { id, kind: PlaceKind /* Building(BuildingId), Square, Green, Street, Gate, Wilds */, name, pos: (i32,i32), rect, jur, public: bool, outdoor: bool }
 enum Owner { None, Household(HouseholdId), Firm(FirmId), State(JurId) }
+struct Holdings { parcels, buildings }           // on every household, firm and jurisdiction: what it owns
 ```
+
+(Enum variants with data are written with named fields in the code - `Housing::Unit { unit }`, `Tenure::Lease { .. }` - so that they serialise with a tag.) A building's units follow its class: dwellings, rooms, stations (works, worked ground, venues), stalls (stores), offices (halls); works that serve by standing there have none. A square or green may be a plain place or a building of the codex's landmark square / green type; either way it is `outdoor`.
 
 * The map is as large as the town needs (about 130 tiles square per thousand people) and is generated: terrain height and water, where each resource lies, a road net grown outward from the first crossing, districts that follow how the town grew. No two seeds lay out alike. There is no fixed list of public buildings: the founding puts up what the codex's founding plan and the charter's institutions need.
 * People are *at* places. A building is one place however many units it has. Outdoor places: squares and greens, one street place per district, gates, and the wilds where each resource is gathered.
-* Travel time is O(1): straight-line distance times a detour factor, over pace (walking, the season's going, the road quality along the way sampled at the ends and middle, any `Pace` effect). No travel matrix. The client finds a path on the tiles for the animation.
+* Travel time is O(1) (`World::travel_slots`): straight-line distance times a detour factor, over pace (walking, the season's going, the road quality along the way sampled at the ends and middle, any `Pace` effect). No travel matrix. The client finds a path on the tiles for the animation. While walking, a person is at the street place of the district they are bound for.
 * Any owner may own any number of parcels and buildings. Ownership is of the parcel and of the building on it (normally the same owner); units are let singly.
 * Districts are jurisdictions (`polity`), a tree under the town. A parcel is in exactly one lowest-level district; redistricting reassigns parcels. Local law is a statute of a district; where someone lives, works or stands decides which local laws reach them, as v1.
 * The town grows: vacant parcels are built on, the edge is subdivided when land inside is dear, buildings decay without upkeep and fall.
@@ -95,7 +110,7 @@ Person { ..., taste: Taste, wants: [f32; N_WANT], wants_at: u32 /* slot they wer
 enum Activity { Idle, Travel, Sleep, Practice(PracticeId), Work(u8 /* index into jobs */), Gig(u32), Shop, Seek /* work or lodging */,
                 Patrol, Attend, Vote, Protest, Rebel, Campaign, Corvee, Jailed, Crime, Leaving }
 Household { ..., money: f32, stock: Vec<f32> /* per good, dense */, housing: Housing, deposits: Vec<(FirmId, f32)>, loans: Vec<LoanId>,
-            known_sellers: /* economy's */, ... }
+            holdings: Holdings, firms: Vec<FirmId> /* it holds shares in */, econ: /* economy's: known sellers... */, home: /* housing's: guests... */ }
 enum Housing { Unit(UnitId) /* owned or leased: see the unit's tenure */, Guest { host: HouseholdId, since: i32 }, Nightly(UnitId), Rough }
 ```
 
@@ -109,7 +124,9 @@ Gig { id, poster: Owner, place: PlaceId, skill: SkillId, day: i32, from: u8, slo
 ```
 
   A person may hold several engagements whose hours do not clash, take seasonal work when a recipe's season makes a firm want hands, pick up gigs posted for the day by firms and households (hauling, harvest, building, minding, mending), work for themselves, or any mix. How much to work is their own trade of coin against time by their preferences. Nobody is "a farmer": they are someone whose engagements at present are these.
-* **Skills** are learned by doing and by lessons; pay and productivity follow mastery.
+* **Wants are lazy.** `Person::wants` holds each want as it stood at slot `wants_at`; they fall at fixed rates per want (`life::WANT_FALL`, scaled by doses) and are written forward only when the person is woken (`life::catch_up`) or something feeds or harms them. Anyone else reads `life::want_now`.
+* **The time wheel** (`World::wheel`): a person is filed under the slot their activity ends; each slot the engine takes that slot's people and no others (`Wheel::schedule`, `take_due`). Stale entries are harmless: the engine skips anyone whose `until` is still ahead.
+* **Skills** are learned by doing and by lessons (`life::learn`); pay and productivity follow mastery. Wages are coins per hour everywhere: engagements, statutes, `Stats::median_wage`.
 * **Small decisions and large ones**, as v1: the planner handles the next hour by cheap arithmetic over wants; large decisions (take or leave an engagement, move house, buy property, found a firm, borrow, have a child, emigrate, stand for office) compare wellbeing with and without, by the same parts-and-weights arithmetic for everyone.
 
 ## Firms and money (`firm.rs`, `economy/`)
@@ -117,7 +134,8 @@ Gig { id, poster: Owner, place: PlaceId, skill: SkillId, day: i32, from: u8, slo
 ```rust
 Firm { id, name, kind: FirmKind /* Private, Coop, Agency(JurId) */, shares: Vec<(Owner, f32)>, manager: Option<PersonId>, staff: Vec<PersonId>,
        sites: Vec<BuildingId>, lines: Vec<Line{ recipe, site: BuildingId, stations: u16 }>, stock: Vec<f32>, cash: f32,
-       price: Vec<(GoodId, f32)>, wage: Vec<(SkillId, f32)>, wanted: Vec<(SkillId, u16)>, loans, bank: Option<Bank>, ledger..., ext: economy::FirmExt }
+       price: Vec<(GoodId, f32)>, wage: Vec<(SkillId, f32)>, wanted: Vec<(SkillId, u16)>, loans, bank: Option<Bank>, holdings, open,
+       today / yesterday: Ledger, sold_today / sold_yesterday: Vec<(GoodId, f32)>, ext: economy::FirmExt }
 Bank { deposits: Vec<(Owner, f32)>, pays: f32, charges: f32 /* daily rates it currently offers */ }
 Loan { id, lender: Owner, borrower: Owner, principal, rate /* per day */, weekly_due, secured_on: Option<BuildingId>, since, missed: u8 }
 ```
@@ -154,6 +172,9 @@ v1's clauses carry over, with codex things named by string and resolved at valid
 * `Price` targets: any good, wage by skill, rent, interest.
 * Scope gains firm and parcel scopes and transaction variables (`good`, `recipe`, `practice`, `building`, `district`, `share_of_market`, `units_owned`, ...).
 * The manual given to the clerk is generated per world: the fixed grammar plus this world's glossary.
+* Units in statutes: wages are coins per hour (0 where a wage may be left out means the going wage); salaries, stipends, budgets and rents are coins per day; interest is a rate per day. A price or subsidy `target` is a good's name or one of the words `wage` (with an optional `skill`), `rent`, `interest`.
+* An enforcement unit is an agency with an `enforce` task: `Clause::Unit` is kept as the plain way to write a watch and becomes one (`AgencyDef::from_unit`); the record enforcement keeps of it is `polity::Squad`.
+* **Levels and rights.** `Competence { of, matters, exclusive }` says what a level of government may legislate about (a statute outside its level's competence is void; with no competence clause in force anywhere, any level may legislate on anything). `Right { name, protects }` in a constitutional statute says what no statute may do: burden a protected conduct, turn on a protected distinction, punish beyond a fine without a court of a given kind, take without compensation, tax a base above a cap, deny the vote. A court whose `CourtDef` has `review` may strike a statute or a clause that offends. What offends is mechanical (`law::offends`); whether anyone sues (`decide::would_challenge`, `gov::bring_challenge`) and whether judges strike (`decide::would_strike`, `gov::hear_challenge`) are people's decisions.
 
 ## Enforcement and corruption (`enforce/`)
 
@@ -163,6 +184,14 @@ As v1, with places generalised and one widening: **any official discretion can b
 
 As v1 (selection, procedure, bills, townspeople's lawmaking by search and forecast, unrest), with: bodies elected by district following redistricting; townspeople's bills drawn from the wider clause space (the search enumerates over this world's goods, levy bases, works and hazards, never a fixed list); members may be lobbied.
 
+The format can write out mixed and separated systems (the tests in `statute.rs` write a mixed-member house and a separated-powers frame):
+
+* **A body is made of seat groups** (`BodyDef::groups`; a plain body is one group). Each group has its own selection, constituency (at large, each district, named districts, or apportioned among districts by measure and reckoned again every so often), roll (who votes for these seats), perhaps staggered classes, and may be compensatory: filled last so the whole body matches its list vote. A voter casts one ballot per group they are on the roll for.
+* **Voting methods**: plurality (block voting when several seats), runoff, ranked (the single transferable vote when several seats), approval, Borda, and list voting with its rules (formula, threshold, waiver by seats won elsewhere, open lists, overhang).
+* **Parties** are standing associations (`Polity::parties`) with members, a leader and a list order - and no creed: what a party stands for is whatever serves those in it.
+* **Selection** adds appointment with a body's consent and indirect election through a college (a body's members, or electors returned by districts). Offices and bodies have term limits, and **removal** as a procedure of steps (one body vote is confidence; two bodies is impeachment and trial; a referendum is recall). An office may dissolve named bodies; a decree power may be confined to named matters; `Power::Appoint` names holders where a selection says so.
+* **Procedure** adds ratification by districts as a step, and vetoes that several bodies must each vote to override.
+
 ## Research (`research/`)
 
 Scholars (people engaged by an agency or a firm in a field's craft) add progress to the tech the funder points them at, using its materials. On completion the tech becomes known: grants apply (`Codex::known`, `capability`, `yield_of`). What a tech will cost and do is uncertain until done. A firm's own research gives it the recipe alone for a time before it becomes common knowledge - unless the law says otherwise.
@@ -171,22 +200,25 @@ Scholars (people engaged by an agency or a firm in a field's craft) add progress
 
 `engine::step(w)` advances one slot:
 
-1. At a day's first slot: stats, demography, law (statuses, levies due), agencies' day, hazards, research, economy's morning (plans, postings), housing's morning, gov's morning.
-2. People whose activity ends this slot (the time wheel, `w.wheel`) are brought up to date (wants, doses) and choose what next (`life::next`). Nobody else is touched.
-3. Economy, enforcement and gov do their per-slot work (bounded by events, not by population).
-4. At a day's last slot: economy's close (ledgers, price and wage learning), housing's, life's (wellbeing, opinions), gov's, stats.
+0. The random stream is begun afresh from `World::luck` and the slot's number (`Rng::for_slot`); a forecast due now and still unanswered is computed.
+1. At a day's first slot: stats, demography, law (statuses, levies due, assessments), enforcement's morning, public (agencies' day, hazards, what reaches each place), research, economy's morning (plans, postings), housing's morning, gov's morning (not in forks), life's daily resets.
+2. People whose activity ends this slot (the time wheel, `w.wheel`), in id order, are brought up to date (`life::catch_up`: wants, doses) and choose what next (`life::next`). Nobody else is touched.
+3. Law (scheduled event rules), economy, enforcement and gov do their per-slot work (bounded by events, not by population).
+4. At a day's last slot: research (scholars' hours), economy's close (wages, ledgers, price and wage learning), housing's (rents, decay), public's, law's (flout rates), life's (wellbeing, opinions), gov's, stats.
+5. The slot advances; forecasts requested during the step are settled.
 
 ### Forecasts
 
 As v1 (fork, change, run both, compare), with two changes for scale:
 
-* **Jobs with deadlines.** A forecast is requested (`forecast::request(w, change, due_slot) -> JobId`) and its result is read at `due_slot` (a legislator commissions one in the morning and has it by the next morning; the player's is due a few slots on). The host may compute jobs early on other threads from a copy of the world and hand results in (`forecast::deliver`); any job not delivered by its due slot is computed inline then. The result is the same either way, so runs stay deterministic.
+* **Jobs with deadlines.** A forecast is requested (`forecast::request(w, change, due_slot) -> JobId`) and its result is read at `due_slot` (a legislator commissions one in the morning and has it by the next morning; the player's is due a few slots on). A job is always forecast from the town *as it stood at the end of the slot it was requested in*, wherever and whenever the computing is done: that is what keeps runs deterministic. With no host helping, it is computed inline at the end of that step. With a host (`forecast::set_hosted`), a snapshot of that moment is kept with the world (and saved with it); the host computes on other threads from its own copy (`forecast::compute`) and hands the result in (`forecast::deliver`); any job not delivered by its due slot is computed inline then, from the snapshot. A result cannot be read before its due slot however early it arrived. Townspeople share a daily budget of jobs (`forecast::try_request`).
+* **Forks do not foresee the real dice.** Both futures of a forecast carry a `luck` of the forecast's own, and share it.
 * **Variants stay open** (`ForecastMode`): full fork, experience only, blend, and a `Sampled { share }` mode in which only a share of households are compared (all are simulated).
 
 ## API and client
 
 * The simulation runs in a Web Worker. Forecast jobs run in a pool of further workers, each a second instance of the same wasm module whose memory is overwritten with a copy of the main instance's between steps (no serialising).
-* `static` gives the codex, the map (tiles, parcels, buildings with type, rect, storeys and style) and districts; `frame` gives clock, headline stats, and for a viewport rectangle the people in it (id, place, position hint, activity code) as flat arrays; other views are per panel on demand.
+* `static` gives the codex, the map (tiles, parcels, buildings with type, rect, storeys and style) and districts; `frame {view: [x, y, w, h]}` gives clock, headline stats, and the people at places in the viewport as one flat array of eight numbers a person (id, place, activity code, flags, and a walk in progress as from, to, depart, arrive); other views are per panel on demand (`api.rs` lists the commands).
 * The client draws everything from the codex's seeds (glyphs, building styles): there is no art for particular things. It shows the codex to the player - goods and how they are made, the tech graph with its uncertainty, markets and who holds them, land and zoning, districts.
 
 ## Conventions

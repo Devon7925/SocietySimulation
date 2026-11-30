@@ -46,6 +46,7 @@ id_type!(JobId);
 /// Something whose consequences can be forecast.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum Change {
     Enact(Statute),
     Repeal(StatuteId),

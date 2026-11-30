@@ -846,10 +846,11 @@ pub enum College {
     Districts { #[serde(default)] under: String, #[serde(default = "one")] electors: Expr, #[serde(default = "yes")] winner_take_all: bool, #[serde(default = "plurality")] method: VoteMethod },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "by", rename_all = "snake_case")]
 pub enum Selection {
     /// Nobody replaces the holder automatically.
+    #[default]
     Fixed,
     Election {
         #[serde(default = "plurality")]
@@ -883,7 +884,6 @@ pub enum Selection {
     Indirect { college: College },
 }
 fn plurality() -> VoteMethod { VoteMethod::Plurality }
-impl Default for Selection { fn default() -> Self { Selection::Fixed } }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1400,7 +1400,7 @@ pub enum Pricing {
 pub enum Task {
     /// Keep up works: the building types named (empty = every public building of the jurisdiction).
     Upkeep { #[serde(default)] works: Vec<String> },
-    /// Run these recipes (by name) and sell what they yield on these terms. A school, a clinic, a granary's mill.
+    /// Run these recipes (by name) and sell what they yield on these terms: lessons given free, cures at cost, a public store's goods at a set price.
     Operate { recipes: Vec<String>, #[serde(default)] pricing: Pricing },
     /// Put up `count` buildings of a type ("" = the landmark house) on public or bought land matching `where` (parcel scope).
     Build { #[serde(default)] building: String, #[serde(default = "one_u32")] count: u32, #[serde(default = "t", rename = "where")] where_: Expr },

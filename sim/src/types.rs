@@ -79,7 +79,7 @@ id_type!(SquadId);
 #[repr(usize)]
 pub enum Pref {
     // What they want (weights on the components of wellbeing).
-    /// Food, rest, health, shelter, household goods.
+    /// Being fed, rested, well, sheltered and furnished.
     Comfort = 0,
     /// Free time, fun and company.
     Leisure,
@@ -330,7 +330,7 @@ pub struct Person {
     /// Learned by doing and by lessons. (Owner: `life`, through `life::learn`.)
     #[serde(default)]
     pub skills: Vec<(SkillId, f32)>,
-    /// Their engagements: all the work they are at present bound to. Nobody is "a farmer"; they are someone whose
+    /// Their engagements: all the work they are at present bound to. Nobody is of a trade; they are someone whose
     /// engagements at present are these. (Owner: `economy`: `engage`, `leave_engagement`. `Firm::staff` mirrors it.)
     #[serde(default)]
     pub jobs: Vec<Engagement>,
@@ -708,7 +708,7 @@ impl Wheel {
         let mut out = Vec::new();
         while self.now <= slot {
             let s = self.now;
-            if s % Self::SPAN == 0 && !self.far.is_empty() {
+            if s.is_multiple_of(Self::SPAN) && !self.far.is_empty() {
                 // The ring has come round: everything within its new reach is brought in from the far list.
                 let mut i = 0;
                 while i < self.far.len() {
@@ -862,12 +862,7 @@ impl World {
     /// A world of this codex with nothing in it: no map, no people, no government. The clock stands at 06:00 on day 0.
     pub fn new(codex: Codex, seed: u64) -> World {
         let (goods, skills) = (codex.goods.len(), codex.skills.len());
-        let mut stats = Stats::default();
-        stats.price = codex.goods.iter().map(|g| g.base_price).collect();
-        stats.sold = vec![0.0; goods];
-        stats.concentration = vec![0.0; goods];
-        stats.wage = vec![0.0; skills];
-        stats.median_wage = codex.base_wage;
+        let stats = Stats { price: codex.goods.iter().map(|g| g.base_price).collect(), sold: vec![0.0; goods], concentration: vec![0.0; goods], wage: vec![0.0; skills], median_wage: codex.base_wage, ..Stats::default() };
         World {
             seed, rng: Rng::new(seed), luck: seed, slot: FOUNDING_SLOT, town_name: String::new(), settings: Settings::default(), depth: 0,
             codex,
