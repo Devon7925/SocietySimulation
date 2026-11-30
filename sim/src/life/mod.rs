@@ -255,12 +255,13 @@ pub fn hold(w: &mut World, p: PersonId, activity: Activity, until: u32, doing: &
     if p.ix() >= w.persons.len() { return; }
     catch_up(w, p);
     cut_short(w, p);
-    let fork = w.is_fork();
+    let (fork, slot) = (w.is_fork(), w.slot);
     let per = &mut w.persons[p.ix()];
     per.civic.protesting = false;
     per.travel = None;
     per.next = None;
     per.activity = activity;
+    per.mind.began = slot;
     per.doing = if fork { String::new() } else { doing.to_string() };
     w.wake_at(p, until);
 }
@@ -270,11 +271,14 @@ pub fn hold(w: &mut World, p: PersonId, activity: Activity, until: u32, doing: &
 pub fn interrupt(w: &mut World, p: PersonId) {
     if p.ix() >= w.persons.len() || !w.persons[p.ix()].present { return; }
     cut_short(w, p);
+    let slot = w.slot;
     let per = &mut w.persons[p.ix()];
+    per.civic.protesting = false;
     per.travel = None;
     per.next = None;
     per.activity = Activity::Idle;
-    w.wake_at(p, w.slot + 1);
+    per.mind.began = slot;
+    w.wake_at(p, slot + 1);
 }
 
 /// An activity is being ended before its time: reckon the part of it that was done. (Work begun is reported for

@@ -289,7 +289,7 @@ fn compute_inline(w: &mut World, pick: impl Fn(&Job) -> bool) {
             let base: &World = if job.as_of == w.slot { w } else { w.forecast.snaps.iter().find(|s| s.as_of == job.as_of).map(|s| &*s.world).unwrap_or(w) };
             forecast_from(base, &job.change, &w.forecast.base)
         };
-        w.forecast.forks_run += bases.len() as u32 + 1;
+        w.forecast.forks_run += bases.len() as u32 + u32::from(costs_forks(w));
         for b in bases { if !w.forecast.base.iter().any(|x| x.as_of == b.as_of && x.horizon == b.horizon && x.sample == b.sample) { w.forecast.base.push(b); } }
         if let Some(j) = w.forecast.jobs.iter_mut().find(|j| j.id == id) { j.result = Some(f); }
     }
@@ -444,7 +444,12 @@ fn by_fork(w: &World, change: &Change, horizon: u32, samples: u32, compared: Opt
         // A baseline kept from a comparison of everyone serves a comparison of some; not the other way about.
         let found = kept.iter().find(|b| b.as_of == w.slot && b.horizon == horizon && b.sample == s && (compared.is_some() || !b.outcome.well.iter().any(|x| x.is_nan())));
         let fresh;
-        let a = match found { Some(b) => &b.outcome, None => { fresh = run(fork_of(w, luck), until, compared); ran.push(BaseRun { as_of: w.slot, horizon, sample: s, outcome: fresh.clone() }); &fresh } };
+        let a = match found { Some(b) => &b.outcome, None => {
+            fresh = run(fork_of(w, luck), until, compared);
+            // Only a comparison of everyone is worth keeping (and only it is free of gaps, which a save could not hold).
+            if compared.is_none() { ran.push(BaseRun { as_of: w.slot, horizon, sample: s, outcome: fresh.clone() }); }
+            &fresh
+        } };
         let mut alt = fork_of(w, luck);
         apply(&mut alt, change);
         let b = run(alt, until, compared);

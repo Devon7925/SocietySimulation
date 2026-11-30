@@ -39,6 +39,10 @@
 //!  * **Coin.** Every payment is a `World::transfer`; wages, dividends and gig pay go through `law::pay_income`.
 //!    Coin enters and leaves only through the traders (`World::mint` / `sink` with `Door::Trade`). A till never
 //!    goes below zero: what a firm cannot pay it owes (`FirmExt::wages_owed`), and staff unpaid for long leave.
+//!  * **Premises.** A firm works where it has a site: a building its owner holds, units leased in someone
+//!    else's (`housing::lease`, at the owner's asking rent), land bought (`housing::convey`) or built on
+//!    (`housing::build`). `take_site` / `add_line` then record it here. Entry and exit (v1's `enterprise`) go
+//!    through those doors, and through `law::attempt` for what the firm will do.
 //!  * **Agencies** are firms like any other here: hired for, paid from their till, their lines run. What differs
 //!    is who fills the till (`public` grants the budget each morning) and what they are for (their manager follows
 //!    the mandate rather than profit: ask `public::pricing_of` before pricing an agency's goods, and never shut
@@ -62,6 +66,8 @@ pub struct EconState {
     pub hold_out: f32,
     /// The id the next gig will be given.
     pub next_gig: u32,
+    /// Gigs worked today (and yesterday's, until tonight): (gig, the day, slots of it worked). See `gig_worked`.
+    pub gigs_done: Vec<(GigId, i32, u32)>,
     /// Firms founded by townspeople since the founding.
     pub founded: u32,
 }
@@ -153,6 +159,7 @@ pub fn end_of_day(w: &mut World) {
     }
     for p in w.persons.iter_mut() { p.work.slots_today.clear(); }
     w.gigs.retain(|g| g.day > day);
+    w.econ.gigs_done.retain(|(_, d, _)| *d >= day);
 }
 
 // ------------------------------------------------------------ firms
@@ -379,17 +386,23 @@ pub fn take_gig(w: &mut World, p: PersonId, gig: GigId) -> bool {
 }
 
 /// A gig has been worked (`slots` of its slots): the poster pays for the part done, through `law::pay_income`,
-/// and the gig comes off the board. If the poster asked for work on something (a building going up: `housing`
-/// keeps its own record of which gig serves what), they are told by reading the return: the coins paid.
-/// Called by `life` when `Activity::Gig` ends. REAL.
+/// and the gig comes off the board. What was worked is kept until the next night for whoever posted it to read
+/// (`gig_worked`): a poster who wanted the work for something - `housing` for a building going up, an agency for
+/// a work's upkeep - keeps its own note of which gig served what and reads the outcome in its next morning.
+/// Called by `life` when `Activity::Gig` ends. Returns the coins paid. REAL.
 pub fn gig_done(w: &mut World, p: PersonId, gig: GigId, slots: u32) -> f32 {
     let Some(g) = w.gig(gig).copied() else { return 0.0 };
     if g.taker != Some(p) { return 0.0; }
     let share = if g.slots == 0 { 1.0 } else { (slots as f32 / g.slots as f32).clamp(0.0, 1.0) };
     let paid = crate::law::pay_income(w, g.poster, p, g.pay * share, IncomeKind::Wage);
     w.gigs.retain(|x| x.id != gig);
+    let day = w.day();
+    w.econ.gigs_done.push((gig, day, slots.min(g.slots as u32)));
     paid
 }
+
+/// How many slots of a gig were worked, if it was worked today or yesterday (None: not taken up, or longer ago). REAL.
+pub fn gig_worked(w: &World, gig: GigId) -> Option<u32> { w.econ.gigs_done.iter().find(|(g, _, _)| *g == gig).map(|(_, _, s)| *s) }
 
 // ------------------------------------------------------------ buying and selling
 
@@ -593,6 +606,7 @@ mod tests {
         assert!(take_gig(&mut w, t.idle, gig) && !take_gig(&mut w, t.tenant, gig));
         assert_eq!(gig_done(&mut w, t.idle, gig, 4), 2.0); // half done, half paid
         assert!(w.gig(gig).is_none());
+        assert_eq!(gig_worked(&w, gig), Some(4));
         assert!((w.coin() - before).abs() < 1e-3);
     }
 

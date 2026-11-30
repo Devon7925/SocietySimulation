@@ -136,11 +136,13 @@ pub struct GovState {
 pub struct Civic {
     /// The party they belong to, if any. Mirrors `Party::members`.
     pub party: Option<PartyId>,
-    /// Standing at the gathering place in protest right now. (Set by `life` while they stand there; cleared when they leave.)
+    /// Standing at the gathering place in protest right now. (`life` sets it when `Activity::Protest` begins there
+    /// and clears it whenever they begin anything else; nobody else writes it.)
     pub protesting: bool,
-    /// In open revolt.
+    /// In open revolt. (This module sets and clears it.)
     pub rebelling: bool,
-    /// Seen out in protest at some point today.
+    /// Seen out in protest at some point today. (`life` sets it with `protesting`; this module clears it in its
+    /// morning routine, after `stats` has counted the day before.)
     pub out_today: bool,
     /// Consecutive days on which they were out.
     pub days_out: u32,
