@@ -187,6 +187,8 @@ pub fn tiny_codex() -> Codex {
         landmarks: Landmarks { house: BuildingTypeId(0), hall: BuildingTypeId(5), watch_house: BuildingTypeId(6), market: BuildingTypeId(7), square: BuildingTypeId(7), green: BuildingTypeId(7), school: BuildingTypeId(5), store: BuildingTypeId(3) },
         founding: vec![(RecipeId(0), 40.0), (RecipeId(1), 30.0), (RecipeId(2), 15.0), (RecipeId(3), 20.0), (RecipeId(4), 15.0), (RecipeId(5), 6.0), (RecipeId(6), 2.0), (RecipeId(7), 12.0), (RecipeId(8), 4.0)],
         base_wage: 1.0,
+        want_fall: crate::life::WANT_FALL,
+        lending: None,
     }
 }
 

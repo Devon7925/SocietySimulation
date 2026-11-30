@@ -51,10 +51,8 @@ use crate::codex::Effect;
 use crate::types::*;
 use serde::{Deserialize, Serialize};
 
-/// Points a day each want falls by of itself, on its 0..=100 scale, before any dose (`Person::want_rate`):
-/// indexed by `Want as usize`. These eight are the fixed points every world shares; what answers them is the
-/// codex's. Health and comfort and safety do not sink of themselves at these rates so much as drift: what moves
-/// them is how one lives (a poor bed, a bad season, a sickness).
+/// Points a day each want falls by of itself on a world that does not say otherwise (the test fixture's rates).
+/// A generated world carries its own in `Codex::want_fall`, and that is what `level_at` reads.
 pub const WANT_FALL: [f32; N_WANT] = [
     90.0, // sustenance: three meals' worth
     70.0, // rest: a night's worth
@@ -121,22 +119,22 @@ pub struct Mind {
 /// should read (`scope`'s `health`, `demography`'s mortality, `stats`). REAL.
 pub fn want_now(w: &World, p: PersonId, want: Want) -> f32 {
     let Some(per) = w.get_person(p) else { return 0.0 };
-    level_at(per, want, w.slot)
+    level_at(per, want, w.slot, &w.codex.want_fall)
 }
-fn level_at(per: &Person, want: Want, slot: u32) -> f32 {
+fn level_at(per: &Person, want: Want, slot: u32, fall: &[f32; N_WANT]) -> f32 {
     let i = want as usize;
     let days = slot.saturating_sub(per.wants_at) as f32 / SLOTS_PER_DAY as f32;
-    (per.wants[i] - WANT_FALL[i] * per.want_rate(want, slot) * days).clamp(0.0, 100.0)
+    (per.wants[i] - fall[i] * per.want_rate(want, slot) * days).clamp(0.0, 100.0)
 }
 
 /// Bring a person up to date: write their wants forward to this slot and drop doses that have worn off. Called by
 /// the engine just before `next`, and by anything about to change a want (a practice's yield, a cure, a blow).
 /// Never called for everyone at once. REAL.
 pub fn catch_up(w: &mut World, p: PersonId) {
-    let slot = w.slot;
+    let (slot, fall) = (w.slot, w.codex.want_fall);
     let Some(per) = w.persons.get_mut(p.ix()) else { return };
     if per.wants_at >= slot && per.doses.iter().all(|d| d.until > slot) { return; }
-    for want in ALL_WANTS { per.wants[want as usize] = level_at(per, want, slot); }
+    for want in ALL_WANTS { per.wants[want as usize] = level_at(per, want, slot, &fall); }
     per.wants_at = slot;
     per.doses.retain(|d| d.until > slot);
 }
