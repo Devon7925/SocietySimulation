@@ -10,9 +10,10 @@
 //!    come out right. What cannot be made here but the traders carry costs
 //!    what it sells for, in hours at the base wage.
 //! 2. The subsistence standard (`basket`): for each want, the cheapest
-//!    practices that take goods, enough of them to make good `STANDARD` of
-//!    the day's fall (the rest is met by what costs nothing, or gone
-//!    without); every household's dwelling kept up; tools replaced as they wear.
+//!    sorts of practice that take goods, enough of them to make good
+//!    `STANDARD` of the day's fall (the rest is met by what costs nothing, or
+//!    gone without); every household's dwelling kept up; tools replaced as
+//!    they wear.
 //! 3. `plan`: the batches of each recipe that supply that, the labour they
 //!    take, and on top a quarter of the town's labour in services and
 //!    comforts. Stations per thousand people follow.
@@ -30,10 +31,13 @@ pub const HOURS_OFFERED: f32 = 8.0;
 pub const HOUSEHOLD: f32 = 4.0;
 /// Hours a work station is manned in a day: a station is one pair of hands at a recipe for a working day.
 pub const STATION_HOURS: f32 = 8.0;
-/// The share of each want's daily fall that the subsistence standard makes good with goods.
-pub const STANDARD: [f32; N_WANT] = [1.0, 1.0, 0.65, 0.65, 0.65, 0.65, 0.65, 0.65];
+/// The share of each want's daily fall that the subsistence standard makes good with goods
+/// (the body's needs in full; health mostly mends with rest; the others are kept around two-thirds).
+pub const STANDARD: [f32; N_WANT] = [1.0, 1.0, 0.65, 0.65, 0.35, 0.65, 0.65, 0.65];
 /// The share of the town's labour the founding plan puts into services and comforts beyond subsistence.
 pub const COMFORT_SHARE: f32 = 0.25;
+/// The share of households the founding plan supposes to hold the kit for each comfort that needs one.
+pub const COMFORT_KITS: f32 = 0.35;
 /// What a by-product bears of a batch's cost, unit for unit, against the chief output.
 pub const BYPRODUCT_WEIGHT: f32 = 0.25;
 
@@ -85,6 +89,8 @@ pub fn tool_wear(c: &Codex, r: &Recipe, tool: GoodId, qty: f32) -> f32 {
 pub enum Source {
     /// Neither made here with what is known nor carried by the traders.
     None,
+    /// Made by this recipe. For a good that has a recipe of its own this is always one that makes it as
+    /// its chief output; only what has none (a hide, a bone) is reckoned as the by-product it is.
     Made(RecipeId),
     /// Bought from outside.
     Bought,
@@ -124,6 +130,35 @@ fn output_shares(c: &Codex, r: &Recipe) -> Vec<f32> {
     w.iter().map(|x| if total > 0.0 { x / total } else { 0.0 }).collect()
 }
 
+/// One reckoning of every good's cost from the costs before: the cheapest recipe for each.
+/// `fixed`: goods whose cost is given (bought). `by_ok`: goods that may be reckoned as by-products.
+fn sweep(c: &Codex, ok: &[bool], by_ok: &[bool], fixed: &[Option<f32>], cost: &[f32], with_tools: bool) -> (Vec<f32>, Vec<Source>) {
+    let mut next: Vec<f32> = fixed.iter().map(|f| f.unwrap_or(f32::INFINITY)).collect();
+    let mut src: Vec<Source> = fixed.iter().map(|f| if f.is_some() { Source::Bought } else { Source::None }).collect();
+    for (ri, r) in c.recipes.iter().enumerate() {
+        if !ok[ri] {
+            continue;
+        }
+        let total = batch_cost(c, r, cost, with_tools);
+        if !total.is_finite() {
+            continue;
+        }
+        let shares = output_shares(c, r);
+        for (i, (g, _)) in r.outputs.iter().enumerate() {
+            let q = mean_output(c, r, i);
+            if q <= 0.0 || fixed[g.ix()].is_some() || (i > 0 && !by_ok[g.ix()]) {
+                continue;
+            }
+            let u = total * shares[i] / q;
+            if u < next[g.ix()] {
+                next[g.ix()] = u;
+                src[g.ix()] = Source::Made(r.id);
+            }
+        }
+    }
+    (next, src)
+}
+
 /// Labour embodied in each good by the cheapest chain. `all`: as if every tech were known
 /// (what a thing would cost once discovered); otherwise with what is known now.
 /// A good is bought from outside only where the town cannot make it.
@@ -132,70 +167,55 @@ pub fn unit_costs(c: &Codex, all: bool) -> Costs {
     let mut ok: Vec<bool> = c.recipes.iter().map(|r| (all || usable(c, r)) && !r.outputs.is_empty() && batch_hours(r) > 0.0).collect();
     let mut cost = vec![f32::INFINITY; n];
     let mut source = vec![Source::None; n];
-    // The cheapest way to each good that can be made at all, given the costs so far, until nothing gets cheaper.
-    let settle = |ok: &[bool], cost: &mut Vec<f32>, source: &mut Vec<Source>| {
-        for _ in 0..64 {
-            let mut changed = false;
-            for (ri, r) in c.recipes.iter().enumerate() {
-                if !ok[ri] {
-                    continue;
-                }
-                let total = batch_cost(c, r, cost, false);
-                if !total.is_finite() {
-                    continue;
-                }
-                let shares = output_shares(c, r);
-                for (i, (g, _)) in r.outputs.iter().enumerate() {
-                    let q = mean_output(c, r, i);
-                    if q <= 0.0 || source[g.ix()] == Source::Bought {
-                        continue;
-                    }
-                    let u = total * shares[i] / q;
-                    if u < cost[g.ix()] * 0.9999 {
-                        cost[g.ix()] = u;
-                        source[g.ix()] = Source::Made(r.id);
-                        changed = true;
-                    }
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-    };
+    let mut by_ok = vec![true; n];
+    let mut fixed: Vec<Option<f32>> = vec![None; n];
     // First without the wear of tools, so that tools made with tools get a first price.
     for _round in 0..4 {
-        cost = vec![f32::INFINITY; n];
-        source = vec![Source::None; n];
-        // What no usable recipe yields is bought, if the traders carry it.
-        let mut makeable = vec![false; n];
+        let mut has_main = vec![false; n];
+        let mut has_any = vec![false; n];
         for (ri, r) in c.recipes.iter().enumerate() {
             if ok[ri] {
+                has_main[r.outputs[0].0.ix()] = true;
                 for (g, _) in &r.outputs {
-                    makeable[g.ix()] = true;
+                    has_any[g.ix()] = true;
                 }
             }
         }
-        for g in &c.goods {
-            let h = import_hours(c, g);
-            if !makeable[g.id.ix()] && h.is_finite() {
-                cost[g.id.ix()] = h;
-                source[g.id.ix()] = Source::Bought;
+        by_ok = has_main.iter().map(|m| !m).collect();
+        // What no usable recipe yields is bought, if the traders carry it.
+        fixed = c.goods.iter().map(|g| if has_any[g.id.ix()] { None } else { Some(import_hours(c, g)).filter(|h| h.is_finite()) }).collect();
+        for stage in 0..3 {
+            cost = fixed.iter().map(|f| f.unwrap_or(f32::INFINITY)).collect();
+            for _ in 0..64 {
+                let (next, src) = sweep(c, &ok, &by_ok, &fixed, &cost, false);
+                let same = next.iter().zip(&cost).all(|(a, b)| a == b);
+                cost = next;
+                source = src;
+                if same {
+                    break;
+                }
             }
-        }
-        settle(&ok, &mut cost, &mut source);
-        // So is whatever has a recipe but nothing to make it from.
-        let mut more = false;
-        for g in &c.goods {
-            let h = import_hours(c, g);
-            if source[g.id.ix()] == Source::None && h.is_finite() {
-                cost[g.id.ix()] = h;
-                source[g.id.ix()] = Source::Bought;
-                more = true;
+            // What has a recipe of its own that cannot be worked may yet come as a by-product; failing that, be bought.
+            let mut more = false;
+            for g in &c.goods {
+                let i = g.id.ix();
+                if source[i] != Source::None {
+                    continue;
+                }
+                if stage == 0 && !by_ok[i] {
+                    by_ok[i] = true;
+                    more = true;
+                } else if stage == 1 {
+                    let h = import_hours(c, g);
+                    if h.is_finite() {
+                        fixed[i] = Some(h);
+                        more = true;
+                    }
+                }
             }
-        }
-        if more {
-            settle(&ok, &mut cost, &mut source);
+            if !more && stage >= 1 {
+                break;
+            }
         }
         // A recipe whose tools cannot be had cannot be used; drop any such and reckon again.
         let mut dropped = false;
@@ -211,31 +231,9 @@ pub fn unit_costs(c: &Codex, all: bool) -> Costs {
     }
     // Then with wear, to a fixed point.
     for _ in 0..40 {
-        let mut next = vec![f32::INFINITY; n];
-        let mut src = vec![Source::None; n];
-        for (ri, r) in c.recipes.iter().enumerate() {
-            if !ok[ri] {
-                continue;
-            }
-            let total = batch_cost(c, r, &cost, true);
-            if !total.is_finite() {
-                continue;
-            }
-            let shares = output_shares(c, r);
-            for (i, (g, _)) in r.outputs.iter().enumerate() {
-                let q = mean_output(c, r, i);
-                if q > 0.0 && total * shares[i] / q < next[g.ix()] {
-                    next[g.ix()] = total * shares[i] / q;
-                    src[g.ix()] = Source::Made(r.id);
-                }
-            }
-        }
+        let (next, src) = sweep(c, &ok, &by_ok, &fixed, &cost, true);
         let mut moved = 0.0f32;
         for i in 0..n {
-            if source[i] == Source::Bought {
-                next[i] = cost[i];
-                src[i] = Source::Bought;
-            }
             if next[i].is_finite() && cost[i].is_finite() {
                 moved = moved.max((next[i] - cost[i]).abs() / cost[i].max(1e-6));
             }
@@ -284,12 +282,14 @@ pub fn practicable(c: &Codex, costs: &Costs, p: &Practice) -> bool {
         }
 }
 
-/// Hours of labour one session of a practice costs one person: what it uses up, and a day's wear of its kit
-/// shared among the household.
-pub fn practice_cost(c: &Codex, costs: &Costs, p: &Practice) -> f32 {
-    let used: f32 = p.inputs.iter().map(|(g, q)| q * costs.hours[g.ix()]).sum();
-    let kit: f32 = p.kit.iter().map(|g| costs.hours[g.ix()] / c.goods[g.ix()].life_days.max(1.0) / HOUSEHOLD).sum();
-    used + kit
+/// Hours of labour in what one session of a practice uses up, per person.
+pub fn session_cost(costs: &Costs, p: &Practice) -> f32 {
+    p.inputs.iter().map(|(g, q)| q * costs.hours[g.ix()]).sum()
+}
+
+/// Hours of labour a day in keeping a practice's kit, per person: its wear, shared among the household.
+pub fn kit_cost(c: &Codex, costs: &Costs, p: &Practice) -> f32 {
+    p.kit.iter().map(|g| costs.hours[g.ix()] / c.goods[g.ix()].life_days.max(1.0) / HOUSEHOLD).sum()
 }
 
 /// The want a practice chiefly answers.
@@ -304,61 +304,100 @@ fn open_share(c: &Codex, p: &Practice) -> f32 {
     season * days
 }
 
-/// The subsistence standard: sessions of each practice per person per day, and the share of households
-/// that must hold each kit. Sustenance is never met from anything with an import in its chain.
-pub fn basket(c: &Codex, costs: &Costs) -> (Vec<f32>, Vec<f32>, [f32; N_WANT]) {
-    let mut sessions = vec![0.0f32; c.practices.len()];
-    let mut kit = vec![0.0f32; c.goods.len()];
+/// Two practices are of one sort if they differ only in which goods they take (two meals of different loaves).
+fn same_sort(a: &Practice, b: &Practice) -> bool {
+    a.slots == b.slots && a.company == b.company && std::mem::discriminant(&a.venue) == std::mem::discriminant(&b.venue) && a.yields == b.yields && a.inputs.len() == b.inputs.len() && a.kit.len() == b.kit.len()
+}
+
+/// The subsistence standard.
+#[derive(Clone, Debug)]
+pub struct Basket {
+    /// Sessions of each practice per person per day.
+    pub sessions: Vec<f32>,
+    /// The share of households that hold each good as kit.
+    pub kit: Vec<f32>,
+    /// Points of each want a day the standard asks for that no practice with goods can supply.
+    pub unmet: [f32; N_WANT],
+    /// Hours of labour a day per thousand people, by want (at unit costs).
+    pub hours: [f32; N_WANT],
+}
+
+/// The subsistence standard: for each want, the three cheapest sorts of practice that take goods and can be
+/// done without buying a service at someone's premises (where a want has none such, subsistence leaves it
+/// to what costs nothing), sharing the points the standard asks for half, three tenths and a fifth; each sort's share split among
+/// its cheapest variants, as tastes differ. Sustenance is never met from anything with an import in its chain.
+pub fn basket(c: &Codex, costs: &Costs) -> Basket {
+    let mut b = Basket { sessions: vec![0.0; c.practices.len()], kit: vec![0.0; c.goods.len()], unmet: [0.0; N_WANT], hours: [0.0; N_WANT] };
     let mut got = [0.0f32; N_WANT];
-    let mut unmet = [0.0f32; N_WANT];
     for w in ALL_WANTS {
         let wi = w as usize;
         let need = STANDARD[wi] * c.want_fall[wi] - got[wi];
         if need <= 0.0 {
             continue;
         }
-        let mut fit: Vec<(f32, usize, bool)> = Vec::new();
+        // (cost per point, practice)
+        let mut fit: Vec<(f32, usize)> = Vec::new();
         for (pi, p) in c.practices.iter().enumerate() {
-            if !practicable(c, costs, p) || chief_want(p) != Some(w) || p.vice >= 0.3 || p.rest_day_only || p.min_age > 16.0 || p.max_age < 60.0 {
+            if !practicable(c, costs, p) || chief_want(p) != Some(w) || p.vice >= 0.3 || p.rest_day_only || p.min_age > 16.0 || p.max_age < 60.0 || matches!(p.venue, Venue::At(_)) {
                 continue;
             }
             if w == Want::Sustenance && p.inputs.iter().any(|x| costs.imported[x.0.ix()]) {
                 continue;
             }
-            let cost = practice_cost(c, costs, p);
+            let cost = session_cost(costs, p) + kit_cost(c, costs, p);
             let y = p.yields.iter().find(|y| y.0 == w).map(|y| y.1).unwrap_or(0.0);
             if cost <= 0.0 || y <= 0.0 {
                 continue;
             }
-            fit.push((cost / y, pi, matches!(p.venue, Venue::At(_))));
+            fit.push((cost / y, pi));
         }
-        // What can be done at home comes before what must be bought at someone's premises; then the cheapest.
-        fit.sort_by(|a, b| a.2.cmp(&b.2).then(a.0.total_cmp(&b.0)).then(a.1.cmp(&b.1)));
-        fit.truncate(3);
-        let weights: &[f32] = match fit.len() {
+        fit.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        // Gather into sorts, cheapest first, up to three variants of each.
+        let mut sorts: Vec<Vec<usize>> = Vec::new();
+        for (_, pi) in &fit {
+            match sorts.iter_mut().find(|s| same_sort(&c.practices[s[0]], &c.practices[*pi])) {
+                Some(s) => {
+                    if s.len() < 3 {
+                        s.push(*pi);
+                    }
+                }
+                None => sorts.push(vec![*pi]),
+            }
+        }
+        sorts.truncate(3);
+        let weights: &[f32] = match sorts.len() {
             0 => {
-                unmet[wi] = need;
+                b.unmet[wi] = need;
                 continue;
             }
             1 => &[1.0],
             2 => &[0.6, 0.4],
             _ => &[0.5, 0.3, 0.2],
         };
-        for ((_, pi, _), share) in fit.iter().zip(weights) {
-            let p = &c.practices[*pi];
-            let y = p.yields.iter().find(|y| y.0 == w).map(|y| y.1).unwrap_or(1.0);
-            // What can only be done part of the year is done that part of it.
-            let s = (need * share / y).min(6.0) * open_share(c, p);
-            sessions[*pi] += s;
-            for (w2, y2) in &p.yields {
-                got[*w2 as usize] += s * y2;
-            }
-            for k in &p.kit {
-                kit[k.ix()] = kit[k.ix()].max((share * 2.0).min(1.0));
+        for (sort, share) in sorts.iter().zip(weights) {
+            for pi in sort {
+                let p = &c.practices[*pi];
+                let share = share / sort.len() as f32;
+                let y = p.yields.iter().find(|y| y.0 == w).map(|y| y.1).unwrap_or(1.0);
+                // What can only be done part of the year is done that part of it.
+                let s = (need * share / y).min(6.0) * open_share(c, p);
+                b.sessions[*pi] += s;
+                b.hours[wi] += 1000.0 * s * session_cost(costs, p);
+                for (w2, y2) in &p.yields {
+                    got[*w2 as usize] += s * y2;
+                }
+                for k in &p.kit {
+                    // A household holds the kit if any of its people takes to the practice.
+                    let held = (share * 3.0).min(1.0);
+                    if held > b.kit[k.ix()] {
+                        b.hours[wi] += 1000.0 / HOUSEHOLD * (held - b.kit[k.ix()]) * costs.hours[k.ix()] / c.goods[k.ix()].life_days.max(1.0);
+                        b.kit[k.ix()] = held;
+                    }
+                }
             }
         }
     }
-    (sessions, kit, unmet)
+    b
 }
 
 /// What a day's doings draw from the town's makers: units of each good per thousand people.
@@ -380,12 +419,21 @@ fn final_demand(c: &Codex, sessions: &[f32], kit: &[f32]) -> Vec<f32> {
 }
 
 /// Batches of each recipe a day that supply a final demand, everything they use up in turn included.
+/// What comes out as a by-product of batches run for something else is used before more is made.
 /// Also returns the total drawn of each good (final demand plus what the makers themselves use).
 pub fn batches_for(c: &Codex, costs: &Costs, demand: &[f32]) -> (Vec<f32>, Vec<f32>) {
     let n = c.goods.len();
     let mut need = demand.to_vec();
     let mut batches = vec![0.0f32; c.recipes.len()];
     for _ in 0..80 {
+        let mut by = vec![0.0f32; n];
+        for (ri, r) in c.recipes.iter().enumerate() {
+            if batches[ri] > 0.0 {
+                for i in 1..r.outputs.len() {
+                    by[r.outputs[i].0.ix()] += batches[ri] * mean_output(c, r, i);
+                }
+            }
+        }
         let mut b = vec![0.0f32; c.recipes.len()];
         for g in 0..n {
             if need[g] <= 0.0 {
@@ -395,8 +443,11 @@ pub fn batches_for(c: &Codex, costs: &Costs, demand: &[f32]) -> (Vec<f32>, Vec<f
                 let rec = &c.recipes[r.ix()];
                 if let Some(i) = rec.outputs.iter().position(|o| o.0.ix() == g) {
                     let q = mean_output(c, rec, i);
-                    if q > 0.0 {
-                        b[r.ix()] = b[r.ix()].max(need[g] / q);
+                    // By-products of other batches come first.
+                    let spare = if i == 0 { by[g] } else { by[g] - batches[r.ix()] * q };
+                    let rest = need[g] - spare.max(0.0);
+                    if q > 0.0 && rest > 0.0 {
+                        b[r.ix()] = b[r.ix()].max(rest / q);
                     }
                 }
             }
@@ -413,7 +464,7 @@ pub fn batches_for(c: &Codex, costs: &Costs, demand: &[f32]) -> (Vec<f32>, Vec<f
                 next[g.ix()] += b[ri] * tool_wear(c, r, *g, *q);
             }
         }
-        let moved = next.iter().zip(&need).map(|(a, b)| (a - b).abs() / b.abs().max(1e-3)).fold(0.0f32, f32::max);
+        let moved = next.iter().zip(&need).chain(b.iter().zip(&batches)).map(|(a, b)| (a - b).abs() / b.abs().max(1e-3)).fold(0.0f32, f32::max);
         need = next;
         batches = b;
         if moved < 1e-5 {
@@ -472,17 +523,13 @@ pub struct Plan {
     /// Of the subsistence hours: keeping up dwellings; and goods bought from outside, at their price in hours.
     pub housing: f32,
     pub imports: f32,
-    /// Subsistence hours by the want they answer (housing apart).
-    pub by_want: [f32; N_WANT],
-    /// Points of each want a day the standard asks for that no practice with goods could supply.
-    pub unmet: [f32; N_WANT],
+    /// The subsistence standard itself, and the batches a day that supply it alone.
+    pub basket: Basket,
+    pub subsistence_batches: Vec<f32>,
     /// Practices that can be done at the founding, counted by the want they chiefly answer.
     pub practices: [u8; N_WANT],
     /// Sessions of each practice per person per day, subsistence and comforts together.
     pub sessions: Vec<f32>,
-    /// Of those, the sessions that are the subsistence standard; and the batches a day that supply it alone.
-    pub basket: Vec<f32>,
-    pub subsistence_batches: Vec<f32>,
     /// Batches of each recipe a day, and the stations that work them.
     pub batches: Vec<f32>,
     pub stations: Vec<(RecipeId, f32)>,
@@ -493,8 +540,7 @@ pub struct Plan {
 pub fn plan(c: &Codex) -> Plan {
     let costs = unit_costs(c, false);
     let supply = labour_supply(c);
-    let (mut sessions, kit, unmet) = basket(c, &costs);
-    let basket = sessions.clone();
+    let basket = basket(c, &costs);
     let mut practices = [0u8; N_WANT];
     for p in &c.practices {
         if practicable(c, &costs, p) {
@@ -503,38 +549,44 @@ pub fn plan(c: &Codex) -> Plan {
             }
         }
     }
-    let mut by_want = [0.0f32; N_WANT];
-    let mut sustenance_imported = false;
-    for (pi, p) in c.practices.iter().enumerate() {
-        if sessions[pi] > 0.0 {
-            if let Some(w) = chief_want(p) {
-                by_want[w as usize] += 1000.0 * sessions[pi] * practice_cost(c, &costs, p);
-                if w == Want::Sustenance && p.inputs.iter().any(|x| costs.imported[x.0.ix()]) {
-                    sustenance_imported = true;
-                }
-            }
-        }
-    }
-    // Subsistence: the basket, the kits, and every household's dwelling kept up.
-    let mut demand = final_demand(c, &sessions, &kit);
-    let mut housing = 0.0;
-    let mut builders = 0.0;
+    let sustenance_imported = c.practices.iter().enumerate().any(|(pi, p)| basket.sessions[pi] > 0.0 && chief_want(p) == Some(Want::Sustenance) && p.inputs.iter().any(|x| costs.imported[x.0.ix()]));
+    // Every household's dwelling kept up: materials from the makers, hours from the builders.
+    let (mut house_demand, mut builders, mut housing) = (Vec::new(), 0.0, 0.0);
     if let Some(house) = c.buildings.get(c.landmarks.house.ix()) {
         let per_day = 1000.0 / HOUSEHOLD * typical_floor(house) / 10.0 * house.upkeep / 28.0;
-        for (g, q) in &house.materials {
-            demand[g.ix()] += per_day * q;
-        }
+        house_demand = house.materials.iter().map(|(g, q)| (*g, per_day * q)).collect();
         builders = per_day * house.build_hours;
         housing = per_day * building_cost(&costs, house);
     }
-    let imports = pay_for_imports(c, &costs, &mut demand);
-    let (sub_batches, _) = batches_for(c, &costs, &demand);
-    let subsistence = labour_in(c, &sub_batches) + builders;
+    // The lender's trade, where it is known: a handling a day for every fifty people.
+    let lending = c.lending.filter(|l| matches!(costs.source.get(l.ix()), Some(Source::Made(_))));
+    // The labour a day's doings take, with the batches behind it.
+    let work = |sessions: &[f32], kit: &[f32], comforts: bool| -> (f32, f32, Vec<f32>) {
+        let mut demand = final_demand(c, sessions, kit);
+        for (g, q) in &house_demand {
+            demand[g.ix()] += q;
+        }
+        if let (true, Some(l)) = (comforts, lending) {
+            demand[l.ix()] += 20.0;
+        }
+        let imports = pay_for_imports(c, &costs, &mut demand);
+        let (batches, _) = batches_for(c, &costs, &demand);
+        (labour_in(c, &batches) + builders, imports, batches)
+    };
+    let (subsistence, imports, subsistence_batches) = work(&basket.sessions, &basket.kit, false);
 
-    // Comforts: a quarter of the town's labour, spread over what is sold at premises (most), vices and feasts, and the better things kept at home.
+    // Comforts: a quarter of the town's labour, spread over what is sold at premises (most), vices and feasts,
+    // and the better things used at home; with their kits in a share of households.
     let mut weights = vec![0.0f32; c.practices.len()];
+    let mut kit = basket.kit.clone();
     for (pi, p) in c.practices.iter().enumerate() {
-        if !practicable(c, &costs, p) || practice_cost(c, &costs, p) <= 0.0 {
+        if !practicable(c, &costs, p) {
+            continue;
+        }
+        for k in &p.kit {
+            kit[k.ix()] = kit[k.ix()].max(COMFORT_KITS);
+        }
+        if session_cost(&costs, p) <= 0.0 {
             continue;
         }
         let service = p.inputs.iter().any(|x| c.goods[x.0.ix()].class == GoodClass::Service);
@@ -549,41 +601,28 @@ pub fn plan(c: &Codex) -> Plan {
         };
     }
     let total_w: f32 = weights.iter().sum();
-    if total_w > 0.0 {
-        for (pi, p) in c.practices.iter().enumerate() {
-            if weights[pi] > 0.0 {
-                let hours = COMFORT_SHARE * supply * weights[pi] / total_w;
-                sessions[pi] += hours / (1000.0 * practice_cost(c, &costs, p));
+    // Sessions bought by an hour of comforts, shared out by weight.
+    let per_hour: Vec<f32> = c.practices.iter().enumerate().map(|(pi, p)| if weights[pi] > 0.0 { weights[pi] / total_w / (1000.0 * session_cost(&costs, p)) } else { 0.0 }).collect();
+    let with = |hours: f32| -> Vec<f32> { basket.sessions.iter().zip(&per_hour).map(|(s, x)| s + hours * x).collect() };
+    let target = subsistence + COMFORT_SHARE * supply;
+    // Labour grows very nearly in a straight line with the hours of comforts bought: a few steps of the secant find the quarter.
+    let (base, _, _) = work(&basket.sessions, &kit, true);
+    let mut hours = (target - base).max(0.0);
+    if total_w > 0.0 && hours > 0.0 {
+        for _ in 0..3 {
+            let (got, _, _) = work(&with(hours), &kit, true);
+            if got <= base || (got - target).abs() < 0.001 * target {
+                break;
             }
+            hours *= (target - base) / (got - base);
         }
+    } else {
+        hours = 0.0;
     }
-    let mut all_kit = kit.clone();
-    for (pi, p) in c.practices.iter().enumerate() {
-        if weights[pi] > 0.0 {
-            // A kit for a comfort is held by as many households as take the comfort on a given day, and no fewer than one in ten.
-            for k in &p.kit {
-                all_kit[k.ix()] = all_kit[k.ix()].max((sessions[pi] * HOUSEHOLD).clamp(0.1, 1.0));
-            }
-        }
-    }
-    let mut demand = final_demand(c, &sessions, &all_kit);
-    if let Some(house) = c.buildings.get(c.landmarks.house.ix()) {
-        let per_day = 1000.0 / HOUSEHOLD * typical_floor(house) / 10.0 * house.upkeep / 28.0;
-        for (g, q) in &house.materials {
-            demand[g.ix()] += per_day * q;
-        }
-    }
-    // The lender's trade, where it is known: a handling a day for every fifty people.
-    if let Some(l) = c.lending {
-        if costs.hours.get(l.ix()).map(|h| h.is_finite()).unwrap_or(false) && matches!(costs.source[l.ix()], Source::Made(_)) {
-            demand[l.ix()] += 20.0;
-        }
-    }
-    pay_for_imports(c, &costs, &mut demand);
-    let (batches, _) = batches_for(c, &costs, &demand);
-    let total = labour_in(c, &batches) + builders;
+    let sessions = with(hours);
+    let (total, _, batches) = work(&sessions, &kit, true);
     let stations: Vec<(RecipeId, f32)> = c.recipes.iter().zip(&batches).filter(|(_, b)| **b > 1e-4).map(|(r, b)| (r.id, b * batch_hours(r) / STATION_HOURS)).collect();
-    Plan { supply, subsistence, comfort: (total - subsistence).max(0.0), housing, imports, by_want, unmet, practices, sessions, basket, subsistence_batches: sub_batches, batches, stations, sustenance_imported }
+    Plan { supply, subsistence, comfort: (total - subsistence).max(0.0), housing, imports, basket, subsistence_batches, practices, sessions, batches, stations, sustenance_imported }
 }
 
 /// The proof, in numbers, with whatever fails it.
@@ -595,7 +634,7 @@ pub struct Liveability {
     pub subsistence: f32,
     pub comfort: f32,
     pub founding: f32,
-    /// Shares of subsistence labour: by want, housing, and bought from outside.
+    /// Shares of subsistence labour: by want (at unit costs), housing, and bought from outside.
     pub by_want: [f32; N_WANT],
     pub housing: f32,
     pub imports: f32,
@@ -616,16 +655,20 @@ pub fn liveability(c: &Codex) -> Liveability {
             problems.push(format!("only {} founding practices answer {}", p.practices[w as usize], w.name()));
         }
     }
-    if p.unmet[Want::Sustenance as usize] > 0.0 || p.unmet[Want::Rest as usize] > 0.0 {
+    if p.basket.unmet[Want::Sustenance as usize] > 0.0 || p.basket.unmet[Want::Rest as usize] > 0.0 {
         problems.push("no founding practice with local goods feeds or rests the town".into());
     }
     if p.sustenance_imported {
         problems.push("the town would depend on imports to eat".into());
     }
+    let comfort = p.comfort / p.supply.max(1.0);
+    if !(0.2..=0.3).contains(&comfort) {
+        problems.push(format!("comforts in the founding plan take {:.1}% of labour (should be about 25%)", comfort * 100.0));
+    }
     let founding_hours: f32 = c.founding.iter().map(|(r, s)| s * STATION_HOURS * (1.0 + overhead_per_batch(&c.recipes[r.ix()]) / batch_hours(&c.recipes[r.ix()]).max(1e-6))).sum();
     let founding = founding_hours / p.supply.max(1.0);
-    if !(0.6..=0.9).contains(&founding) {
-        problems.push(format!("the founding plan employs {:.1}% of labour (should be about 75%)", founding * 100.0));
+    if !(0.6..=0.8).contains(&founding) {
+        problems.push(format!("the founding plan employs {:.1}% of labour (should be about 75%, less the builders)", founding * 100.0));
     }
     for (r, _) in &c.founding {
         if !usable(c, &c.recipes[r.ix()]) {
@@ -635,9 +678,9 @@ pub fn liveability(c: &Codex) -> Liveability {
     let sub_h = p.subsistence.max(1e-6);
     let mut by_want = [0.0; N_WANT];
     for i in 0..N_WANT {
-        by_want[i] = p.by_want[i] / sub_h;
+        by_want[i] = p.basket.hours[i] / sub_h;
     }
-    Liveability { supply: p.supply, subsistence: sub, comfort: p.comfort / p.supply.max(1.0), founding, by_want, housing: p.housing / sub_h, imports: p.imports / sub_h, practices: p.practices, problems }
+    Liveability { supply: p.supply, subsistence: sub, comfort, founding, by_want, housing: p.housing / sub_h, imports: p.imports / sub_h, practices: p.practices, problems }
 }
 
 fn round_to(x: f32, places: i32) -> f32 {
@@ -663,7 +706,7 @@ fn price(g: &mut Gen) {
 
 /// Bring the world to its proper hardness and write down prices and the founding plan.
 pub(crate) fn settle(g: &mut Gen) {
-    for round in 0..5 {
+    for round in 0..6 {
         price(g);
         // Buildings cost what the generator meant them to, in hours, whatever they happen to be built of.
         let costs = unit_costs(&g.c, true);
@@ -685,6 +728,7 @@ pub(crate) fn settle(g: &mut Gen) {
         }
         // One factor on all hours: the same world, harder or easier to live in.
         let s = g.hardship * p.supply / p.subsistence;
+        g.scale *= s;
         for r in g.c.recipes.iter_mut() {
             for l in r.labour.iter_mut() {
                 l.1 *= s;
@@ -701,15 +745,15 @@ pub(crate) fn settle(g: &mut Gen) {
             break;
         }
     }
-    // Tidy the numbers people will read (hours to the hundredth); then the last, exact scaling.
+    // Tidy the numbers people will read.
     for r in g.c.recipes.iter_mut() {
         for l in r.labour.iter_mut() {
-            l.1 = round_to(l.1, 3);
+            l.1 = round_to(l.1, 3).max(0.001);
         }
         r.overhead_hours = round_to(r.overhead_hours, 2);
     }
     for t in g.c.buildings.iter_mut() {
-        t.build_hours = round_to(t.build_hours, 1);
+        t.build_hours = round_to(t.build_hours, 1).max(0.1);
         for m in t.materials.iter_mut() {
             m.1 = round_to(m.1, 2).max(0.01);
         }

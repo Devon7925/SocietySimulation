@@ -88,7 +88,8 @@ fn draw(g: &mut Gen, k: Kind, c: Carrier) -> Effect {
             Effect::Fertility { factor: toward(f), days: days(rng, 3.0, 14.0) }
         }
         Kind::Disposition => {
-            let heritable = rng.chance(0.25);
+            // Only what is taken into the body reaches the blood.
+            let heritable = c == Carrier::Dose && rng.chance(0.3);
             let sign = if rng.chance(0.5) { 1.0 } else { -1.0 };
             Effect::Disposition { pref: rng.index(16) as u8, shift: round2(sign * rng.range(0.08, 0.3) * if heritable { 0.4 } else { 1.0 } * mild.max(0.6)), days: if heritable && lasting { 28.0 } else { days(rng, 1.0, 7.0) }, heritable }
         }
@@ -167,7 +168,7 @@ fn strange(g: &mut Gen) {
     // The palette: the kinds of strangeness this world has. Small in a mild world, most of the list in a wild one.
     let mut all = ALL_KINDS.to_vec();
     g.rng.shuffle(&mut all);
-    let palette: Vec<Kind> = all.into_iter().take((2.0 + s * 9.0).round() as usize).collect();
+    let palette: Vec<Kind> = all.into_iter().take((2.0 + s * 7.0).round() as usize).collect();
     let things = g.c.goods.len() + g.c.practices.len() + g.c.buildings.len() + 110;
     let budget = (s * 0.2 * things as f32).round() as usize;
     let (n_goods, n_practices, n_works, n_town) = ((budget as f32 * 0.4) as usize, (budget as f32 * 0.2) as usize, (budget as f32 * 0.2) as usize, (budget as f32 * 0.2) as usize);
@@ -193,8 +194,15 @@ fn strange(g: &mut Gen) {
         }
         done += 1;
     }
+    // Only what some practice takes or keeps can do anything to anyone.
+    let mut touched = vec![false; g.c.goods.len()];
+    for p in &g.c.practices {
+        for x in p.inputs.iter().map(|x| x.0).chain(p.kit.iter().copied()) {
+            touched[x.ix()] = true;
+        }
+    }
     let mut pool: Vec<usize> = (0..g.c.goods.len())
-        .filter(|i| g.c.goods[*i].effects.is_empty() && matches!(g.gk[*i], Brew | Smoke | Sweet | Liquor | Incense | Scent | Light | Jewel | Bedding | Idol | Finery | Staple | Dish | Leaf | Fungus | Fruit | Sap | Preserve | Garment | Book | Instrument | Lamp))
+        .filter(|i| touched[*i] && g.c.goods[*i].effects.is_empty() && matches!(g.gk[*i], Brew | Smoke | Sweet | Liquor | Incense | Scent | Light | Jewel | Bedding | Idol | Finery | Staple | Dish | Leaf | Fungus | Fruit | Sap | Preserve | Garment | Book | Instrument | Lamp))
         .collect();
     g.rng.shuffle(&mut pool);
     // What is made with the world's potent stuff is the likeliest to carry something.
@@ -225,21 +233,39 @@ fn strange(g: &mut Gen) {
         g.c.practices[pi].effects.push(e);
         done += 1;
     }
-    let mut pool: Vec<usize> = (0..g.c.practices.len())
-        .filter(|i| {
-            let p = &g.c.practices[*i];
-            p.effects.is_empty() && (p.rite || p.teaches.is_some() || matches!(p.venue, Venue::At(_)) || (matches!(p.venue, Venue::Outdoors) && p.slots <= 8))
-        })
-        .collect();
+    let mut pool: Vec<usize> = (0..g.c.practices.len()).filter(|i| g.c.practices[*i].effects.is_empty()).collect();
     g.rng.shuffle(&mut pool);
     for pi in pool {
         if done >= n_practices {
             break;
         }
-        let Some(k) = from_palette(g, &palette, Carrier::Practice) else { break };
-        // A lesson sharpens the wits if anything; a rite moves the heart.
-        let k = if g.c.practices[pi].teaches.is_some() && palette.contains(&Kind::Aptitude) { Kind::Aptitude } else if g.c.practices[pi].rite && palette.contains(&Kind::Disposition) { Kind::Disposition } else { k };
-        let e = draw(g, k, Carrier::Practice);
+        // What a practice might do beyond its wants depends on what it is: a rite moves the heart, a lesson
+        // sharpens the wits, a cure mends more than it says, an evening out leaves its mark.
+        let p = &g.c.practices[pi];
+        let first = p.inputs.first().map(|x| g.gk[x.0.ix()]);
+        let fit: &[Kind] = if p.rite {
+            &[Kind::Disposition, Kind::Fertility, Kind::Mortality]
+        } else if p.teaches.is_some() {
+            &[Kind::Aptitude]
+        } else {
+            match first {
+                Some(Cure) => &[Kind::Mortality, Kind::Heal, Kind::Vigour],
+                Some(Bath) => &[Kind::Vigour, Kind::Mortality, Kind::WantRate],
+                Some(Show) | Some(Play) | Some(Cup) | Some(Board) | Some(Trim) => &[Kind::Disposition, Kind::Vigour, Kind::WantRate],
+                Some(Night) => &[Kind::WantRate],
+                None if matches!(p.venue, Venue::Outdoors) && p.slots == 4 && p.max_age > 60.0 => &[Kind::Vigour, Kind::WantRate],
+                _ => &[],
+            }
+        };
+        let lodging = first == Some(Night);
+        let fit: Vec<Kind> = fit.iter().copied().filter(|k| palette.contains(k)).collect();
+        let Some(k) = g.rng.pick(&fit).copied() else { continue };
+        let mut e = draw(g, k, Carrier::Practice);
+        if let (true, Effect::WantRate { want, factor, .. }) = (lodging, &mut e) {
+            // A good bed: sleep lasts longer.
+            *want = Want::Rest;
+            *factor = factor.min(0.9);
+        }
         g.c.practices[pi].effects.push(e);
         done += 1;
     }

@@ -123,8 +123,10 @@ pub(crate) fn write(g: &mut Gen) {
     for i in 0..g.c.goods.len() {
         let k = g.gk[i];
         let good = &g.c.goods[i];
-        let eaten = matches!(good.class, GoodClass::Consumable) || matches!(k, K::Root | K::Grain | K::Fruit | K::Leaf | K::Fungus | K::Sap | K::Meal | K::Flesh);
-        let adj = if !g.gadj[i].is_empty() { g.gadj[i] } else if good.class == GoodClass::Material && !eaten { "" } else { taste_word(&good.taste, eaten) };
+        // What is eaten, drunk, smoked or smelt has a taste; what is kept or attended has a look; what is burnt or built with has neither.
+        let eaten = matches!(k, K::Root | K::Grain | K::Fruit | K::Leaf | K::Fungus | K::Sap | K::Meal | K::Flesh | K::Staple | K::Dish | K::Preserve | K::Sweet | K::Brew | K::Liquor | K::Smoke | K::Draught | K::Remedy | K::Scent | K::Incense);
+        let seen = matches!(good.class, GoodClass::Durable | GoodClass::Service);
+        let adj = if !g.gadj[i].is_empty() { g.gadj[i] } else if eaten || seen { taste_word(&good.taste, eaten) } else { "" };
         let what = noun_phrase(adj, g.gnoun[i]);
         let mut s = match (g.gres[i], g.gmade[i], g.gfine_of[i]) {
             (Some(res), _, _) => {

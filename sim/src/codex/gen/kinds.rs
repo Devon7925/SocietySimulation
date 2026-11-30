@@ -331,96 +331,96 @@ pub(crate) static SPECS: &[Spec] = &[
     ]),
 
     // ---- kept by a household
-    sp(Garment, Durable, Must, &["coat", "robe", "wrap", "smock", "cloak"], "piece", 1.0, 0.0, 200.0, 1.0, &[
+    sp(Garment, Durable, Must, &["coat", "robe", "wrap", "smock", "cloak"], "piece", 1.0, 0.0, 45.0, 1.0, &[
         rt("sewn from", &[(SHEET, 2.0), (&[Thread], 1.0)], 0.0, &[HandTool], C::Loom, S::Weave, 4.0, 2.0),
         rt("cut from", &[(SHEET, 3.0)], 0.0, &[HandTool], C::Loom, S::Weave, 3.0, 2.0),
     ]),
-    Spec { fine: true, ..sp(Finery, Durable, Must, &["dress-robe", "mantle", "sash", "headdress"], "piece", 1.0, 0.0, 300.0, 0.8, &[
+    Spec { fine: true, ..sp(Finery, Durable, Must, &["dress-robe", "mantle", "sash", "headdress"], "piece", 1.0, 0.0, 90.0, 0.8, &[
         rt("sewn from", &[(SHEET, 2.0), (&[Dye], 1.0), (&[Thread, Fitting], 1.0)], 0.0, &[HandTool], C::Loom, S::Weave, 6.0, 1.0),
         rt("worked from", &[(SHEET, 2.0), (&[Bone, Glass, Metal, Fleece], 1.0), (&[Dye], 1.0)], 0.0, &[HandTool], C::Loom, S::Weave, 6.0, 1.0),
     ]) },
-    sp(Bedding, Durable, Must, &["pallet", "mattress", "sleeping-mat", "quilt"], "piece", 3.0, 0.0, 250.0, 0.5, &[
+    sp(Bedding, Durable, Must, &["pallet", "mattress", "sleeping-mat", "quilt"], "piece", 3.0, 0.0, 80.0, 0.5, &[
         rt("stuffed from", &[(SHEET, 1.0), (&[Fleece, Reed, Leaf], 4.0)], 0.0, &[], C::Loom, S::Weave, 3.0, 1.0),
         Route { noun: "sleeping-mat", ..rt("plaited from", &[(&[Reed, Thread, Rope], 6.0)], 0.0, &[], C::Loom, S::Weave, 3.0, 1.0) },
     ]),
-    sp(Seat, Durable, Usual, &["bench", "chest", "table", "settle"], "piece", 4.0, 0.0, 500.0, 0.5, &[
+    sp(Seat, Durable, Usual, &["bench", "chest", "table", "settle"], "piece", 4.0, 0.0, 300.0, 0.5, &[
         rt("joined from", &[(&[Timber], 2.0), (&[Fitting, Rope, Binder], 1.0)], 0.0, &[HandTool], C::Hew, S::Joiner, 5.0, 1.0),
         Route { noun: "cushioned ledge", ..rt("built from", &[(&[Block], 2.0), (SHEET, 1.0)], 0.0, &[HandTool], C::Stone, S::Kiln, 5.0, 1.0) },
     ]),
-    sp(Pot, Durable, Must, &["cook-pot", "griddle", "cauldron", "hearth-bowl"], "piece", 2.0, 0.0, 300.0, 0.4, &[
+    sp(Pot, Durable, Must, &["cook-pot", "griddle", "cauldron", "hearth-bowl"], "piece", 2.0, 0.0, 120.0, 0.4, &[
         rt("fired from", &[(&[Clay], 3.0)], 1.5, &[], C::Stone, S::Kiln, 3.0, 2.0),
         rt("beaten from", &[(&[Metal], 1.0)], 1.0, &[HandTool], C::Fire, S::Forge, 3.0, 1.0),
         rt("carved from", &[(&[Stone, Wood], 2.0)], 0.0, &[HandTool], C::Stone, S::Kiln, 4.0, 1.0),
     ]),
-    sp(Cups, Durable, Usual, &["set of cups", "set of bowls", "drinking-set"], "set", 1.0, 0.0, 200.0, 0.4, &[
+    sp(Cups, Durable, Usual, &["set of cups", "set of bowls", "drinking-set"], "set", 1.0, 0.0, 80.0, 0.4, &[
         rt("turned from", &[(&[Timber, Wood], 1.0)], 0.0, &[HandTool], C::Hew, S::Joiner, 3.0, 1.0),
         rt("blown from", &[(&[Glass], 1.0)], 1.0, &[], C::Fire, S::Forge, 3.0, 1.0),
         rt("fired from", &[(&[Clay], 2.0)], 1.0, &[], C::Stone, S::Kiln, 3.0, 2.0),
     ]),
-    Spec { fine: true, ..sp(Instrument, Durable, Usual, &["stringed frame", "skin drum", "bone flute", "bowed box", "sounding-horn"], "piece", 1.5, 0.0, 400.0, 0.8, &[
+    Spec { fine: true, ..sp(Instrument, Durable, Usual, &["stringed frame", "skin drum", "bone flute", "bowed box", "sounding-horn"], "piece", 1.5, 0.0, 200.0, 0.8, &[
         rt("built from", &[(&[Timber, Bone], 1.0), (STRING, 1.0), (&[Fitting], 1.0)], 0.0, &[HandTool], C::Hew, S::Bench, 8.0, 1.0),
         Route { noun: "chime-rack", ..rt("cast from", &[(&[Metal, Glass], 1.0), (&[Fitting, Timber], 1.0)], 1.0, &[HandTool], C::Fire, S::Bench, 8.0, 1.0) },
     ]) },
-    sp(Game, Durable, Must, &["board-game", "set of throwing-bones", "set of gaming tiles", "set of counters"], "set", 0.5, 0.0, 400.0, 0.7, &[
+    sp(Game, Durable, Must, &["board-game", "set of throwing-bones", "set of gaming tiles", "set of counters"], "set", 0.5, 0.0, 150.0, 0.7, &[
         rt("carved from", &[(&[Bone, Stone, Wood, Timber], 1.0)], 0.0, &[HandTool], C::Hew, S::Bench, 4.0, 2.0),
         rt("painted on", &[(&[Cloth, Leather, Page, Block], 1.0), (&[Dye], 1.0)], 0.0, &[], C::Hew, S::Bench, 3.0, 2.0),
     ]),
-    Spec { fine: true, ..sp(Jewel, Durable, Usual, &["brooch", "ring", "pendant", "torc", "string of beads"], "piece", 0.05, 0.0, 2000.0, 0.9, &[
+    Spec { fine: true, ..sp(Jewel, Durable, Usual, &["brooch", "ring", "pendant", "torc", "string of beads"], "piece", 0.05, 0.0, 800.0, 0.9, &[
         rt("wrought from", &[(&[Metal, Glass], 1.0), (&[Fitting, Dye, Bone], 1.0)], 1.0, &[HandTool], C::Fire, S::Bench, 8.0, 1.0),
         Route { noun: "string of beads", ..rt("strung from", &[(&[Bone, Stone, Glass], 2.0), (&[Thread, Rope], 1.0)], 0.0, &[HandTool], C::Hew, S::Bench, 6.0, 1.0) },
         Route { strange: true, ..rt("set with", &[(&[Essence], 1.0), (&[Metal, Glass, Bone, Stone], 1.0)], 0.0, &[HandTool], C::Ward, S::Bench, 8.0, 1.0) },
     ]) },
-    sp(Charm, Durable, Strange, &["charm", "ward-token", "amulet", "talisman"], "piece", 0.05, 0.0, 150.0, 1.4, &[
+    sp(Charm, Durable, Strange, &["charm", "ward-token", "amulet", "talisman"], "piece", 0.05, 0.0, 60.0, 1.4, &[
         Route { strange: true, ..rt("bound from", &[(&[Essence], 1.0), (&[Fitting, Rope, Bone, Thread], 1.0)], 0.0, &[], C::Ward, S::Stillroom, 4.0, 2.0) },
     ]),
-    sp(Lock, Durable, Must, &["door-bar", "lock", "latch-and-bolt", "shutter-bar"], "piece", 1.0, 0.0, 600.0, 0.4, &[
+    sp(Lock, Durable, Must, &["door-bar", "lock", "latch-and-bolt", "shutter-bar"], "piece", 1.0, 0.0, 250.0, 0.4, &[
         rt("made from", &[(&[Timber, Metal, Block], 1.0), (&[Fitting], 2.0)], 0.0, &[HandTool], C::Hew, S::Bench, 5.0, 1.0),
     ]),
-    sp(Lamp, Durable, Usual, &["lamp", "lantern", "taper-stand"], "piece", 0.5, 0.0, 400.0, 0.3, &[
+    sp(Lamp, Durable, Usual, &["lamp", "lantern", "taper-stand"], "piece", 0.5, 0.0, 150.0, 0.3, &[
         rt("fired from", &[(&[Clay], 1.0)], 1.0, &[], C::Stone, S::Kiln, 2.0, 2.0),
         rt("made from", &[(&[Metal, Glass], 1.0), (&[Fitting], 1.0)], 0.5, &[HandTool], C::Fire, S::Bench, 4.0, 2.0),
         rt("carved from", &[(HARD, 1.0)], 0.0, &[HandTool], C::Hew, S::Bench, 3.0, 2.0),
     ]),
-    Spec { fine: true, ..sp(Book, Durable, Must, &["book", "scroll", "folded book", "tally-book"], "piece", 0.5, 0.0, 600.0, 0.5, &[
+    Spec { fine: true, ..sp(Book, Durable, Must, &["book", "scroll", "folded book", "tally-book"], "piece", 0.5, 0.0, 250.0, 0.5, &[
         rt("bound from", &[(&[Page], 4.0), (&[Ink], 1.0), (&[Leather, Thread, Cloth, Binder], 1.0)], 0.0, &[], C::Scribe, S::Script, 10.0, 1.0),
     ]) },
-    sp(Idol, Durable, Usual, &["house-idol", "hearth-shrine", "spirit-post", "household image"], "piece", 2.0, 0.0, 1500.0, 0.4, &[
+    sp(Idol, Durable, Usual, &["house-idol", "hearth-shrine", "spirit-post", "household image"], "piece", 2.0, 0.0, 600.0, 0.4, &[
         rt("carved from", &[(&[Stone, Timber, Wood, Bone], 2.0)], 0.0, &[HandTool], C::Hew, S::Bench, 6.0, 1.0),
         rt("moulded from", &[(&[Clay], 2.0), (&[Dye], 1.0)], 1.0, &[], C::Stone, S::Kiln, 5.0, 1.0),
     ]),
-    sp(Weapon, Durable, Usual, &["spear", "club", "long knife", "sling-staff", "hooked blade"], "piece", 1.5, 0.0, 500.0, 0.6, &[
+    sp(Weapon, Durable, Usual, &["spear", "club", "long knife", "sling-staff", "hooked blade"], "piece", 1.5, 0.0, 200.0, 0.6, &[
         rt("made from", &[(&[Metal, Stone, Bone, Glass], 1.0), (&[Timber, Wood], 1.0), (&[Rope, Leather, Thread, Binder], 1.0)], 0.0, &[HandTool], C::Fire, S::Bench, 6.0, 1.0),
     ]),
-    sp(Pipe, Durable, Maybe, &["pipe", "smoking-bowl"], "piece", 0.1, 0.0, 300.0, 0.2, &[
+    sp(Pipe, Durable, Maybe, &["pipe", "smoking-bowl"], "piece", 0.1, 0.0, 100.0, 0.2, &[
         rt("carved from", &[(&[Bone, Stone, Wood, Clay], 1.0)], 0.0, &[HandTool], C::Hew, S::Bench, 2.0, 2.0),
     ]),
 
     // ---- kept by a firm
-    Spec { fine: true, ..sp(HandTool, Tool, Must, &["set of hand-tools", "set of edge-tools", "set of blades and mallets"], "set", 2.0, 0.0, 200.0, 0.7, &[
-        rt("made from", &[(&[Metal, Stone, Bone, Glass], 1.0), (&[Timber, Wood], 1.0)], 0.5, &[HandTool], C::Fire, S::Bench, 6.0, 2.0),
+    Spec { fine: true, ..sp(HandTool, Tool, Must, &["set of hand-tools", "set of edge-tools", "set of blades and mallets"], "set", 2.0, 0.0, 80.0, 0.7, &[
+        rt("made from", &[(&[Metal, Stone, Bone, Glass, Block], 1.0), (&[Timber, Wood], 1.0)], 0.5, &[HandTool], C::Fire, S::Bench, 6.0, 2.0),
     ]) },
-    sp(Frame, Tool, Must, &["loom-frame", "spinning-frame", "weaving-rack"], "piece", 6.0, 0.0, 600.0, 0.2, &[
+    sp(Frame, Tool, Must, &["loom-frame", "spinning-frame", "weaving-rack"], "piece", 6.0, 0.0, 250.0, 0.2, &[
         rt("joined from", &[(&[Timber], 3.0), (&[Rope, Thread, Fitting], 1.0)], 0.0, &[HandTool], C::Hew, S::Joiner, 10.0, 1.0),
     ]),
-    sp(Vat, Tool, Must, &["vat", "great jar", "trough", "cask"], "piece", 6.0, 0.0, 400.0, 0.3, &[
+    sp(Vat, Tool, Must, &["vat", "great jar", "trough", "cask"], "piece", 6.0, 0.0, 200.0, 0.3, &[
         rt("coopered from", &[(&[Timber], 2.0), (&[Fitting, Rope, Binder], 1.0)], 0.0, &[HandTool], C::Hew, S::Joiner, 8.0, 1.0),
         rt("fired from", &[(&[Clay], 5.0)], 2.0, &[], C::Stone, S::Kiln, 6.0, 1.0),
         rt("lined from", &[(&[Block], 2.0), (&[Binder], 1.0)], 0.0, &[HandTool], C::Stone, S::Kiln, 7.0, 1.0),
     ]),
-    sp(Cart, Tool, Usual, &["barrow", "sledge", "hand-cart", "drag-frame"], "piece", 8.0, 0.0, 400.0, 0.2, &[
+    sp(Cart, Tool, Usual, &["barrow", "sledge", "hand-cart", "drag-frame"], "piece", 8.0, 0.0, 180.0, 0.2, &[
         rt("built from", &[(&[Timber], 3.0), (&[Fitting], 2.0), (&[Rope, Leather], 1.0)], 0.0, &[HandTool], C::Hew, S::Joiner, 12.0, 1.0),
     ]),
-    sp(Net, Tool, Usual, &["net", "snare-line", "trap"], "piece", 1.0, 0.0, 120.0, 0.2, &[
+    sp(Net, Tool, Usual, &["net", "snare-line", "trap"], "piece", 1.0, 0.0, 50.0, 0.2, &[
         rt("knotted from", &[(&[Rope, Thread], 3.0)], 0.0, &[], C::Loom, S::Weave, 5.0, 1.0),
     ]),
-    sp(Quern, Tool, Usual, &["quern", "grinding-stone", "pounding-trough"], "piece", 6.0, 0.0, 800.0, 0.2, &[
+    sp(Quern, Tool, Usual, &["quern", "grinding-stone", "pounding-trough"], "piece", 6.0, 0.0, 400.0, 0.2, &[
         rt("cut from", &[(&[Stone, Block], 2.0)], 0.0, &[HandTool], C::Stone, S::Kiln, 8.0, 1.0),
         rt("hollowed from", &[(&[Wood, Timber], 2.0)], 0.0, &[HandTool], C::Hew, S::Joiner, 6.0, 1.0),
     ]),
-    Spec { fine: true, ..sp(Still, Tool, Usual, &["still", "alembic", "condensing-jar"], "piece", 3.0, 0.0, 500.0, 0.2, &[
+    Spec { fine: true, ..sp(Still, Tool, Usual, &["still", "alembic", "condensing-jar"], "piece", 3.0, 0.0, 250.0, 0.2, &[
         rt("made from", &[(&[Glass, Metal, Clay], 2.0), (&[Fitting], 1.0)], 1.0, &[HandTool], C::Fire, S::Bench, 10.0, 1.0),
     ]) },
-    sp(Press, Tool, Usual, &["press", "screw-press", "beam-press"], "piece", 8.0, 0.0, 600.0, 0.2, &[
+    sp(Press, Tool, Usual, &["press", "screw-press", "beam-press"], "piece", 8.0, 0.0, 300.0, 0.2, &[
         rt("built from", &[(&[Timber], 2.0), (&[Fitting], 1.0), (&[Block, Stone], 1.0)], 0.0, &[HandTool], C::Hew, S::Joiner, 10.0, 1.0),
     ]),
 

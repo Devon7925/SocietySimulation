@@ -50,7 +50,7 @@ pub fn generate(seed: u64, opt: GenOptions) -> Codex {
     let opt = GenOptions { goods: opt.goods.clamp(40, 220), strangeness: if opt.strangeness.is_finite() { opt.strangeness.clamp(0.0, 1.0) } else { 0.5 } };
     let mut last = None;
     for attempt in 0..12u64 {
-        let c = attempt_world(seed, attempt, opt);
+        let c = attempt_world(seed, attempt, opt).c;
         if planner::liveability(&c).problems.is_empty() && validate(&c).is_empty() {
             return c;
         }
@@ -59,7 +59,7 @@ pub fn generate(seed: u64, opt: GenOptions) -> Codex {
     last.unwrap_or_default()
 }
 
-fn attempt_world(seed: u64, attempt: u64, opt: GenOptions) -> Codex {
+fn attempt_world(seed: u64, attempt: u64, opt: GenOptions) -> Gen {
     let mut g = Gen::new(seed, attempt, opt);
     g.culture();
     g.crafts();
@@ -74,7 +74,7 @@ fn attempt_world(seed: u64, attempt: u64, opt: GenOptions) -> Codex {
     techs::build(&mut g);
     planner::settle(&mut g);
     gloss::write(&mut g);
-    g.c
+    g
 }
 
 /// The land's kinds of holding.
@@ -146,7 +146,11 @@ pub(crate) struct Gen {
     /// This world's premises for each kind of shop (several kinds may share one).
     pub shop_alias: Vec<Shop>,
     pub shops: Vec<(Shop, BuildingTypeId)>,
-    pub craft_skill: [SkillId; N_CRAFT],
+    pub craft_skill: [Option<SkillId>; N_CRAFT],
+    /// The family each family of work is folded into in this world (itself, if it stands alone).
+    pub craft_into: Vec<Craft>,
+    /// The factor the planner has put on all hours so far.
+    pub scale: f32,
     pub theme_field: [FieldId; N_THEME],
     /// How generous this world's practices are for each want.
     pub want_gain: [f32; N_WANT],
@@ -203,7 +207,9 @@ impl Gen {
             town_effects: Vec::new(),
             shop_alias: Vec::new(),
             shops: Vec::new(),
-            craft_skill: [SkillId(0); N_CRAFT],
+            craft_skill: [None; N_CRAFT],
+            craft_into: ALL_CRAFTS.to_vec(),
+            scale: 1.0,
             theme_field: [FieldId(0); N_THEME],
             want_gain,
             hardship,
@@ -307,7 +313,6 @@ impl Gen {
 
     /// The crafts: common labour first, then the families of work, some of them folded together in this world.
     fn crafts(&mut self) {
-        let role_end = self.nm.tongue.role[0].clone();
         let (role, name) = (self.nm.fresh(&mut self.rng), self.nm.fresh(&mut self.rng));
         self.c.skills.push(SkillDef { id: SkillId(0), name, role, learn_days: 0.0, bookish: 0.0 });
         let merges = [
@@ -323,25 +328,7 @@ impl Gen {
                 into[a as usize] = b;
             }
         }
-        let days = [0.0, 20.0, 40.0, 60.0, 50.0, 60.0, 70.0, 100.0, 110.0, 120.0, 25.0, 90.0, 130.0, 120.0, 40.0, 150.0, 70.0];
-        let bookish = [0.0, 0.05, 0.05, 0.1, 0.05, 0.1, 0.15, 0.2, 0.5, 0.85, 0.1, 0.2, 0.5, 0.8, 0.05, 0.6, 0.2];
-        for cr in ALL_CRAFTS {
-            if cr == Craft::Common || into[cr as usize] != cr {
-                continue;
-            }
-            let id = SkillId(self.c.skills.len() as u16);
-            let root = self.nm.fresh(&mut self.rng);
-            let name = self.nm.derive(&mut self.rng, &root, END_CRAFT);
-            let role = self.nm.claim(&mut self.rng, &format!("{root}{role_end}"));
-            let jig = self.rng.range(0.7, 1.4);
-            self.c.skills.push(SkillDef { id, name, role, learn_days: (days[cr as usize] * jig).round(), bookish: bookish[cr as usize] });
-            self.craft_skill[cr as usize] = id;
-        }
-        for cr in ALL_CRAFTS {
-            if into[cr as usize] != cr {
-                self.craft_skill[cr as usize] = self.craft_skill[into[cr as usize] as usize];
-            }
-        }
+        self.craft_into = into;
         // Premises are folded likewise.
         use Shop::*;
         let all = [Mill, Bake, Brew, Weave, Tan, Joiner, Kiln, Forge, Stillroom, Script, Bench, Eatery, Tavern, Inn, Stage, Den, Bathhouse, Healer, School, Temple, Bank, Groomer, GuardPost, WardHouse, Seer];
@@ -358,8 +345,32 @@ impl Gen {
         }
     }
 
-    pub fn skill(&self, c: Craft) -> SkillId {
-        self.craft_skill[c as usize]
+    /// This world's craft for a family of work. A craft comes into being the first time something needs it,
+    /// so a world has no craft that nobody plies.
+    pub fn skill(&mut self, c: Craft) -> SkillId {
+        let root = self.craft_into[c as usize];
+        if root == Craft::Common {
+            return self.c.common;
+        }
+        if let Some(id) = self.craft_skill[root as usize] {
+            return id;
+        }
+        let days = [0.0, 20.0, 40.0, 60.0, 50.0, 60.0, 70.0, 100.0, 110.0, 120.0, 25.0, 90.0, 130.0, 120.0, 40.0, 150.0, 70.0];
+        let bookish = [0.0, 0.05, 0.05, 0.1, 0.05, 0.1, 0.15, 0.2, 0.5, 0.85, 0.1, 0.2, 0.5, 0.8, 0.05, 0.6, 0.2];
+        let id = SkillId(self.c.skills.len() as u16);
+        let role_end = self.nm.tongue.role[0].clone();
+        let word = self.nm.fresh(&mut self.rng);
+        let name = self.nm.derive(&mut self.rng, &word, END_CRAFT);
+        let role = self.nm.claim(&mut self.rng, &format!("{word}{role_end}"));
+        let jig = self.rng.range(0.7, 1.4);
+        self.c.skills.push(SkillDef { id, name, role, learn_days: (days[root as usize] * jig).round(), bookish: bookish[root as usize] });
+        self.craft_skill[root as usize] = Some(id);
+        id
+    }
+    /// The craft for a family of work, if anything in this world plies it yet.
+    pub fn skill_if(&self, c: Craft) -> Option<SkillId> {
+        let root = self.craft_into[c as usize];
+        if root == Craft::Common { None } else { self.craft_skill[root as usize] }
     }
 
     /// Goods of any of these forms, as made so far.
@@ -471,6 +482,7 @@ impl Gen {
 
     pub fn add_building(&mut self, class: BuildingClass, name: String, root: String, noun: &str, founding: bool) -> BuildingTypeId {
         let id = BuildingTypeId(self.c.buildings.len() as u16);
+        let builder = self.skill(Craft::Build);
         let rng = &mut self.rng;
         use BuildingClass::*;
         let (min, max, per10) = match class {
@@ -498,7 +510,7 @@ impl Gen {
             units_per_10: (per10 * 10.0).round() / 10.0,
             materials: Vec::new(),
             build_hours: 0.0,
-            builder: self.craft_skill[Craft::Build as usize],
+            builder,
             upkeep: (rng.range(0.03, 0.07) * 1000.0).round() / 1000.0,
             serves: Vec::new(),
             reach: 0,

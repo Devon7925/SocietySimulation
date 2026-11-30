@@ -65,6 +65,11 @@ fn recipe_line(c: &Codex, r: &Recipe) -> String {
     s
 }
 
+/// A lesson bought at a school: done for what it teaches, not for any want it answers.
+fn lesson(p: &Practice) -> bool {
+    p.teaches.is_some() && matches!(p.venue, Venue::At(_)) && p.yields.iter().map(|y| y.1).sum::<f32>() <= 3.0
+}
+
 /// The kinds of effect a codex holds anywhere, sorted.
 pub fn effect_kinds(c: &Codex) -> Vec<&'static str> {
     let mut v: Vec<&'static str> = Vec::new();
@@ -90,14 +95,14 @@ pub fn effect_kinds(c: &Codex) -> Vec<&'static str> {
     v
 }
 
-/// How many goods, practices, building types, recipes and techs carry an effect, and out of how many.
+/// How many goods, practices, building types and techs carry an effect, and out of how many.
+/// (Recipes with a nuisance are counted apart: see `summary`.)
 pub fn effect_carriers(c: &Codex) -> (usize, usize) {
     let with = c.goods.iter().filter(|g| !g.effects.is_empty()).count()
         + c.practices.iter().filter(|p| !p.effects.is_empty()).count()
         + c.buildings.iter().filter(|b| !b.serves.is_empty()).count()
-        + c.recipes.iter().filter(|r| !r.nuisance.is_empty()).count()
         + c.techs.iter().filter(|t| t.grants.iter().any(|g| matches!(g, TechGrant::Standing { .. } | TechGrant::Shield { .. }))).count();
-    (with, c.goods.len() + c.practices.len() + c.buildings.len() + c.recipes.len() + c.techs.len())
+    (with, c.goods.len() + c.practices.len() + c.buildings.len() + c.techs.len())
 }
 
 /// A world in one line.
@@ -230,7 +235,7 @@ pub fn describe(c: &Codex) -> String {
     let _ = writeln!(s, "\n== PRACTICES ==");
     for w in ALL_WANTS {
         let _ = writeln!(s, "-- {} --", w.name());
-        for p in c.practices.iter().filter(|p| planner::chief_want(p) == Some(w)) {
+        for p in c.practices.iter().filter(|p| planner::chief_want(p) == Some(w) && !lesson(p)) {
             let venue = match p.venue {
                 Venue::Home => "at home".to_string(),
                 Venue::Visit => "as a guest".to_string(),
@@ -269,6 +274,13 @@ pub fn describe(c: &Codex) -> String {
             }
             line.push_str(&tech_tag(c, p.tech));
             let _ = writeln!(s, "{line}");
+        }
+    }
+
+    let _ = writeln!(s, "-- lessons --");
+    for p in c.practices.iter().filter(|p| lesson(p)) {
+        if let (Some((sk, d)), Venue::At(b)) = (p.teaches, p.venue) {
+            let _ = writeln!(s, "  {}: at a {}, {} slots; uses {}; teaches {} ({} days' worth){}", p.name, c.buildings[b.ix()].name, p.slots, list(c, &p.inputs), c.skills[sk.ix()].name, num(d), tech_tag(c, p.tech));
         }
     }
 
@@ -326,9 +338,9 @@ pub fn describe(c: &Codex) -> String {
     let p = planner::plan(c);
     let costs = planner::unit_costs(c, false);
     let _ = writeln!(s, "The subsistence standard, per person per day:");
-    for (pi, n) in p.basket.iter().enumerate().filter(|x| *x.1 > 0.0) {
+    for (pi, n) in p.basket.sessions.iter().enumerate().filter(|x| *x.1 > 0.0) {
         let pr = &c.practices[pi];
-        let _ = writeln!(s, "  {:>5.2} x {} ({} h of labour each)", n, pr.name, num(planner::practice_cost(c, &costs, pr)));
+        let _ = writeln!(s, "  {:>5.2} x {} ({} h of labour in what it uses up)", n, pr.name, num(planner::session_cost(&costs, pr).max(0.0)));
     }
     let _ = writeln!(s, "The work that supplies it, in hours a day:");
     let mut work: Vec<(f32, &Recipe)> = c.recipes.iter().zip(&p.subsistence_batches).map(|(r, b)| (b * (planner::batch_hours(r) + planner::overhead_per_batch(r)), r)).filter(|x| x.0 >= 1.0).collect();

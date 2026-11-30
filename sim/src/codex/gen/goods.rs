@@ -22,6 +22,10 @@ fn round2(x: f32) -> f32 {
     (x * 100.0).round() / 100.0
 }
 
+/// How many times the quantities in `kinds` a batch is: sets how much a few hours' work yields, and so
+/// how near the planner's scaling of hours comes to leaving them alone.
+const BATCH: f32 = 1.4;
+
 // ------------------------------------------------------------------ the land
 
 /// Which raw forms each kind of holding may give, and how readily.
@@ -213,7 +217,7 @@ pub(crate) fn land(g: &mut Gen) {
         let hours = round2(4.0 * g.rng.range(0.8, 1.25));
         let craft = if g.rng.chance(0.5) { Craft::Land } else { Craft::Common };
         let labour = g.labour(craft, hours);
-        let out = round2(raw_yield(k) * fertility[r] * g.rng.range(0.85, 1.2));
+        let out = round2(BATCH * raw_yield(k) * fertility[r] * g.rng.range(0.85, 1.2));
         let rec = Recipe {
             id: RecipeId(0),
             name: String::new(),
@@ -317,7 +321,7 @@ fn fill(g: &mut Gen, k: K, founding: bool, local: bool, avoid: &[(usize, Option<
                 None => {}
             }
         }
-        if !ok || (rt.ins.is_empty() && avoid.iter().any(|a| a.0 == ri)) {
+        if !ok || avoid.contains(&(ri, ins.first().map(|x| x.0))) {
             continue;
         }
         let mut heat = None;
@@ -366,11 +370,11 @@ fn recipe_for(g: &mut Gen, k: K, f: &Fill, out: GoodId, better: f32, room: bool)
     let rt = &spec(k).routes[f.ri];
     let hours = rt.hours * g.rng.range(0.75, 1.35);
     let labour = g.labour(rt.craft, hours);
-    let mut inputs = f.ins.clone();
+    let mut inputs: Vec<(GoodId, f32)> = f.ins.iter().map(|x| (x.0, round2(x.1 * BATCH))).collect();
     if let Some(h) = f.heat {
-        inputs.push((h, round2(rt.heat * g.rng.range(0.8, 1.25))));
+        inputs.push((h, round2(BATCH * rt.heat * g.rng.range(0.8, 1.25))));
     }
-    let mut outputs = vec![(out, round2(rt.out * g.rng.range(0.75, 1.35) * better))];
+    let mut outputs = vec![(out, round2(BATCH * rt.out * g.rng.range(0.75, 1.35) * better))];
     for (bk, q) in rt.by {
         if !g.rng.chance(0.8) {
             continue;
@@ -390,7 +394,7 @@ fn recipe_for(g: &mut Gen, k: K, f: &Fill, out: GoodId, better: f32, room: bool)
             None
         };
         if let Some(b) = by {
-            outputs.push((b, round2(q * g.rng.range(0.7, 1.3))));
+            outputs.push((b, round2(BATCH * q * g.rng.range(0.7, 1.3))));
         }
     }
     let building = g.shop(rt.shop);
@@ -411,9 +415,10 @@ fn recipe_for(g: &mut Gen, k: K, f: &Fill, out: GoodId, better: f32, room: bool)
 }
 
 /// A new good of a form, with its first recipe. `first`: the world's first of this form.
-fn make(g: &mut Gen, k: K, first: bool) -> Option<GoodId> {
+/// `force`: a stuff it must be made from.
+fn make(g: &mut Gen, k: K, first: bool, force: Option<GoodId>) -> Option<GoodId> {
     let s = spec(k);
-    let must = s.need == Need::Must && first;
+    let must = s.need == Need::Must && first && force.is_none();
     let hidden = match (first, s.need) {
         (true, Need::Must) => 0.0,
         (true, Need::Usual) => 0.2,
@@ -421,12 +426,12 @@ fn make(g: &mut Gen, k: K, first: bool) -> Option<GoodId> {
         (true, Need::Strange) => 0.45,
         _ => 0.42,
     };
-    let want_found = must || !g.rng.chance(hidden);
+    let want_found = must || (!g.rng.chance(hidden) && force.map(|f| g.gfound[f.ix()]).unwrap_or(true));
     let avoid = taken(g, k, None);
-    let f = match fill(g, k, want_found, must, &avoid, None) {
+    let f = match fill(g, k, want_found, must, &avoid, force) {
         Some(f) => f,
         None if must => fill(g, k, true, false, &avoid, None)?,
-        None if want_found => fill(g, k, false, false, &avoid, None)?,
+        None if want_found => fill(g, k, false, false, &avoid, force)?,
         None => return None,
     };
     let rt = &s.routes[f.ri];
@@ -464,15 +469,15 @@ fn make_fine(g: &mut Gen, src: GoodId) -> Option<GoodId> {
     let (verb, extra, heat) = refinement(k)?;
     let made = g.gmade[src.ix()]?;
     let founding = g.gfound[src.ix()] && g.rng.chance(0.5);
-    let mut inputs = vec![(src, round2(g.rng.range(1.15, 1.4)))];
+    let mut inputs = vec![(src, round2(BATCH * g.rng.range(1.15, 1.4)))];
     let c = cands(g, extra, founding, false);
     if let Some(x) = choose(g, &c, false, &[src]) {
-        inputs.push((x, round2(g.rng.range(0.2, 0.5))));
+        inputs.push((x, round2(BATCH * g.rng.range(0.2, 0.5))));
     }
     if heat > 0.0 {
         let c = cands(g, &[Fuel], founding, false);
         if let Some(f) = choose(g, &c, false, &[]) {
-            inputs.push((f, round2(heat * g.rng.range(0.8, 1.25))));
+            inputs.push((f, round2(BATCH * heat * g.rng.range(0.8, 1.25))));
         }
     }
     let root = g.groot[src.ix()].clone();
@@ -491,7 +496,7 @@ fn make_fine(g: &mut Gen, src: GoodId) -> Option<GoodId> {
         inputs,
         tools: Vec::new(),
         labour: g.labour(craft, hours),
-        outputs: vec![(id, 1.0)],
+        outputs: vec![(id, BATCH)],
         overhead_hours: round2(g.rng.range(0.0, 0.8)),
         season: Vec::new(),
         nuisance: Vec::new(),
@@ -557,7 +562,7 @@ pub(crate) fn network(g: &mut Gen) {
         if !wanted || pointless || (full && s.need != Need::Must) {
             continue;
         }
-        if let Some(id) = make(g, s.k, true) {
+        if let Some(id) = make(g, s.k, true, None) {
             if s.class == GoodClass::Material && g.rng.chance(p_fine) && g.c.goods.len() + musts_left + 4 < n {
                 make_fine(g, id);
             }
@@ -570,7 +575,7 @@ pub(crate) fn network(g: &mut Gen) {
     while g.c.goods.len() < n && tries < n * 8 && !present.is_empty() {
         tries += 1;
         let s = present[g.weighted(&weights)];
-        if let Some(id) = make(g, s.k, false) {
+        if let Some(id) = make(g, s.k, false, None) {
             if s.class == GoodClass::Material && g.rng.chance(p_fine * 0.5) && g.c.goods.len() + 1 < n {
                 make_fine(g, id);
             }
@@ -581,16 +586,30 @@ pub(crate) fn network(g: &mut Gen) {
         let id = GoodId(i as u16);
         let p = match g.c.goods[i].class {
             GoodClass::Raw => 0.0,
-            GoodClass::Material => 0.5,
-            GoodClass::Consumable => 0.45,
-            GoodClass::Durable => 0.3,
-            GoodClass::Tool => 0.35,
-            GoodClass::Service => 0.4,
+            GoodClass::Material => 0.7,
+            GoodClass::Consumable => 0.65,
+            GoodClass::Durable => 0.45,
+            GoodClass::Tool => 0.45,
+            GoodClass::Service => 0.5,
         };
         if g.rng.chance(p) {
             alternate(g, id, None, true);
-            if g.rng.chance(0.2) {
+            if g.rng.chance(0.3) {
                 alternate(g, id, None, true);
+            }
+        }
+    }
+    use_everything(g);
+    // Keeping accounts for others: known from the first where the town begins with some reckoning (and not always then).
+    if g.c.capability[Capability::Reckoning as usize] == 0 || g.rng.chance(0.3) {
+        for h in g.goods_of(&[Handling]) {
+            g.gfound[h.ix()] = false;
+            for ri in 0..g.c.recipes.len() {
+                if g.c.recipes[ri].outputs[0].0 == h {
+                    g.rfound[ri] = false;
+                    let b = g.c.recipes[ri].building;
+                    g.bfound[b.ix()] = (0..g.c.recipes.len()).any(|r| g.rfound[r] && g.c.recipes[r].building == b);
+                }
             }
         }
     }
@@ -659,6 +678,9 @@ fn tools(g: &mut Gen) {
             None => vec![],
         };
         for tk in wanted {
+            if g.c.recipes[ri].tools.iter().any(|x| g.gk[x.0.ix()] == tk) {
+                continue;
+            }
             let c: Vec<GoodId> = cands(g, &[tk], founding, false).into_iter().filter(|x| *x != out || tk == HandTool).collect();
             if c.is_empty() {
                 continue;
@@ -674,7 +696,10 @@ fn tools(g: &mut Gen) {
 
 /// Nothing a world makes is without a use: whatever no recipe, practice or building yet takes is given one.
 pub(crate) fn finish(g: &mut Gen) {
-    for i in 0..g.c.goods.len() {
+    let mut i = 0;
+    while i < g.c.goods.len() {
+        i += 1;
+        let i = i - 1;
         if g.guses[i] > 0 {
             continue;
         }
@@ -718,6 +743,40 @@ pub(crate) fn finish(g: &mut Gen) {
         if g.guses[i] == 0 && g.c.goods[i].class != GoodClass::Service {
             // Last resort: the builders find a use for it.
             buildings::use_up(g, id);
+        }
+    }
+    tools(g);
+}
+
+/// Every stuff the world has is given something to be made into: a further way of making some good that
+/// has a place for it, or failing that a new good of a form that does (a beast nobody butchers gets its butcher).
+fn use_everything(g: &mut Gen) {
+    let mut i = 0;
+    while i < g.c.goods.len() {
+        let id = GoodId(i as u16);
+        i += 1;
+        if g.guses[id.ix()] > 0 || !matches!(g.c.goods[id.ix()].class, GoodClass::Raw | GoodClass::Material) {
+            continue;
+        }
+        let k = g.gk[id.ix()];
+        let takes = |g: &Gen, form: K| spec(form).routes.iter().any(|rt| (g.strange >= 0.05 || !rt.strange) && (rt.ins.iter().any(|s| s.0.contains(&k)) || (k == Fuel && rt.heat > 0.0)));
+        let mut takers: Vec<GoodId> = (0..g.c.goods.len()).filter(|j| *j != id.ix() && g.gfine_of[*j].is_none() && takes(g, g.gk[*j])).map(|j| GoodId(j as u16)).collect();
+        g.rng.shuffle(&mut takers);
+        for t in takers.into_iter().take(12) {
+            if alternate(g, t, Some(id), true).is_some() {
+                break;
+            }
+        }
+        if g.guses[id.ix()] > 0 {
+            continue;
+        }
+        let mut forms: Vec<K> = (0..n_kinds()).map(|j| SPECS[j].k).filter(|f| SPECS[*f as usize].class != GoodClass::Raw && takes(g, *f)).collect();
+        g.rng.shuffle(&mut forms);
+        for f in forms {
+            let first = !g.has_kind(f);
+            if make(g, f, first, Some(id)).is_some() {
+                break;
+            }
         }
     }
 }

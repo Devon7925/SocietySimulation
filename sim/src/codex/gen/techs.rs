@@ -259,7 +259,10 @@ pub(crate) fn build(g: &mut Gen) {
 
     // ---- further ways of making things. Where a world has a great many, they are found two at a time.
     let alts: Vec<usize> = (0..nr).filter(|r| !b.g.rfound[*r] && b.recipe[*r].is_none()).collect();
-    let pair = alts.len() + b.d.len() > 100;
+    // The graph is to stay under a hundred and fifty: what else is to come needs some forty places.
+    let room = 138usize.saturating_sub(b.d.len() + 40).max(6);
+    let group = alts.len().div_ceil(room);
+    let pair = group > 1;
     let mut last: Option<(usize, Theme)> = None;
     for r in alts {
         let rec = b.g.c.recipes[r].clone();
@@ -269,7 +272,7 @@ pub(crate) fn build(g: &mut Gen) {
         requires.extend(b.good[out.ix()]);
         let new_place = !b.g.bfound[rec.building.ix()] && b.building[rec.building.ix()].is_none();
         let t = match last {
-            Some((t, th)) if pair && th == theme && !new_place && b.d[t].grants.len() < 2 && b.g.rng.chance(0.7) => {
+            Some((t, _)) if pair && !new_place && b.d[t].grants.len() < group => {
                 requires.retain(|x| *x != t);
                 b.d[t].requires.extend(requires);
                 b.d[t].requires.sort();
@@ -428,6 +431,19 @@ pub(crate) fn build(g: &mut Gen) {
 
     // ---- number them and write them into the codex.
     let n = b.d.len();
+    // No field of study is left empty: one with nothing in it takes over a plain finding from a fuller one.
+    let mut field_of: Vec<FieldId> = b.d.iter().map(|d| b.g.theme_field[d.theme as usize]).collect();
+    for f in 0..b.g.c.fields.len() {
+        if !field_of.iter().any(|x| x.ix() == f) {
+            let spare: Vec<usize> = (0..n).filter(|i| !b.d[*i].known && field_of.iter().filter(|x| **x == field_of[*i]).count() > 3).collect();
+            let plain: Vec<usize> = spare.iter().copied().filter(|i| b.d[*i].plain).collect();
+            let pool = if plain.is_empty() { spare } else { plain };
+            for _ in 0..3.min(pool.len()) {
+                let i = pool[b.g.rng.index(pool.len())];
+                field_of[i] = FieldId(f as u16);
+            }
+        }
+    }
     let mut depth = vec![0u32; n];
     for i in 0..n {
         b.d[i].requires.retain(|x| *x < i);
@@ -471,7 +487,7 @@ pub(crate) fn build(g: &mut Gen) {
             id,
             name: d.name.clone(),
             gloss: String::new(),
-            field: b.g.theme_field[d.theme as usize],
+            field: field_of[i],
             requires: d.requires.iter().map(|x| TechId(*x as u16)).collect(),
             cost,
             guess,

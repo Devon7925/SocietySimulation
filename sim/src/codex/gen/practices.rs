@@ -51,10 +51,8 @@ pub(crate) fn add(g: &mut Gen, mut p: Practice) -> Option<PracticeId> {
         };
         p.taste[d] = (t.clamp(-1.0, 1.0) * 100.0).round() / 100.0;
     }
-    let mut vice: f32 = p.vice;
-    for (x, _) in &p.inputs {
-        vice = vice.max(g.c.goods[x.ix()].vice);
-    }
+    // A practice is as much a vice as the thing it is chiefly about (a feast is not one for the jug on the table).
+    let vice: f32 = p.vice.max(p.inputs.first().map(|x| g.c.goods[x.0.ix()].vice).unwrap_or(0.0));
     p.vice = vice;
     if vice >= 0.3 {
         p.min_age = p.min_age.max(14.0);
@@ -135,8 +133,8 @@ pub(crate) fn build(g: &mut Gen) {
         add(g, p);
     }
     for r in g.goods_of(&[Root, Grain, Fruit, Fungus, Sap]) {
-        let mut p = base(format!("a handful of raw {}", name(g, r)), format!("ate raw {}", name(g, r)), "Eating", Venue::Anywhere, Company::Alone, 1, &[(W::Sustenance, meal * 0.4)]);
-        p.inputs = vec![(r, 0.6)];
+        let mut p = base(format!("a handful of raw {}", name(g, r)), format!("ate raw {}", name(g, r)), "Eating", Venue::Anywhere, Company::Alone, 1, &[(W::Sustenance, meal * 0.3)]);
+        p.inputs = vec![(r, 1.0)];
         add(g, p);
     }
     for d in of(g, Dish) {
@@ -185,7 +183,7 @@ pub(crate) fn build(g: &mut Gen) {
     }
     for x in of(g, Night) {
         let v = venue_of(g, x);
-        let mut p = base(format!("a night at the {} ({})", bname(g, v), name(g, x)), format!("lodged the night at the {}", bname(g, v)), "Sleeping at {place}", v, Company::Alone, 32, &[(W::Rest, 95.0), (W::Comfort, 3.0)]);
+        let mut p = base(format!("{} at the {}", name(g, x), bname(g, v)), format!("lodged the night at the {}", bname(g, v)), "Sleeping at {place}", v, Company::Alone, 32, &[(W::Rest, 95.0), (W::Comfort, 3.0)]);
         p.inputs = vec![(x, 1.0)];
         (p.from_hour, p.to_hour) = night;
         add(g, p);
@@ -255,7 +253,7 @@ pub(crate) fn build(g: &mut Gen) {
     let mut p = base(format!("a walk on the {green}"), format!("walked on the {green}"), "Walking", Venue::Outdoors, Company::Alone, 4, &[(W::Diversion, 9.0)]);
     (p.from_hour, p.to_hour) = (cu.rise, 21.0);
     add(g, p);
-    let mut p = base("tales by the door".into(), "told tales by the door".into(), "Telling tales", Venue::Home, Company::Household, 4, &[(W::Diversion, 9.0), (W::Company, 5.0)]);
+    let mut p = base("tales by the door".into(), "told tales by the door".into(), "Telling tales", Venue::Home, Company::Household, 4, &[(W::Diversion, 9.0), (W::Company, 4.0)]);
     (p.from_hour, p.to_hour) = evening;
     add(g, p);
     let mut p = base("street games".into(), "played in the street".into(), "Playing", Venue::Outdoors, Company::Friends, 6, &[(W::Diversion, 22.0), (W::Company, 8.0)]);
@@ -267,13 +265,11 @@ pub(crate) fn build(g: &mut Gen) {
         p.kit = vec![x];
         add(g, p);
     }
-    let play_skill = g.skill(Craft::Play);
+    let play_skill = g.skill_if(Craft::Play);
     for x in of(g, Instrument) {
         let mut p = base(format!("playing the {}", name(g, x)), format!("played the {}", name(g, x)), "Making music", Venue::Home, Company::Alone, 6, &[(W::Diversion, 22.0)]);
         p.kit = vec![x];
-        if play_skill != g.c.common {
-            p.teaches = Some((play_skill, 0.15));
-        }
+        p.teaches = play_skill.map(|s| (s, 0.15));
         add(g, p);
     }
     for x in of(g, Show) {
@@ -318,6 +314,8 @@ pub(crate) fn build(g: &mut Gen) {
     for x in of(g, Draught) {
         let mut p = base(format!("a dose of {}", name(g, x)), format!("took a dose of {}", name(g, x)), "Taking a draught", Venue::Home, Company::Alone, 1, &[(W::Diversion, 5.0)]);
         p.inputs = vec![(x, 1.0)];
+        // Taken for what it does, and apt to become a habit.
+        p.vice = 0.35;
         add(g, p);
     }
 
@@ -392,7 +390,7 @@ pub(crate) fn build(g: &mut Gen) {
     }
 
     // ---- standing
-    let mut p = base(format!("holding forth on the {square}"), format!("held forth on the {square}"), "Holding forth at {place}", Venue::Outdoors, Company::Crowd, 4, &[(W::Standing, 3.0), (W::Company, 5.0)]);
+    let mut p = base(format!("holding forth on the {square}"), format!("held forth on the {square}"), "Holding forth at {place}", Venue::Outdoors, Company::Crowd, 4, &[(W::Standing, 4.0), (W::Company, 1.5)]);
     (p.from_hour, p.to_hour) = (cu.rise + 2.0, 20.0);
     p.min_age = 16.0;
     add(g, p);
@@ -412,7 +410,7 @@ pub(crate) fn build(g: &mut Gen) {
     let drinks: Vec<GoodId> = of(g, Liquor).into_iter().chain(of(g, Brew)).collect();
     for i in 0..2usize.min(foods.len()).min(drinks.len()) {
         let (f, d) = (foods[i], drinks[i]);
-        let mut p = base(format!("keeping a table of {} and {}", name(g, f), name(g, d)), format!("kept a table of {} and {}", name(g, f), name(g, d)), "Keeping a table", Venue::Home, Company::Friends, 8, &[(W::Standing, 12.0), (W::Company, 18.0), (W::Sustenance, meal)]);
+        let mut p = base(format!("keeping a table of {} and {}", name(g, f), name(g, d)), format!("kept a table of {} and {}", name(g, f), name(g, d)), "Keeping a table", Venue::Home, Company::Friends, 8, &[(W::Standing, 16.0), (W::Company, 8.0), (W::Sustenance, 9.0)]);
         p.inputs = vec![(f, 1.5), (d, 0.6)];
         if let Some(c) = turn(g, Cups, i + 1, g.gfound[f.ix()] && g.gfound[d.ix()]) {
             p.kit = vec![c];
@@ -452,7 +450,7 @@ pub(crate) fn build(g: &mut Gen) {
     (p.from_hour, p.to_hour) = (21.0, 3.0);
     p.min_age = 14.0;
     add(g, p);
-    let mut p = base("walking home in company".into(), "walked home in company".into(), "Walking in company", Venue::Anywhere, Company::Friends, 2, &[(W::Safety, 2.5), (W::Company, 3.0)]);
+    let mut p = base("walking home in company".into(), "walked home in company".into(), "Walking in company", Venue::Anywhere, Company::Friends, 2, &[(W::Safety, 3.0), (W::Company, 1.0)]);
     (p.from_hour, p.to_hour) = (cu.work_to, 24.0);
     add(g, p);
     for x in of(g, Lock) {
@@ -506,7 +504,8 @@ pub(crate) fn build(g: &mut Gen) {
         let x = lessons[i % lessons.len()];
         let v = venue_of(g, x);
         let craft = g.c.skills[sk.ix()].name.clone();
-        let mut p = base(format!("{} in {} at the {}", name(g, x), craft, bname(g, v)), format!("had a lesson in {craft}"), "At lessons in {place}", v, Company::Crowd, 8, &[(W::Standing, 1.0)]);
+        let what = if lessons.len() > 1 { format!("{} in {craft}", name(g, x)) } else { format!("a lesson in {craft}") };
+        let mut p = base(format!("{what} at the {}", bname(g, v)), format!("had a lesson in {craft}"), "At lessons in {place}", v, Company::Crowd, 8, &[(W::Standing, 1.0)]);
         p.inputs = vec![(x, 1.0)];
         p.teaches = Some((sk, 1.0));
         (p.min_age, p.max_age) = (6.0, 40.0);
