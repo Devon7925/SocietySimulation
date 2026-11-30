@@ -147,7 +147,7 @@ pub(crate) fn build(g: &mut Gen) {
         add(g, p);
     }
     for r in g.goods_of(&[Root, Grain, Fruit, Fungus, Sap]) {
-        let mut p = base(format!("a handful of raw {}", name(g, r)), format!("ate raw {}", name(g, r)), "Eating", Venue::Anywhere, Company::Alone, 1, &[(W::Sustenance, meal * 0.3)]);
+        let mut p = base(format!("a handful of raw {}", name(g, r)), format!("ate raw {}", name(g, r)), "Eating", Venue::Anywhere, Company::Alone, 1, &[(W::Sustenance, meal * 0.2)]);
         p.inputs = vec![(r, 1.0)];
         add(g, p);
     }

@@ -325,7 +325,8 @@ pub struct Basket {
 /// The subsistence standard: for each want, the three cheapest sorts of practice that take goods and can be
 /// done without buying a service at someone's premises (where a want has none such, subsistence leaves it
 /// to what costs nothing), sharing the points the standard asks for half, three tenths and a fifth; each sort's share split among
-/// its cheapest variants, as tastes differ. Sustenance is never met from anything with an import in its chain.
+/// its cheapest variants, as tastes differ. Fare costing over two and a half times as much per point as the
+/// cheapest is left out. Sustenance is never met from anything with an import in its chain.
 pub fn basket(c: &Codex, costs: &Costs) -> Basket {
     let mut b = Basket { sessions: vec![0.0; c.practices.len()], kit: vec![0.0; c.goods.len()], unmet: [0.0; N_WANT], hours: [0.0; N_WANT] };
     let mut got = [0.0f32; N_WANT];
@@ -352,6 +353,11 @@ pub fn basket(c: &Codex, costs: &Costs) -> Basket {
             fit.push((cost / y, pi));
         }
         fit.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        // With food a point is a point: nobody on a subsistence standard eats what costs over two and a half times
+        // as much per point as the cheapest fare. (The other wants are answered by a mix of different doings.)
+        if let (Want::Sustenance, Some(cheapest)) = (w, fit.first().map(|f| f.0)) {
+            fit.retain(|f| f.0 <= cheapest * 2.5);
+        }
         // Gather into sorts, cheapest first, up to three variants of each.
         let mut sorts: Vec<Vec<usize>> = Vec::new();
         for (_, pi) in &fit {

@@ -556,7 +556,7 @@ impl Gen {
             School | Temple | GuardPost => (BuildingClass::Hall, "hall"),
             Bank => (if self.rng.chance(0.5) { BuildingClass::Hall } else { BuildingClass::Venue }, "house"),
             x if x.is_works() => (BuildingClass::Works, ["works", "shed", "yard", "shop"][self.rng.index(4)]),
-            _ => (BuildingClass::Venue, ["house", "hall", "rooms", "court"][self.rng.index(4)]),
+            _ => (BuildingClass::Venue, ["house", "hall", "parlour", "court"][self.rng.index(4)]),
         };
         let root = self.nm.fresh(&mut self.rng);
         let end = if class == BuildingClass::Works { END_WORKS } else { END_HALL };

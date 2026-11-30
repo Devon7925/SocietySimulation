@@ -55,7 +55,7 @@ fn suits(k: Kind, c: Carrier) -> bool {
     use Kind::*;
     match c {
         Carrier::Dose => matches!(k, WantRate | Mortality | Fertility | Disposition | Vigour | Aptitude | Pace | Might | Foresight | Heal),
-        Carrier::Kept => matches!(k, Watch | Might | WantRate | Disposition | Mortality | Keeping | Aptitude),
+        Carrier::Kept => matches!(k, Watch | Might | WantRate | Disposition | Mortality),
         Carrier::Practice => matches!(k, Disposition | Aptitude | Foresight | Fertility | Mortality | Vigour | Heal | WantRate),
         Carrier::Infra => matches!(k, Watch | Candour | Bounty | Keeping | Amenity | Contagion | Pace | WantRate | Fertility | Mortality | Disposition | Foresight | Aptitude | Vigour),
         Carrier::Nuisance => matches!(k, Amenity | Contagion | Bounty | Watch | WantRate | Disposition | Vigour),
@@ -224,8 +224,29 @@ fn strange(g: &mut Gen) {
             break;
         }
         let carrier = if g.c.goods[i].class == GoodClass::Durable { Carrier::Kept } else { Carrier::Dose };
-        let Some(k) = from_palette(g, &palette, carrier) else { continue };
-        let e = draw(g, k, carrier);
+        // What a thing can do follows from what it is: a bed may deepen sleep, a book quicken learning, a smoke turn the mood.
+        let (fit, want): (&[Kind], Want) = match g.gk[i] {
+            Bedding => (&[Kind::WantRate, Kind::Mortality], Want::Rest),
+            Garment => (&[Kind::WantRate, Kind::Mortality, Kind::Pace], Want::Comfort),
+            Finery | Jewel => (&[Kind::WantRate, Kind::Disposition, Kind::Might], Want::Standing),
+            Idol => (&[Kind::Disposition, Kind::Watch, Kind::WantRate], Want::Safety),
+            Book | Instrument => (&[Kind::Aptitude, Kind::Disposition], Want::Diversion),
+            Lamp => (&[Kind::Watch, Kind::WantRate], Want::Safety),
+            Incense | Scent | Light => (&[Kind::Disposition, Kind::Foresight, Kind::WantRate, Kind::Fertility, Kind::Aptitude], Want::Rest),
+            Staple | Dish | Preserve | Root | Grain | Fruit | Fungus | Sap => (&[Kind::WantRate, Kind::Mortality, Kind::Fertility, Kind::Vigour, Kind::Disposition], Want::Sustenance),
+            _ => (&[Kind::WantRate, Kind::Mortality, Kind::Fertility, Kind::Disposition, Kind::Vigour, Kind::Aptitude, Kind::Pace, Kind::Foresight], [Want::Rest, Want::Company, Want::Diversion][g.rng.index(3)]),
+        };
+        let fit: Vec<Kind> = fit.iter().copied().filter(|k| palette.contains(k)).collect();
+        if fit.is_empty() {
+            continue;
+        }
+        let w: Vec<f32> = fit.iter().map(|k| 1.0 / (1.0 + g.kind_uses[*k as usize] as f32).powi(2)).collect();
+        let k = fit[g.weighted(&w)];
+        g.kind_uses[k as usize] += 1;
+        let mut e = draw(g, k, carrier);
+        if let Effect::WantRate { want: w, .. } = &mut e {
+            *w = want;
+        }
         g.c.goods[i].effects.push(e);
         done += 1;
     }

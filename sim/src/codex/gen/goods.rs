@@ -660,7 +660,7 @@ pub(crate) fn network(g: &mut Gen) {
     // Some indoor work has its season too (drying wants dry weather; a bath-house fills in the cold).
     for ri in 0..g.c.recipes.len() {
         if g.c.recipes[ri].site.is_none() && g.rng.chance(0.08) {
-            let strength = g.rng.range(0.15, 0.45);
+            let strength = g.rng.range(0.08, 0.22);
             g.c.recipes[ri].season = season_pattern(g, strength);
         }
     }

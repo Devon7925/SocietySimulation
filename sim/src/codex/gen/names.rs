@@ -269,16 +269,4 @@ impl Namer {
             self.fresh(rng)
         }
     }
-
-    /// Two roots run together with a hyphen ("vosk-talar"): for things named after two others.
-    pub fn compound(&mut self, rng: &mut Rng, a: &str, b: &str) -> String {
-        let w = format!("{a}-{b}");
-        let k = key(&w);
-        if w.len() <= 16 && !self.used.contains(&k) {
-            self.used.insert(k);
-            w
-        } else {
-            self.fresh(rng)
-        }
-    }
 }
