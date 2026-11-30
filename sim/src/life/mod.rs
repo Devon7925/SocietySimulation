@@ -451,7 +451,8 @@ mod tests {
         interrupt(&mut w, t.idle);
         assert_eq!(w.person(t.idle).activity, Activity::Idle);
         assert_eq!(w.person(t.idle).until, w.slot + 1);
-        hold(&mut w, t.idle, Activity::Jailed, w.slot + 1000, "Locked up");
+        let until = w.slot + 1000;
+        hold(&mut w, t.idle, Activity::Jailed, until, "Locked up");
         assert!(w.wheel.is_filed(t.idle, w.slot + 1000));
         assert!(check(&w).is_empty(), "{:?}", check(&w));
     }

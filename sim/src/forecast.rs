@@ -537,9 +537,9 @@ mod tests {
     fn a_job_is_requested_now_and_read_when_due() {
         let (mut w, _) = tiny_world();
         quick(&mut w);
-        let due = w.slot + 8;
-        let id = request(&mut w, change(), due);
-        assert_eq!(request(&mut w, change(), due + 5), id); // the same thing asked again is the same job
+        let when = w.slot + 8;
+        let id = request(&mut w, change(), when);
+        assert_eq!(request(&mut w, change(), when + 5), id); // the same thing asked again is the same job
         assert_eq!(w.forecast.jobs.len(), 1);
         // No host: it was computed at once, but may not be read before it is due.
         assert!(w.forecast.jobs[0].result.is_some());
@@ -618,7 +618,8 @@ mod tests {
         assert!(try_request(&mut w, Change::Repeal(StatuteId(1000)), due).is_some());
         // Inside a fork nothing forks: the answer is the first-order one, at once.
         let mut fork = fork_of(&w, 1);
-        let id = request(&mut fork, change(), fork.slot);
+        let at = fork.slot;
+        let id = request(&mut fork, change(), at);
         assert!(ready(&fork, id));
         store(&mut w, StatuteId(5), Forecast::default());
         assert!(stored(&w, StatuteId(5)).is_some() && stored(&w, StatuteId(6)).is_none());

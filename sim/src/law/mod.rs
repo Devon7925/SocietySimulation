@@ -669,7 +669,8 @@ mod tests {
     fn statutes_enter_and_leave_the_book() {
         let (mut w, t) = tiny_world();
         let good = a_consumable(&w);
-        let id = enact(&mut w, ban(Action::Consume, &format!("good == \"{}\"", w.codex.good(good).name), 5.0), "decree");
+        let when = format!("good == \"{}\"", w.codex.good(good).name);
+        let id = enact(&mut w, ban(Action::Consume, &when, 5.0), "decree");
         assert!(w.statute(id).unwrap().is_active());
         assert!(applies_at(&w, id, t.hall_place));
         assert!(subject_to(&w, t.tenant, TOWN));

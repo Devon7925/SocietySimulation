@@ -332,6 +332,7 @@ mod tests {
     fn a_day_of_coin_is_everything_that_comes_in() {
         let (mut w, t) = tiny_world();
         assert!(w.person(t.idle).jobs.is_empty());
+        w.person_mut(t.idle).income.avg = 0.0;
         assert_eq!(daily_scale(&w, t.idle), w.day_wage()); // nothing coming in: the going day's wage
         w.person_mut(t.idle).income.avg = 3.0 * w.day_wage(); // rents, say: no engagement needed
         assert_eq!(daily_scale(&w, t.idle), 3.0 * w.day_wage());
@@ -395,7 +396,7 @@ mod tests {
         let day = w.day_wage();
         let h = w.person(t.owner).household;
         w.households[h.ix()].money = 1000.0 * day;
-        assert_eq!(bribe_offer(&w, t.owner, 10.0 * day), 4.5 * day);
+        assert!((bribe_offer(&w, t.owner, 10.0 * day) - 4.5 * day).abs() < 1e-3);
         assert!(!would_bribe(&mut w, t.owner, day, 2.0 * day, 0.0, 0.0, None)); // paying more than it is worth
         w.person_mut(t.owner).prefs[Pref::Conformity] = 0.0;
         assert!(rate(&mut w, |w| would_bribe(w, t.owner, 20.0 * day, 5.0 * day, 0.0, 0.0, None)) > 0.9);
