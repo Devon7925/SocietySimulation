@@ -21,12 +21,12 @@ fn list(parts: &[String]) -> String {
 }
 
 /// Take what is owed for confiscation beyond what the purse could give: a building of theirs that is not their
-/// home and is worth no more than twice what is owed passes to the state (`housing::convey`). Bounded by holdings.
+/// home, worth no more than twice what is owed and nearest to it, passes to the state (`housing::convey`). Bounded by holdings.
 fn seize_building(w: &mut World, owner: Owner, owed: f32, jur: JurId) -> f32 {
     if owed <= 0.0 { return 0.0; }
     let home = match owner { Owner::Household(h) => w.home_place_of(h), _ => None };
     let Some(h) = w.holdings_of(owner) else { return 0.0 };
-    let pick = h.buildings.iter().filter_map(|b| w.buildings.get(b.ix())).filter(|b| b.standing && Some(b.place) != home && b.value > 0.0 && b.value <= 2.0 * owed).min_by(|a, b| a.value.partial_cmp(&b.value).unwrap_or(std::cmp::Ordering::Equal)).map(|b| (b.parcel, b.value));
+    let pick = h.buildings.iter().filter_map(|b| w.buildings.get(b.ix())).filter(|b| b.standing && Some(b.place) != home && b.value > 0.0 && b.value <= 2.0 * owed).min_by(|a, b| (a.value - owed).abs().partial_cmp(&(b.value - owed).abs()).unwrap_or(std::cmp::Ordering::Equal)).map(|b| (b.parcel, b.value));
     let Some((parcel, value)) = pick else { return 0.0 };
     if housing::convey(w, parcel, Owner::State(jur), 0.0) { value } else { 0.0 }
 }

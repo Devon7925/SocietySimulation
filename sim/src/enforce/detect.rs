@@ -19,6 +19,8 @@ pub(super) const MAX_SEEN: usize = 12;
 pub(super) const MAX_PASSING: usize = 6;
 /// A place with more people than this is not searched through for a watchman unless the hourly count put one there.
 const SCAN_ALL: usize = 96;
+/// How a crowd hides an act: each pair of eyes notices `CROWD / (CROWD + n)` as much among `n` people as alone.
+const CROWD: f32 = 12.0;
 
 /// Someone in a position to notice an act.
 #[derive(Clone, Copy, Debug)]
@@ -86,7 +88,7 @@ pub(super) fn eyes(w: &World, offender: PersonId, place: PlaceId, trail: Trail, 
     let pl = w.place(place);
     let here = w.people_at(place);
     let n = here.len();
-    let enforcer_bonus = 1.6 * instruments::watching(w);
+    let enforcer_bonus = instruments::watching(w);
     // Watchmen on duty here: always asked.
     let scan = n <= SCAN_ALL || w.enforce.cover.get(place.ix()).is_some_and(|c| *c > 0);
     let mut duty: Vec<PersonId> = Vec::new();
@@ -96,9 +98,10 @@ pub(super) fn eyes(w: &World, offender: PersonId, place: PlaceId, trail: Trail, 
             if let Some(si) = units::duty_squad(w, q) {
                 if units::writ_at(w, &w.polity.squads[si], place) && duty.len() < 4 {
                     duty.push(q);
-                    let base = if trail == Trail::Private { 0.85 } else if pl.outdoor { 0.5 } else { 0.65 };
-                    let d = if trail == Trail::Private { 1.0 } else { 8.0 / (8.0 + n as f32) };
-                    out.push(Eye { who: q, p: (base * d.max(0.5) * enforcer_bonus * m).clamp(0.0, 0.97), duty: Some(si), weight: 1.0 });
+                    // A watchman is looking for it: little escapes one in a small crowd, more in a throng.
+                    let base = if pl.outdoor && trail != Trail::Private { 0.85 } else { 0.9 };
+                    let d = if trail == Trail::Private { 1.0 } else { (CROWD / (CROWD + n as f32)).max(0.4) };
+                    out.push(Eye { who: q, p: (base * d * enforcer_bonus * m).clamp(0.0, 0.97), duty: Some(si), weight: 1.0 });
                 }
             }
         }
@@ -110,7 +113,7 @@ pub(super) fn eyes(w: &World, offender: PersonId, place: PlaceId, trail: Trail, 
     // Others here.
     let (base, dilute) = match trail {
         Trail::Private => (0.85, 1.0),
-        _ => (if pl.outdoor { 0.5 } else { 0.65 }, 8.0 / (8.0 + n as f32)),
+        _ => (if pl.outdoor { 0.5 } else { 0.65 }, CROWD / (CROWD + n as f32)),
     };
     let others = n.saturating_sub(1 + duty.len());
     let mut asked = 0usize;
@@ -138,7 +141,7 @@ pub(super) fn eyes(w: &World, offender: PersonId, place: PlaceId, trail: Trail, 
             let by = w.people_at(street);
             let ns = by.len();
             if ns > 0 {
-                let d = 8.0 / (8.0 + ns as f32);
+                let d = CROWD / (CROWD + ns as f32);
                 let start = offset.wrapping_mul(7) % ns;
                 let first = out.len();
                 let mut taken = 0usize;
@@ -150,8 +153,9 @@ pub(super) fn eyes(w: &World, offender: PersonId, place: PlaceId, trail: Trail, 
                     let Some(per) = w.get_person(q) else { continue };
                     if !looking(w, per) { continue; }
                     let si = units::duty_squad(w, q).filter(|si| units::writ_at(w, &w.polity.squads[*si], place));
-                    let bonus = if si.is_some() { enforcer_bonus } else { 1.0 };
-                    out.push(Eye { who: q, p: (0.12 * d * bonus * m).clamp(0.0, 0.9), duty: si, weight: 1.0 });
+                    // A watchman walking the beat glances into every square he passes; a townsperson seldom.
+                    let (base, dd) = if si.is_some() { (0.35 * enforcer_bonus, d.max(0.4)) } else { (0.12, d) };
+                    out.push(Eye { who: q, p: (base * dd * m).clamp(0.0, 0.9), duty: si, weight: 1.0 });
                     taken += 1;
                 }
                 if taken > 0 && ns > taken + 1 {
@@ -176,10 +180,15 @@ pub(super) fn eyes(w: &World, offender: PersonId, place: PlaceId, trail: Trail, 
 }
 
 /// See `enforce::chance_seen`.
-pub(super) fn chance_seen(w: &World, offender: PersonId, place: PlaceId, trail: Trail, victim: Option<PersonId>) -> f32 {
+pub(super) fn chance_seen(w: &World, offender: PersonId, place: PlaceId, trail: Trail, victim: Option<PersonId>) -> f32 { chance_seen_but(w, offender, place, trail, victim, &[]) }
+/// As `chance_seen`, not counting the eyes of these households (those party to the act).
+pub(super) fn chance_seen_but(w: &World, offender: PersonId, place: PlaceId, trail: Trail, victim: Option<PersonId>, party: &[HouseholdId]) -> f32 {
     if offender.ix() >= w.persons.len() || place.ix() >= w.places.len() || trail == Trail::Paper { return 0.0; }
     let mut unseen = 1.0f32;
-    for e in eyes(w, offender, place, trail, victim, 0) { unseen *= (1.0 - e.p).powf(e.weight); }
+    for e in eyes(w, offender, place, trail, victim, 0) {
+        if party.contains(&w.person(e.who).household) { continue; }
+        unseen *= (1.0 - e.p).powf(e.weight);
+    }
     if trail == Trail::Seen && instruments::marked(w, place, WATCHPOST) { unseen *= 1.0 - instruments::post_notices(w) * scene(w, offender, place, victim).min(1.0); }
     (1.0 - unseen).clamp(0.0, 1.0)
 }
@@ -345,7 +354,7 @@ pub(super) fn local_mut(w: &mut World, jur: JurId) -> Option<&mut Local> {
 }
 
 /// See `enforce::disorder_of`.
-pub(super) fn disorder_of(w: &World, jur: JurId) -> f32 { w.enforce.local.get(jur.ix()).map(|l| (l.rate * 25.0).min(1.0)).unwrap_or(0.0) }
+pub(super) fn disorder_of(w: &World, jur: JurId) -> f32 { w.enforce.local.get(jur.ix()).map(|l| (l.rate * 10.0).min(1.0)).unwrap_or(0.0) }
 
 /// See `enforce::note_theft_at`.
 pub(super) fn note_theft_at(w: &mut World, place: PlaceId, victim: Option<PersonId>, value: f32) {

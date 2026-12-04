@@ -77,7 +77,9 @@ fn negotiate(w: &mut World, payer: PersonId, official: PersonId, stake: f32, sid
     let ban = if matches!(verdict, law::Verdict::Violated(_)) { None } else { ban_on(w, payer, &act) };
     let ojur = jur_of_official(w, official);
     let sup = units::supervision(w, official, ojur);
-    let seen = detect::chance_seen(w, payer, place, Trail::Private, None);
+    // Anyone else about who might see coin change hands (the two households party to it will not tell).
+    let party = [w.person(payer).household, w.person(official).household];
+    let seen = detect::chance_seen_but(w, payer, place, Trail::Private, None, &party);
     // The payer's reckoning: what is kept of the stake, against being found out and what that would bring.
     let (p_caught, cost) = match &ban {
         Some((bsid, _, s, fine)) => {
@@ -92,7 +94,7 @@ fn negotiate(w: &mut World, payer: PersonId, official: PersonId, stake: f32, sid
     w.person_mut(payer).legal.bribes_offered += 1;
     // The official's reckoning: the sum, against being found out (from above, or by anyone who saw) and losing
     // their place and the sum with it.
-    let p_off = 1.0 - (1.0 - sup) * (1.0 - 0.5 * seen);
+    let p_off = 1.0 - (1.0 - sup) * (1.0 - 0.3 * seen);
     let cost_off = dismissal_cost(w, official) + sum;
     let (pname, oname) = (w.person(payer).full_name(), w.person(official).full_name());
     if !decide::would_take_bribe(w, official, sum, p_off, cost_off, sid) {

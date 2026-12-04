@@ -283,6 +283,7 @@ pub fn report_firm_offence(w: &mut World, firm: FirmId, off: Offence) -> bool { 
 /// it, `law::emit(Conviction)`. `by` is the enforcer who brought the case, if any. Also the door for
 /// `statute::Effect::Punish`: punishment with no court, so a `Process` right caps it at a fine. REAL.
 pub fn punish(w: &mut World, p: PersonId, sid: StatuteId, sanction: &Sanction, fine: f32, reason: &str, by: Option<PersonId>) {
+    instruments::refresh(w, false);
     let jur = w.statute(sid).map(|s| s.jur).unwrap_or(w.polity.town);
     let (sanction, fine) = court::within_rights(w, jur, &CourtMode::Summary, sanction, fine);
     punish::carry_out(w, p, sid, &sanction, fine, reason, by, 0.0, false, None);
