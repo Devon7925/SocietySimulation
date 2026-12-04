@@ -308,8 +308,11 @@ fn enforcement_costs_little_per_person() {
     }
 }
 
+/// Acted, offered, taken, exposed, convicted, bribers convicted.
+type Outcomes = (u32, u32, u32, u32, u32, u32);
+
 /// A watchman confronts an offender `cases` times in the town; tally what happens to the bribes.
-fn confrontations(pay: f32, inspectors: usize, disposition: Option<f32>, ban: bool, cases: usize, seed: u64) -> (u32, u32, u32, u32, u32, u32) {
+fn confrontations(pay: f32, inspectors: usize, disposition: Option<f32>, ban: bool, cases: usize, seed: u64) -> Outcomes {
     let mut t = build(600, 3.0, seed);
     let firm = t.watch.unwrap();
     let mut rng = Rng::new(seed ^ 77);
@@ -417,7 +420,7 @@ fn confrontations(pay: f32, inspectors: usize, disposition: Option<f32>, ban: bo
 #[test]
 fn corruption_moves_with_pay_oversight_and_disposition() {
     let cases = 400;
-    let mut rows: Vec<(String, (u32, u32, u32, u32, u32, u32))> = Vec::new();
+    let mut rows: Vec<(String, Outcomes)> = Vec::new();
     for pay in [0.3, 0.6, 1.0, 2.0] { rows.push((format!("pay {pay:.1} x median"), confrontations(pay, 0, None, false, cases, 3))); }
     for (insp, ban) in [(2, false), (8, false), (0, true), (8, true)] { rows.push((format!("pay 0.3, {insp} inspectors{}", if ban { ", bribery banned" } else { "" }), confrontations(0.3, insp, None, ban, cases, 3))); }
     for d in [0.15, 0.5, 0.85] { rows.push((format!("pay 0.6, dispositions {d:.2}"), confrontations(0.6, 0, Some(d), false, cases, 3))); }

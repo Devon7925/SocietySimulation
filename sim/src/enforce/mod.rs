@@ -9,7 +9,7 @@
 //!  * `units`       - squads: who serves, who is on duty where, postings, pay by results, oversight, force;
 //!  * `instruments` - informer rewards, checkpoints, registers, searches, watch-posts, inspectors; the cache;
 //!  * `detect`      - who could see an act and how likely they are to notice; what an offender expects;
-//!                    the paper trail; how disorderly a district is;
+//!    the paper trail; how disorderly a district is;
 //!  * `chain`       - the real chain: witnesses, reports, the enforcer's choice, false charges;
 //!  * `court`       - summary judgment, judges, juries drawn from the district, benches; process rights;
 //!  * `punish`      - carrying out sanctions against persons, households and firms; jail; pardons;

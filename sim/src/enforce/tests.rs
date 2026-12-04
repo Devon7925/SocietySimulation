@@ -693,7 +693,7 @@ fn paper_trails_need_clerks_and_registers_help() {
     assert!(found > 4 && found < 36, "{found}");
     // With no clerks, nothing in the books is found.
     let (w, t) = tiny_world();
-    assert_eq!(paper_chance(&w, TOWN, None) > 0.0, true);
+    assert!(paper_chance(&w, TOWN, None) > 0.0);
     let _ = t;
 }
 
