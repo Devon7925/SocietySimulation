@@ -37,7 +37,7 @@ const MEMORY: usize = 4;
 const ASK_HOSTS: usize = 6;
 
 /// What the way a household is housed now is worth to it a day (see `value::option_worth`).
-fn current_worth(w: &World, h: HouseholdId) -> f32 {
+pub(super) fn current_worth(w: &World, h: HouseholdId) -> f32 {
     let hh = &w.households[h.ix()];
     match hh.housing {
         Housing::Unit { unit } => {
@@ -49,7 +49,7 @@ fn current_worth(w: &World, h: HouseholdId) -> f32 {
         }
         Housing::Guest { host, .. } => {
             let board = w.households.get(host.ix()).and_then(|x| x.home.lodgers.iter().find(|(g, _)| *g == h)).map(|(_, b)| *b).unwrap_or(0.0);
-            option_worth(w, h, w.home_unit_of(h), people_under(w, h), board)
+            match w.home_unit_of(h) { Some(u) => value::guest_worth(w, h, u, people_under(w, h), board), None => 0.0 }
         }
         Housing::Nightly { unit } => option_worth(w, h, Some(unit), hh.members.len(), w.units[unit.ix()].ask),
         Housing::Rough => 0.0,
@@ -78,8 +78,9 @@ pub fn would_host(w: &World, host: HouseholdId, guest: HouseholdId) -> Option<f3
     let regard = gh.members.iter().map(|m| crate::decide::regard(w, head, *m)).fold(0.0f32, f32::max);
     let now = people_under(w, host);
     let (before, after) = if staying { (now - gh.members.len(), now) } else { (now, now + gh.members.len()) };
-    let burden = shelter_worth(w, host) * (quality_for(w, unit, before) - quality_for(w, unit, after)).max(0.0);
-    let their_gain = shelter_worth(w, guest) * quality_for(w, unit, after);
+    let worth = shelter_worth(w, host);
+    let burden = worth * (quality_for(w, unit, before) - quality_for(w, unit, after)).max(0.0) + worth * value::GUEST_BOTHER * gh.members.len() as f32;
+    let their_gain = shelter_worth(w, guest) * quality_for(w, unit, after) * value::UNDER_ANOTHERS_ROOF;
     let weariness = 1.0 + since / 14.0;
     if regard * their_gain >= (burden + 0.02 * w.day_wage()) * weariness { return Some(0.0); }
     // As lodgers: only where there is room, and for board worth the trouble.
@@ -149,7 +150,7 @@ fn options(w: &mut World, h: HouseholdId) -> Vec<(HomeOption, f32)> {
         if Some(host) == current_host { continue; }
         let Some(board) = would_host(w, host, h) else { continue };
         let Some(unit) = w.home_unit_of(host) else { continue };
-        let worth = option_worth(w, h, Some(unit), people_under(w, host) + members, board);
+        let worth = value::guest_worth(w, h, unit, people_under(w, host) + members, board);
         out.push((HomeOption::Guest { host, board }, worth));
     }
     // Something to buy, for those who could pay or borrow for it.

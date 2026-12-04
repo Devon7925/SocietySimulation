@@ -10,7 +10,7 @@ use crate::types::*;
 
 /// Share of what comes in a day that being well housed (rather than not at all) is worth to a household that
 /// cares middling for comfort: those who care more for comfort value it more.
-pub const SHELTER_SHARE: f32 = 0.45;
+pub const SHELTER_SHARE: f32 = 0.5;
 
 /// People sleeping under the roof a household sleeps under: its own members, and the hosts' and every guest's,
 /// if it is a guest or a host. Bounded by the guests of one dwelling.
@@ -40,14 +40,16 @@ pub fn shelter_worth(w: &World, h: HouseholdId) -> f32 {
 }
 
 /// How good a place to rest a unit would be for `people` sleeping in it: its quality, worn by the building's
-/// condition, shared out as it is crowded, and as pleasant as the neighbourhood is.
+/// condition, shared out as it is crowded, and as pleasant as the neighbourhood is; measured against the plain
+/// house this world's households were founded in (1 = as good a roof as that, new).
 pub fn quality_for(w: &World, unit: UnitId, people: usize) -> f32 {
     let Some(u) = w.units.get(unit.ix()) else { return 0.0 };
     let b = &w.buildings[u.building.ix()];
     if !b.standing { return 0.0; }
     let crowd = (people as f32 / 4.0).max(1.0);
     let amenity = public::effect_at(w, b.place, PlaceEffect::Amenity).clamp(0.3, 3.0);
-    u.quality * (0.4 + 0.6 * b.condition.clamp(0.0, 1.0)) / crowd.sqrt() * amenity
+    let plain = w.codex.buildings.get(w.codex.landmarks.house.ix()).map(|t| t.quality).filter(|q| *q > 0.0).unwrap_or(1.0);
+    u.quality / plain * (0.4 + 0.6 * b.condition.clamp(0.0, 1.0)) / crowd.sqrt() * amenity
 }
 
 /// What the walk to work from a place would cost the household a day, in coins: each adult's engagements, there
@@ -82,6 +84,19 @@ pub fn option_worth(w: &World, h: HouseholdId, unit: Option<UnitId>, people: usi
     let Some(unit) = unit else { return 0.0 };
     let place = w.unit_place(unit);
     shelter_worth(w, h) * quality_for(w, unit, people) - cost_per_day.max(0.0) * dearness(w, h) - commute(w, h, place)
+}
+
+/// What living under another household's roof is worth against the same roof of one's own: there is no room
+/// that is theirs, no say in the house, and the hosts' patience to mind.
+pub const UNDER_ANOTHERS_ROOF: f32 = 0.6;
+/// What each guest costs a host a day besides crowding (the house no longer its own), as a share of what its roof
+/// is worth to it.
+pub const GUEST_BOTHER: f32 = 0.08;
+
+/// As `option_worth`, for staying as guests (or lodgers) under another's roof, paying `board` a day.
+pub fn guest_worth(w: &World, h: HouseholdId, unit: UnitId, people: usize, board: f32) -> f32 {
+    let place = w.unit_place(unit);
+    shelter_worth(w, h) * quality_for(w, unit, people) * UNDER_ANOTHERS_ROOF - board.max(0.0) * dearness(w, h) - commute(w, h, place)
 }
 
 /// How many days of the future a household looks to when it weighs a cost now against coins a day later (a

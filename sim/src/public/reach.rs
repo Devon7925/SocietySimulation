@@ -115,9 +115,13 @@ pub(super) fn rebuild(w: &mut World) {
     for s in &w.public.strikes {
         let Some(def) = w.codex.hazards.get(s.hazard.ix()) else { continue };
         if def.kind != crate::codex::HazardKind::Inundation { continue; }
+        // What blunts it there lowers the water: a dyke that averts two thirds of the harm keeps all but the lowest
+        // third of the low ground dry.
         for (p, f) in flooded.iter_mut().enumerate() {
             let pos = w.places[p].pos;
-            if w.map.height_at(pos.0, pos.1) < def.below && !matches!(w.places[p].kind, PlaceKind::Gate) { *f = true; }
+            let k = if s.hazard.ix() < nh { shield[p * nh + s.hazard.ix()] } else { 1.0 };
+            let line = def.below - (1.0 - k.clamp(0.0, 1.0)) * (def.below + 1.0);
+            if w.map.height_at(pos.0, pos.1) < line && !matches!(w.places[p].kind, PlaceKind::Gate) { *f = true; }
         }
     }
     let ps = &mut w.public;

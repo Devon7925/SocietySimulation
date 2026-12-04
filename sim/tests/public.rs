@@ -15,6 +15,49 @@ fn a_synthetic_town_is_sound() {
     assert!(w.persons.len() >= 590 && !t.works.is_empty(), "{} people, {} works, {} parcels", w.persons.len(), t.works.len(), w.parcels.len());
 }
 
+/// Share of the shielding works' upkeep that the town's own subscriptions raise, with no agency keeping them, after
+/// some weeks of households and firms weighing their part. (share raised, the works' worth to the town over their
+/// upkeep, payers)
+fn subscribed_share(seed: u64, people: u32, community: f32, weeks: u32) -> (f32, f32, usize) {
+    let codex = generate(seed, GenOptions::default());
+    let mut spec = Spec::new(seed, people);
+    spec.shields = Shields::All;
+    let (mut w, t) = harness::town(codex, &spec);
+    society::public::dissolve_agency(&mut w, "The Keepers of the Works");
+    let k = society::types::Pref::Community as usize;
+    for p in w.persons.iter_mut() { p.prefs.0[k] = (community + (p.prefs.0[k] - 0.5) * 0.4).clamp(0.0, 1.0); }
+    for _ in 0..weeks * 7 { harness::day(&mut w, 1.0); }
+    let (mut need, mut paid, mut worth) = (0.0, 0.0, 0.0);
+    for (_, b) in &t.works {
+        need += society::housing::upkeep_cost(&w, *b).coins;
+        paid += society::public::subscribed(&w, *b);
+        worth += w.public.worth.iter().find(|(x, _, _)| x == b).map(|(_, v, _)| *v).unwrap_or(0.0);
+    }
+    let payers = w.public.subscriptions.len();
+    let bad = check(&w);
+    assert!(bad.is_empty(), "{:?}", &bad[..bad.len().min(6)]);
+    (paid / need.max(1e-6), worth / need.max(1e-6), payers)
+}
+
+#[test]
+fn private_provision_falls_short_as_the_town_free_rides() {
+    let (paid, worth, payers) = subscribed_share(3, 600, 0.5, 3);
+    println!("600 people, middling care for neighbours: subscriptions raise {:.0}% of the works' upkeep; the works are worth {:.2}x their upkeep to those they reach; {payers} payers", paid * 100.0, worth);
+    assert!(paid < 1.0, "nobody is made to, and nobody does, pay for all of it");
+}
+
+#[test]
+#[ignore]
+fn free_riding_print() {
+    let seed: u64 = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
+    for people in [300u32, 1000, 3000] {
+        for community in [0.1f32, 0.5, 0.9] {
+            let (paid, worth, payers) = subscribed_share(seed, people, community, 4);
+            println!("{people:>5} people, mean care for neighbours {community:.1}: subscriptions raise {:>5.1}% of upkeep (works worth {:.2}x upkeep to the town), {payers} payers", paid * 100.0, worth);
+        }
+    }
+}
+
 #[test]
 #[ignore]
 fn shield_works_cost_print() {
@@ -33,15 +76,33 @@ fn hazard_costs_print() {
     let seeds: u64 = std::env::var("SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(4);
     let people: u32 = std::env::var("PEOPLE").ok().and_then(|s| s.parse().ok()).unwrap_or(1000);
     let years: u32 = std::env::var("YEARS").ok().and_then(|s| s.parse().ok()).unwrap_or(10);
+    // Per kind: (hazards seen, sum of unshielded share, sum of shielded share, sum of cost share, works that paid, deaths/yr/1000, strikes/yr)
+    let mut by_kind: Vec<(String, u32, f32, f32, f32, u32, f32, f32)> = Vec::new();
+    let (mut total_none, mut total_all, mut felt_none, mut felt_all, mut towns) = (0.0, 0.0, 0.0, 0.0, 0.0);
     for seed in 1..=seeds {
         let codex = generate(seed, GenOptions::default());
-        for sh in [Shields::None, Shields::All] {
-            let c = harness::hazard_costs(&codex, seed, people, years, sh);
-            let wage = codex.base_wage;
-            for (hz, kind, h, cost) in &c.hazards {
-                println!("seed {seed} {:?} {:?} {:?}: strikes {}/{}y loss/yr {:.0} = {:.2}% of product; shield cost/yr {:.0}; sick {} touched {} deaths {} ruined {}", sh, hz, kind, h.strikes, c.years, h.coins(wage) / c.years as f32, 100.0 * h.coins(wage) / c.years as f32 / c.product, cost, h.fell_sick, h.touched, h.deaths, h.buildings_ruined);
-            }
-            println!("seed {seed} {:?}: felt {:.2}% of income", sh, 100.0 * c.felt / c.income.max(1.0));
+        let none = harness::hazard_costs(&codex, seed, people, years, Shields::None);
+        let all = harness::hazard_costs(&codex, seed, people, years, Shields::All);
+        let wage = codex.base_wage;
+        let y = years as f32;
+        towns += 1.0;
+        felt_none += none.felt / none.income.max(1.0);
+        felt_all += all.felt / all.income.max(1.0);
+        for (a, b) in none.hazards.iter().zip(all.hazards.iter()) {
+            let (un, sh, cost) = (a.2.coins(wage) / y / none.product, b.2.coins(wage) / y / all.product, b.3 / all.product);
+            total_none += un;
+            total_all += sh + cost;
+            let name = format!("{:?}", a.1);
+            println!("seed {seed:>3} {name:<12} strikes/yr {:.2} unshielded {:>6.2}% shielded {:>6.2}% shields cost {:>6.2}% deaths/yr {:.1}", a.2.strikes as f32 / y, 100.0 * un, 100.0 * sh, 100.0 * cost, a.2.deaths as f32 / y);
+            let i = match by_kind.iter().position(|k| k.0 == name) { Some(i) => i, None => { by_kind.push((name, 0, 0.0, 0.0, 0.0, 0, 0.0, 0.0)); by_kind.len() - 1 } };
+            let k = &mut by_kind[i];
+            k.1 += 1; k.2 += un; k.3 += sh; k.4 += cost; if un - sh > cost && cost > 0.0 { k.5 += 1; } k.6 += a.2.deaths as f32 / y * 1000.0 / people as f32; k.7 += a.2.strikes as f32 / y;
         }
     }
+    println!("\nper kind over {seeds} worlds of {people} people, {years} years each (shares of a year's product):");
+    for k in &by_kind {
+        let n = k.1 as f32;
+        println!("  {:<12} in {:>2} worlds: strikes/yr {:.2}, unshielded loss {:.2}%, shielded {:.2}% + shields' cost {:.2}%, works paid for themselves in {}/{}, deaths/yr per 1000 {:.2}", k.0, k.1, k.7 / n, 100.0 * k.2 / n, 100.0 * k.3 / n, 100.0 * k.4 / n, k.5, k.1, k.6 / n);
+    }
+    println!("  all hazards: unshielded {:.2}% a year; shielded, cost of shields included, {:.2}%; harm felt {:.2}% of income unshielded, {:.2}% shielded", 100.0 * total_none / towns, 100.0 * total_all / towns, 100.0 * felt_none / towns, 100.0 * felt_all / towns);
 }

@@ -298,6 +298,7 @@ pub fn would_build(w: &mut World, owner: Owner) -> Option<Plan> {
     if parcels.is_empty() { return None; }
     let rate = tenancy::owner_rate(w, owner);
     let lives_here = match owner { Owner::Household(h) => !matches!(w.households[h.ix()].housing, Housing::Unit { unit } if w.unit_owner(unit) == owner), _ => false };
+    let here = match owner { Owner::Household(h) => super::seek::current_worth(w, h), _ => 0.0 };
     let mut best: Option<Plan> = None;
     let types: Vec<BuildingTypeId> = w.codex.buildings.iter().filter(|t| matches!(t.class, BuildingClass::Dwelling | BuildingClass::Lodging) && w.codex.building_known(t.id)).map(|t| t.id).collect();
     for (p, land) in parcels {
@@ -319,8 +320,11 @@ pub fn would_build(w: &mut World, owner: Owner) -> Option<Plan> {
                 if lives_here && t.class == BuildingClass::Dwelling {
                     if let Owner::Household(h) = owner {
                         // One unit is their own home: worth to them what a roof of that quality is, not its rent.
-                        let mine = shelter_worth(w, h) * t.quality.max(0.05) * amenity;
-                        per_day += mine - rent_q * t.quality.max(0.05) * amenity * occupancy;
+                        let plain = w.codex.building(w.codex.landmarks.house).quality.max(0.05);
+                        let mine = shelter_worth(w, h) * t.quality.max(0.05) / plain * amenity;
+                        // Against what they have now: a roof of their own is worth what it is to live in, less what
+                        // their present way of being housed already gives them.
+                        per_day += mine - rent_q * t.quality.max(0.05) * amenity * occupancy - here.max(0.0);
                     }
                 }
                 let total = cost + land;
@@ -356,7 +360,8 @@ pub(super) fn develop(w: &mut World) {
         let purse = w.purse(o);
         if purse < w.day_wage() * 20.0 { continue; }
         let Some(plan) = would_build(w, o) else { continue };
-        if purse < plan.land + plan.cost * 0.5 { continue; }
+        // The whole of it must be to hand, or lent on the building to be.
+        if purse < plan.land + plan.cost && crate::economy::loan_offer(w, o, plan.land + plan.cost - purse, None).is_none() { continue; }
         if plan.land > 0.0 {
             if let Some(p) = w.answerable(o) {
                 let mut act = Act::new(Action::OwnProperty, w.street_of(w.parcels[plan.parcel.ix()].jur), plan.land).parcel(plan.parcel);

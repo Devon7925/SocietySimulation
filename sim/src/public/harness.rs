@@ -332,7 +332,7 @@ pub fn stand_in(w: &mut World, income: f32) {
         if health < 75.0 { crate::life::add_want(w, PersonId(p as u32), Want::Health, 80.0 - health); }
     }
     // A day's living, bought from outside.
-    let living = 0.25 * w.day_wage();
+    let living = 0.12 * w.day_wage();
     for h in 0..w.households.len() {
         let n = w.households[h].members.len() as f32;
         if n <= 0.0 { continue; }

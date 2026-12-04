@@ -22,7 +22,7 @@ pub(super) fn book(w: &World, unit: UnitId) -> UnitBook { w.housing.book.get(uni
 /// as a trade, the state only its upkeep and a little over.
 pub(super) fn owner_rate(w: &World, o: Owner) -> f32 {
     match o {
-        Owner::Household(h) => { let patience = w.head_of(h).map(|p| w.person(p).prefs[Pref::Patience]).unwrap_or(0.5); 0.06 + 0.14 * (1.0 - patience) }
+        Owner::Household(h) => { let patience = w.head_of(h).map(|p| w.person(p).prefs[Pref::Patience]).unwrap_or(0.5); 0.04 + 0.1 * (1.0 - patience) }
         Owner::Firm(_) => 0.12,
         Owner::State(_) => 0.03,
         Owner::None => 0.1,
@@ -60,24 +60,31 @@ pub(super) fn level_of(w: &World, o: Owner) -> f32 { w.housing.landlords.iter().
 
 /// What the owner asks for a unit just now: anchor times its level, less its markdown for standing empty.
 pub(super) fn ask_now(w: &World, unit: UnitId) -> f32 {
-    let bk = book(w, unit);
-    let anchor = if bk.anchor > 0.0 { bk.anchor } else { anchor_of(w, w.units[unit.ix()].building) };
-    anchor * level_of(w, w.unit_owner(unit)) * (1.0 - bk.cut)
+    anchor(w, unit) * level_of(w, w.unit_owner(unit)) * (1.0 - book(w, unit).cut)
 }
 
 /// Keep the book as long as the units, anchoring units never reckoned. Cheap when nothing is new.
 pub(super) fn sync_book(w: &mut World) {
-    let old = w.housing.book.len();
-    if old >= w.units.len() { return; }
     let day = w.day();
-    w.housing.book.resize(w.units.len(), UnitBook::default());
+    if w.housing.book.len() < w.units.len() {
+        let old = w.housing.book.len();
+        w.housing.book.resize(w.units.len(), UnitBook::default());
+        for u in old..w.units.len() { w.housing.book[u].vacant_since = day; }
+    }
+    // Units never reckoned (new, or their book grown by another door). Walks the book once.
     let mut seen: Vec<BuildingId> = Vec::new();
-    for u in old..w.units.len() {
+    for u in 0..w.units.len() {
+        if w.housing.book[u].anchor > 0.0 { continue; }
         let b = w.units[u].building;
         if seen.last() != Some(&b) { seen.push(b); }
-        w.housing.book[u].vacant_since = day;
     }
     for b in seen { if w.buildings[b.ix()].standing { anchor_building(w, b); } }
+}
+
+/// What the owner reckons a unit ought to earn a day (its book, or reckoned now).
+pub(super) fn anchor(w: &World, unit: UnitId) -> f32 {
+    let a = book(w, unit).anchor;
+    if a > 0.0 { a } else { anchor_of(w, w.units[unit.ix()].building) }
 }
 
 /// Owners offer what stands empty: a dwelling held by an owner who does not live in it goes on the list to let,
@@ -154,7 +161,7 @@ pub(super) fn weekly(w: &mut World) {
         let Tenure::Lease { tenant: Owner::Household(_), rent, since, arrears } = w.units[u].tenure else { continue };
         let uid = UnitId(u as u32);
         if !w.buildings[w.units[u].building.ix()].standing { continue; }
-        let target = book(w, uid).anchor.max(0.05) * level_of(w, w.unit_owner(uid));
+        let target = anchor(w, uid) * level_of(w, w.unit_owner(uid));
         let new = rent + (target - rent).clamp(-0.1 * rent, 0.1 * rent);
         if let Tenure::Lease { tenant, .. } = w.units[u].tenure { w.units[u].tenure = Tenure::Lease { tenant, rent: new, since, arrears }; }
         w.units[u].ask = target;

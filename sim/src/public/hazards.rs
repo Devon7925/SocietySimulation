@@ -52,11 +52,11 @@ const PRIOR_DAYS: f32 = 2.0 * DAYS_PER_YEAR as f32;
 /// Raiders an incursion brings, per adult in the town, at full severity (they come for what there is to take).
 const RAIDERS_PER_ADULT: f32 = 0.5;
 /// What one unarmed adult, one armed with something that adds might, and one of the watch count for against them.
-const UNARMED: f32 = 0.05;
+const UNARMED: f32 = 0.01;
 const ARMED: f32 = 1.0;
 const WATCHMAN: f32 = 8.0;
 /// Of those a sickness lays low, the share it kills at full severity, before frailty and the town's healing.
-const FATALITY: f32 = 0.06;
+const FATALITY: f32 = 0.03;
 /// Years of what someone earned that a death is reckoned to lose (`Harm::lives_lost`).
 pub const LIFE_YEARS: f32 = 10.0;
 
@@ -286,6 +286,12 @@ fn sickness_day(w: &mut World, s: &Strike, def: &HazardDef, first: bool) {
     let days = def.days.max(1) as f32;
     let mut sick = vec![false; w.persons.len()];
     for x in &w.public.sick { if let Some(f) = sick.get_mut(x.person.ix()) { *f = true; } }
+    // How much of the town is down with it: what anyone may catch going about.
+    let present = w.persons.iter().filter(|p| p.present).count().max(1) as f32;
+    let town = w.public.sick.iter().filter(|x| x.hazard == s.hazard).count() as f32 / present;
+    let index_days = days.min(3.0);
+    let new_cases = (day - s.began) < index_days as i32;
+    let _ = first;
     for h in 0..w.households.len() {
         let hid = HouseholdId(h as u32);
         let members = w.members(hid);
@@ -293,7 +299,9 @@ fn sickness_day(w: &mut World, s: &Strike, def: &HazardDef, first: bool) {
         let place = exposed_at(w, hid);
         let blunt = (shield_at(w, place, s.hazard) * effect_at(w, place, PlaceEffect::Contagion) * own_shield(w, hid, s.hazard)).clamp(0.0, 3.0);
         let sick_here = members.iter().filter(|m| sick[m.ix()]).count() as f32;
-        let p = if first { s.severity * 0.35 } else { 0.5 * s.severity / days + 0.3 * sick_here / members.len() as f32 } * blunt;
+        // Those it falls on of itself (its severity's share, over its first days), and those who catch it from the
+        // sick at home and about the town.
+        let p = ((if new_cases { s.severity / index_days } else { 0.0 }) + 0.25 * sick_here / members.len() as f32 + 0.05 * town) * blunt;
         if p <= 0.0 { continue; }
         for m in members {
             if sick[m.ix()] || !w.rng.chance(p.min(1.0)) { continue; }
@@ -415,7 +423,7 @@ fn flood_day(w: &mut World, s: &Strike, def: &HazardDef) {
         let x = harm_mut(w, s.hazard);
         x.stock_lost += goods;
         x.walls_lost += (before - after).max(0.0);
-        x.work_lost += staff * shift * 5.0 / 7.0;
+        x.work_lost += staff * shift * 5.0 / 7.0 * k;
     }
 }
 
