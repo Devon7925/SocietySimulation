@@ -23,6 +23,10 @@ const BLAMED: f32 = 56.0;
 const SETTLED: i32 = 7;
 /// How much of a burden still weighs on someone who has slipped out from under it.
 const EVADED: f32 = 0.25;
+/// Nights between one person's re-reckonings of what a statute plainly costs them (staggered over people and
+/// statutes). `law::direct_impact` walks the whole town for some clauses (a ban on theft weighs everyone's wishes),
+/// so this is what bounds the nightly cost of opinions.
+const RECKON: u32 = 10;
 
 fn find(w: &World, sid: StatuteId) -> Option<&Statute> {
     w.statute(sid).or_else(|| w.polity.bills.iter().find(|b| b.statute.id == sid).map(|b| &b.statute))
@@ -101,7 +105,7 @@ pub fn nightly(w: &mut World) {
             };
             // What it plainly costs or pays them, re-reckoned every few days (the reckoning is not cheap).
             let known = w.persons[i].mind.lived[li].known;
-            if !known || (!fork && (day as u32).wrapping_add(pid.0).wrapping_add(sid.0) % 3 == 0) {
+            if !known || (!fork && (day as u32).wrapping_add(pid.0).wrapping_add(sid.0) % RECKON == 0) {
                 let s = &w.statutes[ix];
                 let mut d = law::direct_impact(w, pid, s) / daily;
                 if day - s.enacted_day.unwrap_or(day) >= SETTLED && (pays[k] || bans[k]) {
@@ -119,6 +123,8 @@ pub fn nightly(w: &mut World) {
             let lived = (DIRECT * l.direct + l.hit + 6.0 * (total - l.wb_at) * fresh).tanh();
             let op = match w.persons[i].opinion(sid) {
                 Some(o) => o + DRIFT * (lived - o),
+                // A first view: with no forecast to read, what it plainly does to them (just reckoned above).
+                None if forecast::stored(w, sid).is_none() => (DIRECT * l.direct).tanh(),
                 None => foresee(w, pid, sid).unwrap_or(lived),
             }.clamp(-1.0, 1.0);
             let p = &mut w.persons[i];

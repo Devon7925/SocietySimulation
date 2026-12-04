@@ -145,9 +145,9 @@ fn guests_live_in_their_hosts_house() {
     let mut w = town(3, 400);
     let guest = w.persons.iter().find(|p| p.present && matches!(w.households[p.household.ix()].housing, Housing::Guest { .. })).map(|p| p.id);
     let Some(g) = guest else { return };
-    let host_home = w.home_of(g).unwrap();
     let mut home_slots = 0;
-    for _ in 0..SLOTS_PER_DAY { engine::step(&mut w); if w.person(g).loc == host_home && w.is_night() { home_slots += 1; } }
+    // (Housing may settle the household elsewhere: wherever they are put up, that is where they sleep.)
+    for _ in 0..SLOTS_PER_DAY { engine::step(&mut w); if Some(w.person(g).loc) == w.home_of(g) && w.is_night() { home_slots += 1; } }
     assert!(home_slots > 10, "the guest is not sleeping at their hosts': {home_slots}");
 }
 
