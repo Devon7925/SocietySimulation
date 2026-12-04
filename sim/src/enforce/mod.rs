@@ -166,6 +166,11 @@ pub struct EnforceState {
     /// How deep the chain has called itself (a bribe reported, a duty to inform): bounded.
     #[serde(skip)]
     pub depth: u8,
+    // integration:
+    /// The law is weighing a bribe's offer (`bribe::negotiate`): a breach it reports is held back, not put to the
+    /// chain; the negotiation pursues the offer once, when it knows what came of it. Never true between calls.
+    #[serde(skip)]
+    pub holding_offer: bool,
 }
 
 /// Per-person state: for enforcers, their tally toward quotas and so on. Extend freely.
@@ -269,7 +274,10 @@ pub fn chance_seen(w: &World, offender: PersonId, place: PlaceId, trail: Trail, 
 /// the watch as fast as word travels; whether a bribe changes hands (`offer_bribe`); then the court of the
 /// jurisdiction (summary, judge, jury or bench: `decide::would_convict`); then `punish`. Returns true if the
 /// offender was stopped in the act (so the act itself did not go ahead). REAL.
-pub fn report_offence(w: &mut World, off: Offence) -> bool { chain::report_offence(w, off, None) }
+pub fn report_offence(w: &mut World, off: Offence) -> bool {
+    if w.enforce.holding_offer { return false; }
+    chain::report_offence(w, off, None)
+}
 
 /// As `report_offence`, for something a firm did (a plan's quota missed, a price rule or a zone broken, a
 /// nuisance): `off.offender` is whoever the statute's `who` makes answer for it (the manager, an owner), and the

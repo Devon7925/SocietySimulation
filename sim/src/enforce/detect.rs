@@ -319,7 +319,7 @@ pub(super) fn detection_chance(w: &World, offender: PersonId, sid: StatuteId, pl
 pub(super) fn register_of(w: &World, sid: StatuteId, clause: usize) -> Option<Register> {
     Some(match w.statute(sid)?.clauses.get(clause)? {
         Clause::Conduct(c) => match c.action {
-            Action::HaveChild | Action::Marry => Register::Births,
+            Action::HaveChild | Action::Marry | Action::Divorce => Register::Births,
             Action::OwnProperty | Action::Build => Register::Property,
             Action::Work | Action::Employ | Action::HoldJob | Action::PublicLabor => Register::Employment,
             Action::Buy | Action::Sell | Action::Produce => Register::Trade,

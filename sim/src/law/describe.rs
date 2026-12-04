@@ -87,7 +87,7 @@ fn act_phrase(a: Action) -> &'static str {
         Action::Let => "let a dwelling or room", Action::Lodge => "take a room by the night or lodge as a guest", Action::Lend => "lend money", Action::Borrow => "borrow money",
         Action::Work => "work", Action::Employ => "employ someone", Action::BeOutside => "be out of doors", Action::Visit => "go to a place", Action::Dwell => "make their home somewhere",
         Action::Protest => "protest", Action::OwnProperty => "come to own land, a building or a firm", Action::Emigrate => "leave the town for good", Action::Immigrate => "settle in the town",
-        Action::HaveChild => "have a child", Action::Marry => "marry", Action::Steal => "steal", Action::Forage => "forage on land they do not own", Action::Bribe => "offer a bribe to anyone in office",
+        Action::HaveChild => "have a child", Action::Marry => "marry", Action::Divorce => "divorce", Action::Steal => "steal", Action::Forage => "forage on land they do not own", Action::Bribe => "offer a bribe to anyone in office",
         Action::TakeBribe => "take a bribe", Action::StandForOffice => "stand for office", Action::Petition => "sign or raise a petition", Action::FoundParty => "found a party", Action::JoinParty => "join a party",
         Action::AttendSchool => "take lessons", Action::HoldJob => "hold at least one engagement", Action::PublicLabor => "do public labour", Action::Attend => "attend", Action::Vote => "vote", Action::Inform => "inform",
     }

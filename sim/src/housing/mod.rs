@@ -508,6 +508,8 @@ pub fn fall(w: &mut World, building: BuildingId) {
 /// roof look for one (`seek`), and a few of the rest look for something better; those with coin and reason
 /// weigh building or buying.
 pub fn start_of_day(w: &mut World) {
+    // A driver that steps whole days never reaches the rising hour: the night before last is over by now.
+    give_up_rooms(w);
     // The rooms taken so far are last night's: their lodgers are asleep in them, and keep them until the rising hour.
     w.housing.rooms_ending = w.housing.rooms_taken.clone();
     let day = w.day();
@@ -531,6 +533,11 @@ pub fn start_of_day(w: &mut World) {
 /// another or find better. O(1) on every other slot; bounded by the rooms taken at that one.
 pub fn on_slot(w: &mut World) {
     if w.housing.rooms_ending.is_empty() || w.slot != w.slot_at(w.rise_hour()) { return; }
+    give_up_rooms(w);
+}
+
+/// The rooms of `HousingState::rooms_ending` are given up: free again, their lodgers out on the street.
+fn give_up_rooms(w: &mut World) {
     let ending = std::mem::take(&mut w.housing.rooms_ending);
     for (unit, h) in ending {
         if !w.housing.rooms_taken.contains(&(unit, h)) { continue; }

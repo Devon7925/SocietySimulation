@@ -238,6 +238,8 @@ pub fn day(w: &mut World, s: &mut Synth) {
             crate::life::start_of_day(w);
             morning(w, s);
         }
+        // integration: rooms by the night are given up at the rising hour, as the engine does.
+        crate::housing::on_slot(w);
         let slot = w.slot;
         for p in w.wheel.take_due(slot) {
             let Some(per) = w.persons.get(p.ix()) else { continue };

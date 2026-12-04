@@ -392,7 +392,7 @@ fn charge_name(a: Action) -> &'static str {
         Action::Consume => "taking what is forbidden", Action::Practise => "a forbidden practice", Action::Work => "working when forbidden", Action::Employ => "unlawful hiring",
         Action::BeOutside => "being out of doors", Action::Visit => "being where it is forbidden", Action::Protest => "protesting",
         Action::OwnProperty => "unlawful ownership", Action::Emigrate => "trying to leave", Action::Immigrate => "unlawful entry",
-        Action::HaveChild => "having a child", Action::Marry => "an unlawful marriage", Action::Steal => "theft", Action::Forage => "foraging",
+        Action::HaveChild => "having a child", Action::Marry => "an unlawful marriage", Action::Divorce => "an unlawful divorce", Action::Steal => "theft", Action::Forage => "foraging",
         Action::Bribe => "offering a bribe", Action::TakeBribe => "taking a bribe", Action::StandForOffice => "standing for office", Action::Petition => "petitioning",
         _ => "breaking the law",
     }

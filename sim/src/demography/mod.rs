@@ -445,6 +445,23 @@ mod tests {
         assert_eq!(w.demo.deaths, 1);
     }
 
+    /// Leaving a marriage is its own act before the law (`Action::Divorce`), not a marriage of negative worth: a ban on
+    /// it is not a ban on marrying, nor the other way about.
+    #[test]
+    fn divorce_is_its_own_act_before_the_law() {
+        let (mut w, t) = tiny_world();
+        let leaver = t.owner;
+        let place = w.person(leaver).loc;
+        let mut act = crate::statute::Act::new(crate::statute::Action::Divorce, place, 1.0);
+        act.other = Some(t.spouse);
+        assert_eq!(crate::law::attempt(&mut w, leaver, &act), crate::law::Verdict::Lawful);
+        crate::law::enact(&mut w, ban(crate::statute::Action::Marry, "true", 1000.0), "test");
+        assert_eq!(crate::law::attempt(&mut w, leaver, &act), crate::law::Verdict::Lawful, "a ban on marrying does not reach a divorce");
+        let sid = crate::law::enact(&mut w, ban(crate::statute::Action::Divorce, "subject.age > 0", 1000.0), "test");
+        let v = crate::law::attempt(&mut w, leaver, &act);
+        assert!(matches!(v, crate::law::Verdict::Refrained(s) | crate::law::Verdict::Violated(s) | crate::law::Verdict::Stopped(s) if s == sid), "{v:?}");
+    }
+
     #[test]
     fn the_last_to_leave_carries_the_purse_out() {
         let (mut w, t) = tiny_world();

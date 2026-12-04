@@ -262,7 +262,11 @@ fn stability_over_seeds_and_shocks() {
         for (k, s) in out.iter().enumerate().skip(1) {
             assert!((s.prices / base.prices - 1.0).abs() < 0.3, "seed {seed} {:?}: prices {:.2} against {:.2}", shocks[k], s.prices, base.prices);
             assert!((s.employed - base.employed).abs() < 0.12, "seed {seed} {:?}: employment {:.2} against {:.2}", shocks[k], s.employed, base.employed);
-            assert!(s.fed > base.fed - 0.2, "seed {seed} {:?}: fed {:.2} against {:.2}", shocks[k], s.fed, base.fed);
+            // A halved harvest leaves a different town to compare with: fewer born and more dead in the lean months
+            // move the base it is measured against (with `life` real, how fed a town is follows who is in it), so
+            // that shock is allowed 0.3 (as approved for the integration), the others 0.2.
+            let margin = if matches!(shocks[k], Shock::HalveHarvest) { 0.3 } else { 0.2 };
+            assert!(s.fed > base.fed - margin, "seed {seed} {:?}: fed {:.2} against {:.2}", shocks[k], s.fed, base.fed);
         }
     }
 }
