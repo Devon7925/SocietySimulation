@@ -31,13 +31,7 @@ fn rents_and_vacancy_follow_scarcity() {
         spec.dwellings_per_household = ratio;
         spec.landlord_share = 0.5;
         let (mut w, _) = harness::town(codex.clone(), &spec);
-        for d in 0..84 {
-            if d % 21 == 0 {
-                let leased: Vec<&Unit> = w.units.iter().filter(|u| matches!(u.tenure, Tenure::Lease { tenant: Owner::Household(_), .. })).take(3).collect();
-                for u in leased { let Tenure::Lease { rent, .. } = u.tenure else { continue }; let b = &w.housing.book[u.id.ix()]; println!("    day {d} unit {}: rent {rent:.2} ask {:.2} anchor {:.2} cut {:.2} level {:.2}", u.id.0, u.ask, b.anchor, b.cut, w.housing.landlords.iter().find(|l| l.owner == w.buildings[u.building.ix()].owner).map(|l| l.level).unwrap_or(-1.0)); }
-            }
-            harness::day(&mut w, 1.0);
-        }
+        run(&mut w, 84, 1.0);
         let (rent, vacancy) = rents(&w);
         let c = counts(&w);
         let house = w.codex.landmarks.house;

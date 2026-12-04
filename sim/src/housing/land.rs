@@ -99,9 +99,12 @@ pub(super) fn weekly(w: &mut World) {
 /// Owners put up for sale land they are not using and would rather have the coin for: the town its empty parcels
 /// (so that anyone may build), a household that is hard up its land and the buildings it does not live in.
 fn list_idle(w: &mut World) {
+    let mut busy = vec![false; w.parcels.len()];
+    for p in &w.housing.for_sale { if let Some(b) = busy.get_mut(p.ix()) { *b = true; } }
+    for s in &w.housing.sites { if let Some(b) = busy.get_mut(s.parcel.ix()) { *b = true; } }
     for i in 0..w.parcels.len() {
         let pid = ParcelId(i as u32);
-        if w.housing.for_sale.contains(&pid) || w.housing.sites.iter().any(|s| s.parcel == pid) { continue; }
+        if busy[i] { continue; }
         let p = &w.parcels[i];
         let sell = match p.owner {
             Owner::State(_) => p.building.is_none(),
@@ -124,14 +127,17 @@ fn list_idle(w: &mut World) {
 /// Daily: what is for sale is asked for afresh (marked down as it stands unsold); what has been built on or has
 /// changed hands is taken off. Bounded by what is for sale.
 pub(super) fn market(w: &mut World) {
-    let list = w.housing.for_sale.clone();
+    let list = std::mem::take(&mut w.housing.for_sale);
+    let mut keep = Vec::with_capacity(list.len());
     for p in list {
         let pc = &w.parcels[p.ix()];
-        if pc.owner == Owner::None || w.housing.sites.iter().any(|s| s.parcel == p) { w.housing.for_sale.retain(|x| *x != p); w.parcels[p.ix()].ext.ask = None; continue; }
+        if pc.owner == Owner::None || w.housing.sites.iter().any(|s| s.parcel == p) || keep.last() == Some(&p) { w.parcels[p.ix()].ext.ask = None; continue; }
         w.parcels[p.ix()].ext.idle_days += 1;
         let a = asking_price(w, p);
         w.parcels[p.ix()].ext.ask = Some(a);
+        keep.push(p);
     }
+    w.housing.for_sale = keep;
 }
 
 /// When nothing inside stands free to build on and land is dear - dearer a tile than a third of what a plain

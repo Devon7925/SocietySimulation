@@ -137,7 +137,11 @@ pub fn exposure(w: &World, h: HouseholdId, hazard: HazardId) -> f32 {
             for f in &hh.firms { if let Some(x) = w.firms.get(f.ix()) { e += x.share_of(Owner::Household(h)) * struck(x) * 0.3; } }
             e * days * sev
         }
-        HazardKind::Sickness => sev * 1.3 * (income * days * 0.7 + hh.members.len() as f32 * 2.0 * w.day_wage()),
+        HazardKind::Sickness => {
+            // Days lost to it, and the chance it takes one of them, at what their lives earn.
+            let lives = hh.members.len() as f32 * FATALITY * sev * 1.5 * LIFE_YEARS * DAYS_PER_YEAR as f32 * (income / hh.members.len().max(1) as f32).max(0.25 * w.day_wage());
+            sev * 1.3 * (income * days * 0.7 + lives)
+        }
         HazardKind::Ruin => {
             let area = (w.map.w.max(1) * w.map.h.max(1)) as f32;
             let path = (std::f32::consts::PI * 13.0 * 13.0 / area).min(1.0);

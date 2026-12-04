@@ -53,7 +53,7 @@ pub fn own_worth(w: &World, h: HouseholdId, b: BuildingId) -> f32 {
                 let Some(def) = w.codex.hazards.get(hazard.ix()) else { continue };
                 let exposed = at_home || (def.kind == HazardKind::Blight && at_work);
                 if !exposed { continue; }
-                let other = crate::research::shield(w, hazard) * hazards::own_shield(w, h, hazard) * super::reach::shield_from_works_at(w, home_pos, hazard, Some(b));
+                let other = without(w, b, home, hazard, factor) * hazards::own_shield(w, h, hazard);
                 let spared = (other - other.min(factor)).max(0.0);
                 v += strike_rate(w, hazard) * exposure(w, h, hazard) * spared;
             }
@@ -73,6 +73,14 @@ pub fn own_worth(w: &World, h: HouseholdId, b: BuildingId) -> f32 {
         }
     }
     v
+}
+
+/// The shield a place would have against a hazard without this work: what reaches it now (the cache), less this
+/// work's own part where it is the best shield in reach. O(1).
+fn without(w: &World, b: BuildingId, place: PlaceId, hazard: HazardId, factor: f32) -> f32 {
+    let now = shield_at(w, place, hazard);
+    let this = 1.0 - (1.0 - factor) * w.buildings[b.ix()].condition.clamp(0.0, 1.0);
+    if reaches(w, b, w.places[place.ix()].pos) && this > 0.0 { (now / this).min(1.0) } else { now }
 }
 
 /// How much one coin of a household weighs with it, and how far it cares for a stranger's good, from its head.
@@ -122,8 +130,7 @@ fn firm_worth(w: &World, f: FirmId, b: BuildingId) -> f32 {
         match *e {
             Effect::Shield { hazard, factor } => {
                 let Some(def) = w.codex.hazards.get(hazard.ix()) else { continue };
-                let at = w.places[w.buildings[sites[0].ix()].place.ix()].pos;
-                let other = crate::research::shield(w, hazard) * super::reach::shield_from_works_at(w, at, hazard, Some(b));
+                let other = without(w, b, w.buildings[sites[0].ix()].place, hazard, factor);
                 let spared = (other - other.min(factor)).max(0.0);
                 let days = def.days.max(1) as f32;
                 let exposed = match def.kind {
@@ -145,11 +152,13 @@ fn firm_worth(w: &World, f: FirmId, b: BuildingId) -> f32 {
 
 /// What an agency keeping a work up puts toward it a day, as others reckon it: its budget shared over the works it
 /// keeps, no more than the work's upkeep.
-fn agency_part(w: &World, b: BuildingId, upkeep: f32) -> f32 {
-    let Some(firm) = agencies::keeper_agency(w, b) else { return 0.0 };
-    let Some(a) = w.polity.agency_of(firm) else { return 0.0 };
-    let n = w.buildings.iter().filter(|x| x.standing && agencies::keeps(w, a, x.id)).count().max(1) as f32;
-    (a.def.budget / n).min(upkeep)
+fn agency_parts(w: &World, works: &[BuildingId]) -> Vec<(BuildingId, f32)> {
+    let keepers: Vec<(BuildingId, Option<FirmId>)> = works.iter().map(|b| (*b, agencies::keeper_agency(w, *b))).collect();
+    keepers.iter().map(|(b, k)| {
+        let Some(a) = k.and_then(|f| w.polity.agency_of(f)) else { return (*b, 0.0) };
+        let n = keepers.iter().filter(|(_, x)| *x == *k).count().max(1) as f32;
+        (*b, (a.def.budget / n).min(crate::housing::upkeep_cost(w, *b).coins))
+    }).collect()
 }
 
 /// The firm that holds what is subscribed toward a work no agency keeps up, made the first time anyone pays in.
@@ -189,16 +198,17 @@ pub(super) fn morning(w: &mut World) {
     let works = infra(w);
     if works.is_empty() { return; }
     if day.rem_euclid(DAYS_PER_WEEK as i32) == 0 || w.public.worth.is_empty() { reckon_worth(w, &works); }
+    let parts = agency_parts(w, &works);
     // A seventh of households and of firms weigh their part.
     for h in 0..w.households.len() {
         if (h as i32 + day).rem_euclid(DAYS_PER_WEEK as i32) != 0 || w.households[h].members.is_empty() { continue; }
         let hid = HouseholdId(h as u32);
         let home = w.places[w.home_place_of(hid).unwrap_or(w.map.heart).ix()].pos;
-        for &b in &works { if reaches(w, b, home) { weigh(w, Owner::Household(hid), b); } }
+        for &b in &works { if reaches(w, b, home) { weigh(w, Owner::Household(hid), b, &parts); } }
     }
     for f in 0..w.firms.len() {
         if (f as i32 + day).rem_euclid(DAYS_PER_WEEK as i32) != 0 || !w.firms[f].open || w.firms[f].is_agency() || w.public.fund_firms.iter().any(|(_, x)| x.ix() == f) { continue; }
-        for &b in &works { weigh(w, Owner::Firm(FirmId(f as u32)), b); }
+        for &b in &works { weigh(w, Owner::Firm(FirmId(f as u32)), b, &parts); }
     }
 }
 
@@ -219,11 +229,11 @@ fn reckon_worth(w: &mut World, works: &[BuildingId]) {
 }
 
 /// One payer weighs what to pay toward one work (see the module comment).
-fn weigh(w: &mut World, by: Owner, b: BuildingId) {
+fn weigh(w: &mut World, by: Owner, b: BuildingId, parts: &[(BuildingId, f32)]) {
     if w.buildings[b.ix()].owner == by { return; }
     let upkeep = crate::housing::upkeep_cost(w, b).coins;
     if upkeep <= 0.0 { return; }
-    let others: f32 = w.public.subscriptions.iter().filter(|s| s.building == b && s.by != by).map(|s| s.per_day).sum::<f32>() + agency_part(w, b, upkeep);
+    let others: f32 = w.public.subscriptions.iter().filter(|s| s.building == b && s.by != by).map(|s| s.per_day).sum::<f32>() + parts.iter().find(|(x, _)| *x == b).map(|(_, v)| *v).unwrap_or(0.0);
     let lacking = (upkeep - others).max(0.0);
     let (worth, dear, means) = match by {
         Owner::Household(h) => {

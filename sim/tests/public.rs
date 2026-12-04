@@ -29,9 +29,13 @@ fn subscribed_share(seed: u64, people: u32, community: f32, weeks: u32) -> (f32,
     for _ in 0..weeks * 7 { harness::day(&mut w, 1.0); }
     let (mut need, mut paid, mut worth) = (0.0, 0.0, 0.0);
     for (_, b) in &t.works {
-        need += society::housing::upkeep_cost(&w, *b).coins;
+        let up = society::housing::upkeep_cost(&w, *b).coins;
+        let wo = w.public.worth.iter().find(|(x, _, _)| x == b).map(|(_, v, _)| *v).unwrap_or(0.0);
+        // Only the works worth keeping to those they reach, all told.
+        if wo < up { continue; }
+        need += up;
         paid += society::public::subscribed(&w, *b);
-        worth += w.public.worth.iter().find(|(x, _, _)| x == b).map(|(_, v, _)| *v).unwrap_or(0.0);
+        worth += wo;
     }
     let payers = w.public.subscriptions.len();
     let bad = check(&w);
@@ -41,8 +45,8 @@ fn subscribed_share(seed: u64, people: u32, community: f32, weeks: u32) -> (f32,
 
 #[test]
 fn private_provision_falls_short_as_the_town_free_rides() {
-    let (paid, worth, payers) = subscribed_share(3, 600, 0.5, 3);
-    println!("600 people, middling care for neighbours: subscriptions raise {:.0}% of the works' upkeep; the works are worth {:.2}x their upkeep to those they reach; {payers} payers", paid * 100.0, worth);
+    let (paid, worth, payers) = subscribed_share(3, 300, 0.5, 3);
+    println!("300 people, middling care for neighbours: subscriptions raise {:.0}% of the works' upkeep; the works are worth {:.2}x their upkeep to those they reach; {payers} payers", paid * 100.0, worth);
     assert!(paid < 1.0, "nobody is made to, and nobody does, pay for all of it");
 }
 
@@ -50,7 +54,7 @@ fn private_provision_falls_short_as_the_town_free_rides() {
 #[ignore]
 fn free_riding_print() {
     let seed: u64 = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
-    for people in [300u32, 1000, 3000] {
+    for people in [100u32, 300, 1000, 3000] {
         for community in [0.1f32, 0.5, 0.9] {
             let (paid, worth, payers) = subscribed_share(seed, people, community, 4);
             println!("{people:>5} people, mean care for neighbours {community:.1}: subscriptions raise {:>5.1}% of upkeep (works worth {:.2}x upkeep to the town), {payers} payers", paid * 100.0, worth);

@@ -92,15 +92,20 @@ pub(super) fn anchor(w: &World, unit: UnitId) -> f32 {
 /// it has stood empty. Walks the list of units on offer daily, and all buildings weekly (`refresh_offers`).
 pub(super) fn offer_empty(w: &mut World) {
     let day = w.day();
-    let list = w.housing.to_let.clone();
+    let list = std::mem::take(&mut w.housing.to_let);
+    let mut keep = Vec::with_capacity(list.len());
+    let mut seen = vec![false; w.units.len()];
     for u in list {
         let Some(unit) = w.units.get(u.ix()) else { continue };
-        if unit.tenure != Tenure::Vacant || !w.buildings[unit.building.ix()].standing { w.housing.to_let.retain(|x| *x != u); continue; }
+        if seen[u.ix()] || unit.tenure != Tenure::Vacant || !w.buildings[unit.building.ix()].standing { continue; }
+        seen[u.ix()] = true;
         let days = (day - book(w, u).vacant_since).max(0) as f32;
         book_mut(w, u).cut = (0.012 * days).min(0.6);
         let ask = ask_now(w, u);
         w.units[u.ix()].ask = ask;
+        keep.push(u);
     }
+    w.housing.to_let = keep;
 }
 
 /// Weekly, over all buildings: owners put units they do not use on the market, lodgings' rooms are let by the
@@ -108,6 +113,8 @@ pub(super) fn offer_empty(w: &mut World) {
 pub(super) fn refresh_offers(w: &mut World) {
     let day = w.day();
     w.housing.rooms.clear();
+    let mut listed = vec![false; w.units.len()];
+    for u in &w.housing.to_let { if let Some(x) = listed.get_mut(u.ix()) { *x = true; } }
     for b in 0..w.buildings.len() {
         if !w.buildings[b].standing { continue; }
         let class = w.codex.building(w.buildings[b].kind).class;
@@ -121,11 +128,11 @@ pub(super) fn refresh_offers(w: &mut World) {
                     let bk = book_mut(w, u);
                     bk.vacant_since = day;
                     bk.cut = 0.0;
-                    if !w.housing.to_let.contains(&u) { w.housing.to_let.push(u); }
+                    if !listed[u.ix()] { listed[u.ix()] = true; w.housing.to_let.push(u); }
                     landlord_ix(w, owner);
                 }
                 (crate::codex::BuildingClass::Dwelling, Tenure::Vacant) if owner != Owner::None => {
-                    if !w.housing.to_let.contains(&u) { w.housing.to_let.push(u); }
+                    if !listed[u.ix()] { listed[u.ix()] = true; w.housing.to_let.push(u); }
                 }
                 (crate::codex::BuildingClass::Lodging, Tenure::Held | Tenure::Vacant) if owner != Owner::None && !has_firm => {
                     w.units[u.ix()].tenure = Tenure::Nightly;

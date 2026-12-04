@@ -89,7 +89,8 @@ pub struct Site {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HousingState {
-    /// Dwellings and rooms standing empty and on offer: what a searching household draws its handful from.
+    /// Dwellings and rooms standing empty and on offer: what a searching household draws its handful from. (A unit let
+    /// during the day stays listed until the next morning's round drops it: check its tenure.)
     pub to_let: Vec<UnitId>,
     /// Parcels (with whatever stands on them) on offer for sale, each at its `ParcelExt::ask`.
     pub for_sale: Vec<ParcelId>,
@@ -250,7 +251,7 @@ pub fn move_in(w: &mut World, h: HouseholdId, unit: UnitId, rent: Option<f32>) -
     if w.households[h.ix()].housing != (Housing::Unit { unit }) { vacate(w, h, "moved"); }
     w.units[unit.ix()].tenure = tenure;
     w.households[h.ix()].housing = Housing::Unit { unit };
-    w.housing.to_let.retain(|x| *x != unit);
+    // (It stays on the list to let until the morning's round drops what is no longer vacant.)
     w.households[h.ix()].home.known.retain(|x| *x != unit);
     tenancy::book_mut(w, unit).lookers = 0;
     w.housing.tally.moves += 1;
@@ -267,7 +268,7 @@ pub fn vacate(w: &mut World, h: HouseholdId, _why: &str) {
     match hh.housing {
         Housing::Unit { unit } => if let Some(u) = w.units.get_mut(unit.ix()) {
             u.tenure = Tenure::Vacant;
-            if w.buildings[u.building.ix()].standing && !w.housing.to_let.contains(&unit) { w.housing.to_let.push(unit); }
+            if w.buildings[u.building.ix()].standing { w.housing.to_let.push(unit); }
             let b = tenancy::book_mut(w, unit);
             b.vacant_since = day;
             b.cut = 0.0;
