@@ -567,8 +567,10 @@ pub fn till(w: &mut World, firm: FirmId) {
         }
         FirmKind::Private => {
             let shares = f.shares.clone();
-            if cash > 1.3 * reserve && f.ext.wages_owed <= 0.0 && f.loans.iter().all(|l| w.loans[l.ix()].lender == Owner::Firm(firm) || w.loans[l.ix()].closed) {
-                let out = 0.5 * (cash - 1.3 * reserve);
+            // (Less what it is keeping back toward premises of its own.)
+            let hold = 1.3 * reserve + f.ext.saving_for.max(0.0);
+            if cash > hold && f.ext.wages_owed <= 0.0 && f.loans.iter().all(|l| w.loans[l.ix()].lender == Owner::Firm(firm) || w.loans[l.ix()].closed) {
+                let out = 0.5 * (cash - hold);
                 pay_owners(w, firm, &shares, out);
             } else if cash < 0.5 * reserve {
                 // Owners put coin in if they can spare it and the business has not been losing for long.

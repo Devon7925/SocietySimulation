@@ -73,6 +73,31 @@ pub fn mean_output(c: &Codex, r: &Recipe, i: usize) -> f32 {
     r.outputs[i].1 * season * c.yield_of.get(r.id.ix()).copied().unwrap_or(1.0)
 }
 
+/// The steady day's yield, as a multiple of a batch's, of a recipe whose making has its seasons, when what it
+/// makes beyond that is kept for the days it makes less, losing each night what of its chief output perishes:
+/// the most that can be drawn every day of the year, found by halving between its leanest season and its mean
+/// (1 for a recipe with no seasons). Bounded by the halvings and three years of days.
+pub fn kept_season(c: &Codex, r: &Recipe) -> f32 {
+    if r.season.len() != c.seasons.len() || r.season.is_empty() { return 1.0; }
+    let p = r.outputs.first().map(|(g, _)| c.goods.get(g.ix()).map(|x| x.perish).unwrap_or(0.0).clamp(0.0, 1.0)).unwrap_or(0.0);
+    let prof: Vec<f32> = (0..28u32).map(|d| r.season.get(c.season_on(d).ix()).copied().unwrap_or(1.0).max(0.0)).collect();
+    let mean = prof.iter().sum::<f32>() / prof.len() as f32;
+    let feasible = |rate: f32| {
+        let mut store = 0.0f32;
+        for year in 0..3 {
+            for m in &prof {
+                store += m - rate;
+                if store < -1e-4 { if year == 2 { return false; } store = 0.0; }
+                store *= 1.0 - p;
+            }
+        }
+        true
+    };
+    let (mut lo, mut hi) = (prof.iter().cloned().fold(f32::INFINITY, f32::min), mean);
+    for _ in 0..24 { let mid = 0.5 * (lo + hi); if feasible(mid) { lo = mid; } else { hi = mid; } }
+    lo
+}
+
 /// What a batch uses of an input, with what thrift is known.
 pub fn input_need(c: &Codex, r: &Recipe, good: GoodId, qty: f32) -> f32 {
     qty * c.thrift_of.iter().filter(|t| t.0 == r.id && t.1 == good).map(|t| t.2).product::<f32>()

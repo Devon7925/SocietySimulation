@@ -133,6 +133,13 @@ pub struct EconState {
     pub raising: Vec<(FirmId, RecipeId, ParcelId, Option<PersonId>)>,
     /// Premises firms have put up for themselves since the founding.
     pub raised: u32,
+    /// Goods bespoken of the traders for their next call by those who could not get them this time (whoever
+    /// orders, the good, units): carried in first, before the hold is opened to the town (`trade::morning`).
+    pub bespoken: Vec<(Owner, GoodId, f32)>,
+    /// Who has been turned away short of a good today (a household for a good, a person, with the top bit set, for
+    /// a service), so that a shopper who tries one seller after another is counted as custom lost at the first
+    /// only, not once a seller (`market::turned_away`). Cleared each morning.
+    pub turned: std::collections::BTreeSet<(u32, u16)>,
 }
 
 /// Per-firm state private to this module. Extend freely.
@@ -180,6 +187,9 @@ pub struct FirmExt {
     pub bank: book::BankBook,
     /// The day it last borrowed.
     pub borrowed_day: i32,
+    /// Coin it is keeping back from its owners toward premises of its own that its books say would pay
+    /// (`enterprise::expand`): the land and the raising, as last reckoned. Nought when it means to build nothing.
+    pub saving_for: f32,
 }
 
 /// A production order (`law::orders_for`) as a firm carries it through a week.
@@ -250,6 +260,7 @@ pub fn start_of_day(w: &mut World) {
     let day = w.day();
     // Yesterday's hours were paid for at its close and read by `life` that night: today's tally begins.
     for p in w.persons.iter_mut() { p.work.slots_today.clear(); }
+    w.econ.turned.clear();
     trade::morning(w);
     market::rebuild_sellers(w);
     bank::rebuild_banks(w);

@@ -98,7 +98,12 @@ pub fn firms(c: &Codex, pop: u32, rng: &mut Rng) -> (Vec<FirmPlan>, Vec<Target>)
         let Some(r) = c.recipes.get(rid.ix()) else { continue };
         let Some(t) = c.buildings.get(r.building.ix()) else { continue };
         if !planner::usable(c, r) || !c.building_known(t.id) || per_thousand <= 0.0 || r.labour.is_empty() { continue; }
-        let hands = per_thousand * pop as f32 / 1000.0 * 7.0 / wd;
+        // What the plan asks of a recipe whose making has its seasons is its mean day's yield; kept from its good
+        // seasons for its lean ones, some of that perishes on the way, so its makers are as many more as make that
+        // good (`planner::kept_season` against the mean).
+        let mean = if r.season.len() == c.seasons.len() && !r.season.is_empty() { r.season.iter().zip(&c.seasons).map(|(m, s)| m * s.days as f32).sum::<f32>() / 28.0 } else { 1.0 };
+        let carry = (mean / planner::kept_season(c, r).max(1e-3)).clamp(1.0, 2.0);
+        let hands = per_thousand * pop as f32 / 1000.0 * 7.0 / wd * carry;
         // Under a third of a pair of hands: nobody here takes it up yet (what it would make comes from elsewhere).
         if hands < 0.34 { targets.push(Target { recipe: rid, hands, stations: 0 }); continue; }
         let total = (hands.round() as u32).max(1);
@@ -112,6 +117,9 @@ pub fn firms(c: &Codex, pop: u32, rng: &mut Rng) -> (Vec<FirmPlan>, Vec<Target>)
             let size = if left - size > 0 && (left - size) as f32 <= 0.34 * mean { left } else { size };
             left -= size;
             given += size;
+            // The plan's stations are its batches' hours; the firm's overhead is worked off first, so it has the
+            // hands for that besides (a station for each working day of it).
+            let size = size + (r.overhead_hours.max(0.0) / planner::STATION_HOURS).round() as u32;
             // The firm's premises: as many as its size needs, and now and then two where one would do.
             let mut n_sites = size.div_ceil(cap);
             if n_sites == 1 && size >= 3 && rng.chance(0.12) { n_sites = 2; }

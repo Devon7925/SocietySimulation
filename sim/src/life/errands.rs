@@ -524,6 +524,15 @@ pub fn to_gig(w: &mut World, p: PersonId) -> bool {
     true
 }
 
+/// Has someone no way on their shortlist of using a good the house has come by, though there is a way of eating it
+/// of their age? (Bounded by their shortlist and the ways of eating.)
+fn lacks_way_to_use(w: &World, m: PersonId, good: GoodId) -> bool {
+    let per = &w.persons[m.ix()];
+    if !per.present || per.mind.menu.iter().any(|e| !e.kit_missing && w.codex.practice(e.practice).inputs.iter().any(|(g, _)| *g == good)) { return false; }
+    let age = per.age_on(w.day());
+    w.life.index.by_want.get(Want::Sustenance as usize).is_some_and(|v| v.iter().any(|id| { let pr = w.codex.practice(*id); menu::of_age(pr, age) && pr.inputs.iter().any(|(g, _)| *g == good) }))
+}
+
 /// At the seller's: buy what was wanted, and whatever else the house lacks that the same seller has.
 pub fn shop_at(w: &mut World, p: PersonId, firm: FirmId, good: GoodId, qty: f32) {
     let price = offer(w, p, good).filter(|o| o.firm == firm).map(|o| o.price).unwrap_or(economy::market_price(w, good));
@@ -535,9 +544,10 @@ pub fn shop_at(w: &mut World, p: PersonId, firm: FirmId, good: GoodId, qty: f32)
         if w.codex.good(good).class == GoodClass::Durable {
             // New kit: the shortlists of the house are drawn again.
             if let Some(h) = w.life.hh.get_mut(hh.ix()) { h.stamp = h.stamp.wrapping_add(1); h.saving_for = None; }
-        } else if !w.persons[p.ix()].mind.menu.iter().any(|e| !e.kit_missing && w.codex.practice(e.practice).inputs.iter().any(|(g, _)| *g == good)) {
-            // Something new in the larder (what there was to be had, not what they usually eat, or what they have
-            // no kit to use as they usually would): the house's shortlists are drawn again so that it is used.
+        } else if w.households[hh.ix()].members.iter().any(|m| lacks_way_to_use(w, *m, good)) {
+            // Something new in the larder (what there was to be had, not what one of the house usually eats, or what
+            // they have no kit to use as they usually would): the house's shortlists are drawn again so that it is
+            // used, by all of them.
             if let Some(h) = w.life.hh.get_mut(hh.ix()) { h.stamp = h.stamp.wrapping_add(1); }
         }
         super::voice::bought(w, p, good, got, firm);
