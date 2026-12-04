@@ -293,6 +293,26 @@ fn the_search_covers_the_clause_space_and_drafts_valid_law() {
     assert!(bad.is_empty(), "drafts must be valid law: {bad:#?}");
 }
 
+/// A season of the whole engine with a council seated by hand (until elections are held by the institutions):
+/// what it drafts and brings. Run with --ignored --nocapture.
+#[test]
+#[ignore]
+fn a_season_with_a_council() {
+    let (mut w, members) = council_town(21);
+    let t0 = std::time::Instant::now();
+    society::engine::run_days(&mut w, 90);
+    let secs = t0.elapsed().as_secs_f64();
+    let people = w.present().len() as f64;
+    println!("90 days in {secs:.1}s ({:.1} us per person-day, whole engine); {:?}", secs * 1e6 / (people * 90.0), w.politics.tally);
+    for b in w.polity.bills.iter().filter(|b| matches!(b.sponsor, Actor::Person(p) if members.contains(&p))) {
+        println!("  day {}: {} ({:?}) - {:?}", b.introduced_day, b.statute.title, b.kind, b.state);
+    }
+    let parties: Vec<(String, usize)> = w.polity.parties.iter().filter(|p| !p.dissolved).map(|p| (p.name.clone(), p.members.len())).collect();
+    println!("parties: {parties:?}");
+    let problems = testkit::check(&w);
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
 /// Where the time goes (run with --ignored --nocapture).
 #[test]
 #[ignore]
