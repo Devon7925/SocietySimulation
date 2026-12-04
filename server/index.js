@@ -14,13 +14,16 @@ const PORT = Number(process.env.PORT || 5173);
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.wasm': 'application/wasm', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 
-// The clerk's manual comes from the simulation itself, so the two cannot drift apart.
-let manual = '';
-async function loadManual() {
+// The clerk's manual comes from the simulation itself, so the two cannot drift apart. Each world is
+// generated, and its manual names that world's own goods, crafts and places, so the browser sends the
+// manual of the world being played with each request; the server only checks that the module is built.
+let built = false;
+async function checkBuild() {
   if (!fs.existsSync(WASM)) return false;
   const sim = await Sim.load(fs.readFileSync(WASM));
-  manual = sim.call({ cmd: 'manual' }).manual || '';
-  return true;
+  sim.call({ cmd: 'new', seed: 1, population: 30 });
+  built = (sim.call({ cmd: 'manual' }).manual || '').length > 0;
+  return built;
 }
 
 function send(res, status, body, type = 'application/json') {
@@ -60,14 +63,14 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
     if (url.pathname === '/api/status') {
-      return send(res, 200, { clerk: available(), model: MODEL, manual: manual.length > 0 });
+      return send(res, 200, { clerk: available(), model: MODEL, manual: built });
     }
     if (url.pathname === '/api/draft' && req.method === 'POST') {
       if (!available()) return send(res, 503, { error: 'The law clerk needs an API key. Start the server with ANTHROPIC_API_KEY set.' });
-      if (!manual) return send(res, 503, { error: 'The simulation has not been built. Run "npm run build" and restart the server.' });
       const body = await readJson(req);
       if (!Array.isArray(body.history)) return send(res, 400, { error: 'missing "history"' });
-      const out = await draft({ history: body.history, snapshot: typeof body.snapshot === 'string' ? body.snapshot : '', manual });
+      if (typeof body.manual !== 'string' || !body.manual) return send(res, 400, { error: 'missing "manual": send the manual of the world being played' });
+      const out = await draft({ history: body.history, snapshot: typeof body.snapshot === 'string' ? body.snapshot : '', manual: body.manual });
       return send(res, 200, out);
     }
     if (req.method === 'GET') return serveStatic(req, res, url.pathname);
@@ -78,9 +81,9 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-loadManual()
-  .then((built) => {
-    if (!built) console.warn('web/pkg/society.wasm is missing. Run "npm run build" first.');
+checkBuild()
+  .then((ok) => {
+    if (!ok) console.warn('web/pkg/society.wasm is missing. Run "npm run build" first.');
     server.listen(PORT, () => {
       console.log(`Society Simulation at http://localhost:${PORT}`);
       console.log(available() ? `Law clerk ready (${MODEL}).` : 'No ANTHROPIC_API_KEY set: the game runs, but new laws cannot be drafted from English.');
