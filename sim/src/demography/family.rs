@@ -131,10 +131,10 @@ pub(super) fn child_worth(w: &World, mother: PersonId) -> f32 {
     let law_coin = birth_rules(w, mother, father);
     let held = hh.wealth.max(hh.money).max(0.0);
     let wealth = life::wealth_part((held - drawn + law_coin).max(0.0) / adults, cost) - life::wealth_part(held / adults, cost);
-    // What they hold cannot cover comes off everyone's table: hardship for the share of the childhood it cannot
-    // be met, as deep as the shortfall is against their whole keep.
-    let uncovered = if drawn > 0.0 { ((drawn - (held + law_coin).max(0.0)) / drawn).clamp(0.0, 1.0) } else { 0.0 };
-    let hardship = HARDSHIP * uncovered * (deficit / (cost * (adults + 0.5 * young))).min(1.0);
+    // What they hold cannot cover - the keep their income does not, and anything the law takes - comes off
+    // everyone's table: hardship, as deep as the shortfall is against a year of the household's keep.
+    let short = (drawn - law_coin - held).max(0.0);
+    let hardship = HARDSHIP * (short / (cost * (adults + 0.5 * young) * DAYS_PER_YEAR as f32)).min(1.0);
     // Room: a crowded home is worse for one more; a borrowed roof or none worse still.
     let room = match hh.housing {
         Housing::Rough => -0.4,
