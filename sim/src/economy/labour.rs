@@ -176,16 +176,24 @@ pub fn best_gig(w: &World, p: PersonId) -> Option<GigId> {
         let hours = g.slots as f32 / SLOTS_PER_HOUR as f32;
         // (What it pays before tax and the walk is the most it could come to: below the reservation, passed over.)
         if g.pay / hours.max(0.25) < reserve || best.is_some_and(|b| g.pay / hours.max(0.25) <= b.0) { continue; }
-        if g.skill != w.codex.common && w.skill_of(p, g.skill) < 0.25 { continue; }
+        // A craft they lack: a work short of hands takes on whoever turns up as it starts (those who can do the
+        // work have had their pick), paid for what a learner gets done - and the learner learns.
+        let k = if g.skill == w.codex.common { 1.0 } else { w.skill_of(p, g.skill) };
+        let learner = k < 0.25;
+        if learner && now + SLOTS_PER_HOUR / 2 < g.from as u32 { continue; }
         let t = Terms::Casual { day, from: g.from, slots: g.slots };
         if per.jobs.iter().any(|e| e.terms.clashes(&t, day) || t.clashes(&e.terms, day)) { continue; }
         let walk = w.travel_slots(per.loc, g.place) as f32 / SLOTS_PER_HOUR as f32;
-        let per_hour = net(w, p, g.pay / hours.max(0.25), hours) * hours / (hours + walk);
+        let share = if learner { learner_share(w, g.skill, k) } else { 1.0 };
+        let per_hour = net(w, p, share * g.pay / hours.max(0.25), hours) * hours / (hours + walk);
         if per_hour < reserve { continue; }
         if best.is_none_or(|b| per_hour > b.0) { best = Some((per_hour, g.id)); }
     }
     best.map(|b| b.1)
 }
+
+/// What a learner (under a fair hand in the craft) is paid of a gig, and gets done of it: their efficiency at it.
+pub fn learner_share(w: &World, skill: SkillId, mastery: f32) -> f32 { super::book::efficiency(w, skill, mastery).min(1.0) }
 
 /// The day's close: each firm pays its hands for the slots worked today, as far as its till goes, through
 /// `law::pay_income`; then the payroll levy. What it cannot pay it owes, and those unpaid for days leave.

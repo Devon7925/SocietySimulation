@@ -198,8 +198,8 @@ fn calib(args: &[String]) {
     let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
     let food = food_goods(&w);
     println!("{}: seed {seed}, {} people, {} households, {} firms", w.town_name, w.present().len(), w.households.len(), w.firms.len());
-    println!("{:>4} {:>5} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6} {:>6} {:>5} {:>5} {:>4} {:>6} {:>6} {:>6} {:>5} {:>6}",
-        "day", "pop", "fed13", "fed22", "sus", "larder", "price", "pmed", "wage", "wcv", "unemp", "2+", "comf", "wellb", "health", "dead", "us/pd");
+    println!("{:>4} {:>5} {:>6} {:>6} {:>5} {:>6} {:>5} {:>5} {:>6} {:>6} {:>6} {:>5} {:>5} {:>4} {:>6} {:>6} {:>6} {:>5} {:>6}",
+        "day", "pop", "fed13", "fed22", "sus", "larder", "ldays", "bare", "price", "pmed", "wage", "wcv", "unemp", "2+", "comf", "wellb", "health", "dead", "us/pd");
     let (mut fed13, mut fed22, mut sus) = (0.0f32, 0.0f32, 0.0f32);
     let (mut acc13, mut acc22, mut accs, mut nacc) = (0.0f32, 0.0f32, 0.0f32, 0u32);
     let mut deaths = 0u32;
@@ -220,6 +220,21 @@ fn calib(args: &[String]) {
         pdays += n0;
         deaths += w.history.last().map(|h| h.deaths).unwrap_or(0);
         if day > 7 { acc13 += fed13; acc22 += fed22; accs += sus; nacc += 1; }
+        // CALIB_GOOD=<name>: a daily line on one good - made, sold, price, stock with its makers, with firms that
+        // use it, and in larders.
+        if let Some(g) = std::env::var("CALIB_GOOD").ok().and_then(|n| w.codex.goods.iter().position(|x| x.name == n)) {
+            let gid = GoodId(g as u16);
+            let (mut made, mut at_makers, mut at_users, mut users_cash) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for fm in w.firms.iter().filter(|f| f.open) {
+                let makes = fm.lines.iter().any(|l| w.codex.recipe(l.recipe).outputs.first().is_some_and(|(x, _)| *x == gid));
+                let uses = fm.lines.iter().any(|l| w.codex.recipe(l.recipe).inputs.iter().any(|(x, _)| *x == gid));
+                if makes { made += fm.yesterday.produced; at_makers += fm.has(gid); }
+                if uses { at_users += fm.has(gid); users_cash += fm.cash; }
+            }
+            let larders: f32 = w.households.iter().map(|h| h.has(gid)).sum();
+            println!("  {} day {day}: made {made:.0} sold {:.0} price {:.2} at makers {at_makers:.0} at users {at_users:.0} (their cash {users_cash:.0}) larders {larders:.0}",
+                w.codex.goods[g].name, w.stats.sold.get(g).copied().unwrap_or(0.0), w.stats.price.get(g).copied().unwrap_or(0.0));
+        }
         if day % every != 0 && day != days { continue; }
         let s = &w.stats;
         let n = s.population.max(1) as f32;
@@ -365,6 +380,24 @@ fn diag(args: &[String]) {
     let gf = w.gigs.iter().filter(|g| g.day == today && matches!(g.poster, Owner::Firm(_)));
     let (np, nt) = gf.fold((0, 0), |(a, b), g| (a + 1, b + g.taker.is_some() as u32));
     println!("firm gigs today: {np} open or taken, {nt} taken; done today {}", w.econ.gigs_done.iter().filter(|(_, d, _)| *d == today).count());
+    let mut builders: Vec<SkillId> = w.housing.sites.iter().map(|s| w.codex.building(s.kind).builder).collect();
+    builders.dedup();
+    for sk in builders {
+        let (mut n, mut idle, mut some) = (0, 0, 0);
+        for p in w.persons.iter().filter(|p| p.present && w.is_adult(p.id)) {
+            let k = w.skill_of(p.id, sk);
+            if k >= 0.25 { n += 1; if p.jobs.is_empty() { idle += 1; } } else if k > 0.0 { some += 1; }
+        }
+        println!("builders of skill {}: {n} able ({idle} without work), {some} with a little; wage {:.2}", w.codex.skills[sk.ix()].name, w.stats.wage.get(sk.ix()).copied().unwrap_or(0.0));
+    }
+    for s in &w.housing.sites {
+        let gigs: Vec<String> = w.housing.jobs.iter().filter(|j| j.parcel == s.parcel && j.building.is_none()).map(|j| {
+            let g = w.gigs.iter().find(|g| g.id == j.gig);
+            format!("{}h d{} {}", j.hours, j.day, g.map(|g| format!("pay{:.1} skill{} taken{}", g.pay, w.codex.skills[g.skill.ix()].name, g.taker.is_some())).unwrap_or("gone".into()))
+        }).collect();
+        let mats: Vec<String> = s.materials_left.iter().map(|(g, q)| format!("{} {q:.1}", w.codex.good(*g).name)).collect();
+        println!("site {} for {:?} since day {}: {:.1}/{:.1} h left, materials {:?}, payer purse {:.0}; jobs {:?}", s.name, s.owner, s.started, s.hours_left, s.hours_total, mats, w.purse(s.payer), gigs);
+    }
     let mut starts: std::collections::BTreeMap<u8, u32> = Default::default();
     for p in w.persons.iter().filter(|p| p.present) { for e in &p.jobs { *starts.entry(e.terms.hours().0).or_default() += 1; } }
     println!("engagements by first slot: {:?}; home goods {:?}", starts, w.econ.home_goods.iter().filter(|x| **x).count());

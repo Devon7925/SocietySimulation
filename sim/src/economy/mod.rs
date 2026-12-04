@@ -720,7 +720,12 @@ pub fn gig_done(w: &mut World, p: PersonId, gig: GigId, slots: u32) -> f32 {
     let Some(g) = w.gig(gig).copied() else { return 0.0 };
     if g.taker != Some(p) { return 0.0; }
     let share = if g.slots == 0 { 1.0 } else { (slots as f32 / g.slots as f32).clamp(0.0, 1.0) };
-    let paid = crate::law::pay_income(w, g.poster, p, g.pay * share, IncomeKind::Wage);
+    // A learner (taken on a work short of hands) is paid for what they get done, and learns by it.
+    let mastery = if g.skill == w.codex.common { 1.0 } else { w.skill_of(p, g.skill) };
+    let learner = mastery < 0.25;
+    let done = if learner { labour::learner_share(w, g.skill, mastery) } else { 1.0 };
+    let paid = crate::law::pay_income(w, g.poster, p, g.pay * share * done, IncomeKind::Wage);
+    if learner { crate::life::learn(w, p, g.skill, slots.min(g.slots as u32) as f32 / SLOTS_PER_HOUR as f32 / 8.0); }
     // Work on a firm's line goes into its making like any stint.
     if let Owner::Firm(f) = g.poster {
         let hours = slots.min(g.slots as u32) as f32 / SLOTS_PER_HOUR as f32;
@@ -734,7 +739,10 @@ pub fn gig_done(w: &mut World, p: PersonId, gig: GigId, slots: u32) -> f32 {
     }
     w.gigs.retain(|x| x.id != gig);
     let day = w.day();
-    w.econ.gigs_done.push((gig, day, slots.min(g.slots as u32)));
+    // (What a learner did is counted at what it comes to in an able hand's slots.)
+    let worked = slots.min(g.slots as u32);
+    let worked = if learner && !matches!(g.poster, Owner::Firm(_)) { (worked as f32 * done).round() as u32 } else { worked };
+    w.econ.gigs_done.push((gig, day, worked));
     paid
 }
 
