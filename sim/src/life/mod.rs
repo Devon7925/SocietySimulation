@@ -377,6 +377,30 @@ fn set_out(w: &mut World, p: PersonId, to: PlaceId, plan: Plan) {
     per.next = Some(plan);
     w.set_loc(p, street);
     w.wake_at(p, slot + n);
+    take_along(w, p, from, to);
+}
+
+/// A grown-up of the house going out takes along any small child of the house who would otherwise be left with no
+/// grown-up of the house where they are. Bounded by the household's members.
+fn take_along(w: &mut World, p: PersonId, from: PlaceId, to: PlaceId) {
+    let day = w.day();
+    if w.persons[p.ix()].age_on(day) < 12.0 { return; }
+    let hh = w.persons[p.ix()].household;
+    let n = w.households[hh.ix()].members.len();
+    for k in 0..n.min(16) {
+        let m = w.households[hh.ix()].members[k];
+        let child = &w.persons[m.ix()];
+        // At the place being left, or on the way to it.
+        let there = (child.loc == from && child.travel.is_none()) || child.travel.is_some_and(|t| t.to == from);
+        if m == p || !child.present || child.age_on(day) >= 6.0 || !there || child.jailed_until.is_some() { continue; }
+        let minded = w.households[hh.ix()].members.iter().any(|o| { let x = &w.persons[o.ix()]; *o != p && *o != m && x.present && x.loc == from && x.travel.is_none() && x.age_on(day) >= 12.0 });
+        if minded { continue; }
+        catch_up(w, m);
+        cut_short(w, m);
+        w.persons[m.ix()].mind.intent = Intent::None;
+        let doing = if w.is_fork() { String::new() } else { format!("Along with {}", w.persons[p.ix()].name) };
+        set_out(w, m, to, Plan { activity: Activity::Idle, slots: 4, doing, arg: 0 });
+    }
 }
 
 /// Start `plan` where the person stands: and if it is something of the planner's (a practice to be bought or

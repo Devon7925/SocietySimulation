@@ -3,7 +3,7 @@
 //! company kept and friends made).
 use super::menu::hash01;
 use super::{errands, Intent};
-use crate::codex::{Company, Effect, GoodClass, Practice, Venue};
+use crate::codex::{Company, Effect, GoodClass, Venue};
 use crate::law::Verdict;
 use crate::statute::{Act, Action};
 use crate::types::*;
@@ -75,7 +75,10 @@ pub fn on_begin(w: &mut World, p: PersonId) {
 
 /// A practice begins where it is done: the law is asked, its service bought, its goods taken from the larder.
 fn begin_practice(w: &mut World, p: PersonId, practice: PracticeId, firm: Option<FirmId>, host: Option<PersonId>, loc: PlaceId) {
-    let pr = w.codex.practice(practice).clone();
+    // The practice's goods, copied out (a handful) so that the world can be changed while going through them.
+    let mut inputs = [(GoodId(0), 0.0f32); 6];
+    let mut ni = 0;
+    for x in w.codex.practice(practice).inputs.iter().take(6) { inputs[ni] = *x; ni += 1; }
     let value = w.day_wage() * 0.1;
     if !lawful(w, p, &Act::new(Action::Practise, loc, value).practice(practice)) {
         w.persons[p.ix()].mind.blocked.push(practice);
@@ -88,13 +91,13 @@ fn begin_practice(w: &mut World, p: PersonId, practice: PracticeId, firm: Option
         if !lawful(w, p, &act) { w.persons[p.ix()].mind.blocked.push(practice); return fizzle(w, p, "Turning back at the door"); }
     }
     let hh = w.persons[p.ix()].household;
-    for (g, q) in &pr.inputs {
+    for (g, q) in &inputs[..ni] {
         let class = w.codex.good(*g).class;
         let price = crate::economy::market_price(w, *g);
         if class == GoodClass::Service {
             let Some(f) = firm else { return fizzle(w, p, "Nobody to serve them") };
             if !errands::buy_service(w, p, f, *g) {
-                super::voice::turned_away(w, p, &pr);
+                super::voice::turned_away(w, p, practice);
                 // Not to be tried there again until the shortlist is drawn afresh.
                 w.persons[p.ix()].mind.menu.retain(|e| e.practice != practice);
                 return fizzle(w, p, "Turned away");
@@ -171,9 +174,9 @@ pub fn home_factor(w: &World, hh: HouseholdId, place: PlaceId) -> f32 {
 
 /// How much company a practice will give, as a multiple, by who is there: the household at home, the friend
 /// visited, a crowd at the venue.
-pub fn company_factor(w: &World, p: PersonId, pr: &Practice, place: PlaceId, host: Option<PersonId>, hh: HouseholdId) -> f32 {
+pub fn company_factor(w: &World, p: PersonId, company: Company, place: PlaceId, host: Option<PersonId>, hh: HouseholdId) -> f32 {
     let here = w.people_at(place);
-    match pr.company {
+    match company {
         Company::Alone => 1.0,
         Company::Household => {
             // Bounded by who is in the house (a household and its guests).
@@ -195,15 +198,21 @@ pub fn company_factor(w: &World, p: PersonId, pr: &Practice, place: PlaceId, hos
 
 /// A practice is done (or a long one cut short): its yields, its effects, what it teaches, the company kept.
 fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<PersonId>, done: u32, planned: u32, cut: bool) {
-    let pr = w.codex.practice(practice).clone();
-    let long = pr.slots >= 12;
+    let pr = w.codex.practice(practice);
+    let (slots, venue, company, taste, rite, teaches, has_effects) = (pr.slots, pr.venue, pr.company, pr.taste, pr.rite, pr.teaches, !pr.effects.is_empty());
+    let mut yields = [(Want::Sustenance, 0.0f32); N_WANT];
+    let mut ny = 0;
+    for x in pr.yields.iter().take(N_WANT) { yields[ny] = *x; ny += 1; }
+    let vice = super::menu::vice_of(w, pr);
+    let goods_act = pr.inputs.iter().any(|(g, _)| !w.codex.good(*g).effects.is_empty());
+    let long = slots >= 12;
     if cut && !long { return; }
-    let share = if long { (done as f32 / pr.slots.max(1) as f32).min(planned.max(1) as f32 / pr.slots.max(1) as f32).min(1.0) } else { 1.0 };
+    let share = if long { (done as f32 / slots.max(1) as f32).min(planned.max(1) as f32 / slots.max(1) as f32).min(1.0) } else { 1.0 };
     let (loc, hh) = (w.persons[p.ix()].loc, w.persons[p.ix()].household);
-    let q_home = if pr.venue == Venue::Home { home_factor(w, hh, loc) } else { 1.0 };
-    let q_company = company_factor(w, p, &pr, loc, host, hh);
-    let liked = 0.85 + 0.3 * super::menu::liking(&w.persons[p.ix()].taste, &pr.taste);
-    for (want, y) in &pr.yields {
+    let q_home = if venue == Venue::Home { home_factor(w, hh, loc) } else { 1.0 };
+    let q_company = company_factor(w, p, company, loc, host, hh);
+    let liked = 0.85 + 0.3 * super::menu::liking(&w.persons[p.ix()].taste, &taste);
+    for (want, y) in &yields[..ny] {
         let mut y = *y * share;
         if matches!(want, Want::Rest | Want::Comfort) { y *= q_home; }
         if *want == Want::Company { y *= q_company; }
@@ -211,35 +220,37 @@ fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<P
         super::add_want(w, p, *want, y);
     }
     if !cut {
-        for e in &pr.effects { apply_effect(w, p, *e); }
+        if has_effects { let effects = w.codex.practice(practice).effects.clone(); for e in effects { apply_effect(w, p, e); } }
         // What its goods do beyond the practice that uses them (a draught, a balm).
-        for (g, _) in &pr.inputs { let effects = w.codex.good(*g).effects.clone(); for e in effects { apply_effect(w, p, e); } }
-        if let Some((skill, days)) = pr.teaches {
+        if goods_act {
+            let goods: Vec<GoodId> = w.codex.practice(practice).inputs.iter().map(|(g, _)| *g).collect();
+            for g in goods { let effects = w.codex.good(g).effects.clone(); for e in effects { apply_effect(w, p, e); } }
+        }
+        if let Some((skill, days)) = teaches {
             let teaching = 1.0 + 0.25 * w.codex.level(crate::codex::Capability::Teaching) as f32;
             super::learn(w, p, skill, days * teaching);
         }
     }
     // What they have done lately, the pull of a vice, the custom kept.
-    let vice = super::menu::vice_of(w, &pr);
     let slot = w.slot;
     {
         let m = &mut w.persons[p.ix()].mind;
         if m.recent.len() >= 8 { m.recent.remove(0); }
         m.recent.push((practice, slot));
         if vice > 0.0 { m.habit = (m.habit + 0.15 * vice).min(1.5); }
-        if pr.rite { m.custom = (m.custom + 0.5).min(3.0); }
+        if rite { m.custom = (m.custom + 0.5).min(3.0); }
     }
     // Company kept: the friend visited is glad of it; among others, acquaintance grows.
-    if pr.company != Company::Alone {
+    if company != Company::Alone {
         if let Some(h) = host.filter(|h| w.persons.get(h.ix()).is_some_and(|x| x.loc == loc)) {
-            let gift: f32 = pr.yields.iter().filter(|(x, _)| *x == Want::Company).map(|(_, y)| *y).sum::<f32>() * 0.6;
+            let gift: f32 = yields[..ny].iter().filter(|(x, _)| *x == Want::Company).map(|(_, y)| *y).sum::<f32>() * 0.6;
             super::add_want(w, h, Want::Company, gift);
             befriend(w, p, h, 0.06);
-        } else if matches!(pr.company, Company::Friends | Company::Crowd) {
+        } else if matches!(company, Company::Friends | Company::Crowd) {
             meet(w, p, loc);
         }
     }
-    if !w.is_fork() && !cut { super::voice::practice_note(w, p, &pr, host); }
+    if !w.is_fork() && !cut { super::voice::practice_note(w, p, practice, host); }
 }
 
 /// An effect of a practice lands on the person who did it. `Heal` and the lasting effects go through `dose`;

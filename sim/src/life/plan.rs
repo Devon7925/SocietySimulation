@@ -25,7 +25,7 @@
 //! errands. Nothing here walks the town.
 use super::menu::{self, hash01};
 use super::{acts, errands, set_out, Intent};
-use crate::codex::{GoodClass, Practice, Venue};
+use crate::codex::{Company, GoodClass, Practice, Venue};
 use crate::statute::Action;
 use crate::types::*;
 
@@ -76,6 +76,9 @@ pub struct Ctx {
     pub minding: bool,
     /// Their pace just now (anything quickening or slowing them).
     pub pace: f32,
+    /// What their home does for rest and comfort, and the household company to be had there now (read once).
+    pub q_home: f32,
+    pub q_household: f32,
 }
 
 #[inline]
@@ -128,7 +131,8 @@ fn context(w: &World, p: PersonId) -> Ctx {
     let hh = per.household;
     let home = w.home_of(p);
     let (bed, rise) = own_night(w, p);
-    let in_bed_hours = in_hours(hour, bed, rise);
+    // Their night - unless they are already rested (a draught that halves the need for sleep leaves them up early).
+    let in_bed_hours = in_hours(hour, bed, rise) && per.wants[Want::Rest as usize] < 88.0;
     let levels = per.wants;
     let wt = menu::weights(&per.prefs, age < ADULT_AGE);
     let mut urgency = [0.0; N_WANT];
@@ -151,7 +155,9 @@ fn context(w: &World, p: PersonId) -> Ctx {
     let deadline = next_binding(w, p, slot);
     let coin = crate::decide::dearness(w, p) * COIN_UNITS / crate::decide::daily_scale(w, p);
     let minding = w.life.hh.get(hh.ix()).and_then(|h| h.minder) == Some(p) && small_ones_at_home(w, hh);
-    Ctx { p, slot, hour, age, hh, home, loc: per.loc, levels, urgency, deadline, rise, in_bed_hours, near_bed: hours_until(hour, bed) < 1.5, rest_day: w.is_rest_day(), coin, minding, pace: per.pace(slot).max(0.1) }
+    Ctx { p, slot, hour, age, hh, home, loc: per.loc, levels, urgency, deadline, rise, in_bed_hours, near_bed: hours_until(hour, bed) < 1.5, rest_day: w.is_rest_day(), coin, minding, pace: per.pace(slot).max(0.1),
+        q_home: home.map(|h| super::acts::home_factor(w, hh, h)).unwrap_or(1.0),
+        q_household: home.map(|h| super::acts::company_factor(w, p, crate::codex::Company::Household, h, None, hh)).unwrap_or(0.35) }
 }
 
 /// Are any of the household's small children at home just now?
@@ -176,7 +182,8 @@ fn next_binding(w: &World, p: PersonId, slot: u32) -> Option<u32> {
             if !e.terms.works_on(dd) { continue; }
             let start = dd as u32 * SLOTS_PER_DAY + from as u32;
             if start <= slot { continue; }
-            let walk = w.firms.get(e.firm.ix()).and_then(|f| f.sites.first()).map(|b| w.travel_slots_for(p, per.loc, w.buildings[b.ix()].place)).unwrap_or(1);
+            // The walk reckoned exactly only when the stint is near; further off, an hour's allowance will do.
+            let walk = if start > slot + 16 { 4 } else { w.firms.get(e.firm.ix()).and_then(|f| f.sites.first()).map(|b| w.travel_slots_for(p, per.loc, w.buildings[b.ix()].place)).unwrap_or(1) };
             let leave = start.saturating_sub(walk + 1);
             if best.is_none_or(|b| leave < b) { best = Some(leave); }
             break;
@@ -449,8 +456,8 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
     if walk + slots > avail { return None; }
     // What it yields of each want, as they would have it: a home's quality in rest and comfort, company found or not.
     let share = slots as f32 / pr.slots.max(1) as f32;
-    let q_home = if matches!(pr.venue, Venue::Home) { super::acts::home_factor(w, c.hh, place) } else { 1.0 };
-    let q_company = super::acts::company_factor(w, c.p, pr, place, host, c.hh);
+    let q_home = if matches!(pr.venue, Venue::Home) { c.q_home } else { 1.0 };
+    let q_company = if matches!(pr.venue, Venue::Home) && pr.company == Company::Household { c.q_household } else { super::acts::company_factor(w, c.p, pr.company, place, host, c.hh) };
     let mut value = 0.0;
     for (want, y) in &pr.yields {
         let i = *want as usize;

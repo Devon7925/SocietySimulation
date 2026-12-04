@@ -108,5 +108,9 @@ fn bench(args: &[String]) {
     let secs = t.elapsed().as_secs_f64();
     let n = w.present().len().max(1) as f64;
     println!("{} days in {:.1} ms: {:.2} ms a day, {:.2} us per person-day", days, secs * 1000.0, secs * 1000.0 / days as f64, secs * 1e6 / days as f64 / n);
+    // How often each person is woken in a day (counted on a further day, outside the timing).
+    let mut wakes = 0u64;
+    for _ in 0..SLOTS_PER_DAY { let slot = w.slot; wakes += w.persons.iter().filter(|p| p.present && p.until <= slot).count() as u64; engine::step(&mut w); }
+    println!("{:.1} wakings per person a day", wakes as f64 / n);
     run(&mut w, 0, 1);
 }

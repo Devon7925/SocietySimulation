@@ -64,13 +64,15 @@ pub fn barred(w: &mut World, p: PersonId) {
     think(w, p, [format!("\"{t}\" stands in my way."), format!("I had a mind to, but \"{t}\" says no.")][vary(w, p, 2)].clone());
 }
 
-pub fn turned_away(w: &mut World, p: PersonId, pr: &Practice) {
+pub fn turned_away(w: &mut World, p: PersonId, practice: PracticeId) {
     if w.is_fork() { return; }
-    think(w, p, format!("No {} to be had today.", pr.name));
+    let name = w.codex.practice(practice).name.clone();
+    think(w, p, format!("No {name} to be had today."));
 }
 
 /// Now and then, a line in the diary for something done: the codex's own phrasing, with whom.
-pub fn practice_note(w: &mut World, p: PersonId, pr: &Practice, host: Option<PersonId>) {
+pub fn practice_note(w: &mut World, p: PersonId, practice: PracticeId, host: Option<PersonId>) {
+    let pr = w.codex.practice(practice);
     let notable = pr.rite || host.is_some() || matches!(pr.venue, Venue::At(_) | Venue::Outdoors | Venue::Visit) || pr.teaches.is_some();
     if !notable || hash01(p.0, w.slot, 0x5e) > 0.4 { return; }
     let loc = w.persons[p.ix()].loc;
@@ -84,7 +86,8 @@ pub fn practice_note(w: &mut World, p: PersonId, pr: &Practice, host: Option<Per
         if me.affinity(*o) > 0.15 || w.persons[o.ix()].household == hh { with.push(w.persons[o.ix()].name.clone()); }
     }
     let at = if matches!(pr.venue, Venue::At(_) | Venue::Outdoors) && !pr.did.contains(" at ") { format!(" at {}", place_label(w, loc)) } else { String::new() };
-    let text = match with.len() { 0 => format!("{}{at}.", cap(&pr.did)), 1 => format!("{}{at} with {}.", cap(&pr.did), with[0]), _ => format!("{}{at} with {} and {}.", cap(&pr.did), with[0], with[1]) };
+    let did = cap(&pr.did);
+    let text = match with.len() { 0 => format!("{did}{at}."), 1 => format!("{did}{at} with {}.", with[0]), _ => format!("{did}{at} with {} and {}.", with[0], with[1]) };
     let kind = if pr.rite { "family" } else { "leisure" };
     note(w, p, kind, text);
 }

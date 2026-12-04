@@ -95,11 +95,12 @@ fn shopping_need(w: &World, c: &Ctx) -> Option<(GoodId, f32, f32)> {
     let n = hh.members.len().max(1) as f32;
     let cushion = crate::decide::cushion(w, hh);
     let mut best: Option<(GoodId, f32, f32)> = None;
+    let wt = menu::weights(&per.prefs, false);
     // Bounded by the shortlist.
     for e in &per.mind.menu {
         let pr = w.codex.practice(e.practice);
         if matches!(pr.venue, Venue::At(_)) { continue; }
-        let value: f32 = pr.yields.iter().map(|(x, y)| y.max(0.0) * c.urgency[*x as usize].max(0.2 * menu::weights(&per.prefs, false)[*x as usize])).sum::<f32>() * e.mult;
+        let value: f32 = pr.yields.iter().map(|(x, y)| y.max(0.0) * c.urgency[*x as usize].max(0.2 * wt[*x as usize])).sum::<f32>() * e.mult;
         if e.kit_missing {
             // Saving up: a durable is bought once the purse holds it and the cushion besides.
             let Some(&g) = pr.kit.iter().find(|g| hh.has(**g) < 0.5) else { continue };
@@ -571,7 +572,9 @@ pub fn tag_along(w: &mut World, p: PersonId) -> bool {
     if Some(at) == home || at == per.loc && per.activity == Activity::Idle && per.loc != home.unwrap_or(per.loc) && false { return false; }
     w.persons[p.ix()].mind.intent = Intent::None;
     let doing = if w.is_fork() { String::new() } else { format!("Along with {} at {}", w.persons[carer.ix()].name, super::voice::place_label(w, at)) };
-    set_out(w, p, at, Plan { activity: Activity::Idle, slots: 4, doing, arg: 0 });
+    // Until the grown-up next moves on (when they will be taken along: see `take_along`).
+    let slots = w.persons[carer.ix()].until.saturating_sub(w.slot).clamp(1, 8);
+    set_out(w, p, at, Plan { activity: Activity::Idle, slots, doing, arg: 0 });
     true
 }
 

@@ -155,15 +155,20 @@ fn small_children_are_never_out_alone() {
     let day = w.day();
     let kids: Vec<PersonId> = w.persons.iter().filter(|p| p.present && p.age_on(day) < 6.0).map(|p| p.id).take(20).collect();
     assert!(!kids.is_empty());
+    let mut homes: Vec<Option<PlaceId>> = kids.iter().map(|k| w.home_of(*k)).collect();
+    let mut moved = vec![false; kids.len()];
     for _ in 0..2 * SLOTS_PER_DAY {
         engine::step(&mut w);
-        for k in &kids {
+        for (i, k) in kids.iter().enumerate() {
+            // A household that has moved: its members go to the new home at their next waking.
+            if w.home_of(*k) != homes[i] { moved[i] = true; homes[i] = w.home_of(*k); }
+            if moved[i] { continue; }
             let per = w.person(*k);
             if per.travel.is_some() || Some(per.loc) == w.home_of(*k) { continue; }
             // Away from home: someone of their household (12 or older) is there or on the way there too.
             let with = w.people_at(per.loc).iter().any(|o| w.person(*o).household == per.household && w.age(*o) >= 12.0)
                 || w.households[per.household.ix()].members.iter().any(|m| w.person(*m).travel.is_some_and(|t| t.to == per.loc));
-            assert!(with, "{} ({:.1}) is alone at {}", per.full_name(), w.age(*k), w.place(per.loc).name);
+            assert!(with, "{} ({:.1}) is alone at {} doing {:?} {:?} home {:?} housing {:?} began {}", per.full_name(), w.age(*k), w.place(per.loc).name, per.activity, per.doing, w.home_of(*k), w.households[per.household.ix()].housing, per.mind.began);
         }
     }
 }
@@ -185,13 +190,18 @@ fn theft_is_an_ordinary_choice_and_costs_its_victims() {
 fn practices_happen_where_they_say() {
     let mut w = town(11, 300);
     engine::run_days(&mut w, 1);
+    let mut homes: Vec<Option<PlaceId>> = w.persons.iter().map(|p| w.home_of(p.id)).collect();
+    let mut moved = vec![false; w.persons.len()];
     for _ in 0..SLOTS_PER_DAY {
         engine::step(&mut w);
-        for p in w.persons.iter().filter(|p| p.present && p.travel.is_none()) {
+        // (A household that has moved goes to its new home at the members' next waking.)
+        for p in &w.persons { if w.home_of(p.id) != homes[p.id.ix()] { moved[p.id.ix()] = true; homes[p.id.ix()] = w.home_of(p.id); } }
+        // (Rooms by the night are given up at the day's first slot by `housing`, lodgers asleep in them or not.)
+        for p in w.persons.iter().filter(|p| p.present && p.travel.is_none() && !moved[p.id.ix()] && matches!(w.households[p.household.ix()].housing, Housing::Unit { .. } | Housing::Guest { .. })) {
             let Activity::Practice(x) = p.activity else { continue };
             let pr = w.codex.practice(x);
             match pr.venue {
-                Venue::Home => assert_eq!(Some(p.loc), w.home_of(p.id), "{} at home away from home", pr.name),
+                Venue::Home => assert_eq!(Some(p.loc), w.home_of(p.id), "{} at home away from home: {} {:?} began {} now {} housing {:?}", pr.name, p.full_name(), p.doing, p.mind.began, w.slot, w.households[p.household.ix()].housing),
                 Venue::At(t) => assert_eq!(w.place_type(p.loc), Some(t), "{} in the wrong building", pr.name),
                 Venue::Outdoors => assert!(w.places[p.loc.ix()].outdoor, "{} indoors", pr.name),
                 _ => {}

@@ -95,6 +95,8 @@ pub fn draw(w: &World, p: PersonId) -> Vec<Entry> {
     let ix = &w.life.index;
     let c = &w.codex;
     let mut picked: Vec<(Entry, f32)> = Vec::with_capacity(N_WANT * PER_WANT + 4);
+    // Each practice reckoned once, however many wants it answers.
+    let mut memo: Vec<Option<Option<Entry>>> = vec![None; c.practices.len()];
     for want in ALL_WANTS {
         let mut best: [(f32, Option<Entry>); PER_WANT] = [(f32::MIN, None); PER_WANT];
         // Bounded by the practices answering one want (a dozen or two).
@@ -103,7 +105,8 @@ pub fn draw(w: &World, p: PersonId) -> Vec<Entry> {
             // A year's grace either side: the shortlist lasts a week.
             if age + 0.5 < pr.min_age || age > pr.max_age + 0.5 { continue; }
             if pr.teaches.is_some() && pr.yields.iter().all(|(_, y)| *y <= 0.0) { continue; } // lessons are chosen for the child (see `plan`)
-            let Some(e) = entry(w, p, pr, home, from) else { continue };
+            let e = match memo[id.ix()] { Some(x) => x, None => { let x = entry(w, p, pr, home, from); memo[id.ix()] = Some(x); x } };
+            let Some(e) = e else { continue };
             let gain: f32 = pr.yields.iter().map(|(x, y)| y.max(0.0) * wt[*x as usize]).sum();
             let score = e.mult * gain / (pr.slots.max(1) as f32 + 2.0) - e.price / w.day_wage().max(0.1) * 30.0;
             let s = if e.kit_missing { score * 0.5 } else { score };

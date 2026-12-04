@@ -54,7 +54,9 @@ pub fn checkout(w: &mut World, p: PersonId) {
     if !matches!(w.households[h.ix()].housing, Housing::Nightly { .. }) { return; }
     let since = w.life.rooms.iter().find(|(x, _)| *x == h).map(|(_, s)| *s).unwrap_or(0);
     let rise = w.slot_at(w.rise_hour()) + 2 * SLOTS_PER_HOUR;
-    if w.slot >= rise && since < rise.saturating_sub(4 * SLOTS_PER_HOUR) {
+    // Not while one of them is still asleep in it.
+    let asleep = w.households[h.ix()].members.iter().any(|m| matches!(w.persons[m.ix()].activity, Activity::Sleep | Activity::Practice(_)) && w.persons[m.ix()].until > w.slot && w.persons[m.ix()].travel.is_none() && *m != p);
+    if w.slot >= rise && since < rise.saturating_sub(4 * SLOTS_PER_HOUR) && !asleep {
         crate::housing::vacate(w, h, "the night is over");
         w.life.rooms.retain(|(x, _)| *x != h);
     }
