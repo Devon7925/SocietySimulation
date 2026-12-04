@@ -599,8 +599,15 @@ pub fn bring_challenge(w: &mut World, challenger: PersonId, sid: StatuteId) -> b
 /// judge who sits decides whether to strike (`decide::would_strike`: their own view of the statute, how bound
 /// they feel by the constitution, what the power that appoints or may remove them might do; and they may be
 /// bought: `enforce::offer_bribe`); a clause is struck if most of them would (`law::strike`). None if `jur` has no
-/// court that may review. The challenger and the statute's sponsor may each try to buy judges. REAL.
+/// court that may review, or if the player is its judge (the challenge then waits on `player_rule`). The challenger and the statute's sponsor may each try to buy judges. REAL.
 pub fn hear_challenge(w: &mut World, jur: JurId, sid: StatuteId) -> Option<Ruling> { review::hear_challenge(w, jur, sid) }
+// integration:
+/// The player rules on a challenge before a court whose judge they are (a court of one judge, the player holding
+/// that judge's office; such a court does not rule by itself, and the challenge waits on the player): `strike`
+/// strikes every clause that offends (`law::strike`), or else the statute stands. Err if the player is not that
+/// court's judge, no challenge to `sid` is before it, the statute is no longer in force, or there is nothing to
+/// strike. REAL.
+pub fn player_rule(w: &mut World, jur: JurId, sid: StatuteId, strike: bool) -> Result<(), String> { review::player_rule(w, jur, sid, strike) }
 
 // ------------------------------------------------------------ what people make of their government
 // Lives in `politics.rs` (its own engineer): alignment, office_worth, grievance, grudges, wants_to_protest, and

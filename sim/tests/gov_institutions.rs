@@ -270,6 +270,46 @@ fn a_presidential_frame_works_through_its_steps() {
     healthy(&w);
 }
 
+/// A court whose judge is the player does not rule by itself: the challenge waits on the player, who may strike
+/// what offends or let it stand, and nothing else.
+#[test]
+fn the_player_sitting_as_judge_rules_on_a_challenge() {
+    let mut w = town(7, 200);
+    let town = w.polity.town;
+    decree(&mut w, "The Bill of Rights", vec![
+        Clause::Right(RightDef { name: "assembly".into(), protects: Protection::Conduct { action: Action::Protest, who: "true".into(), when: "true".into() } }),
+        office(json!({"name": "Judge", "powers": ["judge"], "selection": {"by": "appointment", "appointer": "Sovereign"}, "holder": "player"})),
+        Clause::Court(CourtDef { mode: CourtMode::Judge { office: "Judge".into() }, review: true, seats: 0 }),
+    ]);
+    let ban = decree(&mut w, "A Quiet Streets Act", testkit::ban(Action::Protest, "true", 2.0).clauses);
+    let fair = decree(&mut w, "A Fair Act", vec![Clause::Declaration { text: "All is well.".into(), rename_town: String::new() }]);
+    let who = w.present_adults()[0];
+    let day = w.day();
+    for sid in [ban, fair] { w.gov.challenges.push(gov::review::Challenge { court: town, statute: sid, challenger: who, filed_day: day, hearing_day: day + 1 }); }
+    // The day of the hearing passes; nobody rules but the player.
+    assert!(!run_until(&mut w, 3, |w| w.statute(ban).is_some_and(|s| !s.clause_binds(0))));
+    assert!(w.gov.challenges.iter().any(|c| c.statute == ban), "the challenge waits on the player\n{}", dump(&w));
+    assert!(chronicle_has(&w, "awaits the judgment of the player"), "{}", dump(&w));
+    // What the player may not do.
+    assert!(gov::player_rule(&mut w, town, fair, true).is_err(), "nothing in it offends");
+    let other = w.polity.jurisdictions.iter().map(|j| j.id).find(|j| *j != town);
+    if let Some(j) = other { assert!(gov::player_rule(&mut w, j, ban, true).is_err(), "not the player's court"); }
+    // Let the fair act stand; strike the ban.
+    assert!(gov::player_rule(&mut w, town, fair, false).is_ok());
+    assert!(gov::player_rule(&mut w, town, ban, true).is_ok());
+    assert!(!w.statute(ban).unwrap().clause_binds(0), "the ban is struck");
+    assert!(w.statute(fair).unwrap().is_active());
+    assert!(w.gov.challenges.is_empty());
+    assert!(gov::player_rule(&mut w, town, ban, false).is_err(), "nothing left before the court");
+    // A court whose judge is not the player is no business of the player's.
+    let judge = w.polity.office_by_name(town, "Judge").unwrap();
+    w.polity.offices[judge.ix()].holder = Some(Actor::Person(who));
+    let ban2 = decree(&mut w, "A Second Quiet Streets Act", testkit::ban(Action::Protest, "true", 2.0).clauses);
+    w.gov.challenges.push(gov::review::Challenge { court: town, statute: ban2, challenger: w.present_adults()[1], filed_day: w.day(), hearing_day: w.day() + 1 });
+    assert!(gov::player_rule(&mut w, town, ban2, true).is_err());
+    healthy(&w);
+}
+
 // ------------------------------------------------------------ redistricting
 
 /// One member for each district, by plurality. Lines drawn to favour the old return more of them.
