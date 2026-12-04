@@ -113,6 +113,10 @@ pub struct HousingState {
     pub tally: Tally,
     /// The last day the weekly routines ran.
     pub week_day: i32,
+    // integration:
+    /// The rooms that were taken before this morning's midnight: last night's, given up at the custom's rising
+    /// hour (`on_slot`). Rooms taken since are for the night to come.
+    pub rooms_ending: Vec<(UnitId, HouseholdId)>,
 }
 
 /// What an owner remembers about one of its units.
@@ -272,6 +276,10 @@ pub fn vacate(w: &mut World, h: HouseholdId, _why: &str) {
             let b = tenancy::book_mut(w, unit);
             b.vacant_since = day;
             b.cut = 0.0;
+            // Listed at what its owner would ask now, not at whatever it last asked (nothing, for a home its owner
+            // lived in): it may be taken before the next morning's round reprices what is on offer.
+            let ask = tenancy::ask_now(w, unit);
+            w.units[unit.ix()].ask = ask;
         },
         Housing::Nightly { unit } => w.housing.rooms_taken.retain(|(r, x)| !(*r == unit && *x == h)),
         Housing::Guest { host, .. } => if let Some(x) = w.households.get_mut(host.ix()) { x.home.guests.retain(|g| *g != h); x.home.lodgers.retain(|(g, _)| *g != h); },
@@ -490,7 +498,8 @@ pub fn fall(w: &mut World, building: BuildingId) {
 
 // ------------------------------------------------------------ time
 
-/// Morning: nightly rooms are freed; hosts weigh their guests; landlords with arrears decide whether to evict;
+/// Morning: the rooms taken by the night so far are marked as last night's (their lodgers keep them until the rising
+/// hour, `on_slot`); hosts weigh their guests; landlords with arrears decide whether to evict;
 /// owners offer what stands empty and reprice it; weekly, landlords learn from what they took in, sitting rents
 /// are reviewed, land values are reckoned (from what land has fetched, what nearby units let for, the amenity of
 /// the place, the roads), idle land is put up for sale and, when land inside is dear, the edge is subdivided;
@@ -498,8 +507,8 @@ pub fn fall(w: &mut World, building: BuildingId) {
 /// roof look for one (`seek`), and a few of the rest look for something better; those with coin and reason
 /// weigh building or buying.
 pub fn start_of_day(w: &mut World) {
-    let taken = std::mem::take(&mut w.housing.rooms_taken);
-    for (_, h) in taken { if let Some(hh) = w.households.get_mut(h.ix()) { if matches!(hh.housing, Housing::Nightly { .. }) { hh.housing = Housing::Rough; } } }
+    // The rooms taken so far are last night's: their lodgers are asleep in them, and keep them until the rising hour.
+    w.housing.rooms_ending = w.housing.rooms_taken.clone();
     let day = w.day();
     tenancy::sync_book(w);
     seek::hosts_review(w);
@@ -514,6 +523,19 @@ pub fn start_of_day(w: &mut World) {
     seek::morning(w);
     land::market(w);
     works::develop(w);
+}
+
+/// Each slot: at the custom's rising hour, the night is over for those who took a room by the night before this
+/// day began (`HousingState::rooms_ending`); the room is free again and they are out on the street until they take
+/// another or find better. O(1) on every other slot; bounded by the rooms taken at that one.
+pub fn on_slot(w: &mut World) {
+    if w.housing.rooms_ending.is_empty() || w.slot != w.slot_at(w.rise_hour()) { return; }
+    let ending = std::mem::take(&mut w.housing.rooms_ending);
+    for (unit, h) in ending {
+        if !w.housing.rooms_taken.contains(&(unit, h)) { continue; }
+        w.housing.rooms_taken.retain(|x| *x != (unit, h));
+        if let Some(hh) = w.households.get_mut(h.ix()) { if hh.housing == (Housing::Nightly { unit }) { hh.housing = Housing::Rough; } }
+    }
 }
 
 /// Owners reckon what their units ought to earn and offer what they do not use: dwellings to let, lodgings' rooms
@@ -595,6 +617,50 @@ mod tests {
         assert!(build(&mut w, owner, t.vacant_parcel, house, 1, "x").is_err()); // already going up
         let c = build_cost(&w, house, 20.0);
         assert!(c.hours > 0.0 && c.coins > 0.0);
+    }
+
+    /// A room taken for the night is slept in: it is still theirs after midnight, and given up at the rising hour.
+    /// (The tiny town has no lodging, so the booking is made by hand, on the spare dwelling.)
+    #[test]
+    fn a_room_by_the_night_lasts_until_the_rising_hour() {
+        let (mut w, t) = tiny_world();
+        let h = w.person(t.elder).household;
+        vacate(&mut w, h, "out");
+        let unit = t.spare_unit;
+        w.housing.rooms_taken.push((unit, h));
+        w.households[h.ix()].housing = Housing::Nightly { unit };
+        // Midnight: the morning's round marks the room as last night's, and leaves it booked.
+        let midnight = (w.day() as u32 + 1) * SLOTS_PER_DAY;
+        w.slot = midnight;
+        w.housing.rooms_ending = w.housing.rooms_taken.clone();
+        on_slot(&mut w);
+        assert_eq!(w.household(h).housing, Housing::Nightly { unit }, "kept through the small hours");
+        let rise = w.slot_at(w.rise_hour());
+        assert!(rise > midnight);
+        w.slot = rise - 1;
+        on_slot(&mut w);
+        assert_eq!(w.household(h).housing, Housing::Nightly { unit });
+        w.slot = rise;
+        on_slot(&mut w);
+        assert_eq!(w.household(h).housing, Housing::Rough, "the night is over");
+        assert!(w.housing.rooms_taken.is_empty() && w.housing.rooms_ending.is_empty());
+        // A room taken after midnight is for the night to come: the rising hour leaves it be.
+        w.housing.rooms_taken.push((unit, h));
+        w.households[h.ix()].housing = Housing::Nightly { unit };
+        on_slot(&mut w);
+        assert_eq!(w.household(h).housing, Housing::Nightly { unit });
+    }
+
+    /// One who owned the home they leave offers it at a price: it is not had for nothing by the next to look.
+    #[test]
+    fn a_home_left_empty_is_offered_at_its_owners_ask() {
+        let (mut w, t) = tiny_world();
+        let owners = w.person(t.owner).household;
+        let Some(unit) = w.home_unit_of(owners) else { panic!("the owners have a home") };
+        w.units[unit.ix()].ask = 0.0;
+        vacate(&mut w, owners, "left");
+        assert!(w.housing.to_let.contains(&unit));
+        assert!(w.unit(unit).ask > 0.0, "asked {}", w.unit(unit).ask);
     }
 
     #[test]

@@ -171,15 +171,21 @@ fn equal_groups(w: &World, ps: &[ParcelId], adj: &[Vec<usize>], k: usize, by: Me
 #[derive(Clone, Copy, Default)]
 struct Tally { fav: f64, other: f64, pop: f64 }
 
-/// The chance-weighted count of districts the favoured carry: a close-run district counts for about a half.
-fn expected_wins(t: &[Tally]) -> f64 {
+/// The chance-weighted count of districts the favoured carry: a close-run district counts for about a half. `doubt`
+/// is how wide a margin still counts as close. The drawing starts wide, so that a district some way short of a
+/// majority still pulls (packing their opponents elsewhere pays before it carries anything), and ends at the
+/// narrow reading.
+fn expected_wins(t: &[Tally], doubt: f64) -> f64 {
     t.iter().map(|x| {
         let voters = x.fav + x.other;
         if voters <= 0.0 { return 0.0; }
         let m = (x.fav - x.other) / voters;
-        1.0 / (1.0 + (-m / 0.03).exp())
+        1.0 / (1.0 + (-m / doubt).exp())
     }).sum()
 }
+
+/// The widths of doubt the drawing works through, widest first (see `expected_wins`).
+const DOUBTS: [f64; 3] = [0.2, 0.08, 0.03];
 
 /// Would a group still be in one piece without lot `x`?
 fn whole_without(group: &[usize], adj: &[Vec<usize>], g: usize, x: usize) -> bool {
@@ -222,33 +228,36 @@ fn drawn_groups(w: &World, ps: &[ParcelId], adj: &[Vec<usize>], k: usize, favour
     for (i, t) in lot.iter().enumerate() { let d = &mut dist[group[i]]; d.fav += t.fav; d.other += t.other; d.pop += t.pop; }
     let mean = dist.iter().map(|d| d.pop).sum::<f64>() / k as f64;
     let (lo, hi) = (mean * (1.0 - DRAWN_SLACK), mean * (1.0 + DRAWN_SLACK));
-    let mut score = expected_wins(&dist);
-    for _pass in 0..60 {
-        let mut improved = false;
-        for x in 0..ps.len() {
-            let g1 = group[x];
-            let mut targets: Vec<usize> = adj[x].iter().map(|y| group[*y]).filter(|g| *g != g1).collect();
-            targets.sort_unstable();
-            targets.dedup();
-            if targets.is_empty() { continue; }
-            let t = lot[x];
-            for g2 in targets {
-                if dist[g1].pop - t.pop < lo && t.pop > 0.0 { continue; }
-                if dist[g2].pop + t.pop > hi && t.pop > 0.0 { continue; }
-                let mut trial = dist.clone();
-                trial[g1].fav -= t.fav; trial[g1].other -= t.other; trial[g1].pop -= t.pop;
-                trial[g2].fav += t.fav; trial[g2].other += t.other; trial[g2].pop += t.pop;
-                let s = expected_wins(&trial);
-                if s > score + 1e-9 && whole_without(&group, adj, g1, x) {
-                    dist = trial;
-                    score = s;
-                    group[x] = g2;
-                    improved = true;
-                    break;
+    // Bounded: a few widths, at most 60 passes over the lots at each.
+    for doubt in DOUBTS {
+        let mut score = expected_wins(&dist, doubt);
+        for _pass in 0..60 {
+            let mut improved = false;
+            for x in 0..ps.len() {
+                let g1 = group[x];
+                let mut targets: Vec<usize> = adj[x].iter().map(|y| group[*y]).filter(|g| *g != g1).collect();
+                targets.sort_unstable();
+                targets.dedup();
+                if targets.is_empty() { continue; }
+                let t = lot[x];
+                for g2 in targets {
+                    if dist[g1].pop - t.pop < lo && t.pop > 0.0 { continue; }
+                    if dist[g2].pop + t.pop > hi && t.pop > 0.0 { continue; }
+                    let mut trial = dist.clone();
+                    trial[g1].fav -= t.fav; trial[g1].other -= t.other; trial[g1].pop -= t.pop;
+                    trial[g2].fav += t.fav; trial[g2].other += t.other; trial[g2].pop += t.pop;
+                    let s = expected_wins(&trial, doubt);
+                    if s > score + 1e-9 && whole_without(&group, adj, g1, x) {
+                        dist = trial;
+                        score = s;
+                        group[x] = g2;
+                        improved = true;
+                        break;
+                    }
                 }
             }
+            if !improved { break; }
         }
-        if !improved { break; }
     }
     group
 }

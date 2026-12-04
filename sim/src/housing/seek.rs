@@ -136,8 +136,9 @@ fn options(w: &mut World, h: HouseholdId) -> Vec<(HomeOption, f32)> {
     let own: Vec<UnitId> = w.households[h.ix()].holdings.buildings.iter().filter_map(|b| w.buildings.get(b.ix())).filter(|b| b.standing)
         .flat_map(|b| b.units.iter().copied()).filter(|u| w.units[u.ix()].kind == UnitKind::Dwelling && matches!(w.units[u.ix()].tenure, Tenure::Vacant | Tenure::Held) && occupant(w, *u).is_none()).take(3).collect();
     for u in own { let c = own_cost(w, u); out.push((HomeOption::Own { unit: u }, option_worth(w, h, Some(u), members, c))); }
-    // A room for the night or two.
-    for _ in 0..2 {
+    // A room for the night or two, for those with no lasting roof: a single night is not worth giving one up for.
+    let housed = matches!(w.households[h.ix()].housing, Housing::Unit { .. } | Housing::Guest { .. });
+    for _ in 0..if housed { 0 } else { 2 } {
         if w.housing.rooms.is_empty() { break; }
         let u = w.housing.rooms[w.rng.index(w.housing.rooms.len())];
         if w.units[u.ix()].tenure != Tenure::Nightly || w.housing.rooms_taken.iter().any(|(r, _)| *r == u) { continue; }

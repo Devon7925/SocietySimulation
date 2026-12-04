@@ -18,6 +18,7 @@
 //!     gov::start_of_day          (not in forks) terms, selections, salaries, sessions, bills, drafting, challenges
 //!     life::start_of_day         per-person daily resets
 //! every slot:
+//!     housing::on_slot           at the rising hour: last night's rooms by the night are given up
 //!     those whose activity ends this slot, in id order (the time wheel): life::catch_up, life::next
 //!     law::on_slot               scheduled event rules
 //!     economy::on_slot
@@ -95,6 +96,7 @@ pub fn step(w: &mut World) {
         w.day_begun = day;
         start_of_day(w);
     }
+    housing::on_slot(w);
     wake(w);
     law::on_slot(w);
     economy::on_slot(w);
