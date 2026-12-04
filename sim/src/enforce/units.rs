@@ -29,11 +29,12 @@ pub(super) fn staff(w: &World, si: usize) -> impl Iterator<Item = PersonId> + '_
 /// Does the squad's writ run at this place?
 pub(super) fn writ_at(w: &World, s: &Squad, place: PlaceId) -> bool { !s.disbanded && w.polity.within(w.jur_of_place(place), s.jur) }
 
-/// Is this statute the squad's business? It must be of the squad's jurisdiction or one beneath it, in force, and
-/// named in the mandate if there is one.
+/// Is this statute the squad's business? It must be in force where the squad's writ runs - made by the squad's
+/// jurisdiction, one beneath it (a ward's bylaw, for the town's watch) or one above it (the town's law, for a
+/// ward's watch) - and named in the mandate if there is one.
 pub(super) fn covers(w: &World, s: &Squad, sid: StatuteId) -> bool {
     let Some(st) = w.statute(sid) else { return false };
-    if !st.is_active() || !w.polity.within(st.jur, s.jur) { return false; }
+    if !st.is_active() || !(w.polity.within(st.jur, s.jur) || w.polity.within(s.jur, st.jur)) { return false; }
     s.def.mandate.is_empty() || s.def.mandate.iter().any(|t| t.trim().eq_ignore_ascii_case(st.title.trim()))
 }
 

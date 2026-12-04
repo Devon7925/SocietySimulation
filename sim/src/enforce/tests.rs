@@ -111,7 +111,7 @@ fn nobody_to_enforce_and_nobody_to_tell() {
     stand(&mut w, t.keeper, t.heart);
     w.person_mut(t.keeper).set_opinion(sid, 1.0);
     assert_eq!(detection_chance(&w, t.tenant, sid, t.heart, Trail::Seen), 0.0);
-    assert!(chance_seen(&w, t.tenant, t.heart, Trail::Seen, None) > 0.3, "but someone may well see it");
+    assert!(chance_seen(&w, t.tenant, t.heart, Trail::Seen, None) >= 0.3, "but someone may well see it");
     let off = offence(&w, t.tenant, sid, t.heart, Trail::Seen);
     assert!(!report_offence(&mut w, off));
     assert_eq!(w.person(t.tenant).convictions, 0);

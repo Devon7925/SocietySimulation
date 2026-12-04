@@ -121,14 +121,14 @@ pub struct Directive {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Local {
-    /// Today: offences done here, those noticed by anyone, thefts (forbidden or not), punishments.
+    /// Today: offences done here, those noticed by anyone, wrongs with a victim (thefts and the like, forbidden or not), punishments.
     pub offences: u32,
     pub noticed: u32,
     pub thefts: u32,
     pub punished: u32,
     /// Households living here, as of this morning.
     pub residents: u32,
-    /// Noticed offences and thefts per resident household per day, smoothed over about a week.
+    /// Noticed offences and wrongs per resident household per day, smoothed over about a week.
     pub rate: f32,
     /// Watchmen on duty here at the last hourly count.
     pub watch: u16,

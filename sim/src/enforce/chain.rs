@@ -80,8 +80,10 @@ pub(super) fn report_offence(w: &mut World, off: Offence, firm: Option<FirmId>) 
     w.enforce.today.offences += 1;
     if let Some(s) = w.statute_mut(off.statute) { s.stats.offences += 1; s.stats.today_offences += 1; }
     let jur_here = w.jur_of_place(off.place);
-    if let Some(l) = detect::local_mut(w, jur_here) { l.offences += 1; }
-    if let Some(v) = off.victim.filter(|v| v.ix() < w.persons.len() && *v != off.offender) { w.person_mut(v).felt.victimized += off.stake.max(off.gain).max(0.0); }
+    // A wrong with a victim is known to the district whether or not anyone saw who did it.
+    let wronged = off.victim.filter(|v| v.ix() < w.persons.len() && *v != off.offender);
+    if let Some(l) = detect::local_mut(w, jur_here) { l.offences += 1; l.thefts += wronged.is_some() as u32; }
+    if let Some(v) = wronged { w.person_mut(v).felt.victimized += off.stake.max(off.gain).max(0.0); }
     if w.enforce.depth >= MAX_DEPTH { return false; }
     let (offender, sid, place, trail, victim) = (off.offender, off.statute, off.place, off.trail, off.victim);
     let mut case = Case::new(off, w.slot);
@@ -347,12 +349,15 @@ pub(super) fn resolve_pending(w: &mut World) {
         let off = case.offence.offender;
         if now.saturating_sub(case.slot) > SLOTS_PER_DAY || !w.get_person(off).is_some_and(|p| p.present) { continue; }
         let at = w.person(off).loc;
+        let to = w.place(at).pos;
+        // Nearest as the crow flies (the cheap reckoning; the real journey is the life module's business).
         let mut best: Option<(u32, PersonId)> = None;
         for si in units::squads_at(w, case.offence.place) {
             if !units::covers(w, &w.polity.squads[si], case.offence.statute) { continue; }
             for e in units::staff(w, si) {
                 if e == off || case.declined.contains(&e) || units::duty_squad(w, e).is_none() { continue; }
-                let d = w.travel_slots(w.person(e).loc, at);
+                let from = w.place(w.person(e).loc).pos;
+                let d = (from.0 - to.0).unsigned_abs() + (from.1 - to.1).unsigned_abs();
                 if best.is_none_or(|(bd, be)| d < bd || (d == bd && e < be)) { best = Some((d, e)); }
             }
         }

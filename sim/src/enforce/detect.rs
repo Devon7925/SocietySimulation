@@ -87,7 +87,17 @@ pub(super) fn scene(w: &World, offender: PersonId, place: PlaceId, victim: Optio
 /// (the real chain throws a die for it; an estimate begins at the start). Enforcers on duty at the place are always
 /// among them.
 pub(super) fn eyes(w: &World, offender: PersonId, place: PlaceId, trail: Trail, victim: Option<PersonId>, offset: usize) -> Vec<Eye> {
-    let mut out = Vec::new();
+    eyes_upto(w, offender, place, trail, victim, offset, MAX_SEEN, MAX_PASSING)
+}
+
+/// A reckoning asks fewer of those about than the event itself does (the rest are counted by weight).
+const RECKON_SEEN: usize = 5;
+const RECKON_PASSING: usize = 3;
+
+/// As `eyes`, asking at most `max_seen` of those here and `max_passing` of those passing.
+#[allow(clippy::too_many_arguments)]
+fn eyes_upto(w: &World, offender: PersonId, place: PlaceId, trail: Trail, victim: Option<PersonId>, offset: usize, max_seen: usize, max_passing: usize) -> Vec<Eye> {
+    let mut out = Vec::with_capacity(max_seen + max_passing + 4);
     if trail == Trail::Paper || place.ix() >= w.places.len() { return out; }
     let m = scene(w, offender, place, victim);
     let pl = w.place(place);
@@ -126,7 +136,7 @@ pub(super) fn eyes(w: &World, offender: PersonId, place: PlaceId, trail: Trail, 
     if n > 0 {
         let start = offset % n;
         let mut k = 0;
-        while k < n && asked < MAX_SEEN {
+        while k < n && asked < max_seen {
             let q = here[(start + k) % n];
             k += 1;
             if q == offender || duty.contains(&q) || Some(q) == victim { continue; }
@@ -152,7 +162,7 @@ pub(super) fn eyes(w: &World, offender: PersonId, place: PlaceId, trail: Trail, 
                 let first = out.len();
                 let mut taken = 0usize;
                 let mut k = 0;
-                while k < ns && taken < MAX_PASSING {
+                while k < ns && taken < max_passing {
                     let q = by[(start + k) % ns];
                     k += 1;
                     if q == offender { continue; }
@@ -191,7 +201,7 @@ pub(super) fn chance_seen(w: &World, offender: PersonId, place: PlaceId, trail: 
 pub(super) fn chance_seen_but(w: &World, offender: PersonId, place: PlaceId, trail: Trail, victim: Option<PersonId>, party: &[HouseholdId]) -> f32 {
     if offender.ix() >= w.persons.len() || place.ix() >= w.places.len() || trail == Trail::Paper { return 0.0; }
     let mut unseen = 1.0f32;
-    for e in eyes(w, offender, place, trail, victim, 0) {
+    for e in eyes_upto(w, offender, place, trail, victim, offender.ix(), RECKON_SEEN, RECKON_PASSING) {
         if party.contains(&w.person(e.who).household) { continue; }
         unseen *= (1.0 - e.p).powf(e.weight);
     }
@@ -214,14 +224,24 @@ pub(super) fn typical_sanction(w: &World, offender: PersonId, st: &Statute) -> (
 }
 
 /// If the watch is told, how likely is it that one of them acts? The mean willingness of a few of those on the
-/// payroll whose business this statute is here.
+/// payroll whose business this statute is here (a few, from a different place in the roll for each offender, so
+/// that no one watchman stands for the whole watch).
 fn reach(w: &World, offender: PersonId, sid: StatuteId, place: PlaceId, fine: f32, severity: f32) -> f32 {
+    const ASK: usize = 4;
     let (mut sum, mut n) = (0.0, 0u32);
     let jur = w.jur_of_place(place);
     for si in units::squads_at(w, place) {
         if !units::covers(w, &w.polity.squads[si], sid) { continue; }
-        for e in units::staff(w, si).take(6) {
-            if e == offender { continue; }
+        let firm = w.polity.squads[si].firm;
+        let Some(roll) = w.firms.get(firm.ix()).map(|f| &f.staff) else { continue };
+        let len = roll.len();
+        let start = if len == 0 { 0 } else { offender.ix().wrapping_mul(2654435761) % len };
+        let mut asked = 0;
+        for k in 0..len {
+            if asked >= ASK { break; }
+            let e = roll[(start + k) % len];
+            if e == offender || !w.persons.get(e.ix()).is_some_and(|p| p.present && p.jailed_until.is_none() && p.works_for(firm)) { continue; }
+            asked += 1;
             let p_sup = units::supervision(w, e, jur);
             sum += decide::enforce_propensity(w, e, offender, sid, units::incentive(w, si, e, fine), p_sup, units::dereliction_cost(w, si, e), severity);
             n += 1;
@@ -254,7 +274,7 @@ pub(super) fn detection_chance(w: &World, offender: PersonId, sid: StatuteId, pl
     } else {
         let reward = instruments::informer_reward(w, place, fine);
         let mut silent = 1.0f32;
-        for e in eyes(w, offender, place, trail, None, 0) {
+        for e in eyes_upto(w, offender, place, trail, None, offender.ix(), RECKON_SEEN, RECKON_PASSING) {
             match e.duty {
                 Some(si) if units::covers(w, &w.polity.squads[si], sid) => {
                     let p_sup = units::supervision(w, e.who, jur);
@@ -360,7 +380,7 @@ pub(super) fn local_mut(w: &mut World, jur: JurId) -> Option<&mut Local> {
 }
 
 /// See `enforce::disorder_of`.
-pub(super) fn disorder_of(w: &World, jur: JurId) -> f32 { w.enforce.local.get(jur.ix()).map(|l| (l.rate * 10.0).min(1.0)).unwrap_or(0.0) }
+pub(super) fn disorder_of(w: &World, jur: JurId) -> f32 { w.enforce.local.get(jur.ix()).map(|l| 1.0 - (-8.0 * l.rate).exp()).unwrap_or(0.0) }
 
 /// See `enforce::note_theft_at`.
 pub(super) fn note_theft_at(w: &mut World, place: PlaceId, victim: Option<PersonId>, value: f32) {
@@ -380,7 +400,8 @@ pub(super) fn morning(w: &mut World) {
     let mut count = vec![0u32; n];
     for h in 0..w.households.len() {
         if w.households[h].members.is_empty() { continue; }
-        let Some(home) = w.home_place_of(HouseholdId(h as u32)) else { continue };
+        // Those without a home live where they are.
+        let Some(home) = w.home_place_of(HouseholdId(h as u32)).or_else(|| w.households[h].members.first().and_then(|m| w.get_person(*m)).map(|p| p.loc)) else { continue };
         for j in w.polity.chain(w.jur_of_place(home)) { if let Some(c) = count.get_mut(j.ix()) { *c += 1; } }
     }
     let mut events = vec![0u32; n];
