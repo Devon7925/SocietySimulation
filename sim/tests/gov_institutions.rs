@@ -60,10 +60,6 @@ fn vote_all(w: &mut World) {
     let ps: Vec<PersonId> = w.persons.iter().filter(|p| p.present && p.alive).map(|p| p.id).collect();
     for p in ps { if gov::has_ballot(w, p) { gov::cast_ballots(w, p); } }
 }
-fn run(w: &mut World, days: i32) {
-    let end = w.day() + days;
-    while w.day() < end { engine::step(w); vote_all(w); }
-}
 /// Run until `done` holds (checked each slot), at most `days`; true if it did.
 fn run_until(w: &mut World, days: i32, done: impl Fn(&World) -> bool) -> bool {
     let end = w.day() + days;
@@ -348,5 +344,88 @@ fn the_player_is_amended_out_of_power() {
     let law = propose(&mut w, member, "A Council Act", vec![Clause::Declaration { text: "The council sits.".into(), rename_town: String::new() }]).unwrap();
     assert!(run_until(&mut w, 10, |w| finished(w, law)));
     assert_eq!(bill(&w, law).state, BillState::Passed, "{:#?}", bill(&w, law).history);
+    healthy(&w);
+}
+
+// ------------------------------------------------------------ the other ways of filling seats
+
+/// Lots, co-optation, a college that is a body, a college of districts, staggered classes, inheritance, term
+/// limits, early dissolution, and ratification by the districts' people.
+#[test]
+fn seats_are_filled_every_other_way_too() {
+    let mut w = town(17, 240);
+    let town = w.polity.town;
+    let tn = town_name(&w);
+    // A founder of a house: an adult with a grown child.
+    let lord = w.present_adults().into_iter().find(|p| w.person(*p).children.iter().any(|c| w.persons[c.ix()].present && w.is_adult(*c))).expect("someone has a grown child");
+    decree(&mut w, "The Many Ways Act", vec![
+        office(json!({"name": "Doge", "selection": {"by": "lottery"}, "term_days": 5, "holder": ""})),
+        body(json!({"name": "Guild", "seats": 3, "selection": {"by": "cooptation"}})),
+        office(json!({"name": "Speaker", "selection": {"by": "indirect", "college": {"kind": "body", "name": "Guild"}}, "term_days": 30, "holder": ""})),
+        office(json!({"name": "Governor", "selection": {"by": "indirect", "college": {"kind": "districts", "electors": "1", "winner_take_all": true, "method": "plurality"}}, "term_days": 30, "holder": ""})),
+        body(json!({"name": "Senate", "term_days": 10, "groups": [{"name": "", "seats": 4, "classes": 2, "selection": {"by": "election", "method": "approval"}, "constituency": {"kind": "at_large"}}]})),
+        office(json!({"name": "Laird", "selection": {"by": "heredity"}, "holder": lord.0.to_string()})),
+        office(json!({"name": "Mayor", "selection": {"by": "election", "method": "borda"}, "term_days": 6, "term_limit": 1, "holder": "", "may_dissolve": ["Senate"]})),
+        procedure(json!({"constitutional": true, "proposers": [{"who": "office", "name": "Mayor"}],
+            "steps": [{"step": "districts", "share": 0.5, "by": {"kind": "referendum"}}]})),
+    ]);
+    let o = |w: &World, n: &str| w.polity.office_by_name(town, n).unwrap();
+    let (doge, speaker, governor, laird, mayor) = (o(&w, "Doge"), o(&w, "Speaker"), o(&w, "Governor"), o(&w, "Laird"), o(&w, "Mayor"));
+    let guild = w.polity.body_by_name(town, "Guild").unwrap();
+    let senate = w.polity.body_by_name(town, "Senate").unwrap();
+    assert!(run_until(&mut w, 10, |w| [doge, speaker, governor, mayor].iter().all(|x| holder(w, *x).is_some()) && w.polity.body(guild).seats.len() == 3 && w.polity.body(senate).seats.len() == 4), "{}", dump(&w));
+    assert!(chronicle_has(&w, "drawn by lot") && chronicle_has(&w, "chosen by the sitting members"), "{}", dump(&w));
+    assert!(chronicle_has(&w, "The count for Speaker") && chronicle_has(&w, "The count for Governor"), "{}", dump(&w));
+    // The Speaker was chosen by the Guild's three members alone.
+    assert!(w.chronicle.iter().any(|c| c.text.starts_with("The count for Speaker") && c.text.contains("of 3 votes cast")), "{}", dump(&w));
+    healthy(&w);
+    // Half the senate's seats come up at a time.
+    let first: Vec<i32> = w.polity.body(senate).seats.iter().filter_map(|s| s.term_ends).collect();
+    assert!(first.iter().min() < first.iter().max(), "staggered terms: {first:?}");
+    // The laird steps down; the eldest child takes the seat.
+    assert_eq!(holder(&w, laird), Some(lord));
+    gov::seat(&mut w, laird, None, "stepped down");
+    run_until(&mut w, 2, |w| holder(w, laird).is_some());
+    let heir = holder(&w, laird).expect("an heir");
+    assert!(w.person(lord).children.contains(&heir), "{}", dump(&w));
+    // A mayor may serve only one term.
+    let m1 = holder(&w, mayor).unwrap();
+    let day = w.day();
+    assert!(run_until(&mut w, 12, |w| holder(w, mayor).is_some_and(|h| h != m1) && w.day() > day), "{}", dump(&w));
+    // The mayor sends the senate to the people early.
+    let m2 = holder(&w, mayor).unwrap();
+    assert!(gov::dissolve(&mut w, Actor::Player, senate).is_err());
+    let when = w.day();
+    gov::dissolve(&mut w, Actor::Person(m2), senate).unwrap();
+    assert!(w.gov.elections.iter().any(|e| e.seat == SeatRef::Body(senate)));
+    assert!(run_until(&mut w, 6, |w| w.polity.body(senate).seats.len() == 4 && w.polity.body(senate).seats.iter().all(|s| s.since_day > when)), "{}", dump(&w));
+    healthy(&w);
+    // An amendment the districts' people must ratify.
+    let mut s = Statute::draft("The Herald Act", vec![office(json!({"name": "Herald", "holder": ""}))]);
+    s.jurisdiction = tn;
+    let m3 = holder(&w, mayor).unwrap();
+    let id = gov::introduce(&mut w, s, Actor::Person(m3), BillKind::Enact, None).unwrap();
+    assert!(run_until(&mut w, 8, |w| finished(w, id)), "{}", dump(&w));
+    let b = bill(&w, id);
+    assert_eq!(b.state, BillState::Passed, "{:#?}", b.history);
+    assert!(b.history.iter().any(|h| h.contains("districts ratified")), "{:#?}", b.history);
+    assert!(w.polity.office_by_name(town, "Herald").is_some());
+    healthy(&w);
+}
+
+/// A field split three ways gives nobody a majority: the leading two meet in a second round.
+#[test]
+fn a_split_field_goes_to_a_second_round() {
+    let mut w = town(29, 240);
+    fn third(w: &World, p: PersonId) -> u32 { let a = w.person(p).age_on(w.day()); if a < 30.0 { 0 } else if a < 45.0 { 1 } else { 2 } }
+    fn rate3(w: &mut World, voter: PersonId, cand: PersonId, _: bool) -> f32 { if third(w, voter) == third(w, cand) { 1.0 - (cand.0 % 1000) as f32 * 1e-4 } else { -0.5 - (cand.0 % 1000) as f32 * 1e-4 } }
+    w.gov.minds.rate_candidate = Some(rate3);
+    let counts: Vec<usize> = (0..3).map(|k| w.present_adults().iter().filter(|p| third(&w, **p) == k).count()).collect();
+    let all: usize = counts.iter().sum();
+    assert!(counts.iter().all(|c| c * 2 < all), "no third is a majority: {counts:?}");
+    decree(&mut w, "The Provost Act", vec![office(json!({"name": "Provost", "selection": {"by": "election", "method": "runoff"}, "term_days": 30, "holder": ""}))]);
+    let provost = w.polity.office_by_name(w.polity.town, "Provost").unwrap();
+    assert!(run_until(&mut w, 12, |w| holder(w, provost).is_some()), "{}", dump(&w));
+    assert!(chronicle_has(&w, "second round"), "{}", dump(&w));
     healthy(&w);
 }
