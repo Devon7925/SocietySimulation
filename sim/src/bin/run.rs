@@ -12,6 +12,7 @@ use std::time::Instant;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(|s| s.as_str()) == Some("found") { return found(&args[1..]); }
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (seed, days, population, every) = (arg(0, 1), arg(1, 28) as u32, arg(2, 2000) as u32, arg(3, 7).max(1) as u32);
 
@@ -39,4 +40,22 @@ fn main() {
     let problems = testkit::check(&w);
     if problems.is_empty() { println!("books: sound"); } else { println!("books: {} problems", problems.len()); for p in problems.iter().take(20) { println!("  {p}"); } }
     for e in w.chronicle.iter().rev().take(8).rev() { println!("  day {:>3}: {}", e.slot / SLOTS_PER_DAY + 1, e.text); }
+}
+
+/// `run found <seed> [population]`: found a town (codex and all) and print what it looks like - a coarse map, the
+/// census, the time it took, and whether its books agree.
+fn found(args: &[String]) {
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population) = (arg(0, 1), arg(1, 2000) as u32);
+    let settings = Settings { population, ..Settings::default() };
+    let started = Instant::now();
+    let codex = society::codex::gen::generate(seed, settings.gen);
+    let made = started.elapsed().as_secs_f64() * 1000.0;
+    let w = worldgen::found(codex, seed, &settings);
+    let founded = started.elapsed().as_secs_f64() * 1000.0 - made;
+    print!("{}", worldgen::ascii(&w));
+    println!("{}", worldgen::summary(&w));
+    println!("seed {seed}: codex {made:.0} ms, founding {founded:.0} ms");
+    let problems = testkit::check(&w);
+    if problems.is_empty() { println!("books: sound"); } else { println!("books: {} problems", problems.len()); for p in problems.iter().take(20) { println!("  {p}"); } }
 }

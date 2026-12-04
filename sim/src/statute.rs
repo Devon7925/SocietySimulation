@@ -268,11 +268,16 @@ pub enum Action {
     /// Cast a ballot when one is theirs to cast (compulsory voting is `require vote`).
     Vote,
     Inform,
+    // law: the official's side of a bribe (`other` is the payer). `Bribe` is the payer's.
+    /// Take coin from someone to decide their way (`worker.*` / `subject.*` is the payer, `amount` what is offered).
+    #[serde(alias = "accept_bribe")]
+    TakeBribe,
 }
-pub const ALL_ACTIONS: [Action; 34] = [
+pub const ALL_ACTIONS: [Action; 35] = [
     Action::Buy, Action::Sell, Action::Produce, Action::Consume, Action::Practise, Action::Build, Action::Let, Action::Lodge, Action::Lend, Action::Borrow, Action::Employ, Action::Work,
     Action::BeOutside, Action::Visit, Action::Dwell, Action::Protest, Action::OwnProperty, Action::Emigrate, Action::Immigrate, Action::HaveChild, Action::Marry, Action::Steal, Action::Forage,
     Action::Bribe, Action::StandForOffice, Action::Petition, Action::FoundParty, Action::JoinParty, Action::AttendSchool, Action::HoldJob, Action::PublicLabor, Action::Attend, Action::Vote, Action::Inform,
+    Action::TakeBribe,
 ];
 impl Action {
     pub fn name(self) -> &'static str {
@@ -283,6 +288,7 @@ impl Action {
             Action::Immigrate => "immigrate", Action::HaveChild => "have_child", Action::Marry => "marry", Action::Steal => "steal", Action::Forage => "forage",
             Action::Bribe => "bribe", Action::StandForOffice => "stand_for_office", Action::Petition => "petition", Action::FoundParty => "found_party", Action::JoinParty => "join_party",
             Action::AttendSchool => "attend_school", Action::HoldJob => "hold_job", Action::PublicLabor => "public_labor", Action::Attend => "attend", Action::Vote => "vote", Action::Inform => "inform",
+            Action::TakeBribe => "take_bribe",
         }
     }
     pub fn from_name(s: &str) -> Option<Action> { serde_json::from_value(serde_json::Value::String(s.trim().to_lowercase())).ok() }
@@ -1433,7 +1439,10 @@ pub enum Task {
 pub struct AgencyDef {
     pub name: String,
     pub tasks: Vec<Task>,
-    /// The most the treasury puts into its till in a day (0 = no grant: it must live on what it earns).
+    /// The most the treasury puts into its till in a day: it is topped up to this each morning, an allotment and a
+    /// cap. 0 with `staff` > 0 means "fund its payroll": what its hands earn a day - staff x wage x hours x
+    /// working days, at `wage`, or the going wage for the craft where that is 0 (`public::agencies::allotment`).
+    /// 0 with no staff: no grant; it must live on what it earns.
     #[serde(default)]
     pub budget: f32,
     /// Hands it may engage.
