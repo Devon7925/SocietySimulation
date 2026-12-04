@@ -22,6 +22,8 @@ pub struct Index {
     pub uses: Vec<Vec<PracticeId>>,
     /// For the stand-in market only: who makes or keeps each good, and where to buy it.
     pub sellers: Vec<Vec<(FirmId, PlaceId)>>,
+    /// For the stand-in market: does each firm sell a service (and so serve only while its staff are there)?
+    pub serves: Vec<bool>,
 }
 
 impl Index {
@@ -72,6 +74,7 @@ fn build(w: &mut World) {
         v.sort_by(|a, b| got(b).total_cmp(&got(a)).then(a.cmp(b)));
     }
     if w.life.standin {
+        ix.serves = w.firms.iter().map(|f| f.lines.iter().any(|l| c.recipe(l.recipe).outputs.iter().any(|(g, _)| c.good(*g).class == GoodClass::Service))).collect();
         ix.sellers = vec![Vec::new(); c.goods.len()];
         for f in w.firms.iter().filter(|f| f.open) {
             let Some(site) = f.sites.first() else { continue };

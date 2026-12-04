@@ -119,6 +119,8 @@ pub struct HhMind {
     pub minder: Option<PersonId>,
     /// Bumped when what the house owns changes enough that its members' shortlists should be drawn again.
     pub stamp: u32,
+    /// Someone looked into what the house lacks and found nothing wanting: not looked into again until this slot.
+    pub quiet_until: u32,
 }
 
 /// The town-wide readings wellbeing is measured against, refreshed nightly.

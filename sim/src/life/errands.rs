@@ -58,7 +58,7 @@ pub fn options(w: &World, c: &Ctx, avail: u32) -> Few {
     let per = &w.persons[c.p.ix()];
     let flags = per.mind.flags;
     let hunger = c.levels[Want::Sustenance as usize];
-    let need = shopping_need(w, c);
+    let need = c.need;
     if c.age >= 12.0 {
         if let Some((e, r)) = shop_option(w, c, avail, need) { out.push((e, r)); }
     }
@@ -89,7 +89,7 @@ pub fn can_eat(w: &World, c: &Ctx) -> bool {
 
 /// What the household most lacks for the practices on this person's shortlist: (good, worth of having it in
 /// planner units, how much to buy). Kit the house is saving toward counts once the purse can bear it.
-fn shopping_need(w: &World, c: &Ctx) -> Option<(GoodId, f32, f32)> {
+pub fn shopping_need(w: &World, c: &Ctx) -> Option<(GoodId, f32, f32)> {
     let per = &w.persons[c.p.ix()];
     let hh = &w.households[c.hh.ix()];
     let n = hh.members.len().max(1) as f32;
@@ -138,8 +138,8 @@ fn shop_option(w: &World, c: &Ctx, avail: u32, need: Option<(GoodId, f32, f32)>)
     let afford = ((hh.money - 0.1) / o.price.max(1e-3)).max(0.0);
     let qty = qty.min(afford);
     if qty < 0.2 { return None; }
-    let walk = w.travel_slots_for(c.p, c.loc, o.place);
-    let back = c.home.map(|h| w.travel_slots(o.place, h)).unwrap_or(0);
+    let walk = c.walk(w, o.place);
+    let back = c.home.map(|h| c.walk_between(w, o.place, h)).unwrap_or(0);
     if walk + 2 > avail { return None; }
     let cost = o.price * qty * c.coin * 0.15; // bought to be used: most of the cost is weighed when it is used
     Some((Errand::Shop { firm: o.firm, place: o.place, good, qty }, (worth - cost) / (walk as f32 + 2.0 + 0.5 * back as f32)))
@@ -162,13 +162,13 @@ fn work_option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
     if let Some(g) = best_gig(w, c.p) {
         let gig = w.gig(g)?;
         let start = gig.day as u32 * SLOTS_PER_DAY + gig.from as u32;
-        let walk = w.travel_slots_for(c.p, c.loc, gig.place);
+        let walk = c.walk(w, gig.place);
         if start + gig.slots as u32 > c.slot + walk && start <= c.slot + avail.min(4 * SLOTS_PER_HOUR) {
             return Some((Errand::TakeGig { gig: g }, worth * 1.3 / (gig.slots as f32 + walk as f32)));
         }
     }
     let place = w.map.heart;
-    let walk = w.travel_slots_for(c.p, c.loc, place);
+    let walk = c.walk(w, place);
     if walk + 4 > avail { return None; }
     Some((Errand::SeekWork { place }, worth / (4.0 + walk as f32)))
 }
@@ -185,14 +185,14 @@ fn home_option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
     // The eldest adult answers for the house's roof.
     if w.head_of(c.hh) != Some(c.p) { return None; }
     let place = w.map.heart;
-    let walk = w.travel_slots_for(c.p, c.loc, place);
+    let walk = c.walk(w, place);
     if walk + 3 > avail { return None; }
     Some((Errand::SeekHome { place }, pressing * (0.6 + 0.4 * w.persons[c.p.ix()].prefs[Pref::Comfort]) / (3.0 + walk as f32)))
 }
 
 fn ask_option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
     let (_, place) = kin_with_food(w, c.p)?;
-    let walk = w.travel_slots_for(c.p, c.loc, place);
+    let walk = c.walk(w, place);
     if walk + 2 > avail { return None; }
     let pride = 0.5 + w.persons[c.p.ix()].prefs[Pref::Esteem];
     let worth = 30.0 * c.urgency[Want::Sustenance as usize] / pride;
@@ -247,7 +247,7 @@ fn theft_option(w: &World, c: &Ctx, avail: u32, need: Option<(GoodId, f32, f32)>
     let daily = crate::decide::daily_scale(w, c.p);
     let mut best: Option<(Errand, f32)> = None;
     let mut weigh = |e: Errand, value: f32, seen: f32, victim: Option<PersonId>, place: PlaceId| {
-        let walk = w.travel_slots_for(c.p, c.loc, place);
+        let walk = c.walk(w, place);
         if walk + 2 > avail { return; }
         // A coin is worth half as much again to the comfortable as nothing; to those with nothing put by, twice.
         let gain = value * (0.5 + 0.5 * (crate::decide::dearness(w, c.p) - 1.0));

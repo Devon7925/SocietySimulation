@@ -8,9 +8,8 @@ use crate::law::Verdict;
 use crate::statute::{Act, Action};
 use crate::types::*;
 
-/// The longest a person works without looking up (a chance to break for a bite, or to see that the stint has
-/// been changed under them).
-const CHUNK: u32 = 16;
+/// A stint longer than this is worked in two halves, with a moment between to break for a bite.
+const CHUNK: u32 = 20;
 
 /// The activity they have just begun came to nothing: they stand a moment and think again.
 fn fizzle(w: &mut World, p: PersonId, line: &str) {
@@ -292,7 +291,7 @@ pub fn go_to_work(w: &mut World, p: PersonId, job: usize, ends: u32) -> bool {
     let walk = w.travel_slots_for(p, w.persons[p.ix()].loc, place);
     let left = ends.saturating_sub(slot + walk);
     if left == 0 { return false; }
-    let slots = left.min(CHUNK);
+    let slots = if left > CHUNK { (left + 1) / 2 } else { left };
     w.persons[p.ix()].mind.intent = Intent::Work { firm: e.firm };
     let doing = if w.is_fork() { String::new() } else { super::voice::work_line(w, p, &e) };
     super::set_out(w, p, place, Plan { activity: Activity::Work(job as u8), slots, doing, arg: e.firm.0 as i64 });

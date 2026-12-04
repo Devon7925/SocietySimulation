@@ -19,10 +19,14 @@ pub fn place_label(w: &World, place: PlaceId) -> String {
 
 /// The line shown while someone does a practice: the codex's own "doing", with the place put in.
 pub fn doing_line(w: &World, p: PersonId, pr: &Practice, place: PlaceId, host: Option<PersonId>) -> String {
-    let here = if w.home_of(p) == Some(place) { "home".to_string() } else { place_label(w, place) };
-    let mut s = if pr.doing.contains("{place}") { pr.doing.replace("{place}", &here) } else { pr.doing.clone() };
-    if let Some(h) = host.and_then(|h| w.persons.get(h.ix())) { s = format!("{s}, calling on {}", h.full_name()); }
-    else if !pr.doing.contains("{place}") && !matches!(pr.venue, Venue::Home | Venue::Anywhere) { s = format!("{s} at {here}"); }
+    let templated = pr.doing.contains("{place}");
+    // At home or wherever they stand, the codex's line as it is (one copy, no formatting).
+    if !templated && host.is_none() && matches!(pr.venue, Venue::Home | Venue::Anywhere) { return pr.doing.clone(); }
+    let here: &str = if w.home_of(p) == Some(place) { "home" } else { w.places.get(place.ix()).map(|x| x.name.as_str()).unwrap_or("somewhere") };
+    let mut s = String::with_capacity(pr.doing.len() + here.len() + 24);
+    if templated { s.push_str(&pr.doing.replace("{place}", here)); } else { s.push_str(&pr.doing); }
+    if let Some(h) = host.and_then(|h| w.persons.get(h.ix())) { s.push_str(", calling on "); s.push_str(&h.name); s.push(' '); s.push_str(&h.surname); }
+    else if !templated && !matches!(pr.venue, Venue::Home | Venue::Anywhere) { s.push_str(" at "); s.push_str(here); }
     s
 }
 

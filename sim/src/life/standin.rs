@@ -42,8 +42,8 @@ pub fn offer_at(w: &World, p: PersonId, g: GoodId, at: BuildingTypeId) -> Option
 /// Is the firm selling at that place just now? A service, while its staff are there; goods, through the custom's
 /// day (a shopkeeper minds the counter whoever is at the bench).
 pub fn serving(w: &World, f: FirmId, place: PlaceId) -> bool {
-    let Some(firm) = w.firms.get(f.ix()) else { return false };
-    let services = firm.lines.iter().any(|l| w.codex.recipe(l.recipe).outputs.iter().any(|(g, _)| w.codex.good(*g).class == GoodClass::Service));
+    if f.ix() >= w.firms.len() { return false; }
+    let services = w.life.index.serves.get(f.ix()).copied().unwrap_or(true);
     if !services { let h = w.hour(); return h >= w.rise_hour() + 1.0 && h < w.codex.culture.sup.max(w.rise_hour() + 10.0) + 3.0; }
     match w.place_building(place) { Some(b) => economy::staff_present(w, f, b) > 0, None => true }
 }
