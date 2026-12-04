@@ -107,8 +107,10 @@ fn a_draught_that_halves_the_need_for_sleep_shortens_it() {
     let who: Vec<PersonId> = w.persons.iter().filter(|p| p.present && p.age_on(day) >= ADULT_AGE && w.home_of(p.id).is_some()).map(|p| p.id).take(30).collect();
     let mut w2 = w.clone();
     for p in &who { life::dose(&mut w2, *p, Effect::WantRate { want: Want::Rest, factor: 0.5, days: 10.0 }); }
+    // (The first night after the dose is a full one: the need it halves had already built up over the day before.)
     let sleep_slots = |w: &mut World| -> u32 {
         let mut n = 0;
+        engine::run_days(w, 1);
         for _ in 0..3 * SLOTS_PER_DAY {
             engine::step(w);
             for p in &who { if matches!(w.person(*p).activity, Activity::Sleep) || matches!(w.person(*p).activity, Activity::Practice(x) if w.codex.practice(x).yields.iter().any(|(y, v)| *y == Want::Rest && *v > 30.0)) { n += 1; } }
@@ -241,3 +243,5 @@ fn wellbeing_estimators_answer_large_decisions() {
     assert!(wb.total.is_finite() && wb.total.abs() <= 1.0);
     assert!(w.stats.cost_of_living > 0.0);
 }
+
+

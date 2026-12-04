@@ -98,14 +98,24 @@ pub struct Ctx {
     pub season: usize,
     /// The day's going (the season's pace), for reckoning walks.
     pub going: f32,
-    /// What the household most lacks for their practices, if anyone has looked lately (see `choose`).
+    /// What the household most lacks for their practices, if anyone has looked lately (see `choose`), and who
+    /// sells it (firm, where, price).
     pub need: Option<(GoodId, f32, f32)>,
+    pub need_offer: Option<(FirmId, PlaceId, f32)>,
 }
 
 #[inline]
 fn in_hours(h: f32, from: f32, to: f32) -> bool { if from <= to { h >= from && h < to } else { h >= from || h < to } }
 #[inline]
-fn hours_until(h: f32, target: f32) -> f32 { (target - h).rem_euclid(24.0) }
+fn hours_until(h: f32, target: f32) -> f32 { wrap24(target - h) }
+/// An hour brought into 0..24 (without the cost of a remainder, for hours no more than a day or two out).
+#[inline]
+pub fn wrap24(mut x: f32) -> f32 {
+    if !x.is_finite() { return 0.0; }
+    while x >= 24.0 { x -= 24.0; }
+    while x < 0.0 { x += 24.0; }
+    x
+}
 
 /// A person's own night (bed hour, rising hour): the custom's, shifted a little by temperament and age, and moved
 /// about their work if their work keeps them up or gets them up.
@@ -154,7 +164,8 @@ fn context(w: &World, p: PersonId) -> Ctx {
     let today = w.day() + 1;
     let (bed, rise) = if per.mind.night.0 == today && per.mind.night.1 as usize == per.jobs.len() { (per.mind.night.2, per.mind.night.3) } else { own_night(w, p) };
     // Their night - unless they are already rested (a draught that halves the need for sleep leaves them up early).
-    let in_bed_hours = in_hours(hour, bed, rise) && per.wants[Want::Rest as usize] < 88.0;
+    // (Rested in the small hours, they lie on till nearer the morning, unless wholly rested: a draught that halves the need for sleep has them up.)
+    let in_bed_hours = in_hours(hour, bed, rise) && (per.wants[Want::Rest as usize] < 88.0 || (hours_until(hour, rise) > 3.5 && per.wants[Want::Rest as usize] < 97.0));
     let levels = per.wants;
     let wt = menu::weights(&per.prefs, age < ADULT_AGE);
     let mut urgency = [0.0; N_WANT];
@@ -178,9 +189,9 @@ fn context(w: &World, p: PersonId) -> Ctx {
     let coin = crate::decide::dearness(w, p) * COIN_UNITS / crate::decide::daily_scale(w, p);
     let minding = w.life.hh.get(hh.ix()).and_then(|h| h.minder) == Some(p) && small_ones_at_home(w, hh);
     Ctx { p, slot, hour, age, hh, home, loc: per.loc, levels, urgency, deadline, rise, in_bed_hours, near_bed: hours_until(hour, bed) < 1.5, rest_day: w.is_rest_day(), coin, minding, pace: per.pace(slot).max(0.1),
-        q_home: home.map(|h| match w.life.hh.get(hh.ix()) { Some(m) if m.q_home.0 == today => m.q_home.1, _ => super::acts::home_factor(w, hh, h) }).unwrap_or(1.0),
+        q_home: home.map(|h| super::acts::home_factor(w, hh, h)).unwrap_or(1.0),
         q_household: home.map(|h| super::acts::company_factor(w, p, crate::codex::Company::Household, h, None, hh)).unwrap_or(0.35),
-        going: w.going(), need: None, bed, season: w.season().ix() }
+        going: w.going(), need: None, need_offer: None, bed, season: w.season().ix() }
 }
 
 /// Keep what `context` reckoned that holds for the day: their night, the home's quality.
@@ -303,10 +314,12 @@ pub fn choose(w: &mut World, p: PersonId) {
         let quiet = w.life.hh.get(c.hh.ix()).map(|h| h.quiet_until).unwrap_or(0);
         if slot >= quiet {
             c.need = errands::shopping_need(w, &c);
-            let need = c.need;
-            if let Some(h) = w.life.hh.get_mut(c.hh.ix()) { h.need = need; h.quiet_until = slot + if need.is_some() { SLOTS_PER_HOUR } else { 2 * SLOTS_PER_HOUR }; }
-        } else {
-            c.need = w.life.hh.get(c.hh.ix()).and_then(|h| h.need);
+            c.need_offer = c.need.and_then(|(g, _, _)| errands::offer(w, p, g)).map(|o| (o.firm, o.place, o.price));
+            let (need, offer) = (c.need, c.need_offer);
+            if let Some(h) = w.life.hh.get_mut(c.hh.ix()) { h.need = need; h.need_offer = offer; h.quiet_until = slot + if need.is_some() { 2 * SLOTS_PER_HOUR } else { 3 * SLOTS_PER_HOUR }; }
+        } else if let Some(h) = w.life.hh.get(c.hh.ix()) {
+            c.need = h.need;
+            c.need_offer = h.need_offer;
         }
     }
     let (best, rate) = best_option(w, &c);
@@ -439,6 +452,7 @@ fn sleep_slots(c: &Ctx, per_slot: f32, cap: u32, avail: u32) -> u32 {
 }
 
 fn plain_sleep(w: &World, c: &Ctx, avail: u32) -> Option<(Opt, f32)> {
+    if c.levels[Want::Rest as usize] >= 88.0 { return None; }
     let rough = c.home.is_none();
     let per_slot = rest_rate(w) * if rough { 0.6 } else { 0.85 };
     let slots = sleep_slots(c, per_slot, 40, avail);
@@ -488,8 +502,10 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
     let from_home = e.walk != u16::MAX && e.place == Some(place);
     let walk = if place == c.loc { 0 } else if from_home && c.home == Some(c.loc) { ((e.walk as f32 / c.pace).ceil() as u32).max(1) } else { c.walk(w, place) };
     // It must still be its hour when they get there.
-    if walk > 0 && !in_hours((c.hour + walk as f32 / SLOTS_PER_HOUR as f32).rem_euclid(24.0), f.from, f.to) { return None; }
+    if walk > 0 && !in_hours(wrap24(c.hour + walk as f32 / SLOTS_PER_HOUR as f32), f.from, f.to) { return None; }
     let back = match c.home { Some(h) if h != place => if from_home { e.walk as u32 } else { c.walk_between(w, place, h) }, _ => 0 };
+    // Nobody settles to a night's sleep already rested (they lie in bed, or get up).
+    if f.long_rest && c.levels[Want::Rest as usize] >= 88.0 { return None; }
     let slots = if f.long_rest { sleep_slots(c, f.rest_per_slot, f.slots as u32, avail.saturating_sub(walk)) } else { f.slots.max(1) as u32 };
     if walk + slots > avail { return None; }
     // What it yields of each want, as they would have it: a home's quality in rest and comfort, company found or not.
@@ -533,6 +549,7 @@ pub fn explain(w: &mut World, p: PersonId) -> String {
     menu::ensure(w, p);
     let mut c = context(w, p);
     c.need = errands::shopping_need(w, &c);
+    c.need_offer = c.need.and_then(|(g, _, _)| errands::offer(w, p, g)).map(|o| (o.firm, o.place, o.price));
     let avail = c.deadline.map(|d| d.saturating_sub(c.slot)).unwrap_or(u32::MAX);
     let per = &w.persons[p.ix()];
     let mut rows: Vec<(f32, String)> = vec![(IDLE_RATE, "nothing much".into())];

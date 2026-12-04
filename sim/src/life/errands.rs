@@ -8,7 +8,7 @@
 use super::menu::{self, hash01};
 use super::plan::{flag, Ctx, COIN_UNITS};
 use super::{set_out, standin, Intent, Mark};
-use crate::codex::{GoodClass, Venue};
+use crate::codex::{GoodClass, Practice, Venue};
 use crate::economy::{self, Offer, Opening};
 use crate::statute::{Act, Action};
 use crate::types::*;
@@ -133,7 +133,7 @@ fn shop_option(w: &World, c: &Ctx, avail: u32, need: Option<(GoodId, f32, f32)>)
     let hh = &w.households[c.hh.ix()];
     // Someone else of the house is out buying already (unless the larder is bare and they are hungry).
     if w.life.hh.get(c.hh.ix()).is_some_and(|h| h.shop_until > c.slot) && c.levels[Want::Sustenance as usize] > 25.0 { return None; }
-    let o = offer(w, c.p, good)?;
+    let o = c.need_offer.map(|(firm, place, price)| Offer { firm, place, price })?;
     if !serving(w, o.firm, o.place) { return None; }
     let afford = ((hh.money - 0.1) / o.price.max(1e-3)).max(0.0);
     let qty = qty.min(afford);
@@ -260,7 +260,7 @@ fn theft_option(w: &World, c: &Ctx, avail: u32, need: Option<(GoodId, f32, f32)>
     };
     // From a seller: what the house lacks, a unit or two.
     if let Some((g, _, _)) = need {
-        if let Some(o) = offer(w, c.p, g) {
+        if let Some(o) = c.need_offer.map(|(firm, place, price)| Offer { firm, place, price }) {
             if serving(w, o.firm, o.place) {
                 let n = w.people_at(o.place).len() as f32;
                 let seen = ((0.25 + 0.08 * n) * watch_at(w, o.place)).min(0.95);
@@ -373,7 +373,7 @@ pub fn shop_at(w: &mut World, p: PersonId, firm: FirmId, good: GoodId, qty: f32)
     let got = buy(w, p, firm, good, qty, price * 1.3 + 0.01);
     let hh = w.persons[p.ix()].household;
     // What the house lacks is looked into afresh.
-    if let Some(h) = w.life.hh.get_mut(hh.ix()) { h.quiet_until = 0; h.need = None; }
+    if let Some(h) = w.life.hh.get_mut(hh.ix()) { h.quiet_until = 0; h.need = None; h.need_offer = None; }
     if got > 0.0 {
         if w.codex.good(good).class == GoodClass::Durable {
             // New kit: the shortlists of the house are drawn again.
@@ -596,24 +596,38 @@ pub fn host_to_visit(w: &World, p: PersonId) -> Option<(PersonId, PlaceId)> {
     best.map(|(_, f, pl)| (f, pl))
 }
 
-/// At work and hungry: a bite now from the pocket (a practice that can be done anywhere, from the larder), or a meal
-/// at a board a step or two away if one is serving. True if they have stopped to eat.
+/// At work and hungry: a bite now from the pocket (a practice that can be done anywhere, from the larder: one on
+/// their shortlist, or failing that any the custom knows), or a meal at a board a step or two away if one is
+/// serving. Not if they have eaten in the last couple of hours. True if they have stopped to eat.
 pub fn snack(w: &mut World, p: PersonId) -> bool {
-    if w.persons[p.ix()].wants[Want::Sustenance as usize] > 45.0 { return false; }
-    let hh = w.persons[p.ix()].household;
-    let loc = w.persons[p.ix()].loc;
+    let per = &w.persons[p.ix()];
+    if per.wants[Want::Sustenance as usize] > 45.0 { return false; }
+    let slot = w.slot;
+    if per.mind.recent.iter().any(|(x, s)| slot.saturating_sub(*s) < 2 * SLOTS_PER_HOUR && w.life.index.facts.get(x.ix()).is_some_and(|f| f.meal)) { return false; }
+    let hh = per.household;
+    let loc = per.loc;
     let money = w.households[hh.ix()].money;
+    let pocket = |pr: &Practice| pr.venue == Venue::Anywhere && pr.kit.is_empty() && !pr.inputs.is_empty() && pr.slots <= 4
+        && pr.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 3.0)
+        && pr.inputs.iter().all(|(g, q)| w.codex.good(*g).class != GoodClass::Service && w.households[hh.ix()].has(*g) >= *q);
     let mut pick: Option<(PracticeId, PlaceId, Option<FirmId>)> = None;
-    for e in &w.persons[p.ix()].mind.menu {
+    for e in &per.mind.menu {
         let pr = w.codex.practice(e.practice);
         if e.kit_missing || !pr.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 3.0) || pr.slots > 4 { continue; }
         match pr.venue {
-            Venue::Anywhere if pr.inputs.iter().all(|(g, q)| w.codex.good(*g).class != GoodClass::Service && w.households[hh.ix()].has(*g) >= *q) => { pick = Some((pr.id, loc, None)); break; }
+            Venue::Anywhere if pocket(pr) => { pick = Some((pr.id, loc, None)); break; }
             Venue::At(_) => {
                 let (Some(pl), Some(f)) = (e.place, e.firm) else { continue };
                 if w.travel_slots_for(p, loc, pl) <= 1 && money >= e.price && serving(w, f, pl) && pick.is_none() { pick = Some((pr.id, pl, Some(f))); }
             }
             _ => {}
+        }
+    }
+    // Bounded by the known practices that answer hunger (a dozen or two).
+    if pick.is_none() {
+        let age = per.age_on(w.day());
+        if let Some(id) = w.life.index.by_want.get(Want::Sustenance as usize).and_then(|v| v.iter().copied().take(24).find(|id| { let pr = w.codex.practice(*id); pocket(pr) && super::menu::of_age(pr, age) })) {
+            pick = Some((id, loc, None));
         }
     }
     let Some((practice, place, firm)) = pick else { return false };

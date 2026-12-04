@@ -45,7 +45,9 @@ pub fn serving(w: &World, f: FirmId, place: PlaceId) -> bool {
     if f.ix() >= w.firms.len() { return false; }
     let services = w.life.index.serves.get(f.ix()).copied().unwrap_or(true);
     if !services { let h = w.hour(); return h >= w.rise_hour() + 1.0 && h < w.codex.culture.sup.max(w.rise_hour() + 10.0) + 3.0; }
-    match w.place_building(place) { Some(b) => economy::staff_present(w, f, b) > 0, None => true }
+    // Someone of theirs at work there (the first found will do).
+    if w.place_building(place).is_none() { return true; }
+    w.people_at(place).iter().any(|q| { let per = &w.persons[q.ix()]; matches!(per.activity, Activity::Work(i) if per.jobs.get(i as usize).is_some_and(|e| e.firm == f)) })
 }
 
 /// A room by the night is given up the morning after it was taken.

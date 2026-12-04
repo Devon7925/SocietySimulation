@@ -31,7 +31,7 @@ pub struct Entry {
 }
 
 /// How many practices a person keeps in mind for each want.
-pub const PER_WANT: usize = 3;
+pub const PER_WANT: usize = 2;
 
 /// A stable number in 0..1 from some integers: the planner's quirks and jitters, drawn without touching the
 /// world's random stream (so that wording and liking never alter the dice).

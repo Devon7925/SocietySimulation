@@ -121,8 +121,9 @@ pub struct HhMind {
     pub stamp: u32,
     /// Someone looked into what the house lacks: not looked into again until this slot (sooner once someone shops).
     pub quiet_until: u32,
-    /// What they found the house lacks (good, worth, quantity), if anything.
+    /// What they found the house lacks (good, worth, quantity), if anything, and who sells it (firm, where, price).
     pub need: Option<(GoodId, f32, f32)>,
+    pub need_offer: Option<(FirmId, PlaceId, f32)>,
     /// The day (plus one) the home's quality was last read, and what it was (it changes slowly).
     pub q_home: (i32, f32),
 }

@@ -165,7 +165,9 @@ fn add_free(w: &mut World, p: PersonId, done: u32) { let m = &mut w.persons[p.ix
 
 /// How a home's quality scales what resting and taking one's ease there gives: about 1 for an ordinary home,
 /// less for a poor or crowded one, more for a good one; and the neighbourhood's pleasantness.
+/// Read once a day per household (kept by `plan`, which reads it first).
 pub fn home_factor(w: &World, hh: HouseholdId, place: PlaceId) -> f32 {
+    if let Some(m) = w.life.hh.get(hh.ix()) { if m.q_home.0 == w.day() + 1 { return m.q_home.1; } }
     let q = crate::housing::home_quality(w, hh);
     let amenity = crate::public::effect_at(w, place, crate::public::PlaceEffect::Amenity);
     ((0.55 + 0.9 * q) * amenity.sqrt()).clamp(0.3, 1.6)
@@ -178,15 +180,16 @@ pub fn company_factor(w: &World, p: PersonId, company: Company, place: PlaceId, 
     match company {
         Company::Alone => 1.0,
         Company::Household => {
-            // Bounded by who is in the house (a household and its guests).
-            let n = here.iter().take(16).filter(|o| **o != p && w.persons[o.ix()].household == hh).count();
+            // Bounded by the household's members (a handful), whoever else is there.
+            let n = w.households.get(hh.ix()).map(|h| h.members.iter().take(16).filter(|o| **o != p && w.persons[o.ix()].loc == place && w.persons[o.ix()].travel.is_none()).count()).unwrap_or(0);
             if n == 0 { 0.35 } else { (0.9 + 0.1 * n as f32).min(1.3) }
         }
         Company::Friends => match host {
             Some(h) => if w.persons.get(h.ix()).is_some_and(|x| x.loc == place) { 1.0 } else { 0.35 },
             None => {
                 let me = &w.persons[p.ix()];
-                let friend = here.iter().take(24).any(|o| me.affinity(*o) > 0.1);
+                // Bounded by their friends (a short list, kept short weekly), not by the crowd.
+                let friend = me.friends.iter().take(32).any(|f| f.affinity > 0.1 && w.persons.get(f.id.ix()).is_some_and(|o| o.loc == place && o.travel.is_none()));
                 if friend { 1.0 } else { (0.4 + 0.1 * here.len().min(5) as f32).min(0.9) }
             }
         },

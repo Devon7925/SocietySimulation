@@ -78,7 +78,8 @@ pub fn turned_away(w: &mut World, p: PersonId, practice: PracticeId) {
 pub fn practice_note(w: &mut World, p: PersonId, practice: PracticeId, host: Option<PersonId>) {
     let pr = w.codex.practice(practice);
     let notable = pr.rite || host.is_some() || matches!(pr.venue, Venue::At(_) | Venue::Outdoors | Venue::Visit) || pr.teaches.is_some();
-    if !notable || hash01(p.0, w.slot, 0x5e) > 0.4 { return; }
+    // Not every one: a diary keeps the days apart, not every hour of them.
+    if !notable || w.is_fork() || hash01(p.0, w.slot, 0x5e) > 0.2 { return; }
     let loc = w.persons[p.ix()].loc;
     let hh = w.persons[p.ix()].household;
     let mut with: Vec<String> = Vec::new();
