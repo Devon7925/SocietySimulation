@@ -21,6 +21,8 @@ pub const OUTSIDE_WELLBEING: f32 = 0.0;
 pub const MISERY_DAYS: u16 = 10;
 /// Chance a day that a household minded to go sets out.
 const SET_OUT: f32 = 0.25;
+/// Chance a week that someone minded to seek work elsewhere goes.
+const SEEK_CHANCE: f32 = 0.12;
 /// Households a day that turn up at the gates per hundred of the town, when it looks as good as it can.
 const ARRIVALS_PER_HUNDRED: f32 = 0.04;
 /// A share of vacant dwellings (of households) at which newcomers count on finding a roof.
@@ -75,7 +77,13 @@ pub(super) fn emigration(w: &mut World) {
         }
         w.demo.leaving.retain(|l| l.household != h || !w.households[h.ix()].members.iter().any(|m| w.persons[m.ix()].present));
     }
-    if w.demo.low_days.len() < w.households.len() { w.demo.low_days.resize(w.households.len(), 0); }
+    let gone: Vec<PersonId> = w.demo.seekers.iter().filter(|(_, since)| day - since >= 1).map(|(p, _)| *p).collect();
+    w.demo.seekers.retain(|(_, since)| day - since < 1);
+    for p in gone {
+        let q = &w.persons[p.ix()];
+        if q.present && q.jailed_until.is_none() { super::depart(w, p, "went to seek work elsewhere"); }
+    }
+        if w.demo.low_days.len() < w.households.len() { w.demo.low_days.resize(w.households.len(), 0); }
     let cost = w.stats.cost_of_living.max(0.1);
     let mut going: Vec<(HouseholdId, PersonId, f32)> = Vec::new();
     for i in 0..w.households.len() {
@@ -140,7 +148,8 @@ pub(super) fn seeking_fortune(w: &mut World) {
     let outside = outside_day_wage(w);
     let mut going: Vec<(PersonId, f32)> = Vec::new();
     for p in &w.persons {
-        if !p.present || p.jailed_until.is_some() || !p.jobs.is_empty() || p.spouse.is_some() { continue; }
+        if !p.present || p.jailed_until.is_some() || !p.jobs.is_empty() || p.spouse.is_some() || p.activity == Activity::Leaving { continue; }
+        if w.demo.seekers.iter().any(|(q, _)| *q == p.id) { continue; }
         let age = p.age_on(day);
         if !(ADULT_AGE + 1.0..45.0).contains(&age) || w.demo.is_leaving(p.household) || w.polity.player.possessing == Some(p.id) { continue; }
         if p.income.avg > 0.5 * cost { continue; }
@@ -156,7 +165,7 @@ pub(super) fn seeking_fortune(w: &mut World) {
         if gain > hold { going.push((p.id, gain - hold)); }
     }
     for (p, gap) in going {
-        if !w.rng.chance(0.25) { continue; }
+        if !w.rng.chance(SEEK_CHANCE) { continue; }
         // One who could be taken on here stays to be.
         if economy::best_opening(w, p).is_some() { continue; }
         let from = w.persons[p.ix()].loc;
@@ -164,6 +173,7 @@ pub(super) fn seeking_fortune(w: &mut World) {
         let value = in_coins(w, p, gap);
         if !law::attempt(w, p, &Act::new(Action::Emigrate, gate, value)).proceeds() { continue; }
         w.note(p, "hardship", "There is no work for me here. I am going to look for it elsewhere.");
+        w.demo.seekers.push((p, w.day()));
         life::go(w, p, gate, Plan { activity: Activity::Leaving, slots: 1, doing: "Leaving town".to_string(), arg: 0 });
     }
 }

@@ -109,6 +109,8 @@ pub struct DemoState {
     pub low_days: Vec<u16>,
     /// Arrivals turned back at the gate (or who would not enter against the law), since the founding.
     pub turned_back: u32,
+    /// People going alone to seek their living elsewhere, and the day they set out.
+    pub seekers: Vec<(PersonId, i32)>,
 }
 impl DemoState {
     pub fn is_leaving(&self, h: HouseholdId) -> bool { self.leaving.iter().any(|l| l.household == h) }
