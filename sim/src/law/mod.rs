@@ -74,7 +74,7 @@ mod validate;
 mod zoning;
 
 pub use assess::examination_sd;
-pub use conduct::attend_place;
+pub use conduct::{attend_place, binding_ban};
 pub use fiscal::toll_due;
 pub use manual::{manual_examples, Example};
 pub use plans::plan_stakes;

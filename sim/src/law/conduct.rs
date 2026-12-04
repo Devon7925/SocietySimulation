@@ -229,7 +229,7 @@ pub fn permitted(w: &World, p: PersonId, act: &Act) -> bool {
 }
 
 /// The first `Forbid` clause that binds this act for this person, if any (for describing why, and for licences).
-pub(crate) fn binding_ban(w: &World, p: PersonId, act: &Act) -> Option<Ref> {
+pub fn binding_ban(w: &World, p: PersonId, act: &Act) -> Option<Ref> {
     if p.ix() >= w.persons.len() || act.place.ix() >= w.places.len() { return None; }
     let ix = idx(w);
     ix.forbid(act.action).iter().find(|f| bans(w, f, p, act).is_some()).map(|f| f.r)

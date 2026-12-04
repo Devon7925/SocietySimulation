@@ -9,21 +9,6 @@ pub(crate) const NOBODY: PersonId = PersonId(u32::MAX);
 
 // ------------------------------------------------------------------ scopes
 
-/// A scope with a few extra named values laid over it (`amount`, `price`, `good`...).
-pub(crate) struct Overlay<'a> {
-    pub base: &'a dyn Scope,
-    pub vars: &'a [(&'a str, Value)],
-}
-impl Scope for Overlay<'_> {
-    fn get(&self, path: &[String]) -> Value {
-        if path.len() == 1 {
-            if let Some((_, v)) = self.vars.iter().find(|(k, _)| *k == path[0]) { return v.clone(); }
-        }
-        self.base.get(path)
-    }
-    fn call(&self, name: &str, args: &[Value]) -> Option<Value> { self.base.call(name, args) }
-}
-
 /// A scope in which `has("status")` is answered as if the person did (or did not) hold one particular status.
 /// Used to ask what a status would be worth.
 pub(crate) struct WithHas<'a> {
