@@ -336,3 +336,354 @@ fn unknown_names_are_refused_with_the_nearest_real_ones() {
     s.jurisdiction = "Sooth".into();
     assert!(law::validate(&w, &s).join(" ").contains("\"South\""));
 }
+
+// ------------------------------------------------------------------ conduct (ported from v1)
+
+fn venue_place(w: &World, t: &Tiny) -> PlaceId { w.building(w.firm(t.venue).sites[0]).place }
+fn consume(g: GoodId, place: PlaceId, value: f32) -> Act { Act::new(Action::Consume, place, value).good(g, 1.0, 1.0) }
+
+#[test]
+fn a_ban_on_a_vice_good_is_kept_or_broken_by_conscience_and_risk() {
+    let (mut w, t) = gen_town(11);
+    let c = &w.codex;
+    let vice = c.goods.iter().filter(|g| g.class == GoodClass::Consumable).max_by(|a, b| a.vice.partial_cmp(&b.vice).unwrap()).unwrap().id;
+    let other = c.goods.iter().find(|g| g.class == GoodClass::Consumable && g.id != vice).unwrap().id;
+    let name = c.goods[vice.ix()].name.clone();
+    let s = statute("The Abstinence Act", &[&format!(r#"{{"type":"conduct","action":"consume","when":{},"sanction":{{"fine":"5"}}}}"#, q(&format!("good == {}", q(&name))))]);
+    let id = enact_valid(&mut w, s);
+    let (a, b) = (w.adults_of(t.homes[2])[0], w.adults_of(t.homes[3])[0]);
+    dutiful(&mut w, a, id);
+    scofflaw(&mut w, b);
+    let place = t.heart;
+    assert_eq!(law::attempt(&mut w, a, &consume(vice, place, 2.0)), Verdict::Refrained(id));
+    assert_eq!(w.person(a).wishes.len(), 1);
+    assert!(near(w.person(a).felt.constrained, 2.0));
+    assert_eq!(w.person(a).felt.slighted, 0.0, "a rule for everyone slights nobody");
+    let v = law::attempt(&mut w, b, &consume(vice, place, 2.0));
+    assert_eq!(v, Verdict::Violated(id));
+    assert!(v.proceeds());
+    let st = &w.statute(id).unwrap().stats;
+    assert_eq!((st.refrained, st.offences, st.today_refrained, st.today_offences), (1, 1, 1, 1));
+    // Other goods are untouched, and the scrupulous know what is forbidden.
+    assert_eq!(law::attempt(&mut w, a, &consume(other, place, 2.0)), Verdict::Lawful);
+    assert!(law::permitted(&w, a, &consume(other, place, 2.0)) && !law::permitted(&w, a, &consume(vice, place, 2.0)));
+    assert_eq!(law::binding_ban(&w, a, &consume(vice, place, 2.0)).map(|r| r.statute), Some(id));
+    // What it costs them is remembered and reckoned.
+    assert!(law::direct_impact(&w, a, w.statute(id).unwrap()) < 0.0);
+    assert!(near(law::direct_impact(&w, w.adults_of(t.homes[5])[0], w.statute(id).unwrap()), 0.0), "who never wanted it loses nothing");
+    law::end_of_day(&mut w);
+    assert!(near(w.statute(id).unwrap().stats.flout_rate, 0.1));
+    w.slot += SLOTS_PER_DAY;
+    law::start_of_day(&mut w);
+    assert!(law::lived_impact(&w, a, id) < 0.0);
+    sound(&w);
+}
+
+#[test]
+fn a_rule_for_a_group_slights_those_it_bites_and_wishes_fold() {
+    let (mut w, t, _) = tiny_town();
+    let g = testkit::a_consumable(&w);
+    let mut s = testkit::ban(Action::Consume, &format!("good == {}", q(&w.codex.goods[g.ix()].name)), 5.0);
+    if let Clause::Conduct(c) = &mut s.clauses[0] { c.who = "sex == \"female\"".into(); }
+    let id = law::enact(&mut w, s, "decree");
+    dutiful(&mut w, t.keeper, id);
+    dutiful(&mut w, t.owner, id);
+    let place = venue_place(&w, &t);
+    assert_eq!(law::attempt(&mut w, t.keeper, &consume(g, place, 3.0)), Verdict::Refrained(id));
+    assert!(near(w.person(t.keeper).felt.slighted, 3.0));
+    assert_eq!(law::attempt(&mut w, t.owner, &consume(g, place, 3.0)), Verdict::Lawful);
+    // The felt cost of one thwarted act is capped; repeats within the hour fold into one wish.
+    assert_eq!(law::attempt(&mut w, t.keeper, &consume(g, place, 50.0)), Verdict::Refrained(id));
+    assert!(near(w.person(t.keeper).felt.constrained, 15.0));
+    assert_eq!(w.person(t.keeper).wishes.len(), 1);
+    for i in 0..120 {
+        w.slot += 8;
+        let act = if i % 2 == 0 { consume(g, place, 1.0) } else { Act::new(Action::Visit, t.heart, 0.0) };
+        law::attempt(&mut w, t.owner, &act);
+    }
+    let wishes = &w.person(t.owner).wishes;
+    assert_eq!(wishes.len(), 40);
+    assert!(wishes.iter().filter(|x| x.value > 0.0).count() >= 30, "worthless occasions are forgotten first");
+}
+
+#[test]
+fn a_district_curfew_binds_only_in_its_district_and_its_levy_only_its_people() {
+    let (mut w, t, _) = tiny_town();
+    let mut s = statute("North Curfew", &[r#"{"type":"conduct","action":"be_outside","when":"is_night","sanction":{"fine":"2"}}"#]);
+    s.jurisdiction = "North".into();
+    let id = enact_valid(&mut w, s);
+    assert_eq!(w.statute(id).unwrap().jur, NORTH);
+    w.slot = 23 * SLOTS_PER_HOUR; // 23:00 on the first day
+    let (north_street, south_street) = (w.street_of(NORTH), w.street_of(SOUTH));
+    for p in [t.owner, t.tenant] { dutiful(&mut w, p, id); }
+    // A southerner out in the north at night is bound; a northerner out in the south is not.
+    assert_eq!(law::attempt(&mut w, t.tenant, &Act::new(Action::BeOutside, north_street, 2.0)), Verdict::Refrained(id));
+    assert_eq!(law::attempt(&mut w, t.owner, &Act::new(Action::BeOutside, south_street, 2.0)), Verdict::Lawful);
+    w.slot = 12 * SLOTS_PER_HOUR;
+    assert_eq!(law::attempt(&mut w, t.tenant, &Act::new(Action::BeOutside, north_street, 2.0)), Verdict::Lawful);
+    // A district's levy falls on those who live there and is paid to the district.
+    let mut tithe = statute("South Tithe", &[r#"{"type":"levy","base":"income","rate":"0.2"}"#]);
+    tithe.jurisdiction = "South".into();
+    let tid = enact_valid(&mut w, tithe);
+    let (town_before, south_before) = (treasury(&w, TOWN), treasury(&w, SOUTH));
+    assert!(near(law::pay_income(&mut w, Owner::Firm(t.works), t.tenant, 10.0, IncomeKind::Wage), 8.0));
+    assert!(near(law::pay_income(&mut w, Owner::Firm(t.works), t.owner, 10.0, IncomeKind::Wage), 10.0));
+    assert!(near(treasury(&w, SOUTH) - south_before, 2.0) && near(treasury(&w, TOWN), town_before));
+    assert!(near(w.statute(tid).unwrap().stats.revenue, 2.0));
+    assert!(near(w.person(t.tenant).income.tax, 2.0));
+    assert!(near(law::direct_impact(&w, t.owner, w.statute(tid).unwrap()), 0.0));
+    assert!(law::direct_impact(&w, t.tenant, w.statute(tid).unwrap()) < -0.5);
+    sound(&w);
+}
+
+#[test]
+fn duties_bind_are_shirked_and_tallied() {
+    let (mut w, t, _) = tiny_town();
+    let s = statute("Schooling", &[r#"{"type":"conduct","mode":"require","action":"attend_school","who":"age >= 6 && age < 14","sanction":{"fine":"3"}}"#,
+        r#"{"type":"conduct","mode":"require","action":"attend","place":"square","when":"is_restday","sanction":{"fine":"1"}}"#]);
+    let id = enact_valid(&mut w, s);
+    let d = law::duty(&w, t.child, Action::AttendSchool).expect("the child is bound");
+    assert_eq!(d.statute, id);
+    assert!(law::duty(&w, t.owner, Action::AttendSchool).is_none());
+    assert!(law::duty(&w, t.guest_child, Action::AttendSchool).is_none(), "a five-year-old is not of school age");
+    dutiful(&mut w, t.owner, id);
+    assert!(!law::would_shirk(&mut w, t.child, d, 1.0), "the child's dutiful father sends them");
+    assert!(!law::duty_outcome(&mut w, t.child, d, true, 1.0));
+    law::duty_outcome(&mut w, t.child, d, false, 1.0);
+    let st = &w.statute(id).unwrap().stats;
+    assert_eq!((st.refrained, st.offences), (1, 1));
+    assert!(law::direct_impact(&w, t.owner, w.statute(id).unwrap()) <= 0.0);
+}
+
+#[test]
+fn a_required_practice_binds_only_that_practice() {
+    let (mut w, t, _) = tiny_town();
+    let rite = w.codex.practices.iter().find(|p| p.name.contains("rite")).map(|p| p.id).unwrap_or(society::codex::PracticeId(8));
+    let other = society::codex::PracticeId(0);
+    let s = statute("The Rite", &[&format!(r#"{{"type":"conduct","mode":"require","action":"practise","when":{},"sanction":{{"fine":"1"}}}}"#, q(&format!("practice == {}", q(&w.codex.practices[rite.ix()].name))))]);
+    enact_valid(&mut w, s);
+    assert!(law::duty_to_practise(&w, t.owner, rite).is_some());
+    assert!(law::duty_to_practise(&w, t.owner, other).is_none());
+}
+
+// ------------------------------------------------------------------ taxes
+
+#[test]
+fn a_progressive_income_tax_in_brackets_withholds_the_marginal_schedule() {
+    let (mut w, t, _) = tiny_town();
+    let s = statute("Income Tax", &[r#"{"type":"levy","base":"income","rate":"effective(income, [0, 5, 10], [0, 0.1, 0.3])","who":"is_adult"}"#]);
+    let id = enact_valid(&mut w, s);
+    // Usual income 8 a day: brackets give 0.1 x 3 = 0.3 of tax on 8, an effective rate of 3.75%.
+    w.person_mut(t.tenant).income.avg = 8.0;
+    let before = treasury(&w, TOWN);
+    let net = law::pay_income(&mut w, Owner::Firm(t.works), t.tenant, 10.0, IncomeKind::Wage);
+    assert!(near(net, 10.0 - 0.375), "net {net}");
+    assert!(near(treasury(&w, TOWN) - before, 0.375));
+    assert!(near(law::expected_tax(&w, t.tenant, 10.0, IncomeKind::Wage), 0.375));
+    // Richer, a higher rate: on 20 a day the tax is 0.5 + 0.3 x 10 = 3.5, an effective 17.5%.
+    w.person_mut(t.owner).income.avg = 20.0;
+    assert!(near(law::expected_tax(&w, t.owner, 10.0, IncomeKind::Profit), 1.75));
+    // Transfers are not income for this levy.
+    assert!(near(law::expected_tax(&w, t.owner, 10.0, IncomeKind::Transfer), 0.0));
+    assert!(w.statute(id).unwrap().stats.revenue > 0.0);
+    sound(&w);
+}
+
+#[test]
+fn evaders_hide_income_until_the_audit() {
+    let (mut w, t, _) = tiny_town();
+    let id = enact_valid(&mut w, statute("Wage Tax", &[r#"{"type":"levy","base":"wage","rate":"0.2"}"#]));
+    scofflaw(&mut w, t.tenant);
+    dutiful(&mut w, t.spouse, id);
+    law::start_of_day(&mut w); // the first day of the week: choices to hide are made
+    assert!(!w.person(t.tenant).fiscal.evading.is_empty(), "the fearless hide their wages");
+    assert!(w.person(t.spouse).fiscal.evading.is_empty());
+    let before = treasury(&w, TOWN);
+    assert!(near(law::pay_income(&mut w, Owner::Firm(t.works), t.tenant, 10.0, IncomeKind::Wage), 10.0));
+    assert!(near(treasury(&w, TOWN), before));
+    assert!(near(w.person(t.tenant).fiscal.owed[0].2, 2.0));
+    // A week on, the audit: nobody here is caught (the enforcers are stubs), so the tax is lost for good.
+    w.slot += 7 * SLOTS_PER_DAY;
+    law::start_of_day(&mut w);
+    assert!(near(w.statute(id).unwrap().stats.evaded, 2.0));
+}
+
+#[test]
+fn weekly_levies_on_land_heads_and_empty_dwellings() {
+    let (mut w, t, _) = tiny_town();
+    let id = enact_valid(&mut w, statute("Weekly Levies", &[
+        r#"{"type":"levy","base":"land_value","rate":"0.01"}"#,
+        r#"{"type":"levy","base":"head","rate":"2","who":"is_adult"}"#,
+        r#"{"type":"levy","base":"vacancy","rate":"3"}"#,
+    ]));
+    for p in w.present() { dutiful(&mut w, p, id); }
+    let owner_h = w.person(t.owner).household;
+    let land: f32 = w.household(owner_h).holdings.parcels.iter().map(|p| w.parcel(*p).land_value).sum();
+    let adults = w.adults_of(owner_h).len() as f32;
+    let had = w.household(owner_h).money;
+    let before = treasury(&w, TOWN);
+    law::start_of_day(&mut w);
+    // The owner's household: land at 1%, 2 a head for its adults, and 3 for the empty unit beside the tenants.
+    let paid = had - w.household(owner_h).money;
+    assert!(near(paid, land * 0.01 + 2.0 * adults + 3.0), "paid {paid}, land {land}");
+    assert!(treasury(&w, TOWN) > before + paid - 0.01);
+    assert!(w.statute(id).unwrap().stats.revenue > paid);
+    // A firm that owns land pays its share from its till.
+    assert!(w.firm(t.works).today.tax > 0.0);
+    sound(&w);
+}
+
+#[test]
+fn sales_tariffs_tolls_payrolls_and_estates_are_taxed() {
+    let (mut w, t, town) = tiny_town();
+    let good = q(&w.codex.goods[town.staple.ix()].name);
+    let id = enact_valid(&mut w, parse(&format!(r#"{{"title":"Duties","clauses":[
+        {{"type":"levy","base":"sale","good":{good},"rate":"0.1"}},
+        {{"type":"levy","base":"import","good":{good},"rate":"0.3"}},
+        {{"type":"levy","base":"toll","place":"gate","rate":"1"}},
+        {{"type":"levy","base":"inheritance","rate":"amount > 200 ? 0.3 : 0"}},
+        {{"type":"levy","base":"payroll","rate":"0.05"}}]}}"#)));
+    let till = w.firm(t.works).cash;
+    let place = w.building(w.firm(t.works).sites[0]).place;
+    assert!(near(law::sale_tax(&mut w, t.works, town.staple, 20.0, place), 2.0));
+    assert!(near(law::sale_tax_rate(&w, t.works, town.staple), 0.1));
+    let material = testkit::a_material(&w);
+    assert!(near(law::sale_tax(&mut w, t.works, material, 20.0, place), 0.0), "only the good named");
+    assert!(near(law::tariff_rate(&w, true, town.staple), 0.3) && near(law::tariff_rate(&w, false, town.staple), 0.0));
+    assert!(near(law::collect_tariff(&mut w, Owner::Firm(t.works), true, town.staple, 100.0), 30.0));
+    assert!(near(law::payroll_tax(&mut w, t.works, 40.0), 2.0));
+    assert!(near(till - w.firm(t.works).cash, 34.0));
+    // A toll at the gate: the honest pay it, the fearless slip past.
+    dutiful(&mut w, t.tenant, id);
+    scofflaw(&mut w, t.idle);
+    assert!(law::toll_due(&w, t.tenant, town.gate).is_some() && law::toll_due(&w, t.tenant, town.heart).is_none());
+    assert!(near(law::toll(&mut w, t.tenant, town.gate), 1.0));
+    assert!(near(law::toll(&mut w, t.idle, town.gate), 0.0));
+    assert!(near(law::toll(&mut w, t.tenant, town.heart), 0.0));
+    assert!(w.statute(id).unwrap().stats.offences >= 1);
+    // Death duties: 30% of a large estate, from the dead person's household.
+    let h = w.person(t.owner).household;
+    let had = w.household(h).money;
+    assert!(near(law::inheritance_tax(&mut w, t.owner, 300.0), 90.0));
+    assert!(near(had - w.household(h).money, 90.0));
+    assert!(near(law::inheritance_tax(&mut w, t.owner, 100.0), 0.0));
+    sound(&w);
+}
+
+#[test]
+fn a_transfer_from_a_short_treasury_is_paid_pro_rata_and_a_childs_to_the_head() {
+    let (mut w, t, _) = tiny_town();
+    let all = treasury(&w, TOWN);
+    let id = enact_valid(&mut w, statute("Dole", &[r#"{"type":"transfer","amount":"100","period":"day"}"#]));
+    law::start_of_day(&mut w);
+    assert!(treasury(&w, TOWN) < 0.01, "the treasury pays out all it has");
+    assert!(w.polity.jur(TOWN).shortfall_today > 0.0);
+    assert!(near(w.statute(id).unwrap().stats.paid_out, all));
+    // The children's share went to the head of their household.
+    assert_eq!(w.person(t.child).income.transfer, 0.0);
+    assert!(w.person(t.owner).income.transfer > w.person(t.spouse).income.transfer);
+    assert!(w.person(t.owner).fiscal.short_today > 0.0);
+    sound(&w);
+}
+
+// ------------------------------------------------------------------ prices
+
+#[test]
+fn a_price_ceiling_on_a_staple_and_a_floor_on_a_wage() {
+    let (mut w, t, town) = tiny_town();
+    let craft = testkit::a_craft(&w);
+    let good = q(&w.codex.goods[town.staple.ix()].name);
+    let craft_name = q(&w.codex.skills[craft.ix()].name);
+    let id = enact_valid(&mut w, parse(&format!(r#"{{"title":"Fair Prices","clauses":[
+        {{"type":"price","target":{good},"max":"1","sanction":{{"fine":"10"}}}},
+        {{"type":"price","target":"wage","skill":{craft_name},"min":"1.5","who":"is_adult"}},
+        {{"type":"subsidy","target":{good},"fraction":"0.5","who":"wealth_percentile < 101"}}]}}"#)));
+    let place = venue_place(&w, &t);
+    let b = law::price_bounds(&w, Priced::Good(town.staple), t.tenant, 1.5, place).expect("a ceiling");
+    assert!(near(b.max, 1.0) && b.min == 0.0 && b.statute == id && b.clause == 0);
+    assert!(law::price_bounds(&w, Priced::Good(testkit::a_material(&w)), t.tenant, 1.5, place).is_none());
+    dutiful(&mut w, t.keeper, id);
+    scofflaw(&mut w, t.owner);
+    assert_eq!(law::price_breach(&mut w, t.keeper, &b, Priced::Good(town.staple), 1.5, 1.0, place), Verdict::Refrained(id));
+    assert_eq!(law::price_breach(&mut w, t.owner, &b, Priced::Good(town.staple), 1.5, 1.0, place), Verdict::Violated(id));
+    assert_eq!(law::price_breach(&mut w, t.owner, &b, Priced::Good(town.staple), 0.9, 1.0, place), Verdict::Lawful);
+    let wb = law::price_bounds(&w, Priced::Wage(Some(craft)), t.spouse, 1.2, place).expect("a floor");
+    assert!(near(wb.min, 1.5) && wb.max.is_infinite());
+    assert!(law::price_bounds(&w, Priced::Wage(Some(w.codex.common)), t.spouse, 1.2, place).is_none(), "the floor is for one craft");
+    assert!(law::price_bounds(&w, Priced::Wage(Some(craft)), t.child, 1.2, place).is_none(), "and for adults");
+    // The subsidy pays half to the seller.
+    assert!(near(law::subsidy_rate(&w, t.tenant, Priced::Good(town.staple)), 0.5));
+    let till = w.firm(t.venue).cash;
+    assert!(near(law::subsidy(&mut w, t.tenant, Priced::Good(town.staple), 4.0, Owner::Firm(t.venue)), 2.0));
+    assert!(near(w.firm(t.venue).cash - till, 2.0));
+    sound(&w);
+}
+
+#[test]
+fn rent_control_an_interest_cap_and_a_reserve_requirement() {
+    let (mut w, t, _) = tiny_town();
+    let id = enact_valid(&mut w, statute("Tenants and Borrowers", &[
+        r#"{"type":"price","target":"rent","max":"0.5","sanction":{"fine":"20"}}"#,
+        r#"{"type":"price","target":"interest","max":"0.002","sanction":{"fine":"30"}}"#,
+        r#"{"type":"conduct","action":"lend","when":"firm.is_bank && firm.cash - quantity < 0.2 * firm.deposits","sanction":{"fine":"50"}}"#,
+    ]));
+    let home = w.home_of(t.tenant).unwrap();
+    let r = law::price_bounds(&w, Priced::Rent, t.tenant, 0.8, home).expect("rent is capped");
+    assert!(near(r.max, 0.5) && r.clause == 0);
+    let i = law::price_bounds(&w, Priced::Interest, t.tenant, 0.004, home).expect("interest is capped");
+    assert!(near(i.max, 0.002) && i.clause == 1);
+    // A bank lending more than its reserve allows breaks the rule; within it, it does not.
+    let bank_place = w.building(w.firm(t.bank).sites[0]).place;
+    let saver = Owner::Household(w.person(t.owner).household);
+    economy::deposit(&mut w, saver, t.bank, 100.0);
+    dutiful(&mut w, t.lender, id);
+    let mut big = Act::new(Action::Lend, bank_place, 5.0).firm(t.bank);
+    big.price = 0.001;
+    big.quantity = w.firm(t.bank).cash - 5.0;
+    let mut small = big.clone();
+    small.quantity = 10.0;
+    assert_eq!(law::attempt(&mut w, t.lender, &big), Verdict::Refrained(id));
+    assert_eq!(law::attempt(&mut w, t.lender, &small), Verdict::Lawful);
+    sound(&w);
+}
+
+#[test]
+fn caps_on_owning_dwellings_and_on_holding_a_market() {
+    let (mut w, t, town) = tiny_town();
+    let id = enact_valid(&mut w, statute("Anti-Monopoly", &[
+        r#"{"type":"conduct","action":"own_property","when":"units_owned > 3 && parcel.building_class == \"dwelling\"","sanction":{"fine":"100"}}"#,
+        r#"{"type":"conduct","action":"sell","when":"share_of_market > 0.4","sanction":{"fine":"20"}}"#,
+    ]));
+    dutiful(&mut w, t.owner, id);
+    let home = w.home_of(t.owner).unwrap();
+    let parcel = w.building(w.place_building(home).unwrap()).parcel;
+    let mut buy = Act::new(Action::OwnProperty, home, 10.0).parcel(parcel);
+    buy.units_owned = 5;
+    assert_eq!(law::attempt(&mut w, t.owner, &buy), Verdict::Refrained(id));
+    buy.units_owned = 2;
+    assert_eq!(law::attempt(&mut w, t.owner, &buy), Verdict::Lawful);
+    let mut sell = economy::firm_act(&w, t.works, Action::Sell, w.firm(t.works).sites[0], Some(town.staple), None, 5.0);
+    sell.share_of_market = 0.6;
+    assert_eq!(law::attempt(&mut w, t.owner, &sell), Verdict::Refrained(id));
+    sell.share_of_market = 0.2;
+    assert_eq!(law::attempt(&mut w, t.owner, &sell), Verdict::Lawful);
+}
+
+#[test]
+fn bribery_is_an_act_like_any_other() {
+    let (mut w, t, _) = tiny_town();
+    let id = enact_valid(&mut w, statute("Clean Hands", &[
+        r#"{"type":"conduct","action":"bribe","sanction":{"fine":"amount * 3","jail_days":3}}"#,
+        r#"{"type":"conduct","action":"take_bribe","sanction":{"fine":"amount * 5","add_status":"disgraced"}}"#,
+        r#"{"type":"instrument","kind":"inspectors","count":2}"#,
+    ]));
+    dutiful(&mut w, t.owner, id);
+    scofflaw(&mut w, t.official);
+    let offer = Act::new(Action::Bribe, t.hall_place, 20.0).other(t.official).good(testkit::a_consumable(&w), 10.0, 1.0);
+    assert_eq!(law::attempt(&mut w, t.owner, &offer), Verdict::Refrained(id));
+    let take = Act::new(Action::TakeBribe, t.hall_place, 10.0).other(t.owner);
+    assert_eq!(law::attempt(&mut w, t.official, &take), Verdict::Violated(id));
+    assert_eq!(law::trail_for(&w, &offer), society::enforce::Trail::Seen, "the hall is public");
+    assert!(w.polity.agencies.iter().any(|a| !a.dissolved && a.def.has_task(|t| matches!(t, Task::Inspect))), "the inspectors are an agency");
+    assert!(w.status_ix("disgraced").is_some());
+}

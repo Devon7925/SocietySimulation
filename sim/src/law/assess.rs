@@ -65,7 +65,6 @@ pub(crate) fn daily(w: &mut World) {
             // A missed appointment stands on the clerks' own list: far plainer than most holes in the books.
             let p_caught = (enforce::detection_chance(w, pid, sid, place, Trail::Paper) * MISSED_EXPOSURE).min(0.95);
             if decide::would_break(w, pid, sid, mind, p_caught, cost) {
-                if let Some(s) = w.statute_mut(sid) { s.stats.offences += 1; s.stats.today_offences += 1; }
                 enforce::report_offence(w, Offence { offender: pid, statute: sid, clause, place, trail: Trail::Paper, gain: mind, stake: 0.0, what: format!("refusing the {} examination", def.name.replace('_', " ")), sanction: def.sanction.clone(), fine, victim: None, exposure: MISSED_EXPOSURE });
                 continue;
             }

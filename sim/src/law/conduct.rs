@@ -179,13 +179,6 @@ fn thwarted(w: &mut World, p: PersonId, felt: f32, singled: bool) {
     if singled { per.felt.slighted += felt; }
 }
 
-pub(crate) fn broke(w: &mut World, r: &Ref) {
-    if let Some(st) = stats_mut(w, r) {
-        st.offences += 1;
-        st.today_offences += 1;
-    }
-}
-
 /// See `law::attempt`.
 pub fn attempt(w: &mut World, p: PersonId, act: &Act) -> Verdict {
     if p.ix() >= w.persons.len() || act.place.ix() >= w.places.len() { return Verdict::Lawful; }
@@ -203,7 +196,6 @@ pub fn attempt(w: &mut World, p: PersonId, act: &Act) -> Verdict {
         kept(w, &hit.r, p, felt, hit.singled);
         return Verdict::Refrained(sid);
     }
-    broke(w, &hit.r);
     let sanction = hit.r.conduct(w).map(|c| c.sanction.clone()).unwrap_or_default();
     let victim = match act.action {
         Action::Steal => act.other.or_else(|| act.firm.and_then(|f| w.firms.get(f.ix())).and_then(|f| f.manager)),
@@ -320,7 +312,6 @@ pub fn duty_outcome(w: &mut World, p: PersonId, d: Duty, fulfilled: bool, cost: 
         kept(w, &r, p, cost.clamp(0.0, FELT_CAP), singled);
         return false;
     }
-    broke(w, &r);
     let (who, place, trail, _, _, fine) = duty_risk(w, p, d, &c);
     let off = Offence {
         offender: who, statute: d.statute, clause: d.clause, place, trail, gain: cost.max(0.0), stake: 0.0,
@@ -348,7 +339,6 @@ pub fn price_breach(w: &mut World, offender: PersonId, b: &Bounds, target: Price
         kept(w, &r, offender, felt, false);
         return Verdict::Refrained(b.statute);
     }
-    broke(w, &r);
     let what = match target {
         Priced::Wage(_) => if price < b.min { "paying below the legal wage".to_string() } else { "paying above the legal wage".to_string() },
         Priced::Rent => "charging unlawful rent".to_string(),

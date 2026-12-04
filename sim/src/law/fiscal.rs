@@ -416,8 +416,6 @@ pub fn toll(w: &mut World, p: PersonId, place: PlaceId) -> f32 {
     let p_detect = enforce::detection_chance(w, p, r.statute, place, Trail::Seen).clamp(0.0, 1.0);
     let slips = money < due || decide::would_break(w, p, r.statute, due, p_detect, cost);
     if slips {
-        tally_today(w, &r, true);
-        if let Some(s) = w.statute_mut(r.statute) { s.stats.offences += 1; }
         let fine = due * l.evasion_fine_multiple.max(0.0);
         enforce::report_offence(w, Offence { offender: p, statute: r.statute, clause: r.clause as usize, place, trail: Trail::Seen, gain: due, stake: due, what: "slipping past the toll".into(), sanction, fine, victim: None, exposure: 1.0 });
         return 0.0;
@@ -590,7 +588,6 @@ fn audit(w: &mut World) {
             if amount < 0.05 { continue; }
             let Some(r) = super::index::ref_of(w, sid, clause as usize) else { continue };
             let Some(l) = r.levy(w).cloned() else { continue };
-            if let Some(s) = w.statute_mut(sid) { s.stats.offences += 1; }
             // Sales kept off the books show only in the seller's own; income is as exposed as its source.
             let exposure = if matches!(l.base, LevyBase::Sale | LevyBase::Payroll) { 1.0 } else { income_exposure(w, p) };
             settle_evasion(w, p, &r, &l, amount, format!("hiding {} coins of tax", coins(amount)), exposure);
@@ -758,8 +755,6 @@ fn weekly_levies(w: &mut World) {
             let p_detect = (enforce::detection_chance(w, p, sid, paper_place(w, p), Trail::Paper) * d.trail).clamp(0.0, 0.95);
             let cost = evasion_cost(w, p, &l, d.due);
             if decide::would_break(w, p, sid, d.due, p_detect, cost) {
-                if let Some(s) = w.statute_mut(sid) { s.stats.offences += 1; }
-                tally_today(w, &d.r, true);
                 settle_evasion(w, p, &d.r, &l, d.due, format!("dodging the {} tax", d.what), d.trail);
                 continue;
             }

@@ -50,7 +50,6 @@ pub fn plan_outcome(w: &mut World, firm: FirmId, order: &Order, delivered: f32) 
         return;
     }
     let Some(m) = firm_person(w, firm) else { return };
-    conduct::broke(w, &r);
     let short = (order.quota - delivered).max(0.0);
     let gain = short * crate::economy::market_price(w, order.good);
     let fine = firm_num_with(w, &p.sanction.fine, firm, &[("amount", short)], 0.0).max(0.0);
