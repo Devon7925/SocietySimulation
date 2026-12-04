@@ -306,6 +306,7 @@ pub fn choose(w: &mut World, p: PersonId) {
     }
     if w.life.standin { super::standin::checkout(w, p); }
     if bound(w, p) { return; }
+    if w.life.skeleton { let c = context(w, p); idle(w, &c); if w.persons[p.ix()].until <= slot { w.wake_at(p, slot + 1); } return; }
     menu::ensure(w, p);
     let mut c = context(w, p);
     remember(w, &c);

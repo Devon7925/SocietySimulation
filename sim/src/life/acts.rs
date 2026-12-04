@@ -311,7 +311,7 @@ pub fn go_to_work(w: &mut World, p: PersonId, job: usize, ends: u32) -> bool {
     }
     let here = w.persons[p.ix()].loc == place;
     // At the bench already, hungry, with something in the pocket: a bite first.
-    if here && errands::snack(w, p) { return true; }
+    if here && !w.life.skeleton && errands::snack(w, p) { return true; }
     let walk = w.travel_slots_for(p, w.persons[p.ix()].loc, place);
     let left = ends.saturating_sub(slot + walk);
     if left == 0 { return false; }

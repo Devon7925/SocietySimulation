@@ -64,6 +64,8 @@ pub fn build_on(codex: Codex, seed: u64, people: u32) -> (World, Synth) {
     let mut w = World::new(codex, seed);
     w.settings.population = people;
     w.town_name = "Synthtown".into();
+    // The households' buying and eating are played here: `life` sends people only to what binds them.
+    w.life.skeleton = true;
     let town = w.polity.add_jurisdiction("Synthtown", None);
     // ---- the map: a grid of 10x10 cells around the centre, roads between them.
     let cells_needed = (people / 4 + 400) as i32;

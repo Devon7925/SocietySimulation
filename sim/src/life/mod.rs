@@ -98,6 +98,10 @@ pub struct LifeState {
     /// True when the neighbouring modules are played by `standin` (test drivers, traces and timings while
     /// `economy` and `housing` are being written). Never set in a real game.
     pub standin: bool,
+    /// True when a test harness plays the households' buying and eating itself (`economy::synth`): people only go
+    /// to what binds them (work, lessons, posts, summonses) and otherwise stay at home, buying, eating and stealing
+    /// nothing. Never set in a real game.
+    pub skeleton: bool,
     /// The stand-in's book of rooms let by the night: who took one, and when (it is theirs until the next morning).
     pub rooms: Vec<(HouseholdId, u32)>,
     /// The planner's look-up tables (places by building type, open-air places, practices by want), rebuilt each
