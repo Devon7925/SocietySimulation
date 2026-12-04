@@ -45,8 +45,9 @@ const RAISING_DAYS: f32 = 10.0;
 /// Empty ground to put up premises for a recipe on: a parcel the builder holds or one of a few on sale (drawn
 /// at random), big enough for the recipe's building, on the ground it works if it works one, where the law allows
 /// the building and the work. The cheapest per station: (parcel, land price, raising cost, stations). Bounded by
-/// the draws.
-fn ground(w: &mut World, recipe: RecipeId, holder: Owner, skip: &[ParcelId]) -> Option<(ParcelId, f32, f32, u32)> {
+/// the draws. `reckon`: only reckoning what it would cost (a firm saving toward it), the parcels on sale drawn by
+/// a hash of the holder and the day rather than from the world's dice, which are left as they were.
+fn ground(w: &mut World, recipe: RecipeId, holder: Owner, skip: &[ParcelId], reckon: bool) -> Option<(ParcelId, f32, f32, u32)> {
     let r = w.codex.recipe(recipe);
     let (kind, site) = (r.building, r.site);
     if !w.codex.building_known(kind) { return None; }
@@ -54,9 +55,12 @@ fn ground(w: &mut World, recipe: RecipeId, holder: Owner, skip: &[ParcelId]) -> 
     let (min_w, min_h, per10) = (t.min_size.0 as i32, t.min_size.1 as i32, t.units_per_10);
     let mut cands: Vec<(ParcelId, f32)> = Vec::new();
     if let Some(hd) = w.holdings_of(holder) { for p in hd.parcels.iter().take(4) { cands.push((*p, 0.0)); } }
-    for _ in 0..6 {
+    let salt = match holder { Owner::Firm(f) => f.0 as u64, Owner::Household(h) => h.0 as u64 + (1 << 20), _ => 0 };
+    for k in 0..6u64 {
         if w.housing.for_sale.is_empty() { break; }
-        let p = w.housing.for_sale[w.rng.index(w.housing.for_sale.len())];
+        let n = w.housing.for_sale.len();
+        let i = if reckon { ((hash01(salt, w.day() as u64, k) * n as f32) as usize).min(n - 1) } else { w.rng.index(n) };
+        let p = w.housing.for_sale[i];
         if let Some(a) = w.parcels[p.ix()].ext.ask { if w.parcels[p.ix()].owner != holder && !cands.iter().any(|(x, _)| *x == p) { cands.push((p, a)); } }
     }
     let mut best: Option<(f32, ParcelId, f32, f32, u32)> = None;
@@ -187,7 +191,7 @@ pub fn week(w: &mut World) {
             // Premises to let or to buy; failing those, ground to build on.
             let prem = match premises(w, recipe, &vacant, &for_sale, h) {
                 Some(x) => x,
-                None => match ground(w, recipe, Owner::Household(h), &taken) { Some((parcel, land, cost, units)) => Premises::Build { parcel, land, cost, units }, None => continue },
+                None => match ground(w, recipe, Owner::Household(h), &taken, false) { Some((parcel, land, cost, units)) => Premises::Build { parcel, land, cost, units }, None => continue },
             };
             let t = &trades[i];
             let _ = k;
@@ -433,7 +437,7 @@ fn raise(w: &mut World, firm: FirmId, recipe: RecipeId, taken: &mut Vec<ParcelId
     let Some(sb) = w.firms[firm.ix()].ext.skills.iter().find(|b| b.skill == s).cloned() else { return };
     let cash = w.firms[firm.ix()].cash;
     let keep = sb.cost * (14.0 + 3.5 * sb.hands as f32);
-    let g = ground(w, recipe, Owner::Firm(firm), taken);
+    let g = ground(w, recipe, Owner::Firm(firm), taken, cash < keep);
     let Some((parcel, land, cost, units)) = g else { return };
     let clear = (sb.mrp - sb.cost).max(0.0) * 0.6 * units.min(3) as f32 * (HORIZON - RAISING_DAYS);
     if clear < land + cost { return; }
