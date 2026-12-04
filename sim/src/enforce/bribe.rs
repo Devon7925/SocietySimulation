@@ -69,12 +69,14 @@ fn negotiate(w: &mut World, payer: PersonId, official: PersonId, stake: f32, sid
     let mut act = Act::new(Action::Bribe, place, stake - sum).other(official);
     act.price = sum;
     act.quantity = 1.0;
-    // Offering is itself an act the law may forbid. If the law has the ban in hand (`Violated`) it has put the offer
-    // to the chain itself; if it says the act is lawful, any ban found here is one it does not yet know to apply.
+    // Offering is itself an act the law may forbid. If the law has the ban in hand (`Violated`) it has already put
+    // the offer to the chain (and counted it); what follows here - an official who refuses and tells, inspectors who
+    // learn of it - adds to that case without counting it again.
     w.enforce.bribing = true;
     let verdict = law::attempt(w, payer, &act);
     if !verdict.proceeds() { return Bribe::NotOffered; }
-    let ban = if matches!(verdict, law::Verdict::Violated(_)) { None } else { ban_on(w, payer, &act) };
+    let counted = matches!(verdict, law::Verdict::Violated(_));
+    let ban = ban_on(w, payer, &act);
     let ojur = jur_of_official(w, official);
     let sup = units::supervision(w, official, ojur);
     // Anyone else about who might see coin change hands (the two households party to it will not tell).
@@ -97,7 +99,15 @@ fn negotiate(w: &mut World, payer: PersonId, official: PersonId, stake: f32, sid
     let p_off = 1.0 - (1.0 - sup) * (1.0 - 0.3 * seen);
     let cost_off = dismissal_cost(w, official) + sum;
     let (pname, oname) = (w.person(payer).full_name(), w.person(official).full_name());
-    if !decide::would_take_bribe(w, official, sum, p_off, cost_off, sid) {
+    // Taking is an act of its own the law may forbid: the official, minded to take, still answers to it (and the
+    // law hands a breach to the chain itself).
+    let takes = decide::would_take_bribe(w, official, sum, p_off, cost_off, sid) && {
+        let mut take = Act::new(Action::TakeBribe, place, sum).other(payer);
+        take.price = sum;
+        take.quantity = 1.0;
+        law::attempt(w, official, &take).proceeds()
+    };
+    if !takes {
         w.enforce.today.refused += 1;
         w.note(official, "work", format!("{pname} offered me {sum:.1} coins for {what}. I would not take it."));
         w.enforce.bribing = false;
@@ -131,7 +141,7 @@ fn negotiate(w: &mut World, payer: PersonId, official: PersonId, stake: f32, sid
             w.enforce.pending.push(case);
             w.enforce.today.reports += 1;
             if let Some(st) = w.statute_mut(bsid) { st.stats.reported += 1; }
-        } else {
+        } else if !counted {
             w.enforce.depth += 1;
             chain::report_offence(w, off, None);
             w.enforce.depth -= 1;

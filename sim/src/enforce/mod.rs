@@ -51,7 +51,8 @@
 //!    an agency decides something another stands to gain or lose by - an arrest, a verdict, a permit, a licence,
 //!    an assessment, an inspection, a contract, a vote - the module where that decision is made calls it before
 //!    the official decides. Anti-corruption law is ordinary law: a ban on `Action::Bribe` (which `offer_bribe`
-//!    puts to `law::attempt` for the payer), and inspectors (agencies with an `inspect` task) who raise the chance
+//!    puts to `law::attempt` for the payer) or on `Action::TakeBribe` (put to `law::attempt` for an official
+//!    minded to take), and inspectors (agencies with an `inspect` task) who raise the chance
 //!    of being found out (`supervision`).
 //!
 //! Cost: `on_slot` is bounded by cases pending, prisoners due, checkpoints manned and (once an hour) the
