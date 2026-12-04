@@ -1,0 +1,352 @@
+//! Government as institutions, on founded towns: elections of every kind, bills through their steps, vetoes and
+//! overrides, consent to appointments, impeachment, recall, redistricting, judicial review, and the player losing
+//! power by an amendment passed through procedure.
+//!
+//! `politics` (whose engineer gives people their political views) may still be stubs, so these tests give people
+//! minds through the hook `gov::Minds` on `World::gov`: simple rules that read a person's age (their "side"), so
+//! that what is tested is the institutions, not anyone's opinions.
+use serde_json::json;
+use society::gov::{self, Minds, Ruling, SeatRef};
+use society::polity::*;
+use society::statute::*;
+use society::types::*;
+use society::{engine, testkit, worldgen};
+use std::cell::Cell;
+
+// ------------------------------------------------------------ minds
+
+thread_local! {
+    /// People this old or older are on one side; the rest on the other.
+    static CUTOFF: Cell<u32> = const { Cell::new(45) };
+    /// Someone who leans against every bill (a president minded to veto, an official facing removal).
+    static CONTRARY: Cell<Option<PersonId>> = const { Cell::new(None) };
+    /// Every bill's lean for everyone else.
+    static LEAN: Cell<f32> = const { Cell::new(1.0) };
+}
+
+fn old(w: &World, p: PersonId) -> bool { w.person(p).age_on(w.day()) >= CUTOFF.with(|c| c.get()) as f32 }
+fn side(w: &World, p: PersonId) -> usize { if old(w, p) { 1 } else { 0 } }
+/// Everyone of age stands for whatever they may.
+fn stand_all(_w: &mut World, _p: PersonId, _s: SeatRef) -> bool { true }
+/// Some stand: one in three.
+fn stand_some(_w: &mut World, p: PersonId, _s: SeatRef) -> bool { p.0 % 3 == 0 }
+/// A voter likes candidates on their own side, a little more the lower their number (so ties never arise).
+fn rate_by_side(w: &mut World, voter: PersonId, cand: PersonId, _sitting: bool) -> f32 {
+    let base = if side(w, voter) == side(w, cand) { 1.0 } else { -1.0 };
+    base - (cand.0 % 1000) as f32 * 1e-4
+}
+/// A voter's party: the one named for their side (by the party's leader's side).
+fn rate_list_by_side(w: &mut World, voter: PersonId, party: PartyId) -> f32 {
+    let Some(leader) = w.polity.parties[party.ix()].leader else { return -1.0 };
+    if side(w, voter) == side(w, leader) { 1.0 } else { -1.0 }
+}
+fn lean(_w: &mut World, p: PersonId, _bill: BillId) -> f32 { if CONTRARY.with(|c| c.get()) == Some(p) { -1.0 } else { LEAN.with(|l| l.get()) } }
+
+fn minds() -> Minds { Minds { will_stand: Some(stand_all), rate_candidate: Some(rate_by_side), rate_list: Some(rate_list_by_side), bill_lean: Some(lean), follows: None } }
+
+// ------------------------------------------------------------ the town and its days
+
+fn town(seed: u64, population: u32) -> World {
+    let mut w = worldgen::generate(seed, &Settings { population, forecast: ForecastMode::Experience, npc_legislation: false, immigration: false, ..Settings::default() });
+    w.gov.minds = minds();
+    CONTRARY.with(|c| c.set(None));
+    LEAN.with(|l| l.set(1.0));
+    w
+}
+
+/// `life` is not ours: here everyone who has a ballot casts it as soon as they have one.
+fn vote_all(w: &mut World) {
+    if !w.gov.polls_today { return; }
+    let ps: Vec<PersonId> = w.persons.iter().filter(|p| p.present && p.alive).map(|p| p.id).collect();
+    for p in ps { if gov::has_ballot(w, p) { gov::cast_ballots(w, p); } }
+}
+fn run(w: &mut World, days: i32) {
+    let end = w.day() + days;
+    while w.day() < end { engine::step(w); vote_all(w); }
+}
+/// Run until `done` holds (checked each slot), at most `days`; true if it did.
+fn run_until(w: &mut World, days: i32, done: impl Fn(&World) -> bool) -> bool {
+    let end = w.day() + days;
+    while w.day() < end {
+        if done(w) { return true; }
+        engine::step(w);
+        vote_all(w);
+    }
+    done(w)
+}
+fn healthy(w: &World) {
+    if std::env::var("GOV_DUMP").is_ok() { eprintln!("{}\n------", dump(w)); }
+    let problems = testkit::check(w);
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+fn town_name(w: &World) -> String { w.polity.jur_name(w.polity.town).to_string() }
+/// The player, still Sovereign, decrees a statute.
+fn decree(w: &mut World, title: &str, clauses: Vec<Clause>) -> StatuteId {
+    let mut s = Statute::draft(title, clauses);
+    s.jurisdiction = town_name(w);
+    gov::introduce(w, s, Actor::Player, BillKind::Enact, None).expect("the Sovereign decrees");
+    w.statutes.last().unwrap().id
+}
+fn propose(w: &mut World, by: PersonId, title: &str, clauses: Vec<Clause>) -> Result<BillId, String> {
+    let mut s = Statute::draft(title, clauses);
+    s.jurisdiction = town_name(w);
+    gov::introduce(w, s, Actor::Person(by), BillKind::Enact, None)
+}
+fn bill(w: &World, id: BillId) -> &Bill { w.polity.bills.iter().find(|b| b.id == id).expect("the bill is on record") }
+fn finished(w: &World, id: BillId) -> bool { matches!(bill(w, id).state, BillState::Passed | BillState::Failed { .. }) }
+fn persons(w: &World, b: BodyId) -> Vec<PersonId> { w.polity.body(b).members().filter_map(|a| match a { Actor::Person(p) => Some(p), _ => None }).collect() }
+fn holder(w: &World, o: OfficeId) -> Option<PersonId> { match w.polity.office(o).holder { Some(Actor::Person(p)) => Some(p), _ => None } }
+fn office(def: serde_json::Value) -> Clause { Clause::Office(serde_json::from_value(def).expect("an office")) }
+fn body(def: serde_json::Value) -> Clause { Clause::Body(serde_json::from_value(def).expect("a body")) }
+fn procedure(def: serde_json::Value) -> Clause { Clause::Procedure(serde_json::from_value(def).expect("a procedure")) }
+fn chronicle_has(w: &World, needle: &str) -> bool { w.chronicle.iter().any(|c| c.text.contains(needle)) }
+fn dump(w: &World) -> String { w.chronicle.iter().filter(|c| c.kind == "politics" || c.kind == "law").map(|c| format!("{:>5} {}", c.slot / SLOTS_PER_DAY, c.text)).collect::<Vec<_>>().join("\n") }
+
+// ------------------------------------------------------------ mixed-member proportional
+
+/// A New Zealand frame: a member for each district by plurality, and party list seats, compensatory, by
+/// Sainte-Laguë with a 5% threshold waived for a list that wins a district, overhang kept.
+#[test]
+fn a_mixed_member_house_matches_the_party_vote() {
+    let mut w = town(21, 260);
+    // Three parties, one for each age band; everyone of age joins theirs.
+    let adults = w.present_adults();
+    let band = |w: &World, p: PersonId| { let a = w.person(p).age_on(w.day()); if a < 32.0 { 0 } else if a < 50.0 { 1 } else { 2 } };
+    let mut parties = Vec::new();
+    for b in 0..3 {
+        let Some(founder) = adults.iter().copied().find(|p| band(&w, *p) == b) else { continue };
+        let party = gov::found_party(&mut w, founder, &format!("Band {b}"));
+        let joiners: Vec<PersonId> = adults.iter().copied().filter(|p| *p != founder && band(&w, *p) == b).collect();
+        for p in joiners { gov::join_party(&mut w, p, Some(party)); }
+        parties.push((b, party));
+    }
+    // Sides for the minds: a voter likes their own band's list and candidates.
+    fn band_rate(w: &mut World, voter: PersonId, cand: PersonId, _: bool) -> f32 { if w.person(voter).civic.party == w.person(cand).civic.party { 1.0 - (cand.0 % 1000) as f32 * 1e-4 } else { -1.0 } }
+    fn band_list(w: &mut World, voter: PersonId, party: PartyId) -> f32 { if w.person(voter).civic.party == Some(party) { 1.0 } else { -1.0 } }
+    w.gov.minds.rate_candidate = Some(band_rate);
+    w.gov.minds.rate_list = Some(band_list);
+    w.gov.minds.will_stand = Some(stand_some);
+    let districts = w.polity.children(w.polity.town).len() as u32;
+    assert!(districts >= 2, "the founded town has districts");
+    decree(&mut w, "The Representation Act", vec![body(json!({
+        "name": "House", "term_days": 40,
+        "groups": [
+            {"name": "electorates", "seats": districts, "selection": {"by": "election", "method": "plurality"}, "constituency": {"kind": "each_district"}},
+            {"name": "list", "seats": districts + 4, "compensatory": true, "selection": {"by": "election", "method": {"proportional": {"formula": "sainte_lague", "threshold": 0.05, "waiver_seats": 1, "overhang": true}}}}
+        ]
+    }))]);
+    let house = w.polity.body_by_name(w.polity.town, "House").unwrap();
+    assert!(run_until(&mut w, 8, |w| !w.polity.body(house).seats.is_empty() && w.gov.elections.is_empty()), "{}", dump(&w));
+    healthy(&w);
+    let seats = w.polity.body(house).seats.clone();
+    let electorate_seats = seats.iter().filter(|s| s.group == 0).count() as u32;
+    assert_eq!(electorate_seats, districts, "a member for every district:\n{}", dump(&w));
+    // The whole house matches the party vote: each party's share of seats is its share of the list vote among the
+    // parties over the bar, as near as whole seats allow (more only by overhang).
+    let total = seats.len() as f32;
+    assert!(seats.len() as u32 >= districts + districts + 4 - 1, "the list seats are filled: {} seats", seats.len());
+    let voted: Vec<PersonId> = w.present_adults();
+    let votes: Vec<f32> = parties.iter().map(|(_, party)| voted.iter().filter(|p| w.person(**p).civic.party == Some(*party)).count() as f32).collect();
+    let all: f32 = votes.iter().sum();
+    let over: Vec<bool> = votes.iter().zip(&parties).map(|(v, (_, party))| *v / all >= 0.05 || seats.iter().any(|s| s.group == 0 && s.party == Some(*party))).collect();
+    let counted: f32 = votes.iter().zip(&over).filter(|(_, o)| **o).map(|(v, _)| *v).sum();
+    for (i, (_, party)) in parties.iter().enumerate() {
+        let have = seats.iter().filter(|s| s.party == Some(*party)).count() as f32;
+        let won = seats.iter().filter(|s| s.group == 0 && s.party == Some(*party)).count() as f32;
+        if !over[i] { assert_eq!(have, 0.0); continue; }
+        let due = votes[i] / counted * total;
+        assert!(have >= won && (have - due).abs() <= 1.5 || have == won && won > due, "party {i}: {have} seats, {due:.2} due, {won} won in districts\n{}", dump(&w));
+    }
+    assert!(chronicle_has(&w, "The count for"), "{}", dump(&w));
+    // Ballots were cast in person, once each.
+    assert!(w.gov.elections.is_empty());
+}
+
+// ------------------------------------------------------------ a presidential frame
+
+/// A United States frame: an elected president with a veto that both chambers must override by two thirds, a
+/// house and a senate, a judge appointed by the president with the senate's consent, impeachment by the house and
+/// trial by the senate, and a court that may strike what offends a right.
+#[test]
+fn a_presidential_frame_works_through_its_steps() {
+    let mut w = town(7, 220);
+    let town = w.polity.town;
+    // The Sovereign lays down the frame and steps aside.
+    decree(&mut w, "The Frame of Government", vec![
+        Clause::Right(RightDef { name: "assembly".into(), protects: Protection::Conduct { action: Action::Protest, who: "true".into(), when: "true".into() } }),
+        office(json!({"name": "President", "powers": ["appoint", "command"], "selection": {"by": "election", "method": "runoff"}, "term_days": 60, "holder": "",
+            "removal": [{"step": "body", "name": "House", "threshold": 0.5}, {"step": "body", "name": "Senate", "threshold": 0.667}],
+            "removal_by": [{"who": "body", "name": "House"}]})),
+        body(json!({"name": "House", "seats": 5, "selection": {"by": "election", "method": "plurality"}, "term_days": 30})),
+        body(json!({"name": "Senate", "seats": 3, "selection": {"by": "election", "method": "ranked"}, "term_days": 60})),
+        office(json!({"name": "Judge", "powers": ["judge"], "selection": {"by": "appointment", "appointer": "President", "consent": ["Senate", 0.5]}, "holder": ""})),
+        Clause::Court(CourtDef { mode: CourtMode::Judge { office: "Judge".into() }, review: true, seats: 0 }),
+        procedure(json!({"proposers": [{"who": "body", "name": "House"}, {"who": "body", "name": "Senate"}],
+            "steps": [{"step": "body", "name": "House"}, {"step": "body", "name": "Senate"}],
+            "veto": {"office": "President", "overrides": [["House", 0.667], ["Senate", 0.667]]}})),
+        Clause::Abolish { name: "Sovereign".into() },
+    ]);
+    assert_eq!(w.polity.player.deposed, 1, "the Sovereign stepped aside");
+    let president = w.polity.office_by_name(town, "President").unwrap();
+    let judge = w.polity.office_by_name(town, "Judge").unwrap();
+    let house = w.polity.body_by_name(town, "House").unwrap();
+    let senate = w.polity.body_by_name(town, "Senate").unwrap();
+    assert!(run_until(&mut w, 14, |w| holder(w, president).is_some() && w.polity.body(house).seats.len() == 5 && w.polity.body(senate).seats.len() == 3), "{}", dump(&w));
+    // The president names a judge; the senate consents at its sitting.
+    assert!(run_until(&mut w, 10, |w| holder(w, judge).is_some()), "{}", dump(&w));
+    assert!(chronicle_has(&w, "The Senate consents"), "{}", dump(&w));
+    healthy(&w);
+
+    // A bill passes both chambers; the president vetoes it; both chambers override.
+    let pres = holder(&w, president).unwrap();
+    CONTRARY.with(|c| c.set(Some(pres)));
+    let sponsor = persons(&w, house).into_iter().find(|p| *p != pres).unwrap();
+    let id = propose(&mut w, sponsor, "A Market Day Act", vec![Clause::Declaration { text: "Fridays are market days.".into(), rename_town: String::new() }]).unwrap();
+    assert!(run_until(&mut w, 20, |w| finished(w, id)), "{}", dump(&w));
+    let b = bill(&w, id);
+    assert_eq!(b.state, BillState::Passed, "{:#?}", b.history);
+    assert!(b.history.iter().any(|h| h.contains("forbade it")) && b.history.iter().any(|h| h.contains("override")), "{:#?}", b.history);
+    assert_eq!(w.statute(b.statute.id).unwrap().passed_by, "votes overriding a veto");
+    // With the chambers against it too, a veto stands.
+    LEAN.with(|l| l.set(-1.0));
+    let id2 = propose(&mut w, sponsor, "A Second Market Day Act", vec![Clause::Declaration { text: "Tuesdays too.".into(), rename_town: String::new() }]).unwrap();
+    assert!(run_until(&mut w, 20, |w| finished(w, id2)), "{}", dump(&w));
+    assert!(matches!(&bill(&w, id2).state, BillState::Failed { reason } if reason.contains("House")), "{:#?}", bill(&w, id2).history);
+    LEAN.with(|l| l.set(1.0));
+
+    // Impeachment by the house, conviction by the senate: the president is removed and an election called.
+    let mover = persons(&w, house).into_iter().find(|p| *p != pres).unwrap();
+    assert!(gov::move_removal(&mut w, Actor::Person(pres), SeatRef::Office(president), None).is_err(), "only the House may impeach");
+    let rid = gov::move_removal(&mut w, Actor::Person(mover), SeatRef::Office(president), None).unwrap();
+    assert!(run_until(&mut w, 20, |w| finished(w, rid)), "{}", dump(&w));
+    assert_eq!(bill(&w, rid).state, BillState::Passed, "{:#?}", bill(&w, rid).history);
+    assert_ne!(holder(&w, president), Some(pres), "the president was removed");
+    CONTRARY.with(|c| c.set(None));
+    assert!(w.gov.elections.iter().any(|e| e.seat == SeatRef::Office(president)) || holder(&w, president).is_some(), "the office is filled again");
+    healthy(&w);
+
+    // A ban on protest offends the right of assembly; the judge strikes it.
+    let ban = propose(&mut w, sponsor, "A Quiet Streets Act", testkit::ban(Action::Protest, "true", 2.0).clauses).unwrap();
+    assert!(run_until(&mut w, 20, |w| finished(w, ban)), "{}", dump(&w));
+    assert_eq!(bill(&w, ban).state, BillState::Passed, "{:#?}", bill(&w, ban).history);
+    let sid = bill(&w, ban).statute.id;
+    assert!(!society::law::offends(&w, w.statute(sid).unwrap()).is_empty());
+    let j = holder(&w, judge).expect("a judge sits");
+    {
+        let charter = w.statutes.iter().find(|s| s.title == "The Frame of Government").unwrap().id;
+        let p = &mut w.persons[j.ix()];
+        p.prefs[Pref::Conformity] = 1.0;
+        p.prefs[Pref::Esteem] = 0.0;
+        p.prefs[Pref::Risk] = 1.0;
+        p.trust = 1.0;
+        p.set_opinion(sid, -1.0);
+        p.set_opinion(charter, 1.0);
+    }
+    assert_eq!(gov::hear_challenge(&mut w, town, sid), Some(Ruling::Struck(vec![0])));
+    assert!(!w.statute(sid).unwrap().clause_binds(0));
+    // A statute that offends nothing is never taken to court.
+    let fine = propose(&mut w, sponsor, "A Fair Act", vec![Clause::Declaration { text: "All is well.".into(), rename_town: String::new() }]).unwrap();
+    assert!(run_until(&mut w, 20, |w| finished(w, fine)));
+    let fsid = bill(&w, fine).statute.id;
+    assert!(w.persons.iter().filter(|p| p.present).take(20).all(|p| !gov::bring_challenge(&mut w.clone(), p.id, fsid)));
+    healthy(&w);
+}
+
+// ------------------------------------------------------------ redistricting
+
+/// One member for each district, by plurality. Lines drawn to favour the old return more of them.
+#[test]
+fn redrawn_lines_change_who_is_returned() {
+    let mut w = town(5, 300);
+    // The side: the oldest two in five adults.
+    let mut ages: Vec<u32> = w.present_adults().iter().map(|p| w.person(*p).age_on(w.day()) as u32).collect();
+    ages.sort_unstable();
+    let cutoff = ages[ages.len() * 3 / 5];
+    CUTOFF.with(|c| c.set(cutoff));
+    decree(&mut w, "The Assembly Act", vec![
+        Clause::Districts(DistrictsDef { under: String::new(), scheme: Scheme::Equal { count: 5, by: Default::default() } }),
+        body(json!({"name": "Assembly", "seats": 5, "by_district": true, "selection": {"by": "election", "method": "plurality"}, "term_days": 12})),
+    ]);
+    let asm = w.polity.body_by_name(w.polity.town, "Assembly").unwrap();
+    assert!(run_until(&mut w, 8, |w| w.polity.body(asm).seats.len() == 5 && w.gov.elections.is_empty()), "{}", dump(&w));
+    let olds = |w: &World| persons(w, asm).iter().filter(|p| old(w, **p)).count();
+    let before = olds(&w);
+    let members_before = persons(&w, asm);
+    decree(&mut w, "The Fair Lines Act", vec![Clause::Districts(DistrictsDef { under: String::new(), scheme: Scheme::Drawn { count: 5, favour: format!("age >= {cutoff}") } })]);
+    // Sitting members stay until the next election, which is held on the new lines.
+    assert_eq!(persons(&w, asm), members_before);
+    healthy(&w);
+    let start = w.day();
+    assert!(run_until(&mut w, 20, |w| w.day() > start + 1 && w.polity.body(asm).seats.iter().all(|s| s.since_day > start) && w.polity.body(asm).seats.len() == 5), "{}", dump(&w));
+    let after = olds(&w);
+    let districts: Vec<JurId> = w.polity.children(w.polity.town);
+    assert!(w.polity.body(asm).seats.iter().all(|s| s.district.is_some_and(|d| districts.contains(&d))), "returned on the new lines");
+    assert!(after > before, "lines drawn for the old return more of them: {before} before, {after} after\n{}", dump(&w));
+    healthy(&w);
+}
+
+// ------------------------------------------------------------ recall
+
+/// A council member is recalled by a petition and a vote of the people, and a by-election fills the seat.
+#[test]
+fn a_member_is_recalled_and_replaced() {
+    let mut w = town(3, 200);
+    decree(&mut w, "The Council Act", vec![body(json!({"name": "Council", "seats": 3, "selection": {"by": "election", "method": "plurality"}, "term_days": 90,
+        "removal": [{"step": "referendum", "threshold": 0.5, "turnout": 0.2}],
+        "removal_by": [{"who": "initiative", "signatures": 0.1}]}))]);
+    let council = w.polity.body_by_name(w.polity.town, "Council").unwrap();
+    assert!(run_until(&mut w, 8, |w| w.polity.body(council).seats.len() == 3 && w.gov.elections.is_empty()), "{}", dump(&w));
+    let target = persons(&w, council)[0];
+    CONTRARY.with(|c| c.set(Some(target)));
+    let mover = w.present_adults().into_iter().find(|p| !persons(&w, council).contains(p)).unwrap();
+    // Nobody would sign against them: no recall.
+    LEAN.with(|l| l.set(0.0));
+    assert!(gov::move_removal(&mut w, Actor::Person(mover), SeatRef::Body(council), Some(Actor::Person(target))).is_err());
+    LEAN.with(|l| l.set(1.0));
+    let rid = gov::move_removal(&mut w, Actor::Person(mover), SeatRef::Body(council), Some(Actor::Person(target))).unwrap();
+    // The people vote on the day; anyone on the roll may.
+    assert!(run_until(&mut w, 6, |w| w.gov.polls_today));
+    assert!(gov::may_vote(&w, mover, rid));
+    assert!(run_until(&mut w, 6, |w| finished(w, rid)), "{}", dump(&w));
+    assert_eq!(bill(&w, rid).state, BillState::Passed, "{:#?}", bill(&w, rid).history);
+    assert!(!w.polity.body(council).has_member(Actor::Person(target)));
+    CONTRARY.with(|c| c.set(None));
+    assert!(run_until(&mut w, 10, |w| w.polity.body(council).seats.len() == 3), "a by-election fills the seat\n{}", dump(&w));
+    healthy(&w);
+}
+
+// ------------------------------------------------------------ the player loses power
+
+/// The Sovereign sets up a council and lets constitutional amendments go to it and then to the people. The
+/// council proposes to abolish the Sovereign; it passes both; the player is out.
+#[test]
+fn the_player_is_amended_out_of_power() {
+    let mut w = town(13, 200);
+    decree(&mut w, "The Council Act", vec![
+        body(json!({"name": "Council", "seats": 5, "selection": {"by": "election", "method": "ranked"}, "term_days": 60})),
+        procedure(json!({"constitutional": true, "proposers": [{"who": "office", "name": "Sovereign"}, {"who": "body", "name": "Council"}],
+            "steps": [{"step": "body", "name": "Council", "threshold": 0.6}, {"step": "referendum", "threshold": 0.5}]})),
+    ]);
+    let council = w.polity.body_by_name(w.polity.town, "Council").unwrap();
+    assert!(run_until(&mut w, 8, |w| w.polity.body(council).seats.len() == 5 && w.gov.elections.is_empty()), "{}", dump(&w));
+    let member = persons(&w, council)[0];
+    let id = propose(&mut w, member, "The Commonwealth Act", vec![
+        Clause::Abolish { name: "Sovereign".into() },
+        procedure(json!({"proposers": [{"who": "body", "name": "Council"}], "steps": [{"step": "body", "name": "Council"}]})),
+    ]).unwrap();
+    assert!(bill(&w, id).constitutional);
+    assert_ne!(bill(&w, id).state, BillState::Passed, "it is not decreed");
+    assert!(w.polity.has_power(Actor::Player, w.polity.town, Power::Decree), "the player rules until it passes");
+    assert!(run_until(&mut w, 20, |w| finished(w, id)), "{}", dump(&w));
+    let b = bill(&w, id);
+    assert_eq!(b.state, BillState::Passed, "{:#?}", b.history);
+    assert!(b.history.iter().any(|h| h.contains("Council")) && b.history.iter().any(|h| h.contains("people")), "{:#?}", b.history);
+    assert_eq!(w.polity.player.deposed, 1);
+    assert!(w.polity.offices_of(Actor::Player).is_empty());
+    assert!(!gov::can_propose(&w, Actor::Player, w.polity.town, false));
+    // The council now makes the laws alone.
+    let law = propose(&mut w, member, "A Council Act", vec![Clause::Declaration { text: "The council sits.".into(), rename_town: String::new() }]).unwrap();
+    assert!(run_until(&mut w, 10, |w| finished(w, law)));
+    assert_eq!(bill(&w, law).state, BillState::Passed, "{:#?}", bill(&w, law).history);
+    healthy(&w);
+}

@@ -125,14 +125,14 @@ pub(super) fn hear_challenge(w: &mut World, jur: JurId, sid: StatuteId) -> Optio
     let ch = w.gov.challenges.iter().position(|c| c.court == court && c.statute == sid).map(|i| w.gov.challenges.remove(i));
     let sitting = w.gov.hearings.iter().position(|h| h.court == court && h.statute == sid).map(|i| w.gov.hearings.remove(i));
     let Some(s) = w.statute(sid).filter(|s| s.is_active()).cloned() else { return Some(Ruling::Upheld) };
-    let cname = format!("the court of {}", w.polity.jur_name(court));
+    let cname = format!("The court of {}", w.polity.jur_name(court));
     let challenger = ch.as_ref().map(|c| c.challenger);
     let sponsor = match s.sponsor { Some(Actor::Person(p)) => Some(p), _ => None };
     let exclude: Vec<PersonId> = challenger.into_iter().chain(sponsor).collect();
     let bench = match sitting { Some(h) if !h.judges.is_empty() => h.judges, _ => judges(w, court, &exclude) };
     let bench: Vec<PersonId> = bench.into_iter().filter(|p| w.persons.get(p.ix()).is_some_and(|x| x.present && x.alive)).collect();
     if bench.is_empty() {
-        w.chronicle_about("law", format!("There was nobody to sit in {cname}; the challenge to \"{}\" lapsed.", s.title), challenger.into_iter().collect(), Some(sid));
+        w.chronicle_about("law", format!("There was nobody to sit in the court of {}; the challenge to \"{}\" lapsed.", w.polity.jur_name(court), s.title), challenger.into_iter().collect(), Some(sid));
         return Some(Ruling::Upheld);
     }
     // One ruling for each offending clause (the first ground found for it).

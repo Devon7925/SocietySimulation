@@ -768,7 +768,7 @@ pub(super) fn move_removal(w: &mut World, mover: Actor, target: SeatRef, member:
     if !allowed(w, &by, mover, jur) { return Err(format!("{} has no right to move the removal of one who holds {name}", actor_name(w, mover))); }
     if w.gov.bills.iter().any(|m| m.remove == Some((target, Some(holder))) || (m.remove.is_some_and(|(s, _)| s == target) && matches!(target, SeatRef::Office(_)))) { return Err("a motion to remove them is already before the town".into()); }
     let who = actor_name(w, holder);
-    let mut s = Statute::draft(&format!("The removal of {who} from the {name}"), Vec::new());
+    let mut s = Statute::draft(&format!("The removal of {who} from {}", match target { SeatRef::Office(_) => format!("the office of {name}"), SeatRef::Body(_) => format!("the {name}") }), Vec::new());
     s.jurisdiction = w.polity.jur_name(jur).to_string();
     s.jur = jur;
     s.sponsor = Some(mover);
