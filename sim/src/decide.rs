@@ -319,6 +319,22 @@ pub fn perceive(w: &mut World, pid: PersonId, delta: f32) -> f32 {
     delta * patience * (1.0 + n)
 }
 
+// ------------------------------------------------------------ taking what is not theirs
+// (added by `life`)
+
+/// What taking `value` coins' worth from someone would weigh on this person's conscience, in coins, apart from any
+/// law against it: the more the more they hold to custom and authority, care for neighbours and for fair dealing,
+/// and the more they care for the one robbed (`regard`, if a person is the mark); less with nerve. A theft is worth
+/// it to them only if what it brings exceeds this and what being seen would cost them; the law's own deterrent is
+/// weighed separately (`law::attempt`, `would_break`). Used by `life` for every theft it considers.
+pub fn scruple(w: &World, pid: PersonId, victim: Option<PersonId>, value: f32) -> f32 {
+    let p = w.person(pid);
+    let daily = daily_scale(w, pid);
+    let bound = (0.4 + p.prefs[Pref::Conformity] + 0.6 * p.prefs[Pref::Community] + 0.5 * p.prefs[Pref::Fairness] - 0.5 * p.prefs[Pref::Risk]).max(0.05);
+    let care = victim.map(|v| regard(w, pid, v)).unwrap_or(0.0);
+    bound * (0.8 * daily + 0.8 * value) + care * value * 2.0
+}
+
 // research: an outlay now for an uncertain return later.
 /// How much an uncertain return later is worth to this person now, in coins: `gain` (their best reckoning of it)
 /// after about `wait_days`, discounted by how little they weigh the future (`Pref::Patience`: a day's wait costs the

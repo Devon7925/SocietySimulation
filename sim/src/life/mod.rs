@@ -51,6 +51,23 @@ use crate::codex::Effect;
 use crate::types::*;
 use serde::{Deserialize, Serialize};
 
+mod acts;
+mod errands;
+mod index;
+mod menu;
+mod opinion;
+mod plan;
+pub mod standin;
+mod trace;
+mod voice;
+mod wellbeing;
+
+pub use index::Index;
+pub use menu::Entry;
+pub use plan::explain;
+pub use trace::trace;
+pub use wellbeing::{comfort_at, comfort_part, parts_now, shield, ward};
+
 /// Points a day each want falls by of itself on a world that does not say otherwise (the test fixture's rates).
 /// A generated world carries its own in `Codex::want_fall`, and that is what `level_at` reads.
 pub const WANT_FALL: [f32; N_WANT] = [
@@ -72,6 +89,59 @@ pub const MAX_DOSES: usize = 12;
 pub struct LifeState {
     /// Each statute's count of punishments as of last night, to tell which rules people were punished under today.
     pub punished_seen: Vec<(StatuteId, u32)>,
+    /// Per household (by `HouseholdId`): who is out doing its marketing, what it is saving toward, who minds its
+    /// small children.
+    pub hh: Vec<HhMind>,
+    /// What everyone shares and wellbeing is measured against, taken each night (so that reading one person's
+    /// wellbeing never walks the town).
+    pub town: Town,
+    /// True when the neighbouring modules are played by `standin` (test drivers, traces and timings while
+    /// `economy` and `housing` are being written). Never set in a real game.
+    pub standin: bool,
+    /// True when a test harness plays the households' buying and eating itself (`economy::synth`): people only go
+    /// to what binds them (work, lessons, posts, summonses) and otherwise stay at home, buying, eating and stealing
+    /// nothing. Never set in a real game.
+    pub skeleton: bool,
+    /// The stand-in's book of rooms let by the night: who took one, and when (it is theirs until the next morning).
+    pub rooms: Vec<(HouseholdId, u32)>,
+    /// The planner's look-up tables (places by building type, open-air places, practices by want), rebuilt each
+    /// morning and whenever the town's buildings change in number. Not saved: rebuilt on first use after a load.
+    #[serde(skip)]
+    pub index: Index,
+}
+
+/// What a household's members settle among themselves without a word: who is out buying, what the house is
+/// saving toward, who stays in with the small children.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HhMind {
+    /// Someone is out buying for the house until this slot.
+    pub shop_until: u32,
+    /// The kit (a durable some practice of theirs needs) the house is saving toward, and what it costs.
+    pub saving_for: Option<(GoodId, f32)>,
+    /// Who stays in with the small children today (None if there are none, or nobody can).
+    pub minder: Option<PersonId>,
+    /// Bumped when what the house owns changes enough that its members' shortlists should be drawn again.
+    pub stamp: u32,
+    /// Someone looked into what the house lacks: not looked into again until this slot (sooner once someone shops).
+    pub quiet_until: u32,
+    /// What they found the house lacks (good, worth, quantity), if anything, and who sells it (firm, where, price).
+    pub need: Option<(GoodId, f32, f32)>,
+    pub need_offer: Option<(FirmId, PlaceId, f32)>,
+    /// The day (plus one) the home's quality was last read, and what it was (it changes slowly).
+    pub q_home: (i32, f32),
+}
+
+/// The town-wide readings wellbeing is measured against, refreshed nightly.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Town {
+    /// Mean self-regarding wellbeing of everyone present.
+    pub mean_own: f32,
+    /// Thefts and offences per head lately (smoothed).
+    pub offence: f32,
+    /// How much the rules have changed in the last fortnight.
+    pub churn: f32,
 }
 
 /// What a person has lived through under one statute in force.
@@ -110,7 +180,83 @@ pub struct Mind {
     pub lived: Vec<Lived>,
     /// The statute that most recently stopped them doing something, and when.
     pub barred: Option<(StatuteId, u32)>,
+
+    // ---- the planner
+    /// Their shortlist: the few practices they turn to for each want, with where they would do each.
+    pub menu: Vec<Entry>,
+    /// The day the shortlist was drawn, and the household stamp and home it was drawn for (stale when either moves).
+    pub menu_day: i32,
+    pub menu_stamp: u32,
+    pub menu_home: Option<PlaceId>,
+    /// What they set out to do (bought or begun on arrival, credited when done).
+    pub intent: Intent,
+    /// The last few practices done and when (the pull of variety).
+    pub recent: Vec<(PracticeId, u32)>,
+    /// How strongly the vices they have taken to pull at them (grows with use, fades with abstinence).
+    pub habit: f32,
+    /// Practices the law stopped them doing today (not tried again until tomorrow).
+    pub blocked: Vec<PracticeId>,
+    /// A gig they have taken, and the slot it begins: it binds them like a stint.
+    pub gig: Option<(GigId, u32)>,
+
+    // ---- the day as lived, for wellbeing
+    /// Want levels summed over the slots since the morning, and the slots summed.
+    pub sums: [f32; N_WANT],
+    pub ticks: u32,
+    /// The slot to which `sums` run (they may run past `wants_at`: the night's tally reads without catching up).
+    pub summed_to: u32,
+    /// Slots of the day that were their own (not at work, compelled or locked up).
+    pub free: u16,
+    /// Custom kept lately: rites done (fades).
+    pub custom: f32,
+    /// Theft suffered lately, in days of income (fades): what makes a street feel unsafe.
+    pub robbed: f32,
+    /// Effects that work on a person and that others read (a ward that makes offences by or against them noticed,
+    /// a candour, a shield against a hazard), each until a slot.
+    pub wards: Vec<(Effect, u32)>,
+    /// The shift in each preference that lasting `Disposition` doses have put on them, as last applied.
+    pub applied: [f32; N_PREFS],
+    /// Their own night (bed and rising hours) as reckoned on a day (plus one) with so many engagements.
+    pub night: (i32, u8, f32, f32),
+
+    // ---- what changed in their circumstances (for upheaval) and what they have come to expect
+    pub snap_jobs: u32,
+    pub snap_home: Option<PlaceId>,
+    pub snap_household: HouseholdId,
+    pub snap_size: u8,
+    pub income_base: f32,
+    pub transfer_base: f32,
+    pub last_pay: f32,
 }
+
+/// What someone set out to do: bought, served or taken when they arrive, credited when it is done.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "intent")]
+pub enum Intent {
+    #[default]
+    None,
+    /// A practice: from whom its service is bought (if it uses one), whose home it is done in (a visit), and the
+    /// slots it was planned to take (a night may be cut to what is needed).
+    Practice { practice: PracticeId, firm: Option<FirmId>, host: Option<PersonId>, slots: u16 },
+    /// Sleep with no practice to name (sleeping where they can, at an hour no practice of sleep begins).
+    Sleep,
+    /// A stint of work at this firm (remembered by firm, not by index: indices shift when an engagement ends).
+    Work { firm: FirmId },
+    /// Buying for the household: the good chiefly wanted, from whom, how much.
+    Shop { firm: FirmId, good: GoodId, qty: f32 },
+    /// Looking for work (a gig or an opening), or for somewhere to stay.
+    SeekWork,
+    SeekHome,
+    /// Taking what is not theirs.
+    Steal { from: Mark, good: Option<GoodId>, value: f32 },
+    /// Asking kin and friends for food.
+    Ask,
+}
+
+/// Whom a theft is from.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "mark", content = "id")]
+pub enum Mark { Firm(FirmId), Household(HouseholdId), Person(PersonId) }
 
 // ------------------------------------------------------------ wants and doses
 
@@ -127,6 +273,22 @@ fn level_at(per: &Person, want: Want, slot: u32, fall: &[f32; N_WANT]) -> f32 {
     (per.wants[i] - fall[i] * per.want_rate(want, slot) * days).clamp(0.0, 100.0)
 }
 
+/// Add to the day's sums the stretch since they were last written, reading each want where it stands (it falls in
+/// a straight line from `wants_at`) without bringing the person up to date. The night's tally calls this for
+/// everyone; `catch_up` for one.
+pub(crate) fn tally(per: &mut Person, slot: u32, fall: &[f32; N_WANT]) {
+    let from = per.wants_at.max(per.mind.summed_to);
+    if slot <= from { return; }
+    let mut add = [0.0f32; N_WANT];
+    for want in ALL_WANTS {
+        let i = want as usize;
+        add[i] = 0.5 * (level_at(per, want, from, fall) + level_at(per, want, slot, fall)) * (slot - from) as f32;
+    }
+    for i in 0..N_WANT { per.mind.sums[i] += add[i]; }
+    per.mind.ticks += slot - from;
+    per.mind.summed_to = slot;
+}
+
 /// Bring a person up to date: write their wants forward to this slot and drop doses that have worn off. Called by
 /// the engine just before `next`, and by anything about to change a want (a practice's yield, a cure, a blow).
 /// Never called for everyone at once. REAL.
@@ -134,7 +296,12 @@ pub fn catch_up(w: &mut World, p: PersonId) {
     let (slot, fall) = (w.slot, w.codex.want_fall);
     let Some(per) = w.persons.get_mut(p.ix()) else { return };
     if per.wants_at >= slot && per.doses.iter().all(|d| d.until > slot) { return; }
-    for want in ALL_WANTS { per.wants[want as usize] = level_at(per, want, slot, &fall); }
+    // The day as lived: each want's mean over the interval (it falls in a straight line) goes into the day's sums.
+    tally(per, slot, &fall);
+    for want in ALL_WANTS {
+        let i = want as usize;
+        per.wants[i] = level_at(per, want, slot, &fall);
+    }
     per.wants_at = slot;
     per.doses.retain(|d| d.until > slot);
 }
@@ -149,8 +316,9 @@ pub fn add_want(w: &mut World, p: PersonId, want: Want, points: f32) {
 /// Something begins to work on a person: a good's or a practice's effect, a sickness, a derangement. Effects that
 /// act at once do so (`Heal` moves health now; a heritable `Disposition` moves `genes`); those that last are
 /// carried as a `Dose` for their `days` and read through the `Person` methods (`vigour`, `pace`, `want_rate`...).
-/// A lasting `Disposition` shifts `prefs` while it lasts: `life`'s nightly pass applies and removes it. Effects
-/// that work on places, not people, are ignored here (`public::PlaceEffect`). REAL.
+/// A lasting `Disposition` shifts `prefs` while it lasts: `life`'s nightly pass applies and removes it. `Watch`,
+/// `Candour` and `Shield` taken by a person work about that person for a day (read them with `ward`). Effects that
+/// work only on places (`Bounty`, `Keeping`, `Amenity`, `Contagion`) are ignored here (`public::PlaceEffect`). REAL.
 pub fn dose(w: &mut World, p: PersonId, effect: Effect) {
     catch_up(w, p);
     let slot = w.slot;
@@ -160,6 +328,14 @@ pub fn dose(w: &mut World, p: PersonId, effect: Effect) {
         Effect::Disposition { pref, shift, heritable: true, .. } => { if let Some(g) = per.genes.0.get_mut(pref as usize) { *g = (*g + shift).clamp(0.0, 1.0); } return; }
         Effect::WantRate { days, .. } | Effect::Mortality { days, .. } | Effect::Fertility { days, .. } | Effect::Disposition { days, .. } | Effect::Vigour { days, .. }
         | Effect::Aptitude { days, .. } | Effect::Pace { days, .. } | Effect::Might { days, .. } | Effect::Foresight { days, .. } => days,
+        // Taken by a person (a charm, a sworn word, a warding draught), these work about that person for a day:
+        // offences by or against them are noticed more (`ward`), what they say is truer, a hazard harms them less.
+        Effect::Watch { .. } | Effect::Candour { .. } | Effect::Shield { .. } => {
+            let until = slot + SLOTS_PER_DAY;
+            let same = |e: &Effect| std::mem::discriminant(e) == std::mem::discriminant(&effect) && match (e, &effect) { (Effect::Shield { hazard: a, .. }, Effect::Shield { hazard: b, .. }) => a == b, _ => true };
+            match per.mind.wards.iter_mut().find(|(e, _)| same(e)) { Some(x) => *x = (effect, until), None => { if per.mind.wards.len() >= 6 { per.mind.wards.remove(0); } per.mind.wards.push((effect, until)); } }
+            return;
+        }
         _ => return,
     };
     let until = slot + ((days.max(0.0) * SLOTS_PER_DAY as f32).round() as u32).max(1);
@@ -208,6 +384,14 @@ pub fn learn(w: &mut World, p: PersonId, skill: SkillId, days: f32) {
 /// somewhere (to jail, out of town) are not asked. REAL.
 pub fn go(w: &mut World, p: PersonId, to: PlaceId, plan: Plan) {
     if p.ix() >= w.persons.len() || to.ix() >= w.places.len() || !w.persons[p.ix()].present { return; }
+    // Sent by another module: whatever the planner had in mind is set aside.
+    w.persons[p.ix()].mind.intent = Intent::None;
+    set_out(w, p, to, plan);
+}
+
+/// `go`, keeping the planner's intent (which the planner has just set).
+fn set_out(w: &mut World, p: PersonId, to: PlaceId, plan: Plan) {
+    if p.ix() >= w.persons.len() || to.ix() >= w.places.len() || !w.persons[p.ix()].present { return; }
     catch_up(w, p);
     let from = w.persons[p.ix()].loc;
     if from == to && w.persons[p.ix()].travel.is_none() { begin(w, p, plan); return; }
@@ -221,9 +405,34 @@ pub fn go(w: &mut World, p: PersonId, to: PlaceId, plan: Plan) {
     per.next = Some(plan);
     w.set_loc(p, street);
     w.wake_at(p, slot + n);
+    take_along(w, p, from, to);
 }
 
-/// Start `plan` where the person stands.
+/// A grown-up of the house going out takes along any small child of the house who would otherwise be left with no
+/// grown-up of the house where they are. Bounded by the household's members.
+fn take_along(w: &mut World, p: PersonId, from: PlaceId, to: PlaceId) {
+    let day = w.day();
+    if w.persons[p.ix()].age_on(day) < 12.0 { return; }
+    let hh = w.persons[p.ix()].household;
+    let n = w.households[hh.ix()].members.len();
+    for k in 0..n.min(16) {
+        let m = w.households[hh.ix()].members[k];
+        let child = &w.persons[m.ix()];
+        // At the place being left, or on the way to it.
+        let there = (child.loc == from && child.travel.is_none()) || child.travel.is_some_and(|t| t.to == from);
+        if m == p || !child.present || child.age_on(day) >= 6.0 || !there || child.jailed_until.is_some() { continue; }
+        let minded = w.households[hh.ix()].members.iter().any(|o| { let x = &w.persons[o.ix()]; *o != p && *o != m && x.present && x.loc == from && x.travel.is_none() && x.age_on(day) >= 12.0 });
+        if minded { continue; }
+        catch_up(w, m);
+        cut_short(w, m);
+        w.persons[m.ix()].mind.intent = Intent::None;
+        let doing = if w.is_fork() { String::new() } else { format!("Along with {}", w.persons[p.ix()].name) };
+        set_out(w, m, to, Plan { activity: Activity::Idle, slots: 4, doing, arg: 0 });
+    }
+}
+
+/// Start `plan` where the person stands: and if it is something of the planner's (a practice to be bought or
+/// taken from the larder, a stint, a purchase, a theft), do the part of it that happens at the outset.
 fn begin(w: &mut World, p: PersonId, plan: Plan) {
     let (slot, until) = (w.slot, w.slot + plan.slots.max(1));
     let per = &mut w.persons[p.ix()];
@@ -234,6 +443,7 @@ fn begin(w: &mut World, p: PersonId, plan: Plan) {
     per.activity = plan.activity;
     per.doing = plan.doing;
     w.wake_at(p, until);
+    acts::on_begin(w, p);
 }
 
 /// A walk has run its time: put them where they were going and begin what they went for. True if they were walking.
@@ -241,6 +451,7 @@ fn arrive(w: &mut World, p: PersonId) -> bool {
     let Some(t) = w.persons[p.ix()].travel else { return false };
     if w.slot < t.arrive { return true; }
     w.set_loc(p, t.to);
+    crate::law::toll(w, p, t.to);
     let plan = w.persons[p.ix()].next.take().unwrap_or(Plan { activity: Activity::Idle, slots: 1, doing: String::new(), arg: 0 });
     begin(w, p, plan);
     true
@@ -258,6 +469,7 @@ pub fn hold(w: &mut World, p: PersonId, activity: Activity, until: u32, doing: &
     per.civic.protesting = false;
     per.travel = None;
     per.next = None;
+    per.mind.intent = Intent::None;
     per.activity = activity;
     per.mind.began = slot;
     per.doing = if fork { String::new() } else { doing.to_string() };
@@ -268,26 +480,24 @@ pub fn hold(w: &mut World, p: PersonId, activity: Activity, until: u32, doing: &
 /// them, the building has fallen, they have been released, something has happened that they must answer. REAL.
 pub fn interrupt(w: &mut World, p: PersonId) {
     if p.ix() >= w.persons.len() || !w.persons[p.ix()].present { return; }
+    catch_up(w, p);
     cut_short(w, p);
     let slot = w.slot;
     let per = &mut w.persons[p.ix()];
     per.civic.protesting = false;
     per.travel = None;
     per.next = None;
+    per.mind.intent = Intent::None;
     per.activity = Activity::Idle;
     per.mind.began = slot;
     w.wake_at(p, slot + 1);
 }
 
 /// An activity is being ended before its time: reckon the part of it that was done. (Work begun is reported for
-/// the slots worked; a practice cut short yields nothing.) Private: `hold` and `interrupt` are the doors.
+/// the slots worked, a gig paid for the part done; a long practice - a night's sleep - yields for the part slept,
+/// a short one cut short yields nothing.) Private: `hold` and `interrupt` are the doors.
 fn cut_short(w: &mut World, p: PersonId) {
-    let per = &w.persons[p.ix()];
-    if let Activity::Work(i) = per.activity {
-        let began = per.mind.began;
-        let done = w.slot.saturating_sub(began);
-        if done > 0 { crate::economy::work_done(w, p, i, done); }
-    }
+    acts::finish(w, p, true);
 }
 
 // ------------------------------------------------------------ the planner
@@ -295,34 +505,16 @@ fn cut_short(w: &mut World, p: PersonId) {
 /// A person's activity has ended: finish it and choose what next. Called by the engine for each person the wheel
 /// gives up this slot, after `catch_up`, and by nobody else. See the module comment for everything it must do.
 ///
-/// STUB: arrives if they were walking and begins what they went for; reports a stint of work that has ended;
-/// goes to work when an engagement's hours have come (walking to the firm's first site); otherwise stands idle
-/// until the next hour or the next stint, whichever is sooner. Nobody eats, sleeps, shops or does anything else.
+/// REAL. How the choice is made is in `plan` (the module comment there); what happens as an activity begins and
+/// ends is in `acts`; errands (shopping, seeking work or a roof, asking for help, theft) in `errands`.
 pub fn next(w: &mut World, p: PersonId) {
     let slot = w.slot;
     let Some(per) = w.get_person(p) else { return };
     if !per.present { return; }
     if per.travel.is_some() { arrive(w, p); return; }
     if let Some(u) = per.jailed_until { if slot < u { hold(w, p, Activity::Jailed, u, ""); return; } }
-    if let Activity::Work(i) = per.activity {
-        let done = slot.saturating_sub(per.mind.began);
-        if done > 0 { crate::economy::work_done(w, p, i, done); }
-    }
-    if let Some((job, ends)) = w.shift_at(p, slot) {
-        let firm = w.persons[p.ix()].jobs[job].firm;
-        if let Some(site) = w.firms[firm.ix()].sites.first().copied() {
-            let place = w.buildings[site.ix()].place;
-            let walk = w.travel_slots_for(p, w.persons[p.ix()].loc, place);
-            let slots = ends.saturating_sub(slot + walk).max(1);
-            go(w, p, place, Plan { activity: Activity::Work(job as u8), slots, doing: String::new(), arg: firm.0 as i64 });
-            return;
-        }
-    }
-    let per = &mut w.persons[p.ix()];
-    per.activity = Activity::Idle;
-    per.mind.began = slot;
-    let hour = slot - slot % SLOTS_PER_HOUR + SLOTS_PER_HOUR;
-    w.wake_at(p, hour);
+    acts::finish(w, p, false);
+    plan::choose(w, p);
 }
 
 // ------------------------------------------------------------ wellbeing and opinions
@@ -330,8 +522,12 @@ pub fn next(w: &mut World, p: PersonId) {
 /// Wellbeing as it stands this instant, from current state (no smoothing): the ten parts (docs/DESIGN-v1.md, with
 /// comfort and leisure now built from the eight wants: comfort from sustenance, rest, health, comfort and safety;
 /// leisure from company, diversion and free hours), weighed by the person's preferences. The one number every
-/// large decision compares. Forecasts sample it nightly. STUB: the stored, smoothed value.
-pub fn wellbeing_now(w: &World, p: PersonId) -> Wellbeing { w.get_person(p).map(|x| x.wellbeing).unwrap_or_default() }
+/// large decision compares. Forecasts sample it nightly. Cheap: it reads the person, their household and the
+/// town readings taken last night, never the whole town. REAL (see `wellbeing` for the parts).
+pub fn wellbeing_now(w: &World, p: PersonId) -> Wellbeing {
+    let Some(per) = w.get_person(p) else { return Wellbeing::default() };
+    reweigh(&per.prefs, parts_now(w, p))
+}
 
 /// The wealth part of wellbeing as it would stand for a household with `per_adult` coins and property for each
 /// adult, where a day's living costs `cost_of_living`: measured against two months' living, and saturating. For
@@ -357,36 +553,38 @@ pub fn reweigh(prefs: &Prefs, parts: [f32; N_PARTS]) -> Wellbeing {
 /// What a day's ordinary living costs one adult at present prices: the cheapest known practices that keep each
 /// want answered through a day, their goods priced at `stats.price`, plus a day's median rent shared. `stats`
 /// calls this once a day and keeps the answer in `Stats::cost_of_living`; `decide::cushion` and the wealth part
-/// of wellbeing stand on it. STUB: two hours' common labour at the base wage.
-pub fn cost_of_living(w: &World) -> f32 { (w.codex.base_wage * 2.0).max(0.5) }
+/// of wellbeing stand on it. Walks the practices once (bounded by the codex). REAL.
+pub fn cost_of_living(w: &World) -> f32 { wellbeing::cost_of_living(w) }
 
 /// Recompute everyone's opinion of one statute or bill now (used when a bill is introduced, and by the API). For a
 /// bill, from its forecast as each person reads it (`forecast::stored`, `decide::perceive`); for a statute in
 /// force, from what they have lived under it (`law::lived_impact`, `Mind::lived`). Walks all people: not per slot.
-/// STUB: nobody forms a view.
-pub fn form_opinions(_w: &mut World, _sid: StatuteId) {}
+/// REAL (as v1).
+pub fn form_opinions(w: &mut World, sid: StatuteId) { opinion::form(w, sid); }
 
 // ------------------------------------------------------------ time
 
 /// Morning (last of the morning routines): per-person daily resets, and the day's standing decisions that are
-/// cheaper made once than at every waking. A walk over all people is allowed here. STUB: resets the counters.
+/// cheaper made once than at every waking: the hours each keeps today, who minds the small children, which
+/// lasting dispositions apply. A walk over all people is allowed here. REAL.
 pub fn start_of_day(w: &mut World) {
-    let day = w.day();
-    for per in w.persons.iter_mut().filter(|p| p.present) {
-        per.mind.day = day;
-        per.mind.flags = 0;
-        per.mind.toil = 0;
-    }
+    index::refresh(w);
+    if w.life.standin { standin::morning(w); }
+    plan::morning(w);
 }
 
 /// Night: fold the day into each person's wellbeing (`Felt` is read and cleared), trust and opinions; tend
 /// friendships weekly; evening diary lines. Reads `Person::income` before `stats` clears it. A walk over all
-/// people is allowed here. STUB: clears `Felt`, keeps `wellbeing.total` as it was.
+/// people is allowed here. REAL.
 pub fn end_of_day(w: &mut World) {
-    for per in w.persons.iter_mut().filter(|p| p.present) {
-        per.felt = Felt::default();
-        per.mind.seen = true;
-    }
+    if w.life.standin { standin::night(w); }
+    // The day's sums run to its end for everyone (read, not caught up: those held are not touched).
+    let (slot, fall) = (w.slot, w.codex.want_fall);
+    for per in w.persons.iter_mut().filter(|p| p.present) { tally(per, slot, &fall); }
+    voice::evening_notes(w);
+    wellbeing::nightly(w);
+    opinion::nightly(w);
+    if w.weekday() == wellbeing::friendship_day(w) { wellbeing::tend_friendships(w); }
 }
 
 #[cfg(test)]
