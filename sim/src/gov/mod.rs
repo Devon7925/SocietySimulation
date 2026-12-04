@@ -407,23 +407,10 @@ pub fn bring_challenge(_w: &mut World, _challenger: PersonId, _sid: StatuteId) -
 pub fn hear_challenge(_w: &mut World, _jur: JurId, _sid: StatuteId) -> Option<Ruling> { None }
 
 // ------------------------------------------------------------ what people make of their government
-
-/// How closely a person's views of the standing statutes match another's (-1..=1): part of how a voter ranks a
-/// candidate. STUB: 0.
-pub fn alignment(_w: &World, _voter: PersonId, _candidate: PersonId) -> f32 { 0.0 }
-/// What holding a seat would be worth to a person, in wellbeing: the salary, the standing, what they could do
-/// with it. Why anyone stands. STUB: 0.
-pub fn office_worth(_w: &World, _p: PersonId, _seat: SeatRef) -> f32 { 0.0 }
-/// How much a person holds against the government just now (0 = nothing): statutes they have found bad to live
-/// under, a life gone worse under a government they do not find rightful. STUB: 0.
-pub fn grievance(_w: &World, _p: PersonId) -> f32 { 0.0 }
-/// The statutes a person holds against the government, worst first. STUB: none.
-pub fn grudges(_w: &World, _p: PersonId) -> Vec<StatuteId> { Vec::new() }
-/// Does this person mean to go and protest today? Called by `life` in the daytime; `life` then runs
-/// `law::attempt(Protest)`, walks them to the town's heart (`Map::heart`) with `Activity::Protest` and keeps
-/// `Civic::protesting` true while they stand there. During an uprising `Civic::rebelling` is set by this module
-/// and `life` sends such people there with `Activity::Rebel`. STUB: no.
-pub fn wants_to_protest(_w: &mut World, _p: PersonId) -> bool { false }
+// Lives in `politics.rs` (its own engineer): alignment, office_worth, grievance, grudges, wants_to_protest, and
+// the deciding functions the institutions call. Re-exported here so callers write `gov::alignment` etc.
+pub mod politics;
+pub use politics::{alignment, grievance, grudges, office_worth, wants_to_protest};
 
 // ------------------------------------------------------------ the player
 
@@ -483,6 +470,7 @@ pub fn start_of_day(w: &mut World) {
     if w.is_fork() { return; }
     release_the_departed(w);
     pay_salaries(w);
+    politics::morning(w);
 }
 /// Every slot (not in forks): polls closing, assents falling due. Must cost nothing when nothing is due. STUB.
 pub fn on_slot(_w: &mut World) {}
@@ -490,6 +478,7 @@ pub fn on_slot(_w: &mut World) {}
 pub fn end_of_day(w: &mut World) {
     if w.is_fork() { return; }
     release_the_departed(w);
+    politics::night(w);
 }
 /// Inside a forecast there is no politics - no bills, no elections, no risings - but the parts of government
 /// that are only people being paid and people standing in protest go on, so that a forecast shows what an empty
@@ -497,7 +486,7 @@ pub fn end_of_day(w: &mut World) {
 /// each day, after every slot, and after the last slot of each day (when `Unrest::share_yesterday` must be set).
 pub fn fork_morning(w: &mut World) { pay_salaries(w); }
 pub fn fork_slot(_w: &mut World) {}
-pub fn fork_night(_w: &mut World) {}
+pub fn fork_night(w: &mut World) { politics::fork_night(w); }
 
 /// Keep the forecast module's summary on the bill it was commissioned for (a convenience for this module's
 /// morning and for the API). REAL.
