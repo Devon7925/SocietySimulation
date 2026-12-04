@@ -385,8 +385,8 @@ fn marriage_forms_households() {
         assert!(na == ha || na == hb, "one moved in with the other");
     }
     assert!(t.w.households[na.ix()].money > 0.0, "with something from each family's purse");
-    // (The flows are running f32 totals of a year of the stand-in's wages and spending: allow their rounding.)
-    let slack = 1.0 + 1e-5 * (t.w.flows.trade_in as f64 + t.w.flows.trade_out as f64);
+    // (The flows are f64 totals, and purses' own rounding is tallied with them: what is left is f64 summing.)
+    let slack = 1e-3 + 1e-9 * (t.w.flows.trade_in + t.w.flows.trade_out);
     let drift = t.w.coin() - t.w.flows.net() - coin;
     assert!(drift.abs() < slack, "no coin made or lost: {drift:.2} (slack {slack:.2})");
     // In the run of things, marriages happen and most couples share a roof.

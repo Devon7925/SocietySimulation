@@ -13,6 +13,7 @@
 //!    dividends and gig pay; housing's rents; lenders' interest; gov's salaries; transfers here);
 //!  * sale: `sale_tax` on every sale (economy::buy / buy_service);
 //!  * payroll: `payroll_tax` at the day's close (economy's payroll);
+//!  * firm_profit: `profit_tax` as a firm books a day's profit (economy's close of the day);
 //!  * import, export: `collect_tariff` when goods cross with the traders (economy);
 //!  * toll: `toll` on arrival at a place (life);
 //!  * inheritance: `inheritance_tax` when an estate passes (demography);
@@ -320,6 +321,44 @@ pub fn payroll_tax(w: &mut World, firm: FirmId, wages: f32) -> f32 {
     if w.law.index.levies(LevyBase::Payroll).is_empty() { return 0.0; }
     let dues = { let w0: &World = w; payroll_dues(w0, &w0.law.index, firm, wages) };
     take_from_firm(w, firm, dues, f32::INFINITY)
+}
+
+fn profit_dues(w: &World, ix: &Index, firm: FirmId, profit: f32) -> Vec<(Ref, f32)> {
+    let place = firm_place(w, firm);
+    let mut out = Vec::new();
+    for lr in ix.levies(LevyBase::FirmProfit) {
+        if !binds_at(w, lr.r.jur, place) { continue; }
+        let Some(l) = lr.r.levy(w) else { continue };
+        if let Some(rate) = firm_levy_rate(w, l, firm, profit) { if rate > 0.0 { out.push((lr.r, profit * rate)); } }
+    }
+    out
+}
+
+/// See `law::profit_tax`.
+pub fn profit_tax(w: &mut World, firm: FirmId, profit: f32) -> f32 {
+    if !positive(profit) || firm.ix() >= w.firms.len() { return 0.0; }
+    ensure(w);
+    if w.law.index.levies(LevyBase::FirmProfit).is_empty() { return 0.0; }
+    let dues = { let w0: &World = w; profit_dues(w0, &w0.law.index, firm, profit) };
+    take_from_firm(w, firm, dues, profit)
+}
+
+/// See `law::reserve_floor`.
+pub fn reserve_floor(w: &World, bank: FirmId) -> f32 {
+    let Some(f) = w.firms.get(bank.ix()) else { return 0.0 };
+    if f.bank.is_none() { return 0.0; }
+    let ix = idx(w);
+    if ix.reserves.is_empty() { return 0.0; }
+    let place = firm_place(w, bank);
+    let mut floor = 0.0f32;
+    for r in &ix.reserves {
+        if !binds_at(w, r.jur, place) { continue; }
+        let Some(rule) = r.reserve(w) else { continue };
+        if !crate::scope::firm_bool(w, &rule.who, bank, true) { continue; }
+        let ratio = crate::scope::firm_num(w, &rule.ratio, bank, 0.0);
+        if ratio.is_finite() { floor = floor.max(ratio.clamp(0.0, 1.0)); }
+    }
+    floor
 }
 
 /// See `law::payroll_tax_rate`.

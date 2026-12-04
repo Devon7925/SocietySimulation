@@ -341,6 +341,22 @@ pub fn loyalty(w: &World, e: PersonId, opposed: &[StatuteId], crowd: &[PersonId]
     paid + 0.6 * duty + 0.6 * view + (p.trust - 0.5) - 1.5 * dear - 0.5 * fear - owed
 }
 
+/// See `politics::follows`.
+pub fn follows(w: &World, follower: PersonId, commander: PersonId) -> bool {
+    if follower == commander { return true; }
+    let (Some(f), Some(_)) = (w.persons.get(follower.ix()), w.persons.get(commander.ix())) else { return false };
+    if !f.present { return false; }
+    let regard = decide::regard(w, follower, commander);
+    let loyal = loyalty(w, follower, &[], &[]);
+    let g = grievance(w, follower);
+    let cause = if w.polity.holds_any(Actor::Person(commander)) {
+        0.4 * loyal - 0.5 * g + 0.3 * (f.prefs[Pref::Conformity] - 0.5)
+    } else {
+        0.6 * g - 0.3 * loyal + 0.4 * (f.prefs[Pref::Risk] - 0.5)
+    };
+    regard + cause > 0.0
+}
+
 /// Has this person still a quarrel worth standing in the square for?
 fn has_quarrel(w: &World, p: PersonId) -> bool {
     let held = grudges(w, p);
@@ -464,8 +480,9 @@ fn overthrow(w: &mut World, rebels: &[PersonId], opposed: &[StatuteId], fought: 
         let name = w.polity.body(*b).def.name.clone();
         let out: Vec<Actor> = w.polity.body(*b).members().filter(|m| !matches!(m, Actor::Person(p) if rebels.contains(p))).collect();
         if out.is_empty() { continue; }
-        w.polity.body_mut(*b).seats.retain(|s| !out.contains(&s.member));
-        if out.contains(&Actor::Player) { w.polity.player.deposed += 1; }
+        // (`gov::unseat` counts the player deposed, and fills the seats again by the body's own rules; the
+        // chronicle's line is the one below.)
+        for m in &out { super::super::unseat(w, *b, *m, ""); }
         let names: Vec<String> = out.iter().map(|m| actor_name(w, *m)).collect();
         let persons = out.iter().filter_map(|m| match m { Actor::Person(p) => Some(*p), _ => None }).collect();
         w.chronicle_about("unrest", format!("The rebels turned out the {name}: {} unseated.", names.join(", ")), persons, None);

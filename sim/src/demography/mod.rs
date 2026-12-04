@@ -261,6 +261,9 @@ pub fn depart(w: &mut World, p: PersonId, why: &str) { death::depart(w, p, why) 
 /// What death and departure share: off the map, out of work, out of office, out of the household's roll.
 fn gone(w: &mut World, p: PersonId, why: &str) {
     crate::economy::leave_all(w, p, why);
+    // integration: an agency's head directs it from outside its staff; gone, they direct nothing (the economy's
+    // morning finds whoever comes next). Walks firms once, on a death or a departure.
+    for f in w.firms.iter_mut().filter(|f| f.manager == Some(p)) { f.manager = f.staff.first().copied(); }
     let actor = crate::polity::Actor::Person(p);
     for o in w.polity.offices_of(actor) { crate::gov::seat(w, o, None, why); }
     for b in w.polity.bodies_of(actor) { w.polity.body_mut(b).seats.retain(|s| s.member != actor); }
@@ -442,6 +445,40 @@ mod tests {
         assert_eq!(w.demo.deaths, 1);
     }
 
+    /// The last of a household dies owing: the debt passes to the heirs (`economy::assign_loan`), on its terms.
+    #[test]
+    fn a_debt_passes_to_the_heirs() {
+        let (mut w, t) = tiny_world();
+        let tenants = w.person(t.tenant).household;
+        let heirs = w.person(t.elder).household;
+        w.persons[t.tenant.ix()].mother = Some(t.elder);
+        let loan = crate::economy::lend(&mut w, Owner::Firm(t.bank), Owner::Household(tenants), 20.0, 0.001, 2.0, None).expect("the bank lends");
+        die(&mut w, t.two_jobs, "a test");
+        die(&mut w, t.tenant, "a test");
+        let l = w.loans[loan.ix()].clone();
+        assert!(!l.closed && l.borrower == Owner::Household(heirs) && (l.principal - 20.0).abs() < 1e-3);
+        assert!(w.household(heirs).loans.contains(&loan) && !w.household(tenants).loans.contains(&loan));
+        assert!(!crate::economy::assign_loan(&mut w, loan, Owner::Firm(t.bank)), "not to the lender");
+        assert!(check(&w).is_empty(), "{:?}", check(&w));
+    }
+
+    /// Leaving a marriage is its own act before the law (`Action::Divorce`), not a marriage of negative worth: a ban on
+    /// it is not a ban on marrying, nor the other way about.
+    #[test]
+    fn divorce_is_its_own_act_before_the_law() {
+        let (mut w, t) = tiny_world();
+        let leaver = t.owner;
+        let place = w.person(leaver).loc;
+        let mut act = crate::statute::Act::new(crate::statute::Action::Divorce, place, 1.0);
+        act.other = Some(t.spouse);
+        assert_eq!(crate::law::attempt(&mut w, leaver, &act), crate::law::Verdict::Lawful);
+        crate::law::enact(&mut w, ban(crate::statute::Action::Marry, "true", 1000.0), "test");
+        assert_eq!(crate::law::attempt(&mut w, leaver, &act), crate::law::Verdict::Lawful, "a ban on marrying does not reach a divorce");
+        let sid = crate::law::enact(&mut w, ban(crate::statute::Action::Divorce, "subject.age > 0", 1000.0), "test");
+        let v = crate::law::attempt(&mut w, leaver, &act);
+        assert!(matches!(v, crate::law::Verdict::Refrained(s) | crate::law::Verdict::Violated(s) | crate::law::Verdict::Stopped(s) if s == sid), "{v:?}");
+    }
+
     #[test]
     fn the_last_to_leave_carries_the_purse_out() {
         let (mut w, t) = tiny_world();
@@ -452,7 +489,7 @@ mod tests {
         for m in members { depart(&mut w, m, "sought their fortune elsewhere"); }
         assert_eq!(w.household(h).money, 0.0);
         assert!((before - w.coin() - purse as f64).abs() < 1e-3);
-        assert!((w.flows.gate_out - purse).abs() < 1e-3);
+        assert!((w.flows.gate_out - purse as f64).abs() < 1e-3);
         assert_eq!(w.household(h).housing, Housing::Rough);
         assert!(check(&w).is_empty(), "{:?}", check(&w));
     }

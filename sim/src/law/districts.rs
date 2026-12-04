@@ -171,15 +171,22 @@ fn equal_groups(w: &World, ps: &[ParcelId], adj: &[Vec<usize>], k: usize, by: Me
 #[derive(Clone, Copy, Default)]
 struct Tally { fav: f64, other: f64, pop: f64 }
 
-/// The chance-weighted count of districts the favoured carry: a close-run district counts for about a half.
-fn expected_wins(t: &[Tally]) -> f64 {
+/// The chance-weighted count of districts the favoured carry: a close-run district counts for about a half. `doubt`
+/// is how wide a margin still counts as close. The drawing starts wide, so that a district some way short of a
+/// majority still pulls (packing their opponents elsewhere pays before it carries anything), and ends at the
+/// narrow reading.
+fn expected_wins(t: &[Tally], doubt: f64) -> f64 {
     t.iter().map(|x| {
         let voters = x.fav + x.other;
         if voters <= 0.0 { return 0.0; }
         let m = (x.fav - x.other) / voters;
-        1.0 / (1.0 + (-m / 0.03).exp())
+        1.0 / (1.0 + (-m / doubt).exp())
     }).sum()
 }
+
+/// The widths of doubt the drawing works through, widest first (see `expected_wins`): none so narrow that it
+/// would chase majorities of a voter or two, which the next households to move house would undo.
+const DOUBTS: [f64; 2] = [0.2, 0.1];
 
 /// Would a group still be in one piece without lot `x`?
 fn whole_without(group: &[usize], adj: &[Vec<usize>], g: usize, x: usize) -> bool {
@@ -199,9 +206,9 @@ fn whole_without(group: &[usize], adj: &[Vec<usize>], g: usize, x: usize) -> boo
 /// Districts drawn to favour those matching `favour`: equal districts, then boundary moves that raise the
 /// favoured's expected count of majorities.
 fn drawn_groups(w: &World, ps: &[ParcelId], adj: &[Vec<usize>], k: usize, favour: &str) -> Vec<usize> {
-    let mut group = equal_groups(w, ps, adj, k, Measure::People);
-    let k = group.iter().copied().max().map(|m| m + 1).unwrap_or(0);
-    if k < 2 { return group; }
+    let first = equal_groups(w, ps, adj, k, Measure::People);
+    let k = first.iter().copied().max().map(|m| m + 1).unwrap_or(0);
+    if k < 2 { return first; }
     // Who lives on each lot, and how many of the adults are favoured.
     let pos: HashMap<ParcelId, usize> = ps.iter().enumerate().map(|(i, p)| (*p, i)).collect();
     let mut lot = vec![Tally::default(); ps.len()];
@@ -218,39 +225,63 @@ fn drawn_groups(w: &World, ps: &[ParcelId], adj: &[Vec<usize>], k: usize, favour
             if scope::person_bool(w, favour, p.id, false) { lot[i].fav += 1.0 } else { lot[i].other += 1.0 }
         }
     }
-    let mut dist = vec![Tally::default(); k];
-    for (i, t) in lot.iter().enumerate() { let d = &mut dist[group[i]]; d.fav += t.fav; d.other += t.other; d.pop += t.pop; }
-    let mean = dist.iter().map(|d| d.pop).sum::<f64>() / k as f64;
+    let tally = |group: &[usize]| -> Vec<Tally> {
+        let mut dist = vec![Tally::default(); k];
+        for (i, t) in lot.iter().enumerate() { if let Some(d) = dist.get_mut(group[i]) { d.fav += t.fav; d.other += t.other; d.pop += t.pop; } }
+        dist
+    };
+    let mean = tally(&first).iter().map(|d| d.pop).sum::<f64>() / k as f64;
     let (lo, hi) = (mean * (1.0 - DRAWN_SLACK), mean * (1.0 + DRAWN_SLACK));
-    let mut score = expected_wins(&dist);
-    for _pass in 0..60 {
-        let mut improved = false;
-        for x in 0..ps.len() {
-            let g1 = group[x];
-            let mut targets: Vec<usize> = adj[x].iter().map(|y| group[*y]).filter(|g| *g != g1).collect();
-            targets.sort_unstable();
-            targets.dedup();
-            if targets.is_empty() { continue; }
-            let t = lot[x];
-            for g2 in targets {
-                if dist[g1].pop - t.pop < lo && t.pop > 0.0 { continue; }
-                if dist[g2].pop + t.pop > hi && t.pop > 0.0 { continue; }
-                let mut trial = dist.clone();
-                trial[g1].fav -= t.fav; trial[g1].other -= t.other; trial[g1].pop -= t.pop;
-                trial[g2].fav += t.fav; trial[g2].other += t.other; trial[g2].pop += t.pop;
-                let s = expected_wins(&trial);
-                if s > score + 1e-9 && whole_without(&group, adj, g1, x) {
-                    dist = trial;
-                    score = s;
-                    group[x] = g2;
-                    improved = true;
-                    break;
+    // Local search gets stuck where it starts: it starts from the equal districts by people, by adults and by land
+    // (those whose districts are within the bounds on people), and the best drawing is kept.
+    let mut best: Option<(f64, Vec<usize>)> = None;
+    for by in [Measure::People, Measure::Adults, Measure::Land] {
+        let start = if by == Measure::People { first.clone() } else { equal_groups(w, ps, adj, k, by) };
+        if start.iter().any(|g| *g >= k) { continue; }
+        let dist = tally(&start);
+        if by != Measure::People && dist.iter().any(|d| d.pop < lo || d.pop > hi) { continue; }
+        let (score, group) = climb(&lot, adj, start, dist, lo, hi);
+        if best.as_ref().is_none_or(|(b, _)| score > *b + 1e-9) { best = Some((score, group)); }
+    }
+    best.map(|(_, g)| g).unwrap_or(first)
+}
+
+/// Boundary moves of one lot at a time that raise the favoured's expected count of majorities, keeping each
+/// district within `lo..=hi` people and in one piece; through the widths of doubt in turn. Returns the score at
+/// the last width, and the drawing. Bounded: at most 60 passes over the lots at each width.
+fn climb(lot: &[Tally], adj: &[Vec<usize>], mut group: Vec<usize>, mut dist: Vec<Tally>, lo: f64, hi: f64) -> (f64, Vec<usize>) {
+    let mut score = 0.0;
+    for doubt in DOUBTS {
+        score = expected_wins(&dist, doubt);
+        for _pass in 0..60 {
+            let mut improved = false;
+            for x in 0..lot.len() {
+                let g1 = group[x];
+                let mut targets: Vec<usize> = adj[x].iter().map(|y| group[*y]).filter(|g| *g != g1).collect();
+                targets.sort_unstable();
+                targets.dedup();
+                if targets.is_empty() { continue; }
+                let t = lot[x];
+                for g2 in targets {
+                    if dist[g1].pop - t.pop < lo && t.pop > 0.0 { continue; }
+                    if dist[g2].pop + t.pop > hi && t.pop > 0.0 { continue; }
+                    let mut trial = dist.clone();
+                    trial[g1].fav -= t.fav; trial[g1].other -= t.other; trial[g1].pop -= t.pop;
+                    trial[g2].fav += t.fav; trial[g2].other += t.other; trial[g2].pop += t.pop;
+                    let s = expected_wins(&trial, doubt);
+                    if s > score + 1e-9 && whole_without(&group, adj, g1, x) {
+                        dist = trial;
+                        score = s;
+                        group[x] = g2;
+                        improved = true;
+                        break;
+                    }
                 }
             }
+            if !improved { break; }
         }
-        if !improved { break; }
     }
-    group
+    (score, group)
 }
 
 /// A name for a new district under `under` that no live jurisdiction bears.

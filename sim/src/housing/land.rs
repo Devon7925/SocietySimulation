@@ -20,13 +20,14 @@ pub fn land_value_per_tile(w: &World, parcel: ParcelId) -> f32 {
     w.parcels.get(parcel.ix()).map(|p| p.land_value / p.rect.area().max(1) as f32).unwrap_or(0.0)
 }
 
-/// What an owner asks for a parcel and what stands on it: its land value and the building's value, with something
-/// over, marked down a little for each week it has stood unsold (to half at most).
+/// What an owner asks for a parcel and what stands on it: the price they named (`offer_for_sale`), or else its
+/// land value and the building's value with something over; marked down a little for each week it has stood
+/// unsold (to half at most).
 pub fn asking_price(w: &World, parcel: ParcelId) -> f32 {
     let Some(p) = w.parcels.get(parcel.ix()) else { return 0.0 };
     let walls = p.building.and_then(|b| w.buildings.get(b.ix())).filter(|b| b.standing).map(|b| b.value).unwrap_or(0.0);
     let weeks = p.ext.idle_days as f32 / DAYS_PER_WEEK as f32;
-    (p.land_value + walls) * 1.1 * (1.0 - 0.03 * weeks).max(0.5)
+    p.ext.named_ask.unwrap_or((p.land_value + walls) * 1.1) * (1.0 - 0.03 * weeks).max(0.5)
 }
 
 pub(super) fn record_sale(w: &mut World, parcel: ParcelId, price: f32) {
@@ -131,7 +132,8 @@ pub(super) fn market(w: &mut World) {
     let mut keep = Vec::with_capacity(list.len());
     for p in list {
         let pc = &w.parcels[p.ix()];
-        if pc.owner == Owner::None || w.housing.sites.iter().any(|s| s.parcel == p) || keep.last() == Some(&p) { w.parcels[p.ix()].ext.ask = None; continue; }
+        if keep.contains(&p) { continue; }
+        if pc.owner == Owner::None || w.housing.sites.iter().any(|s| s.parcel == p) { w.parcels[p.ix()].ext.ask = None; w.parcels[p.ix()].ext.named_ask = None; continue; }
         w.parcels[p.ix()].ext.idle_days += 1;
         let a = asking_price(w, p);
         w.parcels[p.ix()].ext.ask = Some(a);

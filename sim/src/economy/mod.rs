@@ -96,13 +96,13 @@ pub struct EconState {
     pub founded: u32,
     /// Who sells each good (indexed by `GoodId`), rebuilt each morning: where a shopper trying somewhere new
     /// draws a stranger from. Never searched whole.
-    #[serde(skip)]
+    /// (These three are rebuilt each morning but saved all the same: draws are made from them by position, and a
+    /// town reloaded in the middle of a day must draw from the lists as they stood that morning, not as they
+    /// would be rebuilt now, or it would not carry on as the town it was saved from.)
     pub sellers: Vec<Vec<FirmId>>,
     /// Places open this morning, (firm, craft): what a seeker hears of by word of mouth (a few drawn at random).
-    #[serde(skip)]
     pub hiring: Vec<(FirmId, SkillId)>,
     /// Banks in town (rebuilt each morning).
-    #[serde(skip)]
     pub banks: Vec<FirmId>,
     /// Parcels whose deposits have been drawn on and are coming back.
     pub drawn: Vec<ParcelId>,
@@ -217,7 +217,8 @@ pub struct HouseholdExt {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkState {
-    /// Slots worked today at each engagement, by index into `Person::jobs` (cleared at the day's close, when they are paid for).
+    /// Slots worked today at each engagement, by index into `Person::jobs` (paid for at the day's close, read by
+    /// `life` that night, cleared the next morning).
     pub slots_today: Vec<(u8, u16)>,
     /// Days running on which they were owed wages and not paid in full.
     pub unpaid_days: u32,
@@ -253,6 +254,8 @@ pub struct Opening {
 /// households once).
 pub fn start_of_day(w: &mut World) {
     let day = w.day();
+    // Yesterday's hours were paid for at its close and read by `life` that night: today's tally begins.
+    for p in w.persons.iter_mut() { p.work.slots_today.clear(); }
     trade::morning(w);
     market::rebuild_sellers(w);
     bank::rebuild_banks(w);
@@ -388,6 +391,14 @@ pub fn on_slot(_w: &mut World) {}
 pub fn end_of_day(w: &mut World) {
     let day = w.day();
     labour::payroll(w);
+    // integration: the day's profit is booked, and the law takes its levies on it (the state does not tax its own
+    // agencies).
+    for fi in 0..w.firms.len() {
+        let f = &w.firms[fi];
+        if !f.open || f.is_agency() { continue; }
+        let profit = f.today.profit();
+        if profit > 0.0 { crate::law::profit_tax(w, FirmId(fi as u32), profit); }
+    }
     for fi in 0..w.firms.len() { if w.firms[fi].open { manage::till(w, FirmId(fi as u32)); } }
     // What each firm delivered against its orders.
     for f in w.firms.iter_mut() {
@@ -407,7 +418,8 @@ pub fn end_of_day(w: &mut World) {
         f.avg_profit += (f.yesterday.profit() - f.avg_profit) / DAYS_PER_WEEK as f32;
         f.ext.labour_yesterday = std::mem::take(&mut f.ext.labour);
     }
-    for p in w.persons.iter_mut() { p.work.slots_today.clear(); }
+    // (`WorkState::slots_today` is not cleared here but in the morning: `life`'s night, after this, reads the
+    // hours each person put in today.)
     w.gigs.retain(|g| g.day > day);
     w.econ.gigs_done.retain(|(_, d, _)| *d >= day);
 }
@@ -483,7 +495,16 @@ pub fn close_firm(w: &mut World, firm: FirmId, why: &str) {
     let cash = w.firms[firm.ix()].cash;
     for (o, s) in &to { if *o != Owner::None { w.transfer(Owner::Firm(firm), *o, cash * s); } }
     let land = w.firms[firm.ix()].holdings.parcels.clone();
-    if let Some((heir, _)) = to.iter().find(|(o, _)| *o != Owner::None).copied() { for p in land { crate::housing::convey(w, p, heir, 0.0); } }
+    if let Some((heir, _)) = to.iter().find(|(o, _)| *o != Owner::None).copied() {
+        // integration: the premises pass to the owners to be sold (at what the market reckons them worth), not
+        // kept: unless the owner lives there, or it is the state's (which offers its idle land itself).
+        let home = match heir { Owner::Household(h) => w.home_unit_of(h).map(|u| w.units[u.ix()].building), _ => None };
+        for p in land {
+            crate::housing::convey(w, p, heir, 0.0);
+            let lives_there = home.is_some() && w.parcels[p.ix()].building == home;
+            if !lives_there && !matches!(heir, Owner::State(_)) { crate::housing::offer_for_sale(w, p, 0.0); }
+        }
+    }
     let day = w.day();
     set_owners(w, firm, kind, Vec::new());
     let f = &mut w.firms[firm.ix()];
@@ -849,6 +870,24 @@ pub fn lend(w: &mut World, lender: Owner, borrower: Owner, principal: f32, rate:
     Some(id)
 }
 
+// integration:
+/// Hand a debt to another: `to` owes it from now on, on the same terms (an heir taking on the debts of an estate,
+/// a buyer taking on a pledged house's loan). No coin moves. False if there is no such open loan, or `to` is
+/// nobody, the lender, the borrower already, or not in the world. REAL.
+pub fn assign_loan(w: &mut World, loan: LoanId, to: Owner) -> bool {
+    let Some(l) = w.get_loan(loan) else { return false };
+    if l.closed || to == Owner::None || to == l.lender || to == l.borrower { return false; }
+    let exists = match to { Owner::Household(h) => h.ix() < w.households.len(), Owner::Firm(f) => f.ix() < w.firms.len(), Owner::State(j) => j.ix() < w.polity.jurisdictions.len(), Owner::None => false };
+    if !exists { return false; }
+    let from = l.borrower;
+    match from { Owner::Household(h) => w.households[h.ix()].loans.retain(|x| *x != loan), Owner::Firm(f) => w.firms[f.ix()].loans.retain(|x| *x != loan), _ => {} }
+    match to { Owner::Household(h) => w.households[h.ix()].loans.push(loan), Owner::Firm(f) => w.firms[f.ix()].loans.push(loan), _ => {} }
+    let l = &mut w.loans[loan.ix()];
+    l.borrower = to;
+    l.missed = 0;
+    true
+}
+
 /// Pay toward a loan: up to `amount` from the borrower to the lender, interest first (as `Interest` income to a
 /// lending household's head through `law::pay_income`, by plain transfer to a firm or a treasury), the rest off
 /// the principal; closes the loan when nothing is owed. Returns what was paid. (Interest runs nightly into
@@ -940,6 +979,28 @@ pub fn firm_act(w: &World, firm: FirmId, action: Action, site: BuildingId, good:
 mod tests {
     use super::*;
     use crate::testkit::*;
+
+    #[test]
+    fn an_agency_posts_openings_for_its_mandates_crafts_and_takes_a_learner() {
+        use crate::statute::{AgencyDef, Task};
+        let (mut w, t) = tiny_world();
+        // Scholars of rootlore: a craft no line of the agency works.
+        let craft = w.codex.fields[0].scholars;
+        let def = AgencyDef { name: "Academy".into(), tasks: vec![Task::Research { subject: "rootlore".into() }], budget: 30.0, staff: 1, wage: 2.0, head: String::new(), eligibility: "is_adult".into() };
+        let firm = crate::public::found_agency(&mut w, TOWN, &def, None);
+        assert!(w.firm(firm).lines.is_empty() && w.firm(firm).wants(craft) > 0);
+        w.persons[t.idle.ix()].skills.retain(|(s, _)| *s != craft);
+        assert!(w.skill_of(t.idle, craft) < 0.25);
+        manage::plan(&mut w, firm);
+        let o = labour::opening_at(&w, firm, craft).expect("the place is posted like any other");
+        assert!(!labour::qualifies(&w, firm, t.idle, craft), "not yet open to a learner");
+        // Two days with nobody applying, and a learner may have it.
+        for _ in 0..2 { w.slot += SLOTS_PER_DAY; manage::plan(&mut w, firm); }
+        assert!(labour::qualifies(&w, firm, t.idle, craft));
+        assert!(labour::apply_for(&mut w, t.idle, &o) && w.person(t.idle).works_for(firm));
+        assert_eq!(w.firm(firm).wants(craft), 0);
+        assert!(check(&w).is_empty(), "{:?}", check(&w));
+    }
 
     #[test]
     fn engagements_are_kept_on_both_sides() {

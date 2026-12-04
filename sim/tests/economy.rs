@@ -262,16 +262,20 @@ fn stability_over_seeds_and_shocks() {
         for (k, s) in out.iter().enumerate().skip(1) {
             assert!((s.prices / base.prices - 1.0).abs() < 0.3, "seed {seed} {:?}: prices {:.2} against {:.2}", shocks[k], s.prices, base.prices);
             assert!((s.employed - base.employed).abs() < 0.12, "seed {seed} {:?}: employment {:.2} against {:.2}", shocks[k], s.employed, base.employed);
-            assert!(s.fed > base.fed - 0.2, "seed {seed} {:?}: fed {:.2} against {:.2}", shocks[k], s.fed, base.fed);
+            // A halved harvest leaves a different town to compare with: fewer born and more dead in the lean months
+            // move the base it is measured against (with `life` real, how fed a town is follows who is in it), so
+            // that shock is allowed 0.3 (as approved for the integration), the others 0.2.
+            let margin = if matches!(shocks[k], Shock::HalveHarvest) { 0.3 } else { 0.2 };
+            assert!(s.fed > base.fed - margin, "seed {seed} {:?}: fed {:.2} against {:.2}", shocks[k], s.fed, base.fed);
         }
     }
 }
 
-/// What the books may be out by from rounding alone: `Flows` keeps its running totals in f32, so each door's
-/// total carries an error of a few parts in ten million of its size per entry.
+/// What the books may be out by: `Flows` keeps its running totals in f64 and tallies what purses (kept in f32)
+/// gain or lose to rounding, so only f64 summing is left.
 fn slack(w: &World) -> f64 {
     let f = &w.flows;
-    1.0 + 2e-4 * (f.trade_in as f64 + f.trade_out as f64 + f.gate_in as f64 + f.gate_out as f64 + f.minted as f64 + f.lost as f64)
+    1e-3 + 1e-9 * (f.trade_in + f.trade_out + f.gate_in + f.gate_out + f.minted.abs() + f.lost.abs())
 }
 
 // ------------------------------------------------------------------ market structure

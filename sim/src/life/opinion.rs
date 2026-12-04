@@ -32,14 +32,16 @@ fn find(w: &World, sid: StatuteId) -> Option<&Statute> {
     w.statute(sid).or_else(|| w.polity.bills.iter().find(|b| b.statute.id == sid).map(|b| &b.statute))
 }
 
-/// The first-order view: what the rule plainly costs or pays them.
-fn first_order(w: &World, pid: PersonId, sid: StatuteId) -> Option<f32> {
+/// The first-order view: what the rule plainly costs or pays them (`known`: everyone's, already reckoned).
+fn first_order(w: &World, pid: PersonId, sid: StatuteId, known: Option<&[f32]>) -> Option<f32> {
     let s = find(w, sid)?;
-    Some((DIRECT * law::direct_impact(w, pid, s) / decide::daily_scale(w, pid)).tanh())
+    let d = match known.and_then(|k| k.get(pid.ix())) { Some(x) => *x, None => law::direct_impact(w, pid, s) };
+    Some((DIRECT * d / decide::daily_scale(w, pid)).tanh())
 }
 
 /// One person's view of a statute or bill they have not (yet) lived under.
-fn foresee(w: &mut World, pid: PersonId, sid: StatuteId) -> Option<f32> {
+fn foresee(w: &mut World, pid: PersonId, sid: StatuteId, known: Option<&[f32]>) -> Option<f32> {
+    let first_order = |w: &World, pid, sid| first_order(w, pid, sid, known);
     let delta = forecast::stored(w, sid).map(|f| f.of(pid));
     match (delta, w.settings.forecast) {
         (None, _) => first_order(w, pid, sid),
@@ -62,9 +64,11 @@ fn foresee(w: &mut World, pid: PersonId, sid: StatuteId) -> Option<f32> {
 pub fn form(w: &mut World, sid: StatuteId) {
     let day = w.day();
     let (mut sum, mut cnt) = (0.0f32, 0u32);
+    // integration: what it plainly does to everyone, reckoned at once (`law::direct_impacts`).
+    let known = find(w, sid).map(|s| law::direct_impacts(w, s));
     for i in 0..w.persons.len() {
         { let p = &w.persons[i]; if !p.present || p.age_on(day) < ADULT_AGE { continue; } }
-        let Some(v) = foresee(w, PersonId(i as u32), sid) else { continue };
+        let Some(v) = foresee(w, PersonId(i as u32), sid, known.as_deref()) else { continue };
         let v = v.clamp(-1.0, 1.0);
         w.persons[i].set_opinion(sid, v);
         sum += v;
@@ -87,6 +91,11 @@ pub fn nightly(w: &mut World) {
         c.iter().any(|c| matches!(c, Clause::Conduct(k) if k.mode == Mode::Forbid)) && !c.iter().any(|c| matches!(c, Clause::Levy(_) | Clause::Transfer(_) | Clause::Subsidy(_) | Clause::Price(_)))
     }).collect();
     let founding: Vec<bool> = active.iter().map(|&(_, ix)| w.statutes[ix].passed_by.contains("founding")).collect();
+    // integration: who re-reckons what each statute plainly does to them tonight, reckoned for them together
+    // (`law::direct_impacts_of`: what is town-wide in the reckoning is worked out once, not once a person).
+    let reckons = |p: &Person, sid: StatuteId| !p.mind.lived.iter().any(|l| l.sid == sid && l.known) || (!fork && (day as u32).wrapping_add(p.id.0).wrapping_add(sid.0) % RECKON == 0);
+    let due: Vec<Vec<PersonId>> = active.iter().map(|&(sid, _)| w.persons.iter().filter(|p| p.present && p.age_on(day) >= ADULT_AGE && reckons(p, sid)).map(|p| p.id).collect()).collect();
+    let reckoned: Vec<Vec<f32>> = active.iter().zip(&due).map(|(&(_, ix), who)| if who.is_empty() { Vec::new() } else { law::direct_impacts_of(w, &w.statutes[ix], who) }).collect();
     for i in 0..w.persons.len() {
         let pid = PersonId(i as u32);
         let (adult, total) = {
@@ -107,7 +116,8 @@ pub fn nightly(w: &mut World) {
             let known = w.persons[i].mind.lived[li].known;
             if !known || (!fork && (day as u32).wrapping_add(pid.0).wrapping_add(sid.0) % RECKON == 0) {
                 let s = &w.statutes[ix];
-                let mut d = law::direct_impact(w, pid, s) / daily;
+                let plain = match due[k].binary_search(&pid) { Ok(j) => reckoned[k][j], Err(_) => law::direct_impact(w, pid, s) };
+                let mut d = plain / daily;
                 if day - s.enacted_day.unwrap_or(day) >= SETTLED && (pays[k] || bans[k]) {
                     let got = law::lived_impact(w, pid, sid) / daily;
                     if pays[k] && got < d { d = got; } else if bans[k] && got > d { d = got + EVADED * (d - got); }
@@ -125,7 +135,7 @@ pub fn nightly(w: &mut World) {
                 Some(o) => o + DRIFT * (lived - o),
                 // A first view: with no forecast to read, what it plainly does to them (just reckoned above).
                 None if forecast::stored(w, sid).is_none() => (DIRECT * l.direct).tanh(),
-                None => foresee(w, pid, sid).unwrap_or(lived),
+                None => foresee(w, pid, sid, None).unwrap_or(lived),
             }.clamp(-1.0, 1.0);
             let p = &mut w.persons[i];
             p.set_opinion(sid, op);

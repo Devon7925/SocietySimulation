@@ -896,6 +896,26 @@ fn any_discretion_can_be_bought_and_a_ban_makes_it_an_offence() {
         b
     });
     assert!(taken > 0 && convicted > 0, "taken {taken}, convicted {convicted}");
+
+    // One offer is one offence, pursued once: an upright clerk who refuses it and a bystander who saw it do not
+    // make two cases of it, and an offer the payer thought better of is no offence at all.
+    prefs(&mut w, t.official, &[(Pref::Conformity, 1.0), (Pref::Wealth, 0.0), (Pref::Fairness, 1.0), (Pref::Risk, 0.5)]);
+    w.person_mut(t.official).trust = 1.0;
+    w.person_mut(t.official).set_opinion(ban_sid, 1.0);
+    let mut refused = 0;
+    count(&w, 30, |v| {
+        let (n0, c0) = (stats(v, ban_sid).offences, v.enforce.pending.len());
+        let r = offer_bribe(v, t.owner, t.official, 600.0, None, "a permit");
+        let n = stats(v, ban_sid).offences - n0;
+        let cases = v.enforce.pending[c0..].iter().filter(|c| c.offence.statute == ban_sid && c.offence.offender == t.owner).count();
+        match r {
+            Bribe::NotOffered => assert_eq!((n, cases), (0, 0)),
+            Bribe::Refused => { refused += 1; assert_eq!(n, 1); assert!(cases <= 1, "{cases} cases of one offer"); }
+            Bribe::Taken(_) => {}
+        }
+        false
+    });
+    assert!(refused > 0);
 }
 
 #[test]

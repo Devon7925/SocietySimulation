@@ -128,6 +128,14 @@ pub(super) fn hear_challenge(w: &mut World, jur: JurId, sid: StatuteId) -> Optio
     let bench = match sitting { Some(h) if !h.judges.is_empty() => h.judges, _ => judges(w, court, &exclude) };
     let bench: Vec<PersonId> = bench.into_iter().filter(|p| w.persons.get(p.ix()).is_some_and(|x| x.present && x.alive)).collect();
     if bench.is_empty() {
+        // integration: a court whose judge is the player waits on the player's ruling (`player_rule`).
+        if player_judges(w, court) {
+            if let Some(c) = ch {
+                if c.hearing_day == w.day() { w.chronicle_about("law", format!("The challenge to \"{}\" before the court of {} awaits the judgment of the player.", s.title, w.polity.jur_name(court)), vec![c.challenger], Some(sid)); }
+                w.gov.challenges.push(c);
+            }
+            return None;
+        }
         w.chronicle_about("law", format!("There was nobody to sit in the court of {}; the challenge to \"{}\" lapsed.", w.polity.jur_name(court), s.title), challenger.into_iter().collect(), Some(sid));
         return Some(Ruling::Upheld);
     }
@@ -155,7 +163,7 @@ pub(super) fn hear_challenge(w: &mut World, jur: JurId, sid: StatuteId) -> Optio
             }
         }
         let ayes = votes.iter().filter(|x| x.1).count();
-        let ground = match &o.ground { crate::law::Ground::Right { name, .. } => format!("it offends the right of {name}"), crate::law::Ground::Competence { .. } => "it is not a matter for this level".to_string() };
+        let ground = ground_of(o);
         if majority(&votes) {
             struck.push(o.clause_ix);
             w.chronicle_about("law", format!("{cname} held, {ayes} of {}, that clause {} of \"{}\" must fall: {ground}.", votes.len(), o.clause_ix + 1, s.title), challenger.into_iter().collect(), Some(sid));
@@ -169,6 +177,51 @@ pub(super) fn hear_challenge(w: &mut World, jur: JurId, sid: StatuteId) -> Optio
         w.note(p, "law", if struck.is_empty() { format!("Lost my challenge to \"{t}\".") } else { format!("Won my challenge to \"{t}\".") });
     }
     Some(if struck.is_empty() { Ruling::Upheld } else { Ruling::Struck(struck) })
+}
+
+fn ground_of(o: &crate::law::Offends) -> String {
+    match &o.ground { crate::law::Ground::Right { name, .. } => format!("it offends the right of {name}"), crate::law::Ground::Competence { .. } => "it is not a matter for this level".to_string() }
+}
+
+// integration:
+/// True if the court of `court` is a court of one judge, and the player holds that judge's office.
+pub(super) fn player_judges(w: &World, court: JurId) -> bool {
+    let Some(j) = w.polity.jurisdictions.get(court.ix()).filter(|j| !j.dissolved && j.court.review) else { return false };
+    match &j.court.mode {
+        CourtMode::Judge { office } => w.polity.office_by_name(court, office).is_some_and(|o| w.polity.office(o).holder == Some(Actor::Player)),
+        _ => false,
+    }
+}
+
+/// The player, sitting as the judge of `court`, rules on the challenge to `sid` before it: strike every clause
+/// that offends, or let the statute stand.
+pub(super) fn player_rule(w: &mut World, court: JurId, sid: StatuteId, strike: bool) -> Result<(), String> {
+    if court.ix() >= w.polity.jurisdictions.len() { return Err("there is no such court".into()); }
+    let cname = format!("The court of {}", w.polity.jur_name(court));
+    if !player_judges(w, court) { return Err(format!("you are not the judge of the court of {}", w.polity.jur_name(court))); }
+    let Some(ix) = w.gov.challenges.iter().position(|c| c.court == court && c.statute == sid) else { return Err("no challenge to that statute is before your court".into()) };
+    let Some(s) = w.statute(sid).filter(|s| s.is_active()).cloned() else {
+        w.gov.challenges.remove(ix);
+        return Err("that statute is no longer in force".into());
+    };
+    let mut seen: Vec<usize> = Vec::new();
+    let offences: Vec<crate::law::Offends> = crate::law::offends(w, &s).into_iter().filter(|o| if seen.contains(&o.clause_ix) { false } else { seen.push(o.clause_ix); true }).collect();
+    if strike && offences.is_empty() { return Err(format!("nothing in \"{}\" offends: there is no ground to strike it", s.title)); }
+    let challenger = w.gov.challenges.remove(ix).challenger;
+    w.gov.hearings.retain(|h| !(h.court == court && h.statute == sid));
+    if strike {
+        for o in &offences {
+            w.chronicle_about("law", format!("{cname}, the player sitting as judge, held that clause {} of \"{}\" must fall: {}.", o.clause_ix + 1, s.title, ground_of(o)), vec![challenger], Some(sid));
+        }
+        for o in &offences { crate::law::strike(w, sid, Some(o.clause_ix), &cname); }
+    } else {
+        w.chronicle_about("law", format!("{cname}, the player sitting as judge, let \"{}\" stand.", s.title), vec![challenger], Some(sid));
+    }
+    if w.persons.get(challenger.ix()).is_some_and(|p| p.alive) {
+        let t = s.title.clone();
+        w.note(challenger, "law", if strike { format!("Won my challenge to \"{t}\".") } else { format!("Lost my challenge to \"{t}\".") });
+    }
+    Ok(())
 }
 
 /// Morning: courts with a challenge due today sit (and rule when they rise, in `close_due`).

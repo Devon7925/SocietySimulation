@@ -41,7 +41,7 @@ fn remember(w: &mut World, p: PersonId, act: &Act) {
 /// private behind doors.
 pub fn trail_for(w: &World, act: &Act) -> Trail {
     match act.action {
-        Action::Employ | Action::Let | Action::Lend | Action::Borrow | Action::OwnProperty | Action::Marry | Action::HaveChild | Action::StandForOffice | Action::Petition
+        Action::Employ | Action::Let | Action::Lend | Action::Borrow | Action::OwnProperty | Action::Marry | Action::Divorce | Action::HaveChild | Action::StandForOffice | Action::Petition
         | Action::FoundParty | Action::JoinParty | Action::Immigrate | Action::Dwell => Trail::Paper,
         _ => match w.places.get(act.place.ix()) {
             Some(pl) if pl.outdoor || pl.public => Trail::Seen,
@@ -90,6 +90,7 @@ pub(crate) fn act_words(w: &World, act: &Act) -> String {
         Action::Immigrate => "settling in town".into(),
         Action::HaveChild => "having a child".into(),
         Action::Marry => "marrying".into(),
+        Action::Divorce => "divorcing".into(),
         Action::Steal => format!("stealing {good}"),
         Action::Forage => "foraging".into(),
         Action::Bribe => "offering a bribe".into(),

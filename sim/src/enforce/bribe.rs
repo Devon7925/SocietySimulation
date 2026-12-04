@@ -69,13 +69,15 @@ fn negotiate(w: &mut World, payer: PersonId, official: PersonId, stake: f32, sid
     let mut act = Act::new(Action::Bribe, place, stake - sum).other(official);
     act.price = sum;
     act.quantity = 1.0;
-    // Offering is itself an act the law may forbid. If the law has the ban in hand (`Violated`) it has already put
-    // the offer to the chain (and counted it); what follows here - an official who refuses and tells, inspectors who
-    // learn of it - adds to that case without counting it again.
+    // Offering is itself an act the law may forbid. The law weighs it (the payer may refrain), but a breach it
+    // finds is held back (`EnforceState::holding_offer`): the offer is pursued once, below, when it is known
+    // whether it was made at all and whether it was taken - by the official who refused and tells, by inspectors
+    // who learn of it, or by the chain like any other offence.
     w.enforce.bribing = true;
+    w.enforce.holding_offer = true;
     let verdict = law::attempt(w, payer, &act);
-    if !verdict.proceeds() { return Bribe::NotOffered; }
-    let counted = matches!(verdict, law::Verdict::Violated(_));
+    w.enforce.holding_offer = false;
+    if !verdict.proceeds() { w.enforce.bribing = false; return Bribe::NotOffered; }
     let ban = ban_on(w, payer, &act);
     let ojur = jur_of_official(w, official);
     let sup = units::supervision(w, official, ojur);
@@ -114,6 +116,7 @@ fn negotiate(w: &mut World, payer: PersonId, official: PersonId, stake: f32, sid
         // Where offering is an offence, the official now has one in front of them.
         if let Some((bsid, ci, s, fine)) = ban {
             let off = Offence { offender: payer, statute: bsid, clause: ci, place, trail: Trail::Private, gain: 0.0, stake: 0.0, what: format!("offering {oname} a bribe"), sanction: s, fine, victim: None, exposure: 1.0 };
+            tally(w, &off);
             told_by(w, official, off);
         }
         return Bribe::Refused;
@@ -130,24 +133,33 @@ fn negotiate(w: &mut World, payer: PersonId, official: PersonId, stake: f32, sid
     w.note(official, "crime", format!("Took {got:.1} coins from {pname} for {what}."));
     // Found out from above?
     let exposed = found_out(w, official, ojur, scruple, got, "taking a bribe");
-    // The payer's own offence, where there is a ban the law did not already deal with.
+    // The payer's own offence, where there is a ban.
     if let Some((bsid, ci, s, fine)) = ban {
         let off = Offence { offender: payer, statute: bsid, clause: ci, place, trail: Trail::Private, gain: (stake - got).max(0.0), stake: got, what: format!("bribing {oname}"), sanction: s, fine, victim: None, exposure: 1.0 };
         if exposed {
             // What the inspectors learned goes to the watch as a report.
+            tally(w, &off);
             let mut case = chain::Case::new(off, w.slot);
             case.declined.push(official);
             case.due = w.slot + 1;
             w.enforce.pending.push(case);
             w.enforce.today.reports += 1;
             if let Some(st) = w.statute_mut(bsid) { st.stats.reported += 1; }
-        } else if !counted {
+        } else {
             w.enforce.depth += 1;
             chain::report_offence(w, off, None);
             w.enforce.depth -= 1;
         }
     }
     Bribe::Taken(got)
+}
+
+/// An offer that broke a ban, counted once as an offence (as `chain::report_offence` counts what it is handed).
+fn tally(w: &mut World, off: &Offence) {
+    w.enforce.today.offences += 1;
+    if let Some(s) = w.statute_mut(off.statute) { s.stats.offences += 1; s.stats.today_offences += 1; }
+    let jur = w.jur_of_place(off.place);
+    if let Some(l) = detect::local_mut(w, jur) { l.offences += 1; }
 }
 
 /// An official who refused a bribe has the offer in front of them: a watchman covering the ban acts on it

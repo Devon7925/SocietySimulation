@@ -503,7 +503,7 @@ impl Check<'_> {
 
     fn levy(&mut self, l: &Levy) {
         let sc = match l.base {
-            LevyBase::Sale | LevyBase::Payroll | LevyBase::Nuisance => Sc::LevyFirm,
+            LevyBase::Sale | LevyBase::Payroll | LevyBase::Nuisance | LevyBase::FirmProfit => Sc::LevyFirm,
             LevyBase::Import | LevyBase::Export => Sc::LevyBorder,
             _ => Sc::LevyPerson,
         };
@@ -956,6 +956,11 @@ impl Check<'_> {
                 }
                 if c.matters.is_empty() { self.bad("matters is empty; list the kinds of clause it may legislate on"); }
                 for (i, m) in c.matters.iter().enumerate() { self.matter(&format!("matters[{i}]"), m); }
+            }
+            Clause::Reserve(r) => {
+                self.expr("ratio", &r.ratio, Sc::Firm, true);
+                self.const_range("ratio", &r.ratio, 0.0, 1.0, "; the ratio is a share of deposits: write 0.2 (or 20%) for a fifth");
+                self.expr("who", &r.who, Sc::Firm, false);
             }
             Clause::Right(r) => {
                 self.name("name", &r.name);
