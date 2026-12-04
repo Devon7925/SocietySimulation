@@ -25,7 +25,7 @@
 //! errands. Nothing here walks the town.
 use super::menu::{self, hash01};
 use super::{acts, errands, set_out, Intent};
-use crate::codex::{Company, GoodClass, Practice, Venue};
+use crate::codex::{Company, Venue};
 use crate::statute::Action;
 use crate::types::*;
 
@@ -94,6 +94,8 @@ pub struct Ctx {
     pub q_household: f32,
     /// Their bed hour.
     pub bed: f32,
+    /// Today's season (as an index).
+    pub season: usize,
     /// The day's going (the season's pace), for reckoning walks.
     pub going: f32,
     /// What the household most lacks for their practices, if anyone has looked lately (see `choose`).
@@ -168,7 +170,7 @@ fn context(w: &World, p: PersonId) -> Ctx {
         urgency[i] = wt[i] * custom * (0.03 + 2.2 * d * d);
     }
     // A meal lately eaten: the next can wait, however low the want stands (one meal at a sitting, not three).
-    let ate = per.mind.recent.iter().any(|(x, s)| slot.saturating_sub(*s) < 2 * SLOTS_PER_HOUR && w.codex.practices.get(x.ix()).is_some_and(|pr| pr.yields.iter().any(|(k, y)| *k == Want::Sustenance && *y >= 10.0)));
+    let ate = per.mind.recent.iter().any(|(x, s)| slot.saturating_sub(*s) < 2 * SLOTS_PER_HOUR && w.life.index.facts.get(x.ix()).is_some_and(|f| f.meal));
     if ate { urgency[Want::Sustenance as usize] *= 0.25; }
     // In their own night, being up is for something pressing: everything but sleep counts for less.
     if in_bed_hours { for want in ALL_WANTS { if want != Want::Rest { urgency[want as usize] *= 0.35; } } }
@@ -178,7 +180,7 @@ fn context(w: &World, p: PersonId) -> Ctx {
     Ctx { p, slot, hour, age, hh, home, loc: per.loc, levels, urgency, deadline, rise, in_bed_hours, near_bed: hours_until(hour, bed) < 1.5, rest_day: w.is_rest_day(), coin, minding, pace: per.pace(slot).max(0.1),
         q_home: home.map(|h| match w.life.hh.get(hh.ix()) { Some(m) if m.q_home.0 == today => m.q_home.1, _ => super::acts::home_factor(w, hh, h) }).unwrap_or(1.0),
         q_household: home.map(|h| super::acts::company_factor(w, p, crate::codex::Company::Household, h, None, hh)).unwrap_or(0.35),
-        going: w.going(), need: None, bed }
+        going: w.going(), need: None, bed, season: w.season().ix() }
 }
 
 /// Keep what `context` reckoned that holds for the day: their night, the home's quality.
@@ -448,62 +450,55 @@ fn plain_sleep(w: &World, c: &Ctx, avail: u32) -> Option<(Opt, f32)> {
     Some((Opt::Sleep { place, slots }, rate))
 }
 
-/// Score one shortlisted practice for now, or None if it cannot be begun.
+/// Score one shortlisted practice for now, or None if it cannot be begun. Reads the practice's facts as laid out
+/// in the index (see `index::Facts`), not the codex's entry.
 fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) -> Option<(Opt, f32)> {
-    let pr: &Practice = w.codex.practice(e.practice);
-    if !in_hours(c.hour, pr.from_hour, pr.to_hour) { return None; }
-    if pr.rest_day_only && !c.rest_day { return None; }
-    if !pr.seasons.is_empty() && !pr.seasons.contains(&w.season()) { return None; }
-    if !menu::of_age(pr, c.age) || !w.codex.practice_known(pr.id) { return None; }
-    let teaches_only = pr.teaches.is_some() && pr.yields.iter().all(|(_, y)| *y <= 0.0);
-    if teaches_only { return None; } // lessons are bound (see `errands::to_lesson`)
-    let hh = &w.households[c.hh.ix()];
+    let f = w.life.index.facts.get(e.practice.ix())?;
+    if !in_hours(c.hour, f.from, f.to) { return None; }
+    if f.rest_day_only && !c.rest_day { return None; }
+    if f.seasons & (1u64 << (c.season as u64).min(63)) == 0 { return None; }
+    if c.age < f.min_age || c.age > f.max_age || !f.known || f.lesson { return None; } // lessons are bound (see `errands::to_lesson`)
     // Its goods must be in the larder (services are bought where it is done).
-    for (g, q) in &pr.inputs {
-        if w.codex.good(*g).class == GoodClass::Service { continue; }
-        if hh.has(*g) < *q - 1e-4 { return None; }
+    if f.n_goods > 0 {
+        let hh = &w.households[c.hh.ix()];
+        for (g, q) in f.goods() { if hh.has(*g) < *q - 1e-4 { return None; } }
     }
     // Where.
     let mut host = None;
-    let place = match pr.venue {
+    let place = match f.venue {
         Venue::Home => c.home?,
         Venue::Anywhere => c.loc,
         Venue::Outdoors => { if small { return None; } e.place? }
         Venue::At(_) => {
             // Children do not spend the household's coin on themselves.
-            if small || c.age < 14.0 && pr.inputs.iter().any(|(g, _)| w.codex.good(*g).class == GoodClass::Service) { return None; }
+            if small || c.age < 14.0 && f.service { return None; }
             // They know whether it is open.
             let pl = e.place?;
-            if let Some(f) = e.firm { if (e.walk as u32) <= 4 && !errands::serving(w, f, pl) { return None; } }
+            if let Some(firm) = e.firm { if (e.walk as u32) <= 4 && !errands::serving(w, firm, pl) { return None; } }
             pl
         }
         Venue::Visit => {
             if small { return None; }
-            let (f, pl) = errands::host_to_visit(w, c.p)?;
-            host = Some(f);
+            let (fr, pl) = errands::host_to_visit(w, c.p)?;
+            host = Some(fr);
             pl
         }
     };
     // The walk: from home as reckoned when the shortlist was drawn, else as the way lies now.
-    let pace = |s: u32| -> u32 { if s == 0 { 0 } else { ((s as f32 / c.pace).ceil() as u32).max(1) } };
     let from_home = e.walk != u16::MAX && e.place == Some(place);
-    let walk = if place == c.loc { 0 } else if from_home && c.home == Some(c.loc) { pace(e.walk as u32) } else { c.walk(w, place) };
+    let walk = if place == c.loc { 0 } else if from_home && c.home == Some(c.loc) { ((e.walk as f32 / c.pace).ceil() as u32).max(1) } else { c.walk(w, place) };
     // It must still be its hour when they get there.
-    if walk > 0 && !in_hours((c.hour + walk as f32 / SLOTS_PER_HOUR as f32).rem_euclid(24.0), pr.from_hour, pr.to_hour) { return None; }
+    if walk > 0 && !in_hours((c.hour + walk as f32 / SLOTS_PER_HOUR as f32).rem_euclid(24.0), f.from, f.to) { return None; }
     let back = match c.home { Some(h) if h != place => if from_home { e.walk as u32 } else { c.walk_between(w, place, h) }, _ => 0 };
-    let long_rest = pr.slots >= 12 && pr.yields.iter().any(|(x, _)| *x == Want::Rest);
-    let slots = if long_rest {
-        let ry: f32 = pr.yields.iter().filter(|(x, _)| *x == Want::Rest).map(|(_, y)| *y).sum();
-        sleep_slots(c, ry / pr.slots as f32, pr.slots as u32, avail.saturating_sub(walk))
-    } else { pr.slots.max(1) as u32 };
+    let slots = if f.long_rest { sleep_slots(c, f.rest_per_slot, f.slots as u32, avail.saturating_sub(walk)) } else { f.slots.max(1) as u32 };
     if walk + slots > avail { return None; }
     // What it yields of each want, as they would have it: a home's quality in rest and comfort, company found or not.
-    let share = slots as f32 / pr.slots.max(1) as f32;
-    let q_home = if matches!(pr.venue, Venue::Home) { c.q_home } else { 1.0 };
-    let social = pr.yields.iter().any(|(x, _)| *x == Want::Company);
-    let q_company = if !social { 1.0 } else if matches!(pr.venue, Venue::Home) && pr.company == Company::Household { c.q_household } else { super::acts::company_factor(w, c.p, pr.company, place, host, c.hh) };
+    let share = slots as f32 / f.slots.max(1) as f32;
+    let at_home = matches!(f.venue, Venue::Home);
+    let q_home = if at_home { c.q_home } else { 1.0 };
+    let q_company = if !f.social { 1.0 } else if at_home && f.company == Company::Household { c.q_household } else { super::acts::company_factor(w, c.p, f.company, place, host, c.hh) };
     let mut value = 0.0;
-    for (want, y) in &pr.yields {
+    for (want, y) in f.yields() {
         let i = *want as usize;
         let mut y = *y * share;
         if matches!(want, Want::Rest | Want::Comfort) { y *= q_home; }
@@ -513,23 +508,22 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
         if y < 0.0 { value += y * c.urgency[i]; }
     }
     // Their liking, the pull of a vice they have taken to, the wish for something different, a jitter of the day.
-    let per = &w.persons[c.p.ix()];
-    let vice = menu::vice_of(w, pr);
-    let mut mult = e.mult * (1.0 + per.mind.habit * vice);
+    let m = &w.persons[c.p.ix()].mind;
+    let mut mult = e.mult * (1.0 + m.habit * f.vice);
     // Done already this morning or afternoon: little wish to do it again so soon; done yesterday, a little less.
-    for (x, s) in per.mind.recent.iter() {
-        if *x != pr.id { continue; }
+    for (x, s) in m.recent.iter() {
+        if *x != e.practice { continue; }
         let ago = c.slot.saturating_sub(*s);
         mult *= if ago < 8 * SLOTS_PER_HOUR { 0.2 } else if ago < SLOTS_PER_DAY { 0.7 } else { 0.9 };
     }
-    mult *= 0.85 + 0.3 * hash01(c.p.0, pr.id.0 as u32, c.slot / SLOTS_PER_DAY);
+    mult *= 0.85 + 0.3 * hash01(c.p.0, e.practice.0 as u32, c.slot / SLOTS_PER_DAY);
     if c.minding && place != c.home.unwrap_or(place) { mult *= 0.3; }
     // A child's outings are a child's: near home.
     if c.age < 12.0 && walk > 3 { mult *= 0.5; }
     // What it costs: a service bought in full; goods from the larder at half what they would cost to replace.
-    let cost = e.price * c.coin * if matches!(pr.venue, Venue::At(_)) { 1.0 } else { 0.5 };
+    let cost = e.price * c.coin * if matches!(f.venue, Venue::At(_)) { 1.0 } else { 0.5 };
     let rate = (value * mult - cost) / (slots as f32 + walk as f32 + 0.5 * back as f32);
-    Some((Opt::Practice { practice: pr.id, place, firm: e.firm, host, slots }, rate))
+    Some((Opt::Practice { practice: e.practice, place, firm: e.firm, host, slots }, rate))
 }
 
 /// Why they would do what they would do now: each option they have, with its worth per slot, best first (for

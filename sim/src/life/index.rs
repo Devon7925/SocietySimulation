@@ -1,7 +1,7 @@
 //! What the planner looks up again and again, found once: the places of each kind of building, the open-air
 //! places, the dwellings, the known practices by the want they answer. Rebuilt each morning and whenever the
 //! town's buildings, places or firms change in number; never searched per person.
-use crate::codex::{BuildingClass, GoodClass};
+use crate::codex::{BuildingClass, Company, GoodClass, Venue};
 use crate::types::*;
 
 #[derive(Clone, Debug, Default)]
@@ -24,6 +24,73 @@ pub struct Index {
     pub sellers: Vec<Vec<(FirmId, PlaceId)>>,
     /// For the stand-in market: does each firm sell a service (and so serve only while its staff are there)?
     pub serves: Vec<bool>,
+    /// What the planner reads of each practice at every waking, laid out together (by `PracticeId`).
+    pub facts: Vec<Facts>,
+}
+
+/// The part of a practice the planner weighs again and again, copied out of the codex once a morning.
+#[derive(Clone, Copy, Debug)]
+pub struct Facts {
+    pub from: f32,
+    pub to: f32,
+    pub min_age: f32,
+    pub max_age: f32,
+    /// The seasons it is done in, as bits of `SeasonId` (all ones: every season).
+    pub seasons: u64,
+    pub rest_day_only: bool,
+    pub known: bool,
+    /// Teaches and yields nothing besides: a lesson, which is bound rather than chosen.
+    pub lesson: bool,
+    /// Uses a service, bought where it is done.
+    pub service: bool,
+    /// Yields company.
+    pub social: bool,
+    /// A long rest (a night's sleep): its length is fitted to the need.
+    pub long_rest: bool,
+    pub rest_per_slot: f32,
+    /// A meal (yields a good deal of sustenance).
+    pub meal: bool,
+    pub venue: Venue,
+    pub company: Company,
+    pub slots: u16,
+    pub vice: f32,
+    pub yields: [(Want, f32); N_WANT],
+    pub n_yields: u8,
+    /// Goods (not services) used up, which must be in the larder.
+    pub goods: [(GoodId, f32); 4],
+    pub n_goods: u8,
+}
+
+impl Facts {
+    #[inline]
+    pub fn yields(&self) -> &[(Want, f32)] { &self.yields[..self.n_yields as usize] }
+    #[inline]
+    pub fn goods(&self) -> &[(GoodId, f32)] { &self.goods[..self.n_goods as usize] }
+}
+
+fn facts(c: &crate::codex::Codex) -> Vec<Facts> {
+    c.practices.iter().map(|pr| {
+        let mut yields = [(Want::Sustenance, 0.0f32); N_WANT];
+        let n_yields = pr.yields.len().min(N_WANT);
+        for (k, y) in pr.yields.iter().take(N_WANT).enumerate() { yields[k] = *y; }
+        let mut goods = [(GoodId(0), 0.0f32); 4];
+        let mut n_goods = 0;
+        for (g, q) in pr.inputs.iter().filter(|(g, _)| c.good(*g).class != GoodClass::Service).take(4) { goods[n_goods] = (*g, *q); n_goods += 1; }
+        let rest: f32 = pr.yields.iter().filter(|(x, _)| *x == Want::Rest).map(|(_, y)| *y).sum();
+        let seasons = if pr.seasons.is_empty() { u64::MAX } else { pr.seasons.iter().fold(0u64, |m, s| m | (1u64 << (s.ix() as u64).min(63))) };
+        Facts {
+            from: pr.from_hour, to: pr.to_hour, min_age: pr.min_age, max_age: pr.max_age, seasons,
+            rest_day_only: pr.rest_day_only, known: c.practice_known(pr.id),
+            lesson: pr.teaches.is_some() && pr.yields.iter().all(|(_, y)| *y <= 0.0),
+            service: pr.inputs.iter().any(|(g, _)| c.good(*g).class == GoodClass::Service),
+            social: pr.yields.iter().any(|(x, _)| *x == Want::Company),
+            long_rest: pr.slots >= 12 && rest > 0.0, rest_per_slot: rest / pr.slots.max(1) as f32,
+            meal: pr.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y >= 10.0),
+            venue: pr.venue, company: pr.company, slots: pr.slots as u16,
+            vice: pr.inputs.iter().map(|(g, _)| c.goods.get(g.ix()).map(|d| d.vice).unwrap_or(0.0)).fold(pr.vice, f32::max),
+            yields, n_yields: n_yields as u8, goods, n_goods: n_goods as u8,
+        }
+    }).collect()
 }
 
 impl Index {
@@ -62,6 +129,7 @@ fn build(w: &mut World) {
         };
         if open { ix.outdoor.push(pl.id); }
     }
+    ix.facts = facts(c);
     ix.by_want = vec![Vec::new(); N_WANT];
     ix.uses = vec![Vec::new(); c.goods.len()];
     for p in c.practices.iter().filter(|p| c.practice_known(p.id)) {
