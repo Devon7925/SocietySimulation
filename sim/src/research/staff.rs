@@ -25,12 +25,20 @@ pub fn terms(w: &World) -> Terms {
     Terms::Standing { days, from, slots }
 }
 
-/// What a funder offers a scholar an hour: what it has set, else what the craft goes for in town, else the going wage.
-pub fn wage(w: &World, funder: FirmId, craft: SkillId) -> f32 {
+/// What a craft goes for an hour in town, else the going wage.
+pub fn going(w: &World, craft: SkillId) -> f32 {
     let going = w.stats.median_wage.max(w.codex.base_wage);
-    let town = w.stats.wage.get(craft.ix()).copied().filter(|x| *x > 0.0).unwrap_or(going);
-    w.get_firm(funder).and_then(|f| f.wage_of(craft)).filter(|x| *x > 0.0).unwrap_or(town)
+    w.stats.wage.get(craft.ix()).copied().filter(|x| *x > 0.0).unwrap_or(going)
 }
+
+/// What a funder offers a scholar an hour: what it has set, else what the craft goes for in town.
+pub fn wage(w: &World, funder: FirmId, craft: SkillId) -> f32 {
+    w.get_firm(funder).and_then(|f| f.wage_of(craft)).filter(|x| *x > 0.0).unwrap_or_else(|| going(w, craft))
+}
+
+/// A funder whose places went begging this morning while some who know the craft turned them down offers a little
+/// more next time (three in a hundred), up to its cap: what `economy`'s firms do with a place that stands empty.
+pub const RAISE: f32 = 1.03;
 
 /// What one scholar costs a funder a day on average over the week, wages and the materials their work uses up.
 pub fn cost_a_day(w: &World, funder: FirmId, tech: TechId) -> f32 {
@@ -74,7 +82,7 @@ pub fn seat(w: &mut World, funder: FirmId) {
 }
 
 /// Those in town who know a craft well enough to be taken on in it (mastery a quarter or better), present and
-/// adult, the most masterly first. Walks the people once.
+/// adult, the most masterly first (offers go to them in turn, a different few first each day). Walks the people once.
 pub fn knowers(w: &World, craft: SkillId) -> Vec<PersonId> {
     let mut out: Vec<(f32, PersonId)> = Vec::new();
     for per in w.persons.iter() {
@@ -102,8 +110,9 @@ fn would_take(w: &World, p: PersonId, funder: FirmId, craft: SkillId, tm: &Terms
 }
 
 /// Offer a funder's places in a craft to those who know it, until it has `want` scholars or has made its day's
-/// offers. `pool` is `knowers` of the craft. Returns how many were taken on.
-pub fn recruit(w: &mut World, funder: FirmId, craft: SkillId, want: u16, pool: &[PersonId]) -> u16 {
+/// offers; if some turned the offer down, it offers a little more tomorrow, up to `cap` an hour. `pool` is `knowers`
+/// of the craft. Returns how many were taken on.
+pub fn recruit(w: &mut World, funder: FirmId, craft: SkillId, want: u16, pool: &[PersonId], cap: f32) -> u16 {
     let have = work::scholars(w, funder, craft).len() as u16;
     if have >= want || pool.is_empty() { return 0; }
     let short = want - have;
@@ -116,16 +125,19 @@ pub fn recruit(w: &mut World, funder: FirmId, craft: SkillId, want: u16, pool: &
     }
     let mut taken = 0;
     let mut tried = 0;
+    let mut refused = false;
     // Start somewhere different each day so that the same few are not asked over and over.
     let start = (w.day() as usize).wrapping_mul(31).wrapping_add(funder.0 as usize) % pool.len();
     for k in 0..pool.len() {
         if taken >= short || tried >= OFFERS_A_DAY { break; }
         let p = pool[(start + k) % pool.len()];
-        if !w.persons[p.ix()].present || !would_take(w, p, funder, craft, &tm, offer) { continue; }
+        if !w.persons[p.ix()].present || w.persons[p.ix()].jobs.iter().any(|e| e.firm == funder && e.skill == craft) { continue; }
+        if !would_take(w, p, funder, craft, &tm, offer) { refused = true; continue; }
         tried += 1;
         let o = crate::economy::Opening { firm: funder, skill: craft, terms: tm, wage: offer };
         if crate::economy::apply_for(w, p, &o) { taken += 1; }
     }
+    if taken < short && refused && offer * RAISE <= cap { w.firms[funder.ix()].set_wage(craft, offer * RAISE); }
     taken
 }
 

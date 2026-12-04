@@ -174,7 +174,9 @@ pub fn start_of_day(w: &mut World) {
     let mut i = 0;
     w.research.projects.retain(|_| { i += 1; keep[i - 1] });
     // Agencies: bounded by the agencies.
-    let mut short: Vec<(FirmId, SkillId, u16)> = Vec::new();
+    // (funder, craft, scholars wanted, most it would offer an hour, and for an agency whose budget is all it has to go
+    // on: that budget, the materials a scholar uses a day, a scholar's hours a day)
+    let mut short: Vec<(FirmId, SkillId, u16, f32, Option<(f32, f32, f32)>)> = Vec::new();
     for ai in 0..w.polity.agencies.len() {
         let a = &w.polity.agencies[ai];
         if a.dissolved || !w.get_firm(a.firm).is_some_and(|f| f.open) { continue; }
@@ -191,11 +193,19 @@ pub fn start_of_day(w: &mut World) {
         let craft = w.codex.field(w.codex.tech(tech).field).scholars;
         let have = work::scholars(w, firm, craft).len() as u16;
         let def = &w.polity.agencies[ai].def;
+        // Its budget buys so many scholars at the going wage for the craft (or its own set wage), with their materials;
+        // it will offer up to what keeps that many within the budget.
+        let budget = crate::public::allotment(w, firm, def);
+        let tm = staff::terms(w);
+        let h_day = (tm.hours_per_week() / DAYS_PER_WEEK as f32).max(1.0);
+        let mats = staff::materials_a_day(w, tech) * h_day / work::DAY_HOURS;
+        let base = if def.wage > 0.0 { def.wage } else { staff::going(w, craft) };
         let want = if def.staff > 0 { have + w.firms[firm.ix()].wants(craft) } else {
-            let budget = crate::public::allotment(w, firm, def);
-            (budget / staff::cost_a_day(w, firm, tech).max(1e-3)).floor().clamp(0.0, MOST_AGENCY_SCHOLARS as f32) as u16
+            (budget / (base * h_day + mats).max(1e-3)).floor().clamp(0.0, MOST_AGENCY_SCHOLARS as f32) as u16
         };
-        if want > have { short.push((firm, craft, want)); }
+        let cap = if def.wage > 0.0 { def.wage } else { ((budget / want.max(1) as f32 - mats) / h_day).max(base) };
+        let spread = if def.wage > 0.0 || def.staff > 0 { None } else { Some((budget, mats, h_day)) };
+        if want > have { short.push((firm, craft, want, cap, spread)); }
     }
     private::keep_on(w);
     // A rotating share of firms weigh research of their own. Bounded by a twenty-eighth of the firms.
@@ -207,14 +217,20 @@ pub fn start_of_day(w: &mut World) {
     }
     for p in w.research.private.clone() {
         let craft = w.codex.field(w.codex.tech(p.tech).field).scholars;
-        if (work::scholars(w, p.firm, craft).len() as u16) < p.scholars { short.push((p.firm, craft, p.scholars)); }
+        let cap = 2.0 * staff::going(w, craft);
+        if (work::scholars(w, p.firm, craft).len() as u16) < p.scholars { short.push((p.firm, craft, p.scholars, cap, None)); }
     }
     // Places offered to those who know the craft: one walk over the people for each craft wanted this morning.
     let mut pools: Vec<(SkillId, Vec<PersonId>)> = Vec::new();
-    for (firm, craft, want) in short {
+    for (firm, craft, want, cap, spread) in short {
         if !pools.iter().any(|(c, _)| *c == craft) { let k = staff::knowers(w, craft); pools.push((craft, k)); }
         let pool = &pools.iter().find(|(c, _)| *c == craft).map(|(_, k)| k.clone()).unwrap_or_default();
-        staff::recruit(w, firm, craft, want, pool);
+        // Where fewer know the craft than the budget would pay for, it may offer those few more.
+        let (want, cap) = match spread {
+            Some((budget, mats, h_day)) => { let n = want.min(pool.len().max(1) as u16).max(1); (n, cap.max((budget / n as f32 - mats) / h_day)) }
+            None => (want, cap),
+        };
+        staff::recruit(w, firm, craft, want, pool, cap);
     }
     // Materials for the day's work. Bounded by the projects and their materials.
     let tm = staff::terms(w);
