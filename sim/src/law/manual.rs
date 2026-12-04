@@ -440,7 +440,7 @@ pub fn manual_examples(w: &World) -> Vec<Example> {
         let makes = q(&format!("makes({})", q(s)));
         ex("statute", format!("A planned {s} sector: its makers taken into state hands, quotas, a state store selling at cost"), "The Planned Provision Act", &[
             format!(r#"{{"type":"property","what":"firm","select":{makes},"to":{{"to":"state"}},"compensation":0.5}}"#),
-            format!(r#"{{"type":"plan","for":{makes},"good":{},"quota":"stations * 30","price":"price({}) * 0.8","sanction":{{"fine":"50"}}}}"#, q(s), q(s)),
+            format!(r#"{{"type":"plan","for":{makes},"good":{},"quota":"stations * 30","price":{},"sanction":{{"fine":"50"}}}}"#, q(s), q(&format!("price({}) * 0.8", q(s)))),
             format!(r#"{{"type":"agency","name":"Provision Board","staff":6,"budget":{},"tasks":[{{"task":"operate","recipes":[{}],"pricing":{{"at":"cost"}}}},{{"task":"stock","good":{},"target":200}},{{"task":"distribute","good":{},"quantity":"1","who":"homeless"}}]}}"#, coins(wage * 8.0), q(r), q(s), q(s)),
         ], "");
     }
