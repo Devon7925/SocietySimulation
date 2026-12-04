@@ -92,6 +92,16 @@ fn prospects() {
         }
     }
     println!("{n} of {} firms have a prospect", w.firms.len());
+    // Why not: recipes shown, their margins at today's prices, and who could use or sell them.
+    let shown: Vec<RecipeId> = research::available(&w).into_iter().flat_map(|t| research::shown_grants(&w, t)).filter_map(|g| match g { TechGrant::Recipe { recipe } => Some(recipe), _ => None }).collect();
+    let hidden: usize = research::available(&w).into_iter().map(|t| w.codex.tech(t).grants.iter().filter(|g| matches!(g, TechGrant::Recipe { .. })).count()).sum();
+    println!("{} recipes shown among the available techs ({hidden} in all)", shown.len());
+    for r in &shown {
+        let rec = w.codex.recipe(*r);
+        let users = w.firms.iter().filter(|f| research::private::worth_to(&w, f.id, *r) > 0.0).count();
+        let could = w.firms.iter().filter(|f| f.open && f.sites.iter().any(|b| w.buildings[b.ix()].kind == rec.building)).count();
+        println!("  {}: margin {:.2} a station-day; {could} firms with premises of the kind, {users} would gain", rec.name, research::choose::recipe_margin(&w, rec));
+    }
 }
 
 /// The available tech a town would most readily find and use: one granting a recipe plainly, its materials to be

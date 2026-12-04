@@ -91,11 +91,12 @@ pub fn available(w: &World) -> Vec<TechId> {
 }
 
 /// What is plain to the town about what an undiscovered tech would grant: all of it when found; before that,
-/// the first `clarity` share of its grants (at least none, at most all). The rest is "something in <field>". REAL.
+/// the first `clarity` share of its grants, to the nearest whole grant (so a tech that grants one thing shows it when its
+/// clarity is a half or more). The rest is "something in <field>". REAL.
 pub fn shown_grants(w: &World, tech: TechId) -> Vec<TechGrant> {
     let Some(t) = w.codex.techs.get(tech.ix()) else { return Vec::new() };
     if w.codex.known.get(tech.ix()).copied().unwrap_or(false) { return t.grants.clone(); }
-    let n = (t.clarity.clamp(0.0, 1.0) * t.grants.len() as f32).floor() as usize;
+    let n = ((t.clarity.clamp(0.0, 1.0) * t.grants.len() as f32).round() as usize).min(t.grants.len());
     t.grants.iter().take(n).cloned().collect()
 }
 

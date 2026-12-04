@@ -12,7 +12,7 @@ pub const LOOK_EVERY: i32 = 28;
 /// What holding a recipe alone would bring this firm a day: what it would clear on as many stations as it has of the
 /// recipe's kind of premises (at least one, at most four), less what the lines it would give up for them clear.
 /// Zero if it has no premises where the recipe can be worked and does not sell what it makes. Coins a day.
-fn worth_to(w: &World, firm: FirmId, recipe: RecipeId) -> f32 {
+pub fn worth_to(w: &World, firm: FirmId, recipe: RecipeId) -> f32 {
     let Some(f) = w.get_firm(firm) else { return 0.0 };
     let Some(r) = w.codex.recipes.get(recipe.ix()) else { return 0.0 };
     let premises = f.sites.iter().any(|b| w.buildings.get(b.ix()).is_some_and(|x| x.standing && x.kind == r.building));
