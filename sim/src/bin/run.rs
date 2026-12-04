@@ -28,6 +28,7 @@ fn main() {
     match args.first().map(|s| s.as_str()) {
         Some("trace") => return trace(&args[1..]),
         Some("bench") => return bench(&args[1..]),
+        Some("found") => return found(&args[1..]),
         _ => {}
     }
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
@@ -120,4 +121,22 @@ fn bench(args: &[String]) {
     for _ in 0..SLOTS_PER_DAY { let slot = w.slot; wakes += w.persons.iter().filter(|p| p.present && p.until <= slot).count() as u64; engine::step(&mut w); }
     println!("{:.1} wakings per person a day", wakes as f64 / n);
     run(&mut w, 0, 1);
+}
+
+/// `run found <seed> [population]`: found a town (codex and all) and print what it looks like - a coarse map, the
+/// census, the time it took, and whether its books agree.
+fn found(args: &[String]) {
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population) = (arg(0, 1), arg(1, 2000) as u32);
+    let settings = Settings { population, ..Settings::default() };
+    let started = Instant::now();
+    let codex = society::codex::gen::generate(seed, settings.gen);
+    let made = started.elapsed().as_secs_f64() * 1000.0;
+    let w = worldgen::found(codex, seed, &settings);
+    let founded = started.elapsed().as_secs_f64() * 1000.0 - made;
+    print!("{}", worldgen::ascii(&w));
+    println!("{}", worldgen::summary(&w));
+    println!("seed {seed}: codex {made:.0} ms, founding {founded:.0} ms");
+    let problems = testkit::check(&w);
+    if problems.is_empty() { println!("books: sound"); } else { println!("books: {} problems", problems.len()); for p in problems.iter().take(20) { println!("  {p}"); } }
 }

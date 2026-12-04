@@ -175,6 +175,11 @@ pub struct Felt {
     pub slighted: f32,
     /// Respect received (holding office, being deferred to, winning a vote).
     pub honored: f32,
+    // public:
+    /// Harm suffered today from a hazard - goods spoiled or carried off, coin taken, a home ruined, days sick -
+    /// coin-equivalent (written by `public` when a strike falls on them).
+    #[serde(default)]
+    pub stricken: f32,
 }
 
 // ----------------------------------------------------------------- people
@@ -657,6 +662,16 @@ pub struct Stats {
     /// Mean of each expressed preference across living adults, and of each want's level across everyone.
     pub pref_mean: [f32; N_PREFS],
     pub want_mean: [f32; N_WANT],
+    // economy:
+    /// Per good: firms that sold any yesterday, and the mark-up of what it sold for over what it cost those who
+    /// made it (weighted by sales; 0 where unknown). Per craft: firms employing hands in it. Measures, never
+    /// inputs: nothing in the simulation reads them to decide anything.
+    #[serde(default)]
+    pub sellers: Vec<u32>,
+    #[serde(default)]
+    pub markup: Vec<f32>,
+    #[serde(default)]
+    pub employers: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

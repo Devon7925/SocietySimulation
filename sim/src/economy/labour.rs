@@ -1,0 +1,256 @@
+//! Work: who would take what, the firm's side of a hiring, payroll at the close, gigs.
+use super::book::*;
+use super::Opening;
+use crate::codex::Want;
+use crate::statute::{Act, Action, Priced};
+use crate::types::*;
+
+/// How many openings a seeker hears of beyond the firms their household already deals with (word of mouth).
+const HEARD_OF: usize = 4;
+
+/// See `economy::reservation_wage`. The least they would take for an hour: what a day's living costs their
+/// household shared over the hours its members work, raised by what they have put by and what comes in without
+/// working, lowered by diligence; the more hours they already work, the dearer another hour. A duty to hold work
+/// makes them less choosy.
+pub fn reservation_wage(w: &World, p: PersonId) -> f32 {
+    let Some(per) = w.get_person(p) else { return f32::INFINITY };
+    let h = &w.households[per.household.ix()];
+    let col = w.stats.cost_of_living.max(0.01);
+    let members = h.members.iter().filter(|m| w.persons[m.ix()].present).count().max(1) as f32;
+    let earners = h.members.iter().filter(|m| { let x = &w.persons[m.ix()]; x.present && x.age_on(w.day()) >= ADULT_AGE }).count().max(1) as f32;
+    // Coins an hour the household must earn to live, with each earner working an ordinary day.
+    let (from, slots) = work_slots(w);
+    let _ = from;
+    let day_hours = slots as f32 / SLOTS_PER_HOUR as f32;
+    let need = col * members / earners / day_hours.max(1.0);
+    let put_by = (h.money + h.deposited()) / (col * members * 30.0);
+    let unearned = per.income.unearned_avg / (col * members).max(0.01);
+    let diligence = per.prefs[Pref::Diligence];
+    let leisure = per.prefs[Pref::Leisure];
+    let worked = per.hours_per_week() / 40.0;
+    let mut r = need * (0.5 + 0.6 * (1.0 - diligence) + 0.4 * leisure) * (1.0 + 0.5 * put_by.min(3.0) + unearned.min(2.0)) * (1.0 + worked * worked);
+    if crate::law::duty(w, p, Action::HoldJob).is_some() { r *= 0.5; }
+    // Hunger makes anyone less particular.
+    let fed = crate::life::want_now(w, p, Want::Sustenance) / 100.0;
+    r *= 0.6 + 0.4 * fed;
+    r.max(0.0)
+}
+
+/// See `economy::qualifies`: present and adult; mastery enough for the work, unless the firm has had a place
+/// standing empty long enough that it will take on a learner; an agency's eligibility; the watch's own rule.
+pub fn qualifies(w: &World, firm: FirmId, p: PersonId, skill: SkillId) -> bool {
+    let Some(per) = w.get_person(p) else { return false };
+    if !per.present || !w.is_adult(p) || per.jailed_until.is_some() { return false; }
+    let Some(f) = w.get_firm(firm) else { return false };
+    if let Some(a) = w.polity.agency_of(firm) {
+        if !a.def.eligibility.trim().is_empty() && !crate::scope::person_bool(w, &a.def.eligibility, p, true) { return false; }
+        if a.def.tasks.iter().any(|t| matches!(t, crate::statute::Task::Enforce { .. })) && !crate::enforce::eligible_for(w, firm, p) { return false; }
+    }
+    if skill == w.codex.common { return true; }
+    let m = w.skill_of(p, skill);
+    let learners = f.ext.skills.iter().find(|b| b.skill == skill).is_some_and(|b| b.unfilled >= 2);
+    m >= 0.25 || learners
+}
+
+/// What an opening is worth to someone by the hour, net of what the law would take.
+fn net(w: &World, p: PersonId, wage: f32, hours: f32) -> f32 {
+    if hours <= 0.0 { return wage; }
+    let gross = wage * hours;
+    (gross - crate::law::expected_tax(w, p, gross, IncomeKind::Wage)) / hours
+}
+
+/// The opening a firm has in a craft just now, on its terms.
+pub fn opening_at(w: &World, firm: FirmId, skill: SkillId) -> Option<Opening> {
+    let f = w.get_firm(firm)?;
+    if !f.open || f.wants(skill) == 0 { return None; }
+    let terms = f.ext.terms.iter().find(|(s, _)| *s == skill).map(|(_, t)| *t)?;
+    Some(Opening { firm, skill, terms, wage: f.wage_of(skill)? })
+}
+
+/// See `economy::best_opening`. Openings at firms the household knows (where it shops, where its members
+/// work) and a few it hears of; the best by net pay that clears the reservation wage and fits around their
+/// engagements - or that pays enough better than an engagement it clashes with to be worth giving that one up.
+pub fn best_opening(w: &World, p: PersonId) -> Option<Opening> {
+    let per = w.get_person(p)?;
+    if !per.present || !w.is_adult(p) || per.jailed_until.is_some() { return None; }
+    let h = &w.households[per.household.ix()];
+    let mut firms: Vec<FirmId> = Vec::new();
+    let mut add = |f: FirmId| if !firms.contains(&f) { firms.push(f) };
+    for (_, f) in &h.econ.known_sellers { add(*f); }
+    for m in &h.members { for e in &w.persons[m.ix()].jobs { add(e.firm); } }
+    let n = w.econ.hiring.len();
+    if n > 0 {
+        for k in 0..HEARD_OF.min(n) {
+            let i = (hash01(p.0 as u64, w.day() as u64, k as u64) * n as f32) as usize % n;
+            add(w.econ.hiring[i].0);
+        }
+    }
+    let reserve = reservation_wage(w, p);
+    let day = w.day();
+    let mut best: Option<(f32, Opening)> = None;
+    for f in firms {
+        let Some(fm) = w.get_firm(f) else { continue };
+        for (s, n) in &fm.wanted {
+            if *n == 0 { continue; }
+            let Some(o) = opening_at(w, f, *s) else { continue };
+            if per.jobs.iter().any(|e| e.firm == f && e.skill == *s) || !qualifies(w, f, p, *s) { continue; }
+            let hours = hours_a_day(&o.terms);
+            let pay = net(w, p, o.wage * efficiency(w, *s, w.skill_of(p, *s)).max(0.5), hours);
+            // An opening that clashes must beat what it would replace by a margin.
+            let clash: Vec<&Engagement> = per.jobs.iter().filter(|e| e.terms.clashes(&o.terms, day) || o.terms.clashes(&e.terms, day)).collect();
+            let bar = if clash.is_empty() { reserve } else {
+                if clash.iter().any(|e| e.owner) { continue; }
+                clash.iter().map(|e| net(w, p, e.wage, hours_a_day(&e.terms))).fold(0.0, f32::max) * 1.15
+            };
+            if pay < bar { continue; }
+            if best.as_ref().is_none_or(|b| pay > b.0) { best = Some((pay, o)); }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// See `economy::apply_for`.
+pub fn apply_for(w: &mut World, p: PersonId, o: &Opening) -> bool {
+    let Some(f) = w.get_firm(o.firm) else { return false };
+    if !f.open { return false; }
+    w.firms[o.firm.ix()].ext.skill(o.skill).applied_today += 1;
+    let f = &w.firms[o.firm.ix()];
+    if f.wants(o.skill) == 0 || !qualifies(w, o.firm, p, o.skill) { return false; }
+    // The firm pays a learner less, by how far they fall short of a fair hand.
+    let m = w.skill_of(p, o.skill);
+    let mut wage = f.wage_of(o.skill).unwrap_or(o.wage) * (efficiency(w, o.skill, m) / efficiency(w, o.skill, 0.67)).clamp(0.5, 1.2);
+    let site = f.sites.first().copied().unwrap_or(BuildingId(0));
+    let place = w.get_building(site).map(|b| b.place).unwrap_or(w.map.heart);
+    let manager = f.manager;
+    // The law on wages: the manager keeps to a floor or does not.
+    if let Some(b) = crate::law::price_bounds(w, Priced::Wage(Some(o.skill)), p, wage, place) {
+        if wage < b.min || wage > b.max {
+            let bound = wage.clamp(b.min, b.max);
+            let v = match manager { Some(m) => crate::law::price_breach(w, m, &b, Priced::Wage(Some(o.skill)), wage, (wage - bound).abs() * 40.0, place), None => crate::law::Verdict::Refrained(b.statute) };
+            match v { crate::law::Verdict::Refrained(_) => wage = bound, crate::law::Verdict::Stopped(_) => return false, _ => {} }
+        }
+    }
+    let hours = hours_a_day(&o.terms);
+    let work = Act::new(Action::Work, place, wage * hours * 5.0).work(o.skill, wage, hours).firm(o.firm);
+    if !crate::law::attempt(w, p, &work).proceeds() { return false; }
+    if let Some(m) = manager {
+        if m != p {
+            let mut act = Act::new(Action::Employ, place, wage * hours * 5.0).work(o.skill, wage, hours).firm(o.firm).other(p);
+            act.building = Some(site);
+            if !crate::law::attempt(w, m, &act).proceeds() { return false; }
+        }
+    }
+    // Leave what this replaces.
+    let day = w.day();
+    let clash: Vec<FirmId> = w.persons[p.ix()].jobs.iter().filter(|e| e.terms.clashes(&o.terms, day) || o.terms.clashes(&e.terms, day)).map(|e| e.firm).collect();
+    if clash.iter().any(|f| w.persons[p.ix()].jobs.iter().any(|e| e.firm == *f && e.owner)) { return false; }
+    for c in clash { super::leave_engagement(w, p, c, "left for better pay"); }
+    if !super::engage(w, o.firm, p, o.skill, o.terms, wage, false) { return false; }
+    let f = &mut w.firms[o.firm.ix()];
+    if let Some(e) = f.wanted.iter_mut().find(|(s, _)| *s == o.skill) { e.1 = e.1.saturating_sub(1); }
+    f.wanted.retain(|(_, n)| *n > 0);
+    f.ext.skill(o.skill).unfilled = 0;
+    crate::law::emit(w, crate::statute::EventKind::Hire, p);
+    let (fname, role) = (w.firms[o.firm.ix()].name.clone(), w.codex.role_of(o.skill).to_string());
+    w.note(p, "work", format!("Taken on at {} as a {} at {:.2} an hour.", fname, role, wage));
+    if let Some(m) = manager { if m != p { let who = w.persons[p.ix()].full_name(); w.note(m, "work", format!("Took on {} as a {}.", who, role)); } }
+    true
+}
+
+/// See `economy::best_gig`.
+pub fn best_gig(w: &World, p: PersonId) -> Option<GigId> {
+    let per = w.get_person(p)?;
+    if !per.present || !w.is_adult(p) { return None; }
+    let day = w.day();
+    let reserve = reservation_wage(w, p);
+    let mut best: Option<(f32, GigId)> = None;
+    // Bounded by the day's postings.
+    for g in w.gigs.iter().filter(|g| g.day == day && g.taker.is_none()) {
+        if g.skill != w.codex.common && w.skill_of(p, g.skill) < 0.25 { continue; }
+        let t = Terms::Casual { day, from: g.from, slots: g.slots };
+        if per.jobs.iter().any(|e| e.terms.clashes(&t, day) || t.clashes(&e.terms, day)) { continue; }
+        if (g.from as u32) < w.slot_of_day() { continue; }
+        let hours = g.slots as f32 / SLOTS_PER_HOUR as f32;
+        let walk = w.travel_slots(per.loc, g.place) as f32 / SLOTS_PER_HOUR as f32;
+        let per_hour = net(w, p, g.pay / hours.max(0.25), hours) * hours / (hours + walk);
+        if per_hour < reserve { continue; }
+        if best.is_none_or(|b| per_hour > b.0) { best = Some((per_hour, g.id)); }
+    }
+    best.map(|b| b.1)
+}
+
+/// The day's close: each firm pays its hands for the slots worked today, as far as its till goes, through
+/// `law::pay_income`; then the payroll levy. What it cannot pay it owes, and those unpaid for days leave.
+/// Walks each firm's staff.
+pub fn payroll(w: &mut World) {
+    for fi in 0..w.firms.len() {
+        if w.firms[fi].staff.is_empty() { continue; }
+        let firm = FirmId(fi as u32);
+        let staff = w.firms[fi].staff.clone();
+        let mut paid_total = 0.0;
+        let mut leavers = Vec::new();
+        for p in staff {
+            let per = &w.persons[p.ix()];
+            let mut due = 0.0;
+            for (i, e) in per.jobs.iter().enumerate() {
+                if e.firm != firm || e.owner { continue; }
+                let slots = per.work.slots_today.iter().find(|(j, _)| *j as usize == i).map(|(_, s)| *s).unwrap_or(0);
+                due += e.wage * slots as f32 / SLOTS_PER_HOUR as f32;
+            }
+            if due <= 0.0 { continue; }
+            // What `pay_income` returns is net of withholding: what left the till is the gross paid.
+            let before = w.firms[fi].cash;
+            crate::law::pay_income(w, Owner::Firm(firm), p, due, IncomeKind::Wage);
+            let gross_paid = (before - w.firms[fi].cash).max(0.0);
+            paid_total += gross_paid;
+            let short = (due - gross_paid).max(0.0);
+            let ws = &mut w.persons[p.ix()].work;
+            if short > 0.01 * due { ws.unpaid_days += 1; w.firms[fi].ext.wages_owed += short; } else { ws.unpaid_days = 0; }
+            if w.persons[p.ix()].work.unpaid_days >= 3 { leavers.push(p); }
+        }
+        w.firms[fi].today.wages += paid_total;
+        if paid_total > 0.0 {
+            let tax = crate::law::payroll_tax(w, firm, paid_total);
+            w.firms[fi].today.tax += tax;
+        }
+        for p in leavers {
+            w.persons[p.ix()].work.unpaid_days = 0;
+            super::leave_engagement(w, p, firm, "went unpaid");
+            w.note(p, "work", "Gave up working where the wages had not been paid.");
+        }
+    }
+}
+
+/// Owed wages are paid off first, when a till has coin again.
+pub fn pay_arrears(w: &mut World, firm: FirmId) {
+    let f = &w.firms[firm.ix()];
+    let owed = f.ext.wages_owed;
+    if owed <= 0.0 || f.cash <= 0.0 { return; }
+    // Paid to the hands still there, shared as they stand; arrears to those gone are written off.
+    let staff: Vec<PersonId> = f.staff.iter().copied().filter(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == firm && !e.owner)).collect();
+    let pay = owed.min(f.cash * 0.5);
+    w.firms[firm.ix()].ext.wages_owed = 0.0;
+    if staff.is_empty() { return; }
+    let each = pay / staff.len() as f32;
+    let mut total = 0.0;
+    for p in staff { total += crate::law::pay_income(w, Owner::Firm(firm), p, each, IncomeKind::Wage); }
+    w.firms[firm.ix()].today.wages += total;
+    w.firms[firm.ix()].ext.wages_owed = (owed - pay).max(0.0);
+}
+
+/// Let go the most recently taken-on hand in a craft who is neither owner nor manager. False if there is none.
+pub fn lay_off(w: &mut World, firm: FirmId, skill: SkillId, why: &str) -> bool {
+    let f = &w.firms[firm.ix()];
+    let mut pick: Option<(i32, PersonId)> = None;
+    for p in &f.staff {
+        if Some(*p) == f.manager { continue; }
+        for e in w.persons[p.ix()].jobs.iter().filter(|e| e.firm == firm && e.skill == skill && !e.owner) {
+            if pick.is_none_or(|(d, q)| e.since > d || (e.since == d && p.0 > q.0)) { pick = Some((e.since, *p)); }
+        }
+    }
+    let Some((_, p)) = pick else { return false };
+    let name = w.firms[firm.ix()].name.clone();
+    super::leave_engagement(w, p, firm, why);
+    w.note(p, "work", format!("Let go by {}: {}.", name, why));
+    true
+}

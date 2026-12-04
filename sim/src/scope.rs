@@ -45,15 +45,18 @@ pub const PERSON_VARS: [&str; 51] = [
 /// `skill("craft")` (mastery 0..1), `works_as("craft")`, `party_seats_share("body")` (share of that body's seats held by their party).
 pub const PERSON_FUNCS: [&str; 8] = ["has", "holds", "member", "score", "tested", "skill", "works_as", "party_seats_share"];
 pub const HOUSEHOLD_VARS: [&str; 16] = ["id", "name", "size", "adults", "children", "money", "wealth", "wealth_rank", "wealth_percentile", "housing", "district", "units_owned", "parcels_owned", "deposits", "debt", "head"];
-pub const FIRM_VARS: [&str; 18] = ["id", "name", "kind", "staff", "sites", "lines", "stations", "cash", "profit", "revenue", "payroll", "age_days", "district", "is_bank", "is_agency", "open", "debt", "owner"];
+pub const FIRM_VARS: [&str; 20] = ["id", "name", "kind", "staff", "sites", "lines", "stations", "cash", "profit", "revenue", "payroll", "age_days", "district", "is_bank", "is_agency", "open", "debt", "owner",
+    // law: what a bank owes its depositors, and its till over that (1000 when it owes nothing): for reserve requirements.
+    "deposits", "reserve"];
 /// `makes("good")`, `sells("good")`, `runs("recipe")`, `share_of_market("good")` (0..1 of yesterday's sales), `stock("good")`, `engages("craft")` (how many).
 pub const FIRM_FUNCS: [&str; 6] = ["makes", "sells", "runs", "share_of_market", "stock", "engages"];
 pub const PARCEL_VARS: [&str; 24] = [
     "id", "x", "y", "width", "depth", "area", "district", "owner_type", "owner", "land_value", "is_vacant", "building", "building_class", "building_value", "storeys", "units",
     "vacant_units", "is_let", "condition", "zone", "height", "distance", "is_public", "firms",
 ];
-/// `resource("name")`: how much of a resource lies in the parcel.
-pub const PARCEL_FUNCS: [&str; 1] = ["resource"];
+/// `resource("name")`: how much of a resource lies in the parcel. `near("class or type", tiles)` (law): how many
+/// standing buildings of that class ("dwelling") or type lie within so many tiles of it (default 8), not counting its own.
+pub const PARCEL_FUNCS: [&str; 2] = ["resource", "near"];
 pub const ACT_VARS: [&str; 30] = [
     "action", "good", "good_class", "vice", "recipe", "practice", "building", "skill", "price", "quantity", "amount", "place", "place_name", "place_type", "place_class", "place_district",
     "place_ward", "place_owner", "place_public", "hours_today", "act_wage", "units_owned", "share_of_market", "property_value", "worker", "subject", "firm", "parcel", "is_rite", "outdoors",
@@ -324,6 +327,8 @@ fn firm_var(w: &World, fid: FirmId, path: &[String]) -> Option<Value> {
         "is_agency" => f.is_agency().into(),
         "open" => f.open.into(),
         "debt" => debt_of(w, &f.loans, Owner::Firm(fid)).into(),
+        "deposits" => f.bank.as_ref().map(|b| b.owed()).unwrap_or(0.0).into(),
+        "reserve" => { let owed = f.bank.as_ref().map(|b| b.owed()).unwrap_or(0.0); (if owed > 1e-3 { f.cash / owed } else { 1000.0 }).into() }
         _ => return None,
     })
 }
@@ -396,8 +401,24 @@ fn parcel_var(w: &World, id: ParcelId, path: &[String]) -> Option<Value> {
 fn parcel_call(w: &World, id: ParcelId, name: &str, args: &[Value]) -> Option<Value> {
     match name {
         "resource" => Some(w.codex.resource_named(arg0(args)).and_then(|r| w.parcels.get(id.ix()).map(|p| p.deposit(r))).unwrap_or(0.0).into()),
+        "near" => Some(near(w, id, arg0(args), args.get(1).map(|v| v.num() as f32).filter(|r| *r > 0.0).unwrap_or(8.0)).into()),
         _ => town_call(w, name, args),
     }
+}
+
+/// How many standing buildings of a class or type (by name) stand within `radius` tiles (centre to centre) of a
+/// parcel, its own building not counted. Walks the buildings: for zoning and seizures at enactment, not per slot.
+pub fn near(w: &World, parcel: ParcelId, what: &str, radius: f32) -> u32 {
+    let Some(pc) = w.parcels.get(parcel.ix()) else { return 0 };
+    let class = crate::codex::BuildingClass::from_name(what);
+    let kind = w.codex.building_named(what);
+    if class.is_none() && kind.is_none() { return 0; }
+    let c = pc.rect.centre();
+    let r2 = radius * radius;
+    w.buildings.iter().filter(|b| b.standing && Some(b.id) != pc.building).filter(|b| {
+        let t = w.codex.buildings.get(b.kind.ix());
+        Some(b.kind) == kind || t.is_some_and(|t| Some(t.class) == class)
+    }).filter(|b| { let d = b.rect.centre(); let (dx, dy) = ((d.0 - c.0) as f32, (d.1 - c.1) as f32); dx * dx + dy * dy <= r2 }).count() as u32
 }
 
 /// A piece of land and what stands on it. `owner.*` reads whoever answers for its owner, as a person.
