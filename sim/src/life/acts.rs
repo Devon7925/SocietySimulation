@@ -244,7 +244,7 @@ fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<P
     }
     // Company kept: the friend visited is glad of it; among others, acquaintance grows.
     if company != Company::Alone {
-        if let Some(h) = host.filter(|h| w.persons.get(h.ix()).is_some_and(|x| x.loc == loc)) {
+        if let Some(h) = host.filter(|h| w.persons.get(h.ix()).is_some_and(|x| x.loc == loc && matches!(x.activity, Activity::Idle | Activity::Practice(_)))) {
             let gift: f32 = yields[..ny].iter().filter(|(x, _)| *x == Want::Company).map(|(_, y)| *y).sum::<f32>() * 0.6;
             super::add_want(w, h, Want::Company, gift);
             befriend(w, p, h, 0.06);

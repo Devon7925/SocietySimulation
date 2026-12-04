@@ -199,6 +199,8 @@ pub struct Mind {
     /// Want levels summed over the slots since the morning, and the slots summed.
     pub sums: [f32; N_WANT],
     pub ticks: u32,
+    /// The slot to which `sums` run (they may run past `wants_at`: the night's tally reads without catching up).
+    pub summed_to: u32,
     /// Slots of the day that were their own (not at work, compelled or locked up).
     pub free: u16,
     /// Custom kept lately: rites done (fades).
@@ -267,6 +269,22 @@ fn level_at(per: &Person, want: Want, slot: u32, fall: &[f32; N_WANT]) -> f32 {
     (per.wants[i] - fall[i] * per.want_rate(want, slot) * days).clamp(0.0, 100.0)
 }
 
+/// Add to the day's sums the stretch since they were last written, reading each want where it stands (it falls in
+/// a straight line from `wants_at`) without bringing the person up to date. The night's tally calls this for
+/// everyone; `catch_up` for one.
+pub(crate) fn tally(per: &mut Person, slot: u32, fall: &[f32; N_WANT]) {
+    let from = per.wants_at.max(per.mind.summed_to);
+    if slot <= from { return; }
+    let mut add = [0.0f32; N_WANT];
+    for want in ALL_WANTS {
+        let i = want as usize;
+        add[i] = 0.5 * (level_at(per, want, from, fall) + level_at(per, want, slot, fall)) * (slot - from) as f32;
+    }
+    for i in 0..N_WANT { per.mind.sums[i] += add[i]; }
+    per.mind.ticks += slot - from;
+    per.mind.summed_to = slot;
+}
+
 /// Bring a person up to date: write their wants forward to this slot and drop doses that have worn off. Called by
 /// the engine just before `next`, and by anything about to change a want (a practice's yield, a cure, a blow).
 /// Never called for everyone at once. REAL.
@@ -275,14 +293,11 @@ pub fn catch_up(w: &mut World, p: PersonId) {
     let Some(per) = w.persons.get_mut(p.ix()) else { return };
     if per.wants_at >= slot && per.doses.iter().all(|d| d.until > slot) { return; }
     // The day as lived: each want's mean over the interval (it falls in a straight line) goes into the day's sums.
-    let span = slot.saturating_sub(per.wants_at);
+    tally(per, slot, &fall);
     for want in ALL_WANTS {
         let i = want as usize;
-        let now = level_at(per, want, slot, &fall);
-        per.mind.sums[i] += 0.5 * (per.wants[i] + now) * span as f32;
-        per.wants[i] = now;
+        per.wants[i] = level_at(per, want, slot, &fall);
     }
-    per.mind.ticks += span;
     per.wants_at = slot;
     per.doses.retain(|d| d.until > slot);
 }
@@ -559,6 +574,9 @@ pub fn start_of_day(w: &mut World) {
 /// people is allowed here. REAL.
 pub fn end_of_day(w: &mut World) {
     if w.life.standin { standin::night(w); }
+    // The day's sums run to its end for everyone (read, not caught up: those held are not touched).
+    let (slot, fall) = (w.slot, w.codex.want_fall);
+    for per in w.persons.iter_mut().filter(|p| p.present) { tally(per, slot, &fall); }
     voice::evening_notes(w);
     wellbeing::nightly(w);
     opinion::nightly(w);

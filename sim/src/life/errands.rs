@@ -589,7 +589,8 @@ pub fn host_to_visit(w: &World, p: PersonId) -> Option<(PersonId, PlaceId)> {
         let Some(o) = w.persons.get(f.id.ix()) else { continue };
         if !o.present || o.household == per.household { continue; }
         let Some(home) = w.home_of(f.id) else { continue };
-        if o.loc != home || o.travel.is_some() { continue; }
+        // At home and at liberty to receive (not asleep, not held to something).
+        if o.loc != home || o.travel.is_some() || !matches!(o.activity, Activity::Idle | Activity::Practice(_)) { continue; }
         let s = f.affinity / (1.0 + 0.01 * super::index::dist(w, per.loc, home) as f32);
         if best.is_none_or(|b| s > b.0) { best = Some((s, f.id, home)); }
     }

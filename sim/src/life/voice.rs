@@ -169,7 +169,8 @@ pub fn muse(w: &mut World, p: PersonId) {
     if w.is_fork() { return; }
     let per = &w.persons[p.ix()];
     let h = &w.households[per.household.ix()];
-    let lv = per.wants;
+    let mut lv = [0.0; N_WANT];
+    for want in ALL_WANTS { lv[want as usize] = super::want_now(w, p, want); }
     let v = vary(w, p, 3);
     let adult = w.is_adult(p);
     let text: String = if lv[Want::Sustenance as usize] < 20.0 {

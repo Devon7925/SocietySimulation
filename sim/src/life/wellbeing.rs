@@ -212,8 +212,7 @@ pub fn tend_friendships(w: &mut World) {
 pub fn nightly(w: &mut World) {
     let day = w.day();
     let n = w.persons.len();
-    // Everyone brought up to date, so that the day's sums run to the end of it.
-    for i in 0..n { if w.persons[i].present { super::catch_up(w, PersonId(i as u32)); } }
+    // (The day's sums were run to its end by `end_of_day`, without catching anyone up.)
     // What changed in each person's own circumstances today.
     for i in 0..n {
         if !w.persons[i].present { continue; }
