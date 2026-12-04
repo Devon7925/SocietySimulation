@@ -2,7 +2,7 @@
 //! banks, and what it costs per person-day.
 use society::economy::{self, synth};
 use society::types::*;
-use society::codex::Want;
+use society::codex::{GoodClass, Want};
 
 fn run(seed: u64, people: u32, days: u32, show: bool) -> (World, synth::Synth, Vec<synth::Reading>) {
     let (mut w, mut s) = synth::build(seed, people);
@@ -23,7 +23,7 @@ fn run(seed: u64, people: u32, days: u32, show: bool) -> (World, synth::Synth, V
         }
         rows.push(r);
     }
-    assert!((w.coin() - coin0 - w.flows.net()).abs() < 1.0, "coin made or lost outside its doors: {} vs {}", w.coin() - coin0, w.flows.net());
+    assert!((w.coin() - coin0 - w.flows.net()).abs() < slack(&w), "coin made or lost outside its doors: {} vs {}", w.coin() - coin0, w.flows.net());
     (w, s, rows)
 }
 
@@ -150,4 +150,126 @@ fn chronicle() {
         let g = w.codex.good(rec.outputs[0].0);
         println!("{:>6.2} st {:<28} perish {:.3} season {:?} oh {:.1} class {:?}", r.1 * 2.0, rec.name, g.perish, rec.season, rec.overhead_hours, g.class);
     }
+}
+
+// ------------------------------------------------------------------ stability over seeds and shocks
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shock { None, ShutBiggest, HalveHarvest, DoubleLevy }
+
+/// The day the shocks fall (the first of the second year) and the length of the run.
+const SHOCK_DAY: i32 = 28;
+const DAYS: u32 = 56;
+
+fn mean(rows: &[synth::Reading], from: i32, to: i32, f: impl Fn(&synth::Reading) -> f32) -> f32 {
+    let xs: Vec<f32> = rows.iter().filter(|r| r.day >= from && r.day < to).map(f).collect();
+    xs.iter().sum::<f32>() / xs.len().max(1) as f32
+}
+
+/// The recipes whose output is a raw good that comes with the season: the harvest, found by property.
+fn harvests(w: &World) -> Vec<usize> {
+    w.codex.recipes.iter().enumerate().filter(|(_, r)| {
+        let g = w.codex.good(r.outputs[0].0);
+        let hi = r.season.iter().cloned().fold(0.0f32, f32::max);
+        let lo = r.season.iter().cloned().fold(f32::INFINITY, f32::min);
+        g.class == GoodClass::Raw && !r.season.is_empty() && hi > 1.2 * lo.max(1e-3)
+    }).map(|(i, _)| i).collect()
+}
+
+fn shocked(seed: u64, people: u32, shock: Shock) -> (Vec<synth::Reading>, World) {
+    let (mut w, mut s) = synth::build(seed, people);
+    let coin0 = w.coin();
+    let base_levy = s.levy;
+    let crops = harvests(&w);
+    let mut halved: Vec<(usize, Vec<(GoodId, f32)>)> = Vec::new();
+    let mut rows = Vec::new();
+    for _ in 0..DAYS {
+        let d = w.day();
+        if d == SHOCK_DAY {
+            match shock {
+                Shock::None => {}
+                Shock::ShutBiggest => {
+                    // The firm that took most yesterday among those making things households eat or use up.
+                    let f = w.firms.iter().filter(|f| f.open && !f.is_agency() && f.lines.iter().any(|l| w.codex.good(w.codex.recipe(l.recipe).outputs[0].0).class == GoodClass::Consumable)).max_by(|a, b| a.yesterday.revenue.total_cmp(&b.yesterday.revenue)).map(|f| f.id);
+                    if let Some(f) = f { economy::close_firm(&mut w, f, "a test shut it"); }
+                }
+                Shock::HalveHarvest => {
+                    for &i in &crops { let r = &mut w.codex.recipes[i]; halved.push((i, r.outputs.clone())); for o in r.outputs.iter_mut() { o.1 *= 0.5; } }
+                }
+                Shock::DoubleLevy => s.levy = 2.0 * base_levy,
+            }
+        }
+        // The harvest is short for a fortnight, then the land yields as before.
+        if d == SHOCK_DAY + 14 { for (i, o) in halved.drain(..) { w.codex.recipes[i].outputs = o; } }
+        synth::day(&mut w, &mut s);
+        rows.push(synth::read(&w, &s, coin0));
+    }
+    assert!((w.coin() - coin0 - w.flows.net()).abs() < slack(&w), "seed {seed} {shock:?}: coin made or lost outside its doors");
+    (rows, w)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Settled { prices: f32, employed: f32, fed: f32, coin: f32, wage: f32, drift: f32 }
+
+fn settled(rows: &[synth::Reading]) -> Settled {
+    let (a, b) = (DAYS as i32 - 14, DAYS as i32 + 1);
+    Settled {
+        prices: mean(rows, a, b, |r| r.prices),
+        employed: mean(rows, a, b, |r| r.employed),
+        fed: mean(rows, a, b, |r| r.fed),
+        coin: mean(rows, a, b, |r| r.coin),
+        wage: mean(rows, a, b, |r| r.wage),
+        // How far prices moved between the last two weeks (a trend still running shows here).
+        drift: mean(rows, a + 7, b, |r| r.prices) / mean(rows, a, a + 7, |r| r.prices).max(1e-3) - 1.0,
+    }
+}
+
+/// Twelve towns (three in a debug build), each run two years as founded and again with each shock at the
+/// turn of the year; the second year's last fortnight is compared with the unshocked town's.
+#[test]
+fn stability_over_seeds_and_shocks() {
+    let seeds: Vec<u64> = if cfg!(debug_assertions) { (1..=3).collect() } else { (1..=12).collect() };
+    let shocks = [Shock::None, Shock::ShutBiggest, Shock::HalveHarvest, Shock::DoubleLevy];
+    let results: Vec<(u64, Vec<Settled>, Vec<String>)> = std::thread::scope(|sc| {
+        let hs: Vec<_> = seeds.iter().map(|&seed| sc.spawn(move || {
+            let mut out = Vec::new();
+            let mut bad = Vec::new();
+            for sh in shocks {
+                let (rows, w) = shocked(seed, 2000, sh);
+                bad.extend(society::testkit::check(&w).into_iter().map(|m| format!("seed {seed} {sh:?}: {m}")));
+                out.push(settled(&rows));
+            }
+            (seed, out, bad)
+        })).collect();
+        hs.into_iter().map(|h| h.join().expect("a town panicked")).collect()
+    });
+    println!("seed | shock        | prices employed   fed  coin  wage  drift");
+    for (seed, out, _) in &results {
+        for (k, s) in out.iter().enumerate() {
+            println!("{seed:>4} | {:<12} | {:>6.2} {:>8.2} {:>5.2} {:>5.2} {:>5.2} {:>+6.3}", format!("{:?}", shocks[k]), s.prices, s.employed, s.fed, s.coin, s.wage, s.drift);
+        }
+    }
+    for (seed, out, bad) in &results {
+        assert!(bad.is_empty(), "{bad:?}");
+        let base = out[0];
+        // The town as founded settles: prices within a band of the plan's, most at work, most fed, coin held.
+        assert!(base.prices > 0.6 && base.prices < 2.2, "seed {seed}: prices settled at {:.2} of the founding's", base.prices);
+        assert!(base.employed > 0.5, "seed {seed}: only {:.2} at work", base.employed);
+        assert!(base.fed > 0.55, "seed {seed}: only {:.2} fed", base.fed);
+        assert!(base.coin > 0.8 && base.coin < 1.3, "seed {seed}: coin at {:.2} of the founding's", base.coin);
+        assert!(base.drift.abs() < 0.15, "seed {seed}: prices still running ({:+.3} a week)", base.drift);
+        // Each shock is got over: a fortnight to a month on, the town is near where it would have been.
+        for (k, s) in out.iter().enumerate().skip(1) {
+            assert!((s.prices / base.prices - 1.0).abs() < 0.3, "seed {seed} {:?}: prices {:.2} against {:.2}", shocks[k], s.prices, base.prices);
+            assert!((s.employed - base.employed).abs() < 0.12, "seed {seed} {:?}: employment {:.2} against {:.2}", shocks[k], s.employed, base.employed);
+            assert!(s.fed > base.fed - 0.2, "seed {seed} {:?}: fed {:.2} against {:.2}", shocks[k], s.fed, base.fed);
+        }
+    }
+}
+
+/// What the books may be out by from rounding alone: `Flows` keeps its running totals in f32, so each door's
+/// total carries an error of a few parts in ten million of its size per entry.
+fn slack(w: &World) -> f64 {
+    let f = &w.flows;
+    1.0 + 2e-4 * (f.trade_in as f64 + f.trade_out as f64 + f.gate_in as f64 + f.gate_out as f64 + f.minted as f64 + f.lost as f64)
 }

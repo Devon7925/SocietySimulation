@@ -437,8 +437,8 @@ pub fn close_firm(w: &mut World, firm: FirmId, why: &str) {
         let ln = w.loans[l.ix()].clone();
         if ln.closed || ln.borrower != Owner::Firm(firm) { continue; }
         repay(w, l, ln.principal + ln.accrued);
-        let ln = &mut w.loans[l.ix()];
-        if !ln.closed { ln.closed = true; }
+        // What the till could not cover the lender loses (taking what was pledged, if anything was).
+        if !w.loans[l.ix()].closed { bank::default(w, l); }
     }
     if let Owner::Household(h) = principal {
         let stock: Vec<(usize, f32)> = w.firms[firm.ix()].stock.iter().enumerate().filter(|(_, q)| **q > 0.0).map(|(g, q)| (g, *q)).collect();
