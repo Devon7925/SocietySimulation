@@ -264,10 +264,13 @@ fn deaths_rise_with_age_and_fall_with_health() {
 /// the young; and in a harsh town (wants kept low, health with them) more die, the old above all.
 #[test]
 fn deaths_by_age_in_a_decade() {
+    // Pooled over a few towns: one town of 600 has too few old deaths in a decade to tell a 30% difference from
+    // chance (single seeds range from 1.2 to 2.4 times the decent town's rate among the old).
     let rates = |fare: Fare| {
-        let mut t = town(21, 600, fare);
         let mut at_risk = [0u64; 3];
         let mut died = [0u64; 3];
+        for seed in [21, 3, 5] {
+        let mut t = town(seed, 600, fare);
         for _ in 0..10 * YEAR {
             let day = t.w.day();
             let alive: Vec<(PersonId, usize)> = t.w.persons.iter().filter(|p| p.present).map(|p| (p.id, match p.age_on(day) { a if a < 40.0 => 0, a if a < 60.0 => 1, _ => 2 })).collect();
@@ -276,6 +279,7 @@ fn deaths_by_age_in_a_decade() {
             for (p, b) in &alive { if !t.w.persons[p.ix()].alive { died[*b] += 1; } }
         }
         sound(&t);
+        }
         [0, 1, 2].map(|b| died[b] as f32 / at_risk[b].max(1) as f32 * YEAR as f32)
     };
     let decent = rates(DECENT);
