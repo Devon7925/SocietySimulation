@@ -864,6 +864,24 @@ pub fn lend(w: &mut World, lender: Owner, borrower: Owner, principal: f32, rate:
     Some(id)
 }
 
+// integration:
+/// Hand a debt to another: `to` owes it from now on, on the same terms (an heir taking on the debts of an estate,
+/// a buyer taking on a pledged house's loan). No coin moves. False if there is no such open loan, or `to` is
+/// nobody, the lender, the borrower already, or not in the world. REAL.
+pub fn assign_loan(w: &mut World, loan: LoanId, to: Owner) -> bool {
+    let Some(l) = w.get_loan(loan) else { return false };
+    if l.closed || to == Owner::None || to == l.lender || to == l.borrower { return false; }
+    let exists = match to { Owner::Household(h) => h.ix() < w.households.len(), Owner::Firm(f) => f.ix() < w.firms.len(), Owner::State(j) => j.ix() < w.polity.jurisdictions.len(), Owner::None => false };
+    if !exists { return false; }
+    let from = l.borrower;
+    match from { Owner::Household(h) => w.households[h.ix()].loans.retain(|x| *x != loan), Owner::Firm(f) => w.firms[f.ix()].loans.retain(|x| *x != loan), _ => {} }
+    match to { Owner::Household(h) => w.households[h.ix()].loans.push(loan), Owner::Firm(f) => w.firms[f.ix()].loans.push(loan), _ => {} }
+    let l = &mut w.loans[loan.ix()];
+    l.borrower = to;
+    l.missed = 0;
+    true
+}
+
 /// Pay toward a loan: up to `amount` from the borrower to the lender, interest first (as `Interest` income to a
 /// lending household's head through `law::pay_income`, by plain transfer to a firm or a treasury), the rest off
 /// the principal; closes the loan when nothing is owed. Returns what was paid. (Interest runs nightly into

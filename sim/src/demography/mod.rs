@@ -445,6 +445,23 @@ mod tests {
         assert_eq!(w.demo.deaths, 1);
     }
 
+    /// The last of a household dies owing: the debt passes to the heirs (`economy::assign_loan`), on its terms.
+    #[test]
+    fn a_debt_passes_to_the_heirs() {
+        let (mut w, t) = tiny_world();
+        let tenants = w.person(t.tenant).household;
+        let heirs = w.person(t.elder).household;
+        w.persons[t.tenant.ix()].mother = Some(t.elder);
+        let loan = crate::economy::lend(&mut w, Owner::Firm(t.bank), Owner::Household(tenants), 20.0, 0.001, 2.0, None).expect("the bank lends");
+        die(&mut w, t.two_jobs, "a test");
+        die(&mut w, t.tenant, "a test");
+        let l = w.loans[loan.ix()].clone();
+        assert!(!l.closed && l.borrower == Owner::Household(heirs) && (l.principal - 20.0).abs() < 1e-3);
+        assert!(w.household(heirs).loans.contains(&loan) && !w.household(tenants).loans.contains(&loan));
+        assert!(!crate::economy::assign_loan(&mut w, loan, Owner::Firm(t.bank)), "not to the lender");
+        assert!(check(&w).is_empty(), "{:?}", check(&w));
+    }
+
     /// Leaving a marriage is its own act before the law (`Action::Divorce`), not a marriage of negative worth: a ban on
     /// it is not a ban on marrying, nor the other way about.
     #[test]
