@@ -245,3 +245,31 @@ fn wellbeing_estimators_answer_large_decisions() {
 }
 
 
+
+/// A town founded by `worldgen` with every module real, of ordinary means: over four weeks most of its people
+/// end the day fed, the larders are not left bare for long, and hunger, where it comes, is not the town's lot.
+/// (Lean seasons of a staple are felt: the test asks for most, not all, and for no long famine.)
+#[test]
+fn a_founded_town_of_ordinary_means_stays_mostly_fed() {
+    let mut w = society::worldgen::generate(2, &Settings { population: 300, ..Settings::default() });
+    let (mut sum, mut n, mut worst_run, mut run) = (0.0f32, 0.0f32, 0u32, 0u32);
+    for day in 1..=28u32 {
+        let mut fed = 1.0;
+        for _ in 0..SLOTS_PER_DAY {
+            // At 22:00: the share of those present whose sustenance is above hunger.
+            if w.slot % SLOTS_PER_DAY == 88 {
+                let present: Vec<PersonId> = w.persons.iter().filter(|p| p.present).map(|p| p.id).collect();
+                fed = present.iter().filter(|p| life::want_now(&w, **p, Want::Sustenance) >= 30.0).count() as f32 / present.len().max(1) as f32;
+            }
+            engine::step(&mut w);
+        }
+        if day > 7 { sum += fed; n += 1.0; }
+        if fed < 0.25 { run += 1; worst_run = worst_run.max(run); } else { run = 0; }
+    }
+    let mean = sum / n;
+    println!("fed at day's end, days 8-28: {mean:.3}; longest run of days under a quarter fed: {worst_run}");
+    assert!(mean > 0.5, "only {mean:.3} fed at the day's end");
+    assert!(worst_run <= 7, "a famine of {worst_run} days");
+    let bad = testkit::check(&w);
+    assert!(bad.is_empty(), "{bad:?}");
+}
