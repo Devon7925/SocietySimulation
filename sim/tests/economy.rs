@@ -273,3 +273,104 @@ fn slack(w: &World) -> f64 {
     let f = &w.flows;
     1.0 + 2e-4 * (f.trade_in as f64 + f.trade_out as f64 + f.gate_in as f64 + f.gate_out as f64 + f.minted as f64 + f.lost as f64)
 }
+
+// ------------------------------------------------------------------ market structure
+
+/// How a market in one good is set up for a run: how many of its makers are left standing at the founding,
+/// and what stands in the way of anyone else taking it up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Barrier { Open, NoPremises, Overhead }
+
+/// The good the harness works on, found by property: the consumable made by the most firms at the founding
+/// whose recipe draws on no particular ground.
+fn subject(w: &World) -> (GoodId, usize) {
+    let mut best: Option<(usize, GoodId, usize)> = None;
+    for (ri, r) in w.codex.recipes.iter().enumerate() {
+        let g = r.outputs[0].0;
+        if w.codex.good(g).class != GoodClass::Consumable || r.site.is_some() { continue; }
+        let n = w.firms.iter().filter(|f| f.open && f.lines.iter().any(|l| l.recipe.ix() == ri)).count();
+        if best.is_none_or(|b| n > b.0) { best = Some((n, g, ri)); }
+    }
+    let (_, g, r) = best.expect("a consumable made by somebody");
+    (g, r)
+}
+
+/// No premises to be had for the recipe's kind of building: every vacant unit there is given over to living
+/// in, and nothing of that kind is for sale.
+fn block_premises(w: &mut World, recipe: usize) {
+    let kind = w.codex.recipes[recipe].building;
+    for u in w.units.iter_mut() {
+        if u.tenure == Tenure::Vacant && w.buildings[u.building.ix()].kind == kind && !matches!(u.kind, UnitKind::Dwelling | UnitKind::Room) { u.kind = UnitKind::Dwelling; }
+    }
+    let for_sale: Vec<ParcelId> = w.housing.for_sale.clone();
+    for p in for_sale { if w.parcels[p.ix()].building.is_some_and(|b| w.buildings[b.ix()].kind == kind) { w.housing.for_sale.retain(|x| *x != p); } }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Structure { sellers: f32, entrants: u32, price: f32, cost: f32, sold: f32, wage: f32, employers: f32, profit: f32 }
+
+/// A town where only `keep` of the subject good's makers are left at the founding (`None`: all), run two years
+/// behind the barrier; the second year's last fortnight read.
+fn structure(seed: u64, keep: Option<usize>, barrier: Barrier) -> Structure {
+    let (mut w, mut s) = synth::build(seed, 2000);
+    let coin0 = w.coin();
+    let (g, r) = subject(&w);
+    let skill = w.codex.recipes[r].labour[0].0;
+    let makers: Vec<FirmId> = w.firms.iter().filter(|f| f.open && f.lines.iter().any(|l| l.recipe.ix() == r)).map(|f| f.id).collect();
+    if let Some(k) = keep { for f in makers.iter().skip(k) { economy::close_firm(&mut w, *f, "a test shut it"); } }
+    if barrier == Barrier::Overhead { w.codex.recipes[r].overhead_hours = w.codex.recipes[r].overhead_hours.max(1.0) * 12.0; }
+    let first = makers.iter().take(keep.unwrap_or(usize::MAX)).copied().collect::<Vec<_>>();
+    let mut acc = Structure::default();
+    let mut n = 0.0;
+    for _ in 0..DAYS {
+        if barrier == Barrier::NoPremises { block_premises(&mut w, r); }
+        synth::day(&mut w, &mut s);
+        if w.day() > DAYS as i32 - 14 {
+            let sellers: Vec<&Firm> = w.firms.iter().filter(|f| f.open && f.lines.iter().any(|l| l.recipe.ix() == r)).collect();
+            let cost: f32 = sellers.iter().filter_map(|f| f.ext.goods.iter().find(|b| b.good == g)).map(|b| b.cost).sum::<f32>() / sellers.len().max(1) as f32;
+            acc.sellers += sellers.len() as f32;
+            acc.price += w.stats.price[g.ix()];
+            acc.cost += cost;
+            acc.sold += w.stats.sold[g.ix()];
+            acc.profit += sellers.iter().map(|f| f.avg_profit).sum::<f32>() / sellers.len().max(1) as f32;
+            // The wage the subject's craft is paid by its makers, and how many firms employ the craft at all.
+            let ws: Vec<f32> = sellers.iter().filter_map(|f| f.wage_of(skill)).collect();
+            acc.wage += ws.iter().sum::<f32>() / ws.len().max(1) as f32;
+            acc.employers += w.firms.iter().filter(|f| f.open && f.staff.iter().any(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == f.id && e.skill == skill))).count() as f32;
+            n += 1.0;
+        }
+    }
+    assert!((w.coin() - coin0 - w.flows.net()).abs() < slack(&w), "coin made or lost outside its doors");
+    let entrants = w.firms.iter().filter(|f| f.open && !first.contains(&f.id) && f.lines.iter().any(|l| l.recipe.ix() == r) && keep.is_some()).count() as u32;
+    let k = 1.0 / n;
+    Structure { sellers: acc.sellers * k, entrants, price: acc.price * k, cost: acc.cost * k, sold: acc.sold * k, wage: acc.wage * k, employers: acc.employers * k, profit: acc.profit * k }
+}
+
+/// One maker, two, or all of them; with entry open, with no premises to be had, and with an overhead too
+/// large for a small newcomer. Prices over cost, the craft's wage, how many come in.
+#[test]
+fn market_structure_by_sellers_and_barriers() {
+    let seeds: Vec<u64> = if cfg!(debug_assertions) { vec![3] } else { vec![3, 5, 7] };
+    let cases: [(Option<usize>, Barrier); 7] = [
+        (None, Barrier::Open), (Some(2), Barrier::Open), (Some(2), Barrier::NoPremises), (Some(1), Barrier::Open),
+        (Some(1), Barrier::NoPremises), (Some(1), Barrier::Overhead), (None, Barrier::NoPremises),
+    ];
+    let rows: Vec<(u64, usize, Structure)> = std::thread::scope(|sc| {
+        let hs: Vec<_> = seeds.iter().flat_map(|&seed| cases.iter().enumerate().map(move |(i, (k, b))| (seed, i, *k, *b))).map(|(seed, i, k, b)| sc.spawn(move || (seed, i, structure(seed, k, b)))).collect();
+        hs.into_iter().map(|h| h.join().expect("a town panicked")).collect()
+    });
+    println!("seed | makers at founding | barrier    | sellers entrants | price  cost  p/cost  sold/day | wage employers | profit/day");
+    for (seed, i, s) in &rows {
+        let (k, b) = cases[*i];
+        println!("{seed:>4} | {:<18} | {:<10} | {:>7.1} {:>8} | {:>5.2} {:>5.2} {:>6.2} {:>9.1} | {:>4.2} {:>9.1} | {:>8.1}", k.map(|x| x.to_string()).unwrap_or("all".into()), format!("{b:?}"), s.sellers, s.entrants, s.price, s.cost, s.price / s.cost.max(1e-3), s.sold, s.wage, s.employers, s.profit);
+    }
+    for &seed in &seeds {
+        let get = |i: usize| rows.iter().find(|(s, j, _)| *s == seed && *j == i).map(|x| x.2).expect("ran");
+        let (many, mono_shut) = (get(0), get(4));
+        // A lone maker behind a wall prices further over its cost than many makers do.
+        assert!(mono_shut.price / mono_shut.cost.max(1e-3) > many.price / many.cost.max(1e-3), "seed {seed}: a sheltered monopoly marks up no more than many sellers");
+        // Behind the wall nobody comes in.
+        assert_eq!(get(4).entrants, 0, "seed {seed}: someone came in with no premises to be had");
+        assert_eq!(get(2).entrants, 0, "seed {seed}: someone came in with no premises to be had");
+    }
+}
