@@ -81,6 +81,10 @@ pub struct Loan {
     /// Repaid, written off or foreclosed: nothing more is owed.
     #[serde(default)]
     pub closed: bool,
+    // economy:
+    /// Interest run up since the last payment and not yet paid.
+    #[serde(default)]
+    pub accrued: f32,
 }
 
 /// The hours of an engagement. Slots of the day run 0..96; a stint that runs

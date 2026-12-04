@@ -1,0 +1,502 @@
+//! The manager's morning: what the law allows, what to charge, whom to take on or let go and at what wage,
+//! what to buy in, what to send out with the traders, what to do with the till.
+//!
+//! Every reckoning here is the firm's own: its sales and stock, what buyers asked for that it could not supply,
+//! its costs, its trials of price and wage. Nothing looks at how many others sell the good or hire the craft.
+//! A firm whose custom has nowhere else to go finds, by its trials, that custom barely falls when it charges
+//! more; a firm among many finds that it falls away at once. That is the whole of market power here.
+use super::book::*;
+use crate::codex::GoodClass;
+use crate::statute::{Action, Pricing};
+use crate::types::*;
+
+/// Days of sales a firm likes in stock before seasons and perishing are reckoned in.
+const COVER_DAYS: f32 = 4.0;
+/// A slow average over about a week.
+const SLOW: f32 = 1.0 / 7.0;
+
+/// One firm's morning. Bounded by its lines, goods, crafts and staff.
+pub fn plan(w: &mut World, firm: FirmId) {
+    if !w.firms[firm.ix()].open { return; }
+    turn_over_day(w, firm);
+    ensure_manager(w, firm);
+    conduct(w, firm);
+    let agency = w.firms[firm.ix()].is_agency();
+    let goods = sold_goods(w, firm);
+    for g in &goods { price(w, firm, *g); }
+    hire(w, firm);
+    buy_inputs(w, firm);
+    if !agency || !w.firms[firm.ix()].lines.is_empty() { super::labour::pay_arrears(w, firm); }
+    let caps = super::market::service_capacity(w, firm);
+    let f = &mut w.firms[firm.ix()];
+    f.ext.capacity = caps;
+    f.ext.served.clear();
+}
+
+/// Yesterday's tallies folded into the slow averages.
+fn turn_over_day(w: &mut World, firm: FirmId) {
+    let f = &mut w.firms[firm.ix()];
+    let y = f.yesterday;
+    let operated = y.produced > 0.0 || y.sold > 0.0 || y.wages > 0.0;
+    let profit = y.profit();
+    f.ext.loss_days = if operated && profit < 0.0 { f.ext.loss_days + 1 } else { f.ext.loss_days.saturating_sub(1) };
+    let costs = y.wages + y.input_cost + y.rent + y.interest + y.upkeep + y.tax;
+    f.ext.costs = if f.ext.costs <= 0.0 { costs } else { f.ext.costs + SLOW * (costs - f.ext.costs) };
+    let sold: Vec<(GoodId, f32)> = f.sold_yesterday.clone();
+    for b in f.ext.goods.iter_mut() {
+        let s = sold.iter().find(|(g, _)| *g == b.good).map(|(_, q)| *q).unwrap_or(0.0) + b.exported;
+        b.sales += SLOW * (s - b.sales);
+        b.lost += SLOW * (b.lost_today - b.lost);
+        b.made += SLOW * (b.made_today - b.made);
+        b.exported = 0.0;
+        b.made_today = 0.0;
+    }
+    for b in f.ext.skills.iter_mut() { b.applied_yesterday = b.applied_today; b.applied_today = 0; }
+    f.ext.exported_today = 0.0;
+    f.ext.stopped.clear();
+}
+
+/// Whoever runs the firm day to day: the manager while still engaged there; else an owner engaged there; else
+/// the longest-serving hand; for an agency, its head where the office is filled.
+fn ensure_manager(w: &mut World, firm: FirmId) {
+    let f = &w.firms[firm.ix()];
+    if let Some(m) = f.manager { if f.staff.contains(&m) || (f.is_agency() && w.persons[m.ix()].present) { return; } }
+    let head = if f.is_agency() { crate::public::head_of(w, firm) } else { None };
+    let pick = head.or_else(|| f.staff.iter().copied().find(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == firm && e.owner)))
+        .or_else(|| f.staff.iter().copied().min_by_key(|p| w.persons[p.ix()].jobs.iter().find(|e| e.firm == firm).map(|e| e.since).unwrap_or(i32::MAX)));
+    w.firms[firm.ix()].manager = pick;
+}
+
+/// Is working this line lawful, and if not, does the manager keep to the law? Asked once a morning per line,
+/// with what a day's work there is worth to the firm. A line the manager will not work is stopped for the day.
+fn conduct(w: &mut World, firm: FirmId) {
+    let Some(m) = w.firms[firm.ix()].manager else { return };
+    let lines = w.firms[firm.ix()].lines.clone();
+    let worth = w.firms[firm.ix()].avg_profit.max(0.0) + w.firms[firm.ix()].ext.costs * 0.2;
+    let mut stopped = Vec::new();
+    let mut illicit = None;
+    for l in lines {
+        let r = w.codex.recipe(l.recipe);
+        let good = r.outputs.first().map(|o| o.0);
+        let act = super::firm_act(w, firm, Action::Produce, l.site, good, Some(l.recipe), worth.max(0.01));
+        match crate::law::attempt(w, m, &act) {
+            crate::law::Verdict::Lawful => {}
+            crate::law::Verdict::Violated(s) => illicit = Some(s),
+            _ => stopped.push(l.recipe),
+        }
+    }
+    let f = &mut w.firms[firm.ix()];
+    f.ext.illicit = illicit;
+    f.ext.suspended = !f.lines.is_empty() && stopped.len() == f.lines.len();
+    f.ext.stopped = stopped;
+}
+
+/// What the firm sells: what its lines yield and whatever else it has posted a price for.
+fn sold_goods(w: &World, firm: FirmId) -> Vec<GoodId> {
+    let f = &w.firms[firm.ix()];
+    let mut out: Vec<GoodId> = f.price.iter().map(|(g, _)| *g).collect();
+    for l in &f.lines { for (g, _) in &w.codex.recipe(l.recipe).outputs { if !out.contains(g) { out.push(*g); } } }
+    out.retain(|g| Some(*g) != w.codex.lending || !f.is_bank());
+    out
+}
+
+/// The line that yields a good as its principal output (else as a by-product), if the firm runs one.
+fn line_for(w: &World, f: &Firm, g: GoodId) -> Option<Line> {
+    f.lines.iter().find(|l| w.codex.recipe(l.recipe).outputs.first().is_some_and(|o| o.0 == g)).or_else(|| f.lines.iter().find(|l| w.codex.recipe(l.recipe).outputs.iter().any(|o| o.0 == g))).copied()
+}
+
+/// Days of custom a firm wants in stock of a good: a few days; more ahead of a lean season of its line (as many
+/// days as the lean stretch runs, at most a season and a half); fewer for what perishes.
+pub fn cover_days(w: &World, f: &Firm, g: GoodId) -> f32 {
+    let def = w.codex.good(g);
+    let mut days = COVER_DAYS;
+    if let Some(l) = line_for(w, f, g) {
+        let r = w.codex.recipe(l.recipe);
+        let mean = season_mean(w, r).max(1e-3);
+        if season_now(w, r) >= 0.8 * mean {
+            // Count the days ahead until the line is lean, then the lean days after.
+            let today = w.day_of_year();
+            let mut lean = 0.0;
+            let mut started = false;
+            for k in 1..DAYS_PER_YEAR {
+                let m = season_on(w, r, today + k) / mean;
+                if m < 0.6 { started = true; lean += 1.0; } else if started { break; }
+            }
+            days += lean;
+        }
+    }
+    if def.perish > 0.0 { days = days.min((0.35 / def.perish).max(1.5)); }
+    days
+}
+
+/// The value to the firm of one more unit of a good: what its custom would bring at the margin (the price less
+/// what it would lose on the rest by selling more, as its trials have shown its custom answers), worth less the
+/// more it already has standing; or what the traders would give when they next call, less what perishes
+/// meanwhile, if that is more.
+pub fn margin_value(w: &World, f: &Firm, g: GoodId) -> f32 {
+    let Some(b) = f.ext.good_ref(g) else { return 0.0 };
+    let tax = crate::law::sale_tax_rate(w, f.id, g).clamp(0.0, 0.95);
+    let p = b.base.max(0.0) * (1.0 - tax);
+    let e = b.elast.max(1.05);
+    let mut v = p * (1.0 - 1.0 / e);
+    let service = w.codex.good(g).class == GoodClass::Service;
+    if !service {
+        let target = (b.sales + b.lost).max(0.05) * cover_days(w, f, g);
+        let x = f.has(g) / target.max(1e-3);
+        if x > 1.0 { v /= x; }
+    } else {
+        // A venue's extra hand is worth custom only if custom is being turned away.
+        let cap: f32 = f.ext.capacity.iter().filter(|(k, _)| *k == g).map(|(_, c)| *c).sum();
+        if b.lost < 0.05 * b.sales.max(0.5) && cap > 0.0 && b.sales < 0.85 * cap { v *= (b.sales / cap).clamp(0.05, 1.0); }
+    }
+    if let Some(bid) = super::trade::export_bid(w, g) {
+        let days = super::trade::days_to_call(w) as f32;
+        v = v.max(bid * (1.0 - w.codex.good(g).perish).powf(days));
+    }
+    v
+}
+
+/// The day's price for a good: the trial of the fortnight read when it closes; the base moved by how stock and
+/// custom stand; kept above what it costs (unless a glut must go) and above what the traders give.
+fn price(w: &mut World, firm: FirmId, g: GoodId) {
+    let day = w.day();
+    let salt = firm.0.wrapping_mul(7).wrapping_add(g.0 as u32);
+    let def = w.codex.good(g).clone();
+    let service = def.class == GoodClass::Service;
+    // An agency's mandate may take the price out of its manager's hands.
+    let mandate = if w.firms[firm.ix()].is_agency() { crate::public::pricing_of(w, firm, g) } else { None };
+    let line = line_for(w, &w.firms[firm.ix()], g);
+    let cost = {
+        let f = &w.firms[firm.ix()];
+        match line {
+            Some(l) => { let r = w.codex.recipe(l.recipe); if r.outputs[0].0 == g { unit_cost(w, f, r, season_mean(w, r)) } else { super::market_price(w, g) * 0.5 } }
+            None => input_price(w, f, g),
+        }
+    };
+    let cost = if cost.is_finite() { cost } else { def.base_price.max(0.01) * 3.0 };
+    let stock = w.firms[firm.ix()].has(g);
+    let cover = cover_days(w, &w.firms[firm.ix()], g);
+    let bid = super::trade::export_bid(w, g).unwrap_or(0.0);
+    let order_price = w.firms[firm.ix()].ext.orders.iter().find(|o| o.good == g && o.comply).and_then(|o| o.price);
+    let f = &mut w.firms[firm.ix()];
+    let b = f.ext.good(g);
+    b.cost = cost;
+    if b.base <= 0.0 { b.base = f.price.iter().find(|(k, _)| *k == g).map(|(_, p)| *p).filter(|p| *p > 0.0).unwrap_or(def.base_price.max(cost).max(0.01)); }
+    let b = f.ext.good(g);
+    // The trial: today's asking either side of the base; read the fortnight's when it closes.
+    let s = trial(day, salt);
+    let posted_yesterday = b.posted;
+    if posted_yesterday > 0.0 {
+        if trial(day - 1, salt) > 0.0 { b.q_up += b.asked_today; b.p_up += posted_yesterday; b.n_up += 1; } else { b.q_dn += b.asked_today; b.p_dn += posted_yesterday; b.n_dn += 1; }
+    }
+    if (day + salt as i32).rem_euclid(14) == 0 && b.n_up >= 3 && b.n_dn >= 3 {
+        let (qu, qd) = (b.q_up / b.n_up as f32, b.q_dn / b.n_dn as f32);
+        let (pu, pd) = (b.p_up / b.n_up as f32, b.p_dn / b.n_dn as f32);
+        if pu > pd * 1.001 && (qu + qd) > 0.5 {
+            let e = -((qu + 0.05).ln() - (qd + 0.05).ln()) / (pu.ln() - pd.ln());
+            b.elast += 0.25 * (e.clamp(0.3, 30.0) - b.elast);
+        }
+        b.q_up = 0.0; b.q_dn = 0.0; b.p_up = 0.0; b.p_dn = 0.0; b.n_up = 0; b.n_dn = 0;
+    }
+    b.asked_today = 0.0;
+    let lost = b.lost_today;
+    b.lost_today = 0.0;
+    // Move the base by how custom and stock stand.
+    let mut p = b.base;
+    if service {
+        let cap: f32 = f.ext.capacity.iter().filter(|(k, _)| *k == g).map(|(_, c)| *c).sum();
+        let b = f.ext.good(g);
+        let full = cap > 0.0 && b.sales >= 0.9 * cap;
+        if lost > 0.1 * b.sales.max(1.0) || full { p *= 1.02; } else if cap > 0.0 && b.sales < 0.5 * cap { p *= 0.985; }
+    } else {
+        let b = f.ext.good(g);
+        let target = (b.sales + b.lost).max(0.05) * cover;
+        let x = stock / target;
+        if lost > 0.05 * b.sales.max(0.2) || x < 0.4 { p *= 1.02; } else if x > 2.5 { p *= 0.97; } else if x > 1.25 { p *= 0.99; }
+    }
+    // Never long below cost (a glut that must go aside), nor below what the traders give.
+    let glut = !service && stock > 3.0 * (f.ext.good(g).sales.max(0.05) * cover);
+    let floor = (if glut { 0.4 * cost } else { cost * 0.95 }).max(bid);
+    p = p.max(floor).clamp(def.base_price.max(0.01) * 0.02, def.base_price.max(0.01) * 200.0);
+    let b = f.ext.good(g);
+    b.base = p;
+    let mut posted = p * (1.0 + TRIAL * s);
+    match mandate {
+        Some(Pricing::Free) => posted = 0.0,
+        Some(Pricing::Cost) => posted = cost,
+        Some(Pricing::Set { price }) => posted = crate::scope::town_num(w, &price, None, p).max(0.0),
+        _ => {}
+    }
+    if let Some(op) = order_price { posted = op; }
+    let f = &mut w.firms[firm.ix()];
+    f.ext.good(g).posted = posted;
+    f.set_price(g, posted);
+}
+
+/// Taking on and letting go, craft by craft, and the wage offered. One more hand is wanted while what they would
+/// add to the takings (at the margin, as above) beats what they would cost - their wage, the payroll levy, and
+/// for a firm whose hands are hard to come by, what raising the wage to draw one more would add to the wages of
+/// those it draws anyway (as its trials of the wage have shown). The last hand is let go when for some days they
+/// have not paid half their wage.
+fn hire(w: &mut World, firm: FirmId) {
+    let day = w.day();
+    let f = &w.firms[firm.ix()];
+    let agency = f.is_agency();
+    let coop = matches!(f.kind, FirmKind::Coop);
+    if f.lines.is_empty() || f.ext.suspended { if !agency { w.firms[firm.ix()].wanted.clear(); } return; }
+    // Crafts the lines need, with their stations and the best line in each.
+    let lines = f.lines.clone();
+    let mut crafts: Vec<(SkillId, u16, Line)> = Vec::new();
+    for l in &lines {
+        if f.ext.stopped.contains(&l.recipe) { continue; }
+        let s = w.codex.recipe(l.recipe).labour[0].0;
+        match crafts.iter_mut().find(|(k, _, _)| *k == s) { Some(e) => e.1 += l.stations, None => crafts.push((s, l.stations, *l)) }
+    }
+    let mut wanted: Vec<(SkillId, u16)> = Vec::new();
+    let mut terms: Vec<(SkillId, Terms)> = Vec::new();
+    let mut layoffs: Vec<SkillId> = Vec::new();
+    for (s, stations, best) in crafts {
+        let f = &w.firms[firm.ix()];
+        let r = w.codex.recipe(best.recipe).clone();
+        let service = is_service(w, &r);
+        let hands = f.staff.iter().filter(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == firm && e.skill == s)).count() as u16;
+        let t = standard_terms(w, &r, None);
+        let h = hours_a_day(&t);
+        let out_g = r.outputs[0].0;
+        let v = margin_value(w, f, out_g);
+        let (all, _) = batch_hours(&r);
+        let season = if service { 1.0 } else { season_now(w, &r) };
+        let mat = materials_per_batch(w, f, &r) / yield_per_batch(w, &r, season).max(1e-6);
+        let per_hour = yield_per_batch(w, &r, season) / all * efficiency(w, s, 0.67);
+        let oh = r.overhead_hours;
+        let out = |n: f32| ((n * h - oh).max(0.0)) * per_hour;
+        let mrp = |n: f32| (out(n + 1.0) - out(n)) * (v - mat);
+        let wage = f.wage_of(s).unwrap_or_else(|| wage_for(w, f, s));
+        let sb = f.ext.skills.iter().find(|b| b.skill == s).cloned().unwrap_or_default();
+        let tax = crate::law::payroll_tax_rate(w, firm, s).max(0.0);
+        let mlc = wage * h * (1.0 + tax) * if coop { 1.0 } else { 1.0 + 1.0 / sb.supply.max(0.5) };
+        let next = mrp(hands as f32);
+        let last = if hands > 0 { mrp(hands as f32 - 1.0) } else { f32::INFINITY };
+        let new_firm = day - f.founded_day < 21 && hands < f.ext.plan_hands.max(1);
+        // Seasonal hands when the season, not the year, makes the hand pay.
+        let mean_next = if service { next } else { (out(hands as f32 + 1.0) - out(hands as f32)) / season.max(1e-3) * season_mean(w, &r) * (v - mat) };
+        let seasonal = !service && next > mlc && mean_next < mlc && season > 1.2 * season_mean(w, &r);
+        let open = hands < stations && (next > 1.05 * mlc || new_firm || (agency && hands < stations && f.cash > wage * h * 5.0 && next > 0.0));
+        if open {
+            let n = (stations - hands).min(1 + (stations - hands) / 3);
+            wanted.push((s, n));
+            let until = if seasonal { Some(season_end(w)) } else { None };
+            terms.push((s, standard_terms(w, &r, until)));
+        }
+        if hands > 0 && !new_firm && last < 0.5 * wage * h && !agency { layoffs.push(s); }
+        // The wage: raised while a place stands empty; lowered when hands come readily; the trial either side.
+        let f = &mut w.firms[firm.ix()];
+        let sb = f.ext.skill(s);
+        if sb.base <= 0.0 { sb.base = wage; }
+        // Read yesterday's trial.
+        let salt = firm.0.wrapping_mul(13).wrapping_add(s.0 as u32);
+        if sb.posted > 0.0 && open {
+            if trial(day - 1, salt) > 0.0 { sb.a_up += sb.applied_yesterday as f32; sb.w_up += sb.posted; sb.n_up += 1; } else { sb.a_dn += sb.applied_yesterday as f32; sb.w_dn += sb.posted; sb.n_dn += 1; }
+        }
+        if (day + salt as i32).rem_euclid(14) == 0 {
+            if sb.n_up >= 3 && sb.n_dn >= 3 {
+                let (au, ad) = (sb.a_up / sb.n_up as f32, sb.a_dn / sb.n_dn as f32);
+                let (wu, wd) = (sb.w_up / sb.n_up as f32, sb.w_dn / sb.n_dn as f32);
+                if wu > wd * 1.001 && au + ad > 0.3 {
+                    let e = ((au + 0.1).ln() - (ad + 0.1).ln()) / (wu.ln() - wd.ln());
+                    sb.supply += 0.25 * (e.clamp(0.2, 30.0) - sb.supply);
+                }
+            }
+            sb.a_up = 0.0; sb.a_dn = 0.0; sb.w_up = 0.0; sb.w_dn = 0.0; sb.n_up = 0; sb.n_dn = 0;
+        }
+        if open {
+            if sb.applied_yesterday == 0 { sb.unfilled = sb.unfilled.saturating_add(1); }
+            if sb.unfilled >= 2 && (agency || sb.base * h * 1.03 < next.max(0.0)) { sb.base *= 1.03; }
+            if sb.applied_yesterday >= 2 { sb.base *= 0.99; }
+        } else {
+            sb.unfilled = 0;
+        }
+        if hands > 0 && !new_firm && last < 0.5 * wage * h { sb.slack = sb.slack.saturating_add(1); } else { sb.slack = 0; }
+        let floor = 0.05 * w.codex.base_wage;
+        let base = sb.base.max(floor);
+        sb.base = base;
+        let posted = base * (1.0 + TRIAL * trial(day, salt));
+        sb.posted = posted;
+        f.set_wage(s, posted);
+    }
+    // Agencies keep the hands their mandate gives them (`public` sets `wanted` for crafts without lines).
+    let f = &mut w.firms[firm.ix()];
+    if agency { for (s, n) in f.wanted.clone() { if !wanted.iter().any(|(k, _)| *k == s) && !terms.iter().any(|(k, _)| *k == s) { wanted.push((s, n)); } } }
+    f.wanted = wanted;
+    for (s, t) in terms { match f.ext.terms.iter_mut().find(|(k, _)| *k == s) { Some(e) => e.1 = t, None => f.ext.terms.push((s, t)) } }
+    for s in layoffs {
+        let slack = w.firms[firm.ix()].ext.skills.iter().find(|b| b.skill == s).map(|b| b.slack).unwrap_or(0);
+        if slack >= 5 {
+            w.firms[firm.ix()].ext.skill(s).slack = 0;
+            super::labour::lay_off(w, firm, s, "the work no longer pays for the hand");
+        }
+    }
+    // Wages of those already engaged follow the offer slowly: up when the firm prospers and places go begging,
+    // down (a step a day) when it has run at a loss for a week.
+    let f = &w.firms[firm.ix()];
+    let (loss, profit) = (f.ext.loss_days, f.avg_profit);
+    let offers: Vec<(SkillId, f32)> = f.ext.skills.iter().map(|b| (b.skill, b.base)).collect();
+    for p in f.staff.clone() {
+        for e in w.persons[p.ix()].jobs.iter_mut().filter(|e| e.firm == firm && !e.owner) {
+            let Some((_, base)) = offers.iter().find(|(s, _)| *s == e.skill) else { continue };
+            if e.wage < 0.95 * base && profit > 0.0 { e.wage += 0.2 * (base - e.wage); }
+            if loss >= 7 && !agency && e.wage > 1.02 * base { e.wage *= 0.99; }
+        }
+    }
+}
+
+/// The last day of the present season.
+fn season_end(w: &World) -> i32 {
+    let s = w.season();
+    let doy = w.day_of_year() as i32;
+    let end = w.codex.seasons.get(s.ix()).map(|d| d.start as i32 + d.days as i32 - 1).unwrap_or(DAYS_PER_YEAR as i32 - 1);
+    w.day() + (end - doy).max(0)
+}
+
+/// Inputs and tools for the next couple of days at the pace the hands now work, bought from the firm's
+/// suppliers or the traders, at no more than the work makes them worth.
+fn buy_inputs(w: &mut World, firm: FirmId) {
+    let f = &w.firms[firm.ix()];
+    if f.ext.suspended || f.lines.is_empty() { return; }
+    let mut want: Vec<(GoodId, f32, f32)> = Vec::new(); // (good, units, most worth paying)
+    for l in f.lines.clone() {
+        if f.ext.stopped.contains(&l.recipe) { continue; }
+        let r = w.codex.recipe(l.recipe);
+        let (all, _) = batch_hours(r);
+        let s = r.labour[0].0;
+        let hands = f.staff.iter().filter(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == firm && e.skill == s)).count().max(1) as f32;
+        let t = standard_terms(w, r, None);
+        let service = is_service(w, r);
+        let batches = if service {
+            f.ext.good_ref(r.outputs[0].0).map(|b| b.sales.max(1.0)).unwrap_or(hands * 3.0) / r.outputs[0].1.max(1e-3)
+        } else { ((hands * hours_a_day(&t) - r.overhead_hours).max(0.5)) / all } * 2.5;
+        let out_v = margin_value(w, f, r.outputs[0].0).max(f.price_of(r.outputs[0].0).unwrap_or(0.0) * 0.5);
+        let per_batch_v = out_v * yield_per_batch(w, r, if service { 1.0 } else { season_now(w, r) });
+        let n_in = r.inputs.len().max(1) as f32;
+        for (g, q) in &r.inputs {
+            let need = batches * q * w.codex.thrift(r.id, *g);
+            let have = f.has(*g);
+            if have < need * 0.6 {
+                let cap = (per_batch_v / n_in / (q * w.codex.thrift(r.id, *g)).max(1e-6)).max(super::market_price(w, *g) * 1.1);
+                want.push((*g, need - have, cap));
+            }
+        }
+        for (g, q) in &r.tools {
+            let need = q * l.stations.max(1) as f32 * 1.2;
+            if f.has(*g) < need * 0.8 { want.push((*g, need - f.has(*g), super::market_price(w, *g) * 2.5)); }
+        }
+    }
+    for (g, q, cap) in want { super::procure(w, Owner::Firm(firm), g, q, cap, Some(firm)); }
+}
+
+/// When the traders are in, a firm sends out what it holds beyond what its own custom wants, if they give at
+/// least what the goods would fetch at home at the margin.
+pub fn exports(w: &mut World, firm: FirmId) {
+    let goods: Vec<GoodId> = w.firms[firm.ix()].ext.goods.iter().map(|b| b.good).collect();
+    for g in goods {
+        if super::trade::export_price(w, g).is_none() { continue; }
+        let f = &w.firms[firm.ix()];
+        let b = f.ext.good_ref(g).cloned().unwrap_or_default();
+        let keep = (b.sales + b.lost) * cover_days(w, f, g);
+        let spare = f.has(g) - keep;
+        if spare <= 0.01 { continue; }
+        // What a unit kept back is worth to the firm: its price at home, the less the more stands unsold.
+        let x = f.has(g) / keep.max(0.05);
+        let home = b.base * (1.0 - 1.0 / b.elast.max(1.05)) / x.max(1.0);
+        let q = super::trade::export(w, firm, g, spare, home);
+        if q > 0.0 { w.firms[firm.ix()].ext.good(g).exported += q; }
+    }
+}
+
+/// The till: owners take out what the firm does not need, put coin in when it runs low, borrow when they cannot;
+/// a private firm that has long failed to pay its way, with nobody willing to stand behind it, shuts.
+pub fn till(w: &mut World, firm: FirmId) {
+    let f = &w.firms[firm.ix()];
+    if !f.open { return; }
+    let reserve = (f.ext.costs.max(0.5) * 7.0).max(w.codex.base_wage * 8.0);
+    let cash = f.cash;
+    match f.kind {
+        FirmKind::Agency(j) => {
+            if cash > 3.0 * reserve && !f.lines.is_empty() { crate::law::treasury_collect(w, j, Owner::Firm(firm), cash - 3.0 * reserve, None); }
+        }
+        FirmKind::Coop => {
+            if cash > 2.0 * reserve {
+                let members: Vec<PersonId> = f.staff.clone();
+                if !members.is_empty() {
+                    let each = 0.5 * (cash - 2.0 * reserve) / members.len() as f32;
+                    let mut out = 0.0;
+                    for p in members { let before = w.firms[firm.ix()].cash; crate::law::pay_income(w, Owner::Firm(firm), p, each, IncomeKind::Profit); out += before - w.firms[firm.ix()].cash; }
+                    w.firms[firm.ix()].today.dividends += out;
+                }
+            }
+        }
+        FirmKind::Private => {
+            let shares = f.shares.clone();
+            if cash > 2.0 * reserve && f.ext.wages_owed <= 0.0 && f.loans.iter().all(|l| w.loans[l.ix()].lender == Owner::Firm(firm) || w.loans[l.ix()].closed) {
+                let out = 0.5 * (cash - 2.0 * reserve);
+                pay_owners(w, firm, &shares, out);
+            } else if cash < 0.5 * reserve {
+                // Owners put coin in if they can spare it and the business has not been losing for long.
+                let need = reserve - cash;
+                let losing = w.firms[firm.ix()].ext.loss_days;
+                for (o, s) in &shares {
+                    if let Owner::Household(h) = o {
+                        let hh = &w.households[h.ix()];
+                        let spare = (hh.money - crate::decide::cushion(w, hh)).max(0.0);
+                        let put = (need * s).min(spare * if losing < 14 { 0.5 } else { 0.15 });
+                        if put > 0.0 { w.transfer(*o, Owner::Firm(firm), put); }
+                    }
+                }
+                if w.firms[firm.ix()].cash < 0.25 * reserve && losing < 21 { super::bank::seek_loan(w, Owner::Firm(firm), reserve - w.firms[firm.ix()].cash); }
+            }
+            let f = &w.firms[firm.ix()];
+            if f.ext.loss_days >= 28 && f.cash < f.ext.costs.max(0.1) * 2.0 && w.day() - f.founded_day > 28 {
+                super::close_firm(w, firm, "it could not pay its way");
+            }
+        }
+    }
+}
+
+/// Profit out to the owners in their shares: to a household's head as income, to a firm's till.
+pub fn pay_owners(w: &mut World, firm: FirmId, shares: &[(Owner, f32)], amount: f32) {
+    let mut out = 0.0;
+    for (o, s) in shares {
+        let due = amount * s;
+        let before = w.firms[firm.ix()].cash;
+        match o {
+            Owner::Household(h) => { if let Some(head) = w.head_of(*h) { crate::law::pay_income(w, Owner::Firm(firm), head, due, IncomeKind::Profit); } }
+            other => { w.transfer(Owner::Firm(firm), *other, due); }
+        }
+        out += before - w.firms[firm.ix()].cash;
+    }
+    w.firms[firm.ix()].today.dividends += out;
+}
+
+/// Firms short of hands at a busy time post the day's work as gigs at the site: as many as places stand empty,
+/// at most three, at a little over the wage for the hours. Bounded by firms with places open.
+pub fn post_firm_gigs(w: &mut World, firm: FirmId) {
+    let day = w.day();
+    if w.is_rest_day() { return; }
+    let f = &w.firms[firm.ix()];
+    let mut posts = Vec::new();
+    for (s, n) in &f.wanted {
+        let unfilled = f.ext.skills.iter().find(|b| b.skill == *s).map(|b| b.unfilled).unwrap_or(0);
+        if unfilled == 0 || *n == 0 { continue; }
+        let Some(l) = f.lines.iter().find(|l| w.codex.recipe(l.recipe).labour[0].0 == *s) else { continue };
+        let r = w.codex.recipe(l.recipe);
+        if is_service(w, r) { continue; }
+        let (from, slots) = work_slots(w);
+        let place = w.buildings[l.site.ix()].place;
+        let pay = f.wage_of(*s).unwrap_or(w.codex.base_wage) * slots as f32 / SLOTS_PER_HOUR as f32 * 1.1;
+        for _ in 0..(*n).min(3) { posts.push((place, *s, from, slots, pay)); }
+    }
+    for (place, s, from, slots, pay) in posts {
+        let g = super::post_gig(w, Owner::Firm(firm), place, s, day, from, slots, pay);
+        w.econ.firm_gigs.push((g, firm));
+    }
+}
