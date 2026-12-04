@@ -374,3 +374,74 @@ fn market_structure_by_sellers_and_barriers() {
         assert_eq!(get(2).entrants, 0, "seed {seed}: someone came in with no premises to be had");
     }
 }
+
+// ------------------------------------------------------------------ banks
+
+#[derive(Clone, Copy, Debug, Default)]
+struct BankDay { day: i32, open: bool, cash: f32, owed: f32, depositors: usize, lent: f32, loans: usize, pays: f32, charges: f32, written_off: f32 }
+
+fn bank_day(w: &World, b: FirmId) -> BankDay {
+    let f = w.firm(b);
+    let bk = f.bank.clone().unwrap_or(Bank { deposits: Vec::new(), pays: 0.0, charges: 0.0 });
+    let open: Vec<&Loan> = w.loans.iter().filter(|l| !l.closed && l.lender == Owner::Firm(b)).collect();
+    BankDay { day: w.day(), open: f.open, cash: f.cash, owed: bk.owed(), depositors: bk.deposits.iter().filter(|(_, v)| *v > 0.01).count(), lent: open.iter().map(|l| l.principal).sum(), loans: open.len(), pays: bk.pays, charges: bk.charges, written_off: f.ext.bank.written_off }
+}
+
+/// A bank set up in the stand-in town: it takes deposits and lends; then a large borrower fails owing it much,
+/// word of the loss goes round, and depositors take their coin out. Coin is conserved throughout; what the
+/// bank could not pay its depositors they lose, and nothing else.
+#[test]
+fn a_bank_lends_then_a_loss_brings_a_run() {
+    let (mut w, mut s) = synth::build(3, 2000);
+    let coin0 = w.coin();
+    // The richest household sets up the bank, in a vacant office or stall if there is one.
+    let h = w.households.iter().filter(|h| !h.members.is_empty()).max_by(|a, b| a.money.total_cmp(&b.money)).map(|h| h.id).expect("households");
+    let head = w.head_of(h).expect("a head");
+    let bank = economy::found_firm(&mut w, "the Counting House", FirmKind::Private, vec![(Owner::Household(h), 1.0)], Some(head));
+    w.firms[bank.ix()].bank = Some(Bank { deposits: Vec::new(), pays: 0.0005, charges: 0.002 });
+    if let Some(u) = w.units.iter().find(|u| u.tenure == Tenure::Vacant && !matches!(u.kind, UnitKind::Dwelling | UnitKind::Room)).map(|u| u.id) { let ask = w.units[u.ix()].ask; society::housing::lease(&mut w, u, bank, ask); }
+    let stake = 0.5 * w.households[h.ix()].money;
+    w.transfer(Owner::Household(h), Owner::Firm(bank), stake);
+    let mut days: Vec<BankDay> = Vec::new();
+    for _ in 0..21 { synth::day(&mut w, &mut s); days.push(bank_day(&w, bank)); }
+    let before = *days.last().expect("days");
+    assert!(before.depositors > 0 && before.owed > 0.0, "nobody put coin by: {before:?}");
+    // A large borrower: the bank lends it most of what it holds; the coin goes out of the firm (spent on a
+    // venture that comes to nothing), and the firm shuts owing it.
+    let borrower = w.firms.iter().filter(|f| f.open && f.bank.is_none() && !f.is_agency() && f.id != bank && !f.lines.is_empty()).max_by(|a, b| a.cash.total_cmp(&b.cash)).map(|f| f.id).expect("a firm");
+    let big = 0.8 * w.firms[bank.ix()].cash;
+    let loan = economy::lend(&mut w, Owner::Firm(bank), Owner::Firm(borrower), big, 0.002, big / 8.0, None).expect("lent");
+    let gone = w.firms[borrower.ix()].cash;
+    let sink_to = w.households.iter().filter(|x| !x.members.is_empty() && x.id != h).map(|x| x.id).next().expect("someone");
+    w.transfer(Owner::Firm(borrower), Owner::Household(sink_to), gone);
+    economy::close_firm(&mut w, borrower, "its venture came to nothing");
+    assert!(w.loans[loan.ix()].closed, "the loan stands open after its borrower shut");
+    for _ in 0..21 { synth::day(&mut w, &mut s); days.push(bank_day(&w, bank)); }
+    println!("day open   cash   owed depositors   lent loans  pays/wk charges/wk written_off");
+    for d in &days { println!("{:>3} {:>5} {:>6.0} {:>6.0} {:>10} {:>6.0} {:>5} {:>8.4} {:>10.4} {:>11.0}", d.day, d.open, d.cash, d.owed, d.depositors, d.lent, d.loans, d.pays * 7.0, d.charges * 7.0, d.written_off); }
+    let after = *days.last().expect("days");
+    let peak_loss = days.iter().map(|d| d.written_off).fold(0.0, f32::max);
+    assert!(peak_loss > 0.0, "the loss was never written off");
+    // The depositors took their coin out (or the bank failed paying them).
+    assert!(!after.open || after.owed < 0.5 * before.owed, "no run: owed {:.0} before, {:.0} after", before.owed, after.owed);
+    let failed = w.chronicle.iter().any(|c| c.text.contains("could not pay its depositors"));
+    println!("failed: {failed}; deposits before the loss {:.0}, after {:.0}", before.owed, after.owed);
+    assert!((w.coin() - coin0 - w.flows.net()).abs() < slack(&w), "coin made or lost outside its doors");
+    let bad = society::testkit::check(&w);
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// What a person-day of the economy costs, in a town of two thousand and one of ten thousand.
+#[test]
+#[ignore]
+fn timing() {
+    for people in [2000u32, 10000] {
+        let (mut w, mut s) = synth::build(3, people);
+        let (mut econ, mut total, mut pd) = (0u128, 0u128, 0u64);
+        for d in 0..28 {
+            synth::day(&mut w, &mut s);
+            if d >= 7 { econ += s.econ_ns; total += s.total_ns; pd += w.persons.iter().filter(|p| p.present).count() as u64; }
+        }
+        println!("{people:>6} people, {} firms: economy {:.2} us a person-day; the whole stand-in day {:.2} us", w.firms.iter().filter(|f| f.open).count(), econ as f64 / pd as f64 / 1000.0, total as f64 / pd as f64 / 1000.0);
+    }
+}

@@ -446,7 +446,17 @@ pub fn till(w: &mut World, firm: FirmId) {
     // whichever is more (so that it can take on the hands its work would pay for).
     let complement: f32 = f.lines.iter().map(|l| { let r = w.codex.recipe(l.recipe); l.stations as f32 * wage_for(w, f, r.labour[0].0) * hours_a_day(&standard_terms(w, r, None)) }).sum();
     let reserve = (f.ext.costs.max(0.5) * 7.0).max(complement * 7.0).max(w.codex.base_wage * 8.0);
-    let cash = f.cash;
+    // A bank's till is mostly its depositors' coin: what it may count as its own is what it holds and is owed on
+    // its loans less what it owes, and never more than the till beyond the reserve it keeps against them.
+    let cash = match &f.bank {
+        Some(bk) => {
+            let owed = bk.owed();
+            let lent: f32 = f.loans.iter().map(|l| &w.loans[l.ix()]).filter(|l| !l.closed && l.lender == Owner::Firm(firm)).map(|l| l.principal).sum();
+            (f.cash + lent - owed).min(f.cash - f.ext.bank.reserve * owed)
+        }
+        None => f.cash,
+    };
+    let is_bank = f.bank.is_some();
     match f.kind {
         FirmKind::Agency(j) => {
             if cash > 3.0 * reserve && !f.lines.is_empty() { crate::law::treasury_collect(w, j, Owner::Firm(firm), cash - 3.0 * reserve, None); }
@@ -481,7 +491,7 @@ pub fn till(w: &mut World, firm: FirmId) {
                         if put > 0.0 { w.transfer(*o, Owner::Firm(firm), put); }
                     }
                 }
-                if w.firms[firm.ix()].cash < 0.25 * reserve && losing < 21 { super::bank::seek_loan(w, Owner::Firm(firm), reserve - w.firms[firm.ix()].cash); }
+                if !is_bank && w.firms[firm.ix()].cash < 0.25 * reserve && losing < 21 { super::bank::seek_loan(w, Owner::Firm(firm), reserve - w.firms[firm.ix()].cash); }
             }
             let f = &w.firms[firm.ix()];
             if f.ext.loss_days >= 28 && f.cash < f.ext.costs.max(0.1) * 2.0 && w.day() - f.founded_day > 28 {
