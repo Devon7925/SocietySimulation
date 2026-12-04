@@ -39,7 +39,7 @@ pub struct Facts {
     pub seasons: u64,
     pub rest_day_only: bool,
     pub known: bool,
-    /// Teaches and yields nothing besides: a lesson, which is bound rather than chosen.
+    /// A lesson (`menu::is_lesson`): for a child, bound rather than chosen.
     pub lesson: bool,
     /// Uses a service, bought where it is done.
     pub service: bool,
@@ -81,7 +81,7 @@ fn facts(c: &crate::codex::Codex) -> Vec<Facts> {
         Facts {
             from: pr.from_hour, to: pr.to_hour, min_age: pr.min_age, max_age: pr.max_age, seasons,
             rest_day_only: pr.rest_day_only, known: c.practice_known(pr.id),
-            lesson: pr.teaches.is_some() && pr.yields.iter().all(|(_, y)| *y <= 0.0),
+            lesson: super::menu::is_lesson(pr),
             service: pr.inputs.iter().any(|(g, _)| c.good(*g).class == GoodClass::Service),
             social: pr.yields.iter().any(|(x, _)| *x == Want::Company),
             long_rest: pr.slots >= 12 && rest > 0.0, rest_per_slot: rest / pr.slots.max(1) as f32,

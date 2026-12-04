@@ -523,7 +523,7 @@ pub fn send_to_lessons(w: &mut World, child: PersonId) -> bool {
     let hh = w.persons[child.ix()].household;
     let Some(head) = w.head_of(hh) else { return false };
     super::menu::ensure(w, child);
-    let lesson = w.persons[child.ix()].mind.menu.iter().find(|e| w.codex.practice(e.practice).teaches.is_some() && w.codex.practice(e.practice).yields.iter().all(|(_, y)| *y <= 0.0)).copied();
+    let lesson = w.persons[child.ix()].mind.menu.iter().find(|e| menu::is_lesson(w.codex.practice(e.practice))).copied();
     let Some(e) = lesson else { return false };
     let fee = e.price;
     let (pa, ch) = (&w.persons[head.ix()], &w.persons[child.ix()]);
@@ -544,7 +544,7 @@ pub fn send_to_lessons(w: &mut World, child: PersonId) -> bool {
 /// A child sent to lessons today goes at the lesson's hour. True if they have set out.
 pub fn to_lesson(w: &mut World, p: PersonId) -> bool {
     let hour = w.hour();
-    let Some(e) = w.persons[p.ix()].mind.menu.iter().find(|e| { let pr = w.codex.practice(e.practice); pr.teaches.is_some() && pr.yields.iter().all(|(_, y)| *y <= 0.0) }).copied() else { return false };
+    let Some(e) = w.persons[p.ix()].mind.menu.iter().find(|e| menu::is_lesson(w.codex.practice(e.practice))).copied() else { return false };
     let pr = w.codex.practice(e.practice);
     let (from, to) = (pr.from_hour, pr.to_hour);
     let place = e.place.unwrap_or(w.map.heart);

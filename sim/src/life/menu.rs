@@ -81,6 +81,11 @@ pub fn vice_of(w: &World, pr: &Practice) -> f32 {
     pr.inputs.iter().map(|(g, _)| w.codex.goods.get(g.ix()).map(|d| d.vice).unwrap_or(0.0)).fold(pr.vice, f32::max)
 }
 
+/// Is a practice a lesson: a session that teaches a craft in earnest (a day's worth of practice or near it), as a
+/// pastime that sharpens a skill a little does not? A child's lessons are the household's to send them to; grown-ups
+/// choose them like anything else.
+pub fn is_lesson(pr: &Practice) -> bool { pr.teaches.is_some_and(|(_, days)| days >= 0.5) }
+
 /// Is a practice for someone of this age? (Lessons and pastimes have their years.)
 pub fn of_age(pr: &Practice, age: f32) -> bool { age >= pr.min_age && age <= pr.max_age }
 
@@ -104,7 +109,7 @@ pub fn draw(w: &World, p: PersonId) -> Vec<Entry> {
             let pr = c.practice(id);
             // A year's grace either side: the shortlist lasts a week.
             if age + 0.5 < pr.min_age || age > pr.max_age + 0.5 { continue; }
-            if pr.teaches.is_some() && pr.yields.iter().all(|(_, y)| *y <= 0.0) { continue; } // lessons are chosen for the child (see `plan`)
+            if age < ADULT_AGE && is_lesson(pr) { continue; } // a child's lessons are chosen for them (see `plan::morning`)
             let e = match memo[id.ix()] { Some(x) => x, None => { let x = entry(w, p, pr, home, from); memo[id.ix()] = Some(x); x } };
             let Some(e) = e else { continue };
             let gain: f32 = pr.yields.iter().map(|(x, y)| y.max(0.0) * wt[*x as usize]).sum();
@@ -117,7 +122,7 @@ pub fn draw(w: &World, p: PersonId) -> Vec<Entry> {
     // Children of school age keep a lesson or two in mind (whether they go is the household's to decide each morning).
     if (5.0..ADULT_AGE).contains(&age) {
         let mut n = 0;
-        for pr in c.practices.iter().filter(|pr| c.practice_known(pr.id) && pr.teaches.is_some() && of_age(pr, age)) {
+        for pr in c.practices.iter().filter(|pr| c.practice_known(pr.id) && is_lesson(pr) && of_age(pr, age)) {
             if n >= 2 || picked.iter().any(|(x, _)| x.practice == pr.id) { continue; }
             if let Some(e) = entry(w, p, pr, home, from) { picked.push((e, 0.0)); n += 1; }
         }

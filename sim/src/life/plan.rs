@@ -471,7 +471,7 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
     if !in_hours(c.hour, f.from, f.to) { return None; }
     if f.rest_day_only && !c.rest_day { return None; }
     if f.seasons & (1u64 << (c.season as u64).min(63)) == 0 { return None; }
-    if c.age < f.min_age || c.age > f.max_age || !f.known || f.lesson { return None; } // lessons are bound (see `errands::to_lesson`)
+    if c.age < f.min_age || c.age > f.max_age || !f.known || (f.lesson && c.age < ADULT_AGE) { return None; } // a child's lessons are bound (see `errands::to_lesson`)
     // Its goods must be in the larder (services are bought where it is done).
     if f.n_goods > 0 {
         let hh = &w.households[c.hh.ix()];
@@ -506,6 +506,8 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
     let back = match c.home { Some(h) if h != place => if from_home { e.walk as u32 } else { c.walk_between(w, place, h) }, _ => 0 };
     // Nobody settles to a night's sleep already rested (they lie in bed, or get up).
     if f.long_rest && c.levels[Want::Rest as usize] >= 88.0 { return None; }
+    // A night out of doors is for those without a roof (its exposure is felt when it is done: see `acts::finish`).
+    if f.long_rest && matches!(f.venue, Venue::Outdoors) && c.home.is_some() { return None; }
     let slots = if f.long_rest { sleep_slots(c, f.rest_per_slot, f.slots as u32, avail.saturating_sub(walk)) } else { f.slots.max(1) as u32 };
     if walk + slots > avail { return None; }
     // What it yields of each want, as they would have it: a home's quality in rest and comfort, company found or not.
