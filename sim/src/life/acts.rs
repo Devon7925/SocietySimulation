@@ -69,6 +69,11 @@ pub fn on_begin(w: &mut World, p: PersonId) {
         }
         (Activity::Protest, _) => { let c = &mut w.persons[p.ix()].civic; c.protesting = true; c.out_today = true; }
         (Activity::Rebel, _) => w.persons[p.ix()].civic.out_today = true,
+        // Sent to the gate by `demography`: through it and gone (with the household, or alone to seek work).
+        (Activity::Leaving, _) => {
+            let why = if w.demo.is_leaving(w.persons[p.ix()].household) { "emigrated" } else { "went to seek work elsewhere" };
+            crate::demography::depart(w, p, why);
+        }
         _ => {}
     }
 }
@@ -98,8 +103,8 @@ fn begin_practice(w: &mut World, p: PersonId, practice: PracticeId, firm: Option
             let Some(f) = firm else { return fizzle(w, p, "Nobody to serve them") };
             if !errands::buy_service(w, p, f, *g) {
                 super::voice::turned_away(w, p, practice);
-                // Not to be tried there again until the shortlist is drawn afresh.
-                w.persons[p.ix()].mind.menu.retain(|e| e.practice != practice);
+                // Not to be tried there again today.
+                w.persons[p.ix()].mind.blocked.push(practice);
                 return fizzle(w, p, "Turned away");
             }
         } else {
@@ -157,6 +162,8 @@ pub fn finish(w: &mut World, p: PersonId, cut: bool) {
                 let rough = w.home_of(p).is_none_or(|h| h != w.persons[p.ix()].loc);
                 let per_slot = super::plan::rest_rate(w) * if rough { 0.6 } else { 0.85 * home_factor(w, w.persons[p.ix()].household, w.persons[p.ix()].loc) };
                 super::add_want(w, p, Want::Rest, per_slot * done as f32);
+                let bed = if rough { 0.5 } else { home_factor(w, w.persons[p.ix()].household, w.persons[p.ix()].loc).min(1.2) };
+                mend(w, p, done, bed);
                 // Sleeping out of doors leaves one exposed, and the cold gets in.
                 if rough && w.places.get(w.persons[p.ix()].loc.ix()).is_some_and(|x| x.outdoor) {
                     super::add_want(w, p, Want::Safety, -6.0);
@@ -208,6 +215,22 @@ pub fn company_factor(w: &World, p: PersonId, company: Company, place: PlaceId, 
     }
 }
 
+/// The body mends in sleep: `slots` of sleep in a bed of quality `quality` (1 a sound home) give back health at
+/// the rate it falls of itself (`Codex::want_fall`) for a full night, if they have been fed, up to twice that for
+/// someone below a sound body's health (75) - so the fed and rested keep their health and get over an illness
+/// in a few nights, the hungry do not. (The codex's practices that yield health - physic, a bath - come on top.)
+fn mend(w: &mut World, p: PersonId, slots: u32, quality: f32) {
+    if slots == 0 { return; }
+    let fall = w.codex.want_fall[Want::Health as usize];
+    // Fed: as they have eaten over the day so far (a body goes to bed with the day's last meal some hours behind it).
+    let m = &w.persons[p.ix()].mind;
+    let lately = if m.ticks >= 4 * SLOTS_PER_HOUR { m.sums[Want::Sustenance as usize] / m.ticks as f32 } else { 0.0 };
+    let fed = (super::want_now(w, p, Want::Sustenance).max(lately) / 40.0).clamp(0.0, 1.0);
+    let short = ((75.0 - super::want_now(w, p, Want::Health)) / 75.0).clamp(0.0, 1.0);
+    let night = (slots as f32 / (8 * SLOTS_PER_HOUR) as f32).min(1.25);
+    super::add_want(w, p, Want::Health, fall * night * fed * quality.max(0.0) * (1.0 + short));
+}
+
 /// A practice is done (or a long one cut short): its yields, its effects, what it teaches, the company kept.
 fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<PersonId>, done: u32, planned: u32, cut: bool) {
     let pr = w.codex.practice(practice);
@@ -231,6 +254,8 @@ fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<P
         if matches!(want, Want::Diversion | Want::Company | Want::Comfort) { y *= liked; }
         super::add_want(w, p, *want, y);
     }
+    // A night's sleep mends the body, as far as the sleeper is fed.
+    if long { mend(w, p, done.min(slots as u32), q_home.min(1.2)); }
     if !cut {
         if has_effects { let effects = w.codex.practice(practice).effects.clone(); for e in effects { apply_effect(w, p, e); } }
         // What its goods do beyond the practice that uses them (a draught, a balm).

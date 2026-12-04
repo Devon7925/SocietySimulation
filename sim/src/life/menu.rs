@@ -104,6 +104,9 @@ pub fn draw(w: &World, p: PersonId) -> Vec<Entry> {
     let mut memo: Vec<Option<Option<Entry>>> = vec![None; c.practices.len()];
     for want in ALL_WANTS {
         let mut best: [(f32, Option<Entry>); PER_WANT] = [(f32::MIN, None); PER_WANT];
+        // And the best that needs nobody else's counter or door (done at home or anywhere, from the larder): kept
+        // as well, so that a want is never left with only what someone may turn them away from.
+        let mut own: (f32, Option<Entry>) = (f32::MIN, None);
         // Bounded by the practices answering one want (a dozen or two).
         for &id in ix.by_want.get(want as usize).map(|v| v.as_slice()).unwrap_or(&[]) {
             let pr = c.practice(id);
@@ -115,9 +118,12 @@ pub fn draw(w: &World, p: PersonId) -> Vec<Entry> {
             let gain: f32 = pr.yields.iter().map(|(x, y)| y.max(0.0) * wt[*x as usize]).sum();
             let score = e.mult * gain / (pr.slots.max(1) as f32 + 2.0) - e.price / w.day_wage().max(0.1) * 30.0;
             let s = if e.kit_missing { score * 0.5 } else { score };
+            if matches!(pr.venue, Venue::Home | Venue::Anywhere) && e.firm.is_none() && s > own.0 { own = (s, Some(e)); }
             if let Some(k) = (0..PER_WANT).min_by(|a, b| best[*a].0.total_cmp(&best[*b].0)) { if s > best[k].0 { best[k] = (s, Some(e)); } }
         }
-        for (s, e) in best.into_iter() { if let Some(e) = e { if !picked.iter().any(|(x, _)| x.practice == e.practice) { picked.push((e, s)); } } }
+        let has_own = best.iter().any(|(_, e)| e.is_some_and(|e| e.firm.is_none() && matches!(c.practice(e.practice).venue, Venue::Home | Venue::Anywhere)));
+        let extra = if has_own { None } else { own.1.map(|e| (own.0, Some(e))) };
+        for (s, e) in best.into_iter().chain(extra) { if let Some(e) = e { if !picked.iter().any(|(x, _)| x.practice == e.practice) { picked.push((e, s)); } } }
     }
     // Children of school age keep a lesson or two in mind (whether they go is the household's to decide each morning).
     if (5.0..ADULT_AGE).contains(&age) {
