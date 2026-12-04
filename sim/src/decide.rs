@@ -41,14 +41,16 @@ pub fn opinion(w: &World, pid: PersonId, sid: StatuteId) -> f32 {
     w.person(pid).opinion(sid).unwrap_or(0.0)
 }
 
-/// How strongly a person feels bound to keep a rule for its own sake (0..~1.3).
+/// How strongly a person feels bound to keep a rule for its own sake (0..~1.7).
 /// Stronger in conformists, under a government they trust, for rules they
-/// agree with, for rules their neighbours actually keep, and for rules made
-/// by a process they had a part in.
+/// agree with, for rules their neighbours actually keep, and for rules the
+/// town at large is seen to stand behind (its approval, -1..=1). How the rule
+/// was made - by vote, council, decree - counts only through what people make
+/// of it, so every frame of government is judged by the same measure.
 pub fn duty(w: &World, pid: PersonId, sid: StatuteId) -> f32 {
     let p = w.person(pid);
-    let (flout, voted) = w.statute(sid).map(|s| (s.stats.flout_rate, s.passed_by != "decree" && !s.passed_by.is_empty())).unwrap_or((0.0, false));
-    let d = p.prefs[Pref::Conformity] * (0.3 + 0.7 * p.trust) * (1.0 + 0.6 * opinion(w, pid, sid)) * (1.0 - 0.6 * flout) * if voted { 1.15 } else { 1.0 };
+    let (flout, approval) = w.statute(sid).map(|s| (s.stats.flout_rate, s.stats.approval)).unwrap_or((0.0, 0.0));
+    let d = p.prefs[Pref::Conformity] * (0.3 + 0.7 * p.trust) * (1.0 + 0.6 * opinion(w, pid, sid)) * (1.0 - 0.6 * flout) * (1.0 + 0.3 * approval.clamp(-1.0, 1.0));
     d.max(0.0)
 }
 
