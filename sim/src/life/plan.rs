@@ -404,7 +404,9 @@ fn bound(w: &mut World, p: PersonId) -> bool {
             return true;
         }
         // A crowd they mean to join: asked once a day, in the day; the law has its say before they go.
-        if !rising && flags & flag::PROTEST_ASKED == 0 && (10.0..18.0).contains(&hour) {
+        // (Not on an empty stomach with food in the house: they eat first, and are asked again after.)
+        let famished = super::want_now(w, p, Want::Sustenance) < 25.0 && errands::food_in_house(w, w.persons[p.ix()].household) >= 1.0;
+        if !rising && !famished && flags & flag::PROTEST_ASKED == 0 && (10.0..18.0).contains(&hour) {
             w.persons[p.ix()].mind.flags |= flag::PROTEST_ASKED;
             if crate::gov::wants_to_protest(w, p) {
                 let heart = w.map.heart;
@@ -543,10 +545,14 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
     let m = &w.persons[c.p.ix()].mind;
     let mut mult = e.mult * (1.0 + m.habit * f.vice);
     // Done already this morning or afternoon: little wish to do it again so soon; done yesterday, a little less.
+    // (The hungry are less particular: the same food again is food.)
+    let feeds = f.yields().iter().any(|(x, y)| *x == Want::Sustenance && *y > 0.0);
+    let hunger = if feeds { (1.0 - c.levels[Want::Sustenance as usize] / 50.0).clamp(0.0, 1.0) } else { 0.0 };
     for (x, s) in m.recent.iter() {
         if *x != e.practice { continue; }
         let ago = c.slot.saturating_sub(*s);
-        mult *= if ago < 8 * SLOTS_PER_HOUR { 0.2 } else if ago < SLOTS_PER_DAY { 0.7 } else { 0.9 };
+        let pen = if ago < 8 * SLOTS_PER_HOUR { 0.2 } else if ago < SLOTS_PER_DAY { 0.7 } else { 0.9 };
+        mult *= pen + (1.0 - pen) * hunger;
     }
     mult *= 0.85 + 0.3 * hash01(c.p.0, e.practice.0 as u32, c.slot / SLOTS_PER_DAY);
     if c.minding && place != c.home.unwrap_or(place) { mult *= 0.3; }

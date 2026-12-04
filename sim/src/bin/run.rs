@@ -293,9 +293,10 @@ fn calib(args: &[String]) {
 /// are doing, and why some would do what they would do.
 fn diag(args: &[String]) {
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
-    let (seed, population, day, hour) = (arg(0, 4), arg(1, 600) as u32, arg(2, 10) as u32, arg(3, 10) as u32);
+    let (seed, population, day, hour) = (arg(0, 4), arg(1, 600) as u32, arg(2, 10) as u32, args.get(3).and_then(|s| s.parse::<f32>().ok()).unwrap_or(10.0) as u32);
     let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
-    let target = day * SLOTS_PER_DAY + hour * SLOTS_PER_HOUR;
+    let quarter = args.get(3).and_then(|s| s.parse::<f32>().ok()).map(|h| (h.fract() * 4.0).round() as u32).unwrap_or(0);
+    let target = day * SLOTS_PER_DAY + hour * SLOTS_PER_HOUR + quarter;
     while w.slot < target { engine::step(&mut w); }
     let food = food_goods(&w);
     println!("day {} {:02}:00; want_fall {:?}; culture rise {} work {}-{} sup {} meals {}", w.day(), w.hour() as u32, w.codex.want_fall, w.codex.culture.rise, w.codex.culture.work_from, w.codex.culture.work_to, w.codex.culture.sup, w.codex.culture.meals);
@@ -327,6 +328,22 @@ fn diag(args: &[String]) {
     for p in w.persons.iter().filter(|p| p.present) { for e in &p.jobs { *starts.entry(e.terms.hours().0).or_default() += 1; } }
     println!("engagements by first slot: {:?}; home goods {:?}", starts, w.econ.home_goods.iter().filter(|x| **x).count());
     for p in w.persons.iter().filter(|p| p.present && p.jobs.iter().any(|e| e.terms.hours().0 == 40)).take(6) { println!("  late hand {} {:?} {:?} {}", p.id.0, p.activity, p.jobs.iter().map(|e| (e.terms, e.owner)).collect::<Vec<_>>(), p.doing); }
-    let who: Vec<PersonId> = args.iter().skip(4).filter_map(|s| s.parse().ok()).map(PersonId).collect();
-    for p in who { let (a, f) = (w.persons[p.ix()].activity, life::want_now(&w, p, Want::Sustenance)); println!("== {} {:?} food {:.0}\n{}", p.0, a, f, life::explain(&mut w, p)); }
+    let mut who: Vec<PersonId> = args.iter().skip(4).filter_map(|s| s.parse().ok()).map(PersonId).collect();
+    // The hungry, by what they are doing and whether their larder holds food.
+    let mut hungry: std::collections::BTreeMap<String, (u32, u32)> = Default::default();
+    let ids: Vec<PersonId> = w.persons.iter().filter(|p| p.present).map(|p| p.id).collect();
+    for p in ids {
+        if life::want_now(&w, p, Want::Sustenance) >= HUNGRY { continue; }
+        let per = &w.persons[p.ix()];
+        let held: f32 = (0..food.len()).filter(|g| food[*g]).map(|g| w.households[per.household.ix()].has(GoodId(g as u16))).sum();
+        let e = hungry.entry(format!("{:?}", per.activity).chars().take(14).collect()).or_default();
+        e.0 += 1;
+        if held > 2.0 { e.1 += 1; if who.len() < 3 && args.len() <= 4 { who.push(p); } }
+    }
+    println!("hungry by activity (all, with food at home): {:?}", hungry);
+    for p in who {
+        let hh = &w.households[w.persons[p.ix()].household.ix()];
+        let held: Vec<(String, f32)> = (0..food.len()).filter(|g| food[*g] && hh.has(GoodId(*g as u16)) > 0.05).map(|g| (w.codex.goods[g].name.clone(), hh.has(GoodId(g as u16)))).collect();
+        println!("-- {} of a household of {} (money {:.1}); larder {:?}; blocked {:?}", p.0, hh.members.len(), hh.money, held, w.persons[p.ix()].mind.blocked);
+        let (a, f) = (w.persons[p.ix()].activity, life::want_now(&w, p, Want::Sustenance)); println!("== {} {:?} food {:.0}\n{}", p.0, a, f, life::explain(&mut w, p)); }
 }
