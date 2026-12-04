@@ -367,11 +367,11 @@ fn bound(w: &mut World, p: PersonId) -> bool {
                 }
             }
         }
-        // A summons to attend.
+        // A summons to attend (asked at every waking: `gov` answers at once when nothing sits today).
         if flags & flag::SUMMONED == 0 {
             if let Some((place, until)) = crate::gov::summons(w, p) {
-                w.persons[p.ix()].mind.flags |= flag::SUMMONED;
                 if until > slot && place.ix() < w.places.len() {
+                    w.persons[p.ix()].mind.flags |= flag::SUMMONED;
                     w.persons[p.ix()].mind.intent = Intent::None;
                     let doing = if w.is_fork() { String::new() } else { format!("Attending at {}", super::voice::place_label(w, place)) };
                     set_out(w, p, place, Plan { activity: Activity::Attend, slots: until - slot, doing, arg: 0 });
@@ -379,9 +379,10 @@ fn bound(w: &mut World, p: PersonId) -> bool {
                 }
             }
         }
-        // A ballot: asked once a day, in waking hours.
+        // A ballot, while the polls are open (8:00 to 20:00) and they are up: once they have voted, or found
+        // nothing open to them today, not asked again today.
         let hour = w.hour();
-        if flags & flag::BALLOT_ASKED == 0 && hour >= w.rise_hour() + 1.0 && hour < 20.0 {
+        if flags & (flag::BALLOT_ASKED | flag::VOTED) == 0 && w.gov.polls_today && hour >= (w.rise_hour() + 1.0).min(10.0).max(8.0) && hour < 19.5 {
             w.persons[p.ix()].mind.flags |= flag::BALLOT_ASKED;
             if crate::gov::has_ballot(w, p) {
                 let jur = w.home_jur_of(w.persons[p.ix()].household).unwrap_or(w.polity.town);
