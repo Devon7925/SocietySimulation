@@ -305,6 +305,18 @@ fn levy(w: &mut World, s: &mut Synth) {
 fn morning(w: &mut World, s: &mut Synth) {
     let day = w.day();
     (s.looked, s.found, s.taken) = (0, 0, 0);
+    // demography: standing in for life's healing, which this driver does not run: each morning everyone's health is
+    // brought back up to what a body of their age keeps (the level `demography::new_person` founds them at), so
+    // that deaths are those of age and chance, not of a want nobody here tends.
+    for i in 0..w.persons.len() {
+        if !w.persons[i].present { continue; }
+        let p = w.persons[i].id;
+        let keeps = (85.0 - (w.persons[i].age_on(day) - 45.0).max(0.0) * 0.6).clamp(30.0, 100.0);
+        if crate::life::want_now(w, p, Want::Health) < keeps {
+            crate::life::catch_up(w, p);
+            w.persons[i].wants[Want::Health as usize] = keeps;
+        }
+    }
     let adults: Vec<PersonId> = w.persons.iter().filter(|p| p.present && p.age_on(day) >= ADULT_AGE && p.age_on(day) < ELDER_AGE + 5.0).map(|p| p.id).collect();
     for p in adults {
         let looks = w.persons[p.ix()].jobs.is_empty() || (p.0 as i32 + day).rem_euclid(7) == 0;
@@ -416,6 +428,8 @@ fn services(w: &mut World, s: &mut Synth, vi: usize) {
     let (pi, good, at) = s.venues[vi];
     // (Only the economy's own calls are timed: the stand-in's reckoning of demand is not the economy's cost.)
     let mut spent = 0u128;
+    // demography: households come and go (arrivals, marriages, children leaving home); each new one owes nothing yet.
+    if s.owed.len() < w.households.len() { s.owed.resize(w.households.len(), vec![0.0; s.venues.len()]); }
     for hi in 0..w.households.len() {
         let h = HouseholdId(hi as u32);
         let Some(buyer) = w.head_of(h) else { continue };

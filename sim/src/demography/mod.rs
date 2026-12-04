@@ -1,17 +1,24 @@
 //! Birth, death, marriage, inheritance of preferences and taste, upbringing,
 //! households forming and dissolving, migration.
 //!
-//! STATUS: contract and skeleton. Making people and households, names, kin
-//! and the bare bookkeeping of death and departure are REAL; everything that
-//! *decides* (who dies, who marries, who has a child, who comes and goes) is
-//! a STUB that does nothing. v1's implementation is in
-//! `sim/legacy/demography/` and carries over nearly whole.
+//! STATUS: written. v1's module (`sim/legacy/demography/`) carried over and ported to v2's types: health and
+//! hunger are wants (`life::want_now`), sickness a dose (`life::dose`), households are housed through `housing`,
+//! engagements end through `economy::leave_all`, estates pass through `law::inheritance_tax`, `housing::convey`
+//! and `economy::set_owners`, coin at the gates is `World::mint` / `sink` with `Door::Gate`. Where a neighbour
+//! is still a stub the work here waits on it and pretends nothing: with `life`'s wellbeing a stub every
+//! wellbeing reads 0, and nobody is miserable enough to leave; with its friendships untended, nobody new
+//! becomes anyone's friend, so courtship thins out over the years.
 //!
 //! Nothing here decides what a policy "results in". People die by a hazard
 //! that depends on their age and health; couples have a child when one more
 //! is worth it to them; friends marry when each would be better off; the
 //! miserable leave and outsiders come when the town looks better than the
 //! road. Whatever a law does to the population it does through those.
+//!
+//! Files: `death` (the hazard, everyday sickness, dying and leaving, estates, orphans), `family` (children,
+//! courtship and marriage, divorce, coming of age, leaving home), `migration` (leaving town, arriving),
+//! `kin` (the bookkeeping of who lives in which household, merges and splits), `upbringing` (the weekly shaping
+//! of the young, and the means the charts read).
 //!
 //! What this module owns
 //! ---------------------
@@ -32,11 +39,29 @@
 //!    one carries is `World::sink(.., Door::Gate)`. Nothing else here makes or loses coin.
 //!  * **Each act the law may care about** goes to `law::attempt`: `HaveChild`, `Marry`, `Emigrate`,
 //!    `Immigrate`. Events are emitted with `law::emit`: Birth, Death, Marriage, ComingOfAge, Immigration.
+//!    (There is no `Divorce` action yet: a divorce is put to the law as `Marry` with `quantity` -1, so that a
+//!    clause may speak to it with `quantity < 0`.)
+//!  * **What things are worth** to people is reckoned the one way: the parts of their wellbeing a step would move,
+//!    weighed by `life::reweigh` with and without (`worth_of`). A value the law must weigh (an `Act::value`) is
+//!    that, in coins: so many days of what a coin a day is worth to them (`in_coins`).
 //!  * **Inheritance of preferences** (`inherit`): the only way the distribution of desires in the town changes.
 //!
-//! Cost: everything here runs once a morning and may walk all people.
+//! Cost: everything here runs once a morning and may walk all people; nothing walks all pairs. Deaths and
+//! departures look only at kin, household and friends. Measured in `tests/demography.rs`.
 use crate::types::*;
 use serde::{Deserialize, Serialize};
+
+mod death;
+mod family;
+mod kin;
+mod migration;
+mod upbringing;
+
+pub use death::{BACKGROUND_HAZARD, GOMPERTZ_RATE, ILLNESS_RATE, INFANT_HAZARD, SENESCENCE_AT_60};
+pub use family::{COURT_AFFINITY, MOTHER_MAX_AGE, MOTHER_MIN_AGE};
+pub use kin::kin_elsewhere;
+pub use migration::{ROAD_WELLBEING, OUTSIDE_WELLBEING};
+pub use upbringing::{gene_means, pref_means_of, taste_means};
 
 /// Spread of heritable values among people drawn at random.
 pub const GENE_SD: f32 = 0.2;
@@ -70,6 +95,22 @@ pub struct DemoState {
     pub departures_today: u32,
     /// Households walking to a gate to leave for good.
     pub leaving: Vec<Leaving>,
+    // demography:
+    /// Marriages and divorces since the founding, and since this morning.
+    pub marriages: u32,
+    pub divorces: u32,
+    pub marriages_today: u32,
+    pub divorces_today: u32,
+    /// Coin carried in through the gates by arrivals, and out by those who left, since the founding.
+    pub coin_in: f32,
+    pub coin_out: f32,
+    /// For each household (by id): days in a row its adults have fared worse than the road would treat them,
+    /// after what holds them.
+    pub low_days: Vec<u16>,
+    /// Arrivals turned back at the gate (or who would not enter against the law), since the founding.
+    pub turned_back: u32,
+    /// People going alone to seek their living elsewhere, and the day they set out.
+    pub seekers: Vec<(PersonId, i32)>,
 }
 impl DemoState {
     pub fn is_leaving(&self, h: HouseholdId) -> bool { self.leaving.iter().any(|l| l.household == h) }
@@ -108,6 +149,17 @@ pub fn family_name(w: &mut World) -> String {
     let s = stem(w) + &stem(w);
     let e = ending(w, |t| &t.family);
     capital(&(s + &e))
+}
+/// A given name for a child of this household: one nobody living under its roof already bears, if a few tries
+/// find one. Bounded by the household's size and a handful of tries.
+pub fn name_for_child(w: &mut World, h: HouseholdId, sex: Sex) -> String {
+    let mut name = given_name(w, sex);
+    for _ in 0..4 {
+        let taken = w.households.get(h.ix()).is_some_and(|hh| hh.members.iter().any(|m| w.persons[m.ix()].name == name));
+        if !taken { break; }
+        name = given_name(w, sex);
+    }
+    name
 }
 
 // ------------------------------------------------------------ making people
@@ -190,36 +242,21 @@ pub fn close_kin(w: &World, a: PersonId, b: PersonId) -> bool {
 
 // ------------------------------------------------------------ leaving the world
 
-/// A person dies. Must tie off every loose end (see the module comment), write the grief of those who cared,
-/// count it and chronicle it. Called by this module's mortality, by `enforce` (execution), by `public` (a
-/// hazard), by `gov` (a rising's dead). STUB: the bare bookkeeping - they are no longer alive, present, at any
-/// place, engaged by anyone or counted in their household; the death is counted and `law::emit`ted; nothing is
-/// inherited.
-pub fn die(w: &mut World, p: PersonId, cause: &str) {
-    if p.ix() >= w.persons.len() || !w.persons[p.ix()].alive { return; }
-    let name = w.persons[p.ix()].full_name();
-    crate::law::emit(w, crate::statute::EventKind::Death, p);
-    gone(w, p, "died");
-    w.persons[p.ix()].alive = false;
-    w.demo.deaths += 1;
-    w.demo.deaths_today += 1;
-    w.chronicle_about("people", format!("{name} has died ({cause})."), vec![p], None);
-}
+/// A person dies. Ties off every loose end (see the module comment): the law hears of it first (`law::emit(Death)`,
+/// while they are still of the town, so that a rule may take its due from them); then they are out of work,
+/// office, party, jail and their household's roll; those who cared grieve (`life::add_want` on Company and
+/// Diversion, in proportion to their regard); the estate is settled - their share of the household's purse is
+/// taxed (`law::inheritance_tax`), and if they were the last of it, what it had passes to heirs: children in town,
+/// else close kin, else the friend they held dearest, else the town; children left with no adult are taken in by
+/// kin or friends. Called by this module's mortality, by `enforce` (execution), by `public` (a hazard), by `gov`
+/// (a rising's dead). REAL.
+pub fn die(w: &mut World, p: PersonId, cause: &str) { death::die(w, p, cause) }
 
-/// A person leaves town for good (emigration, exile). Handles the same loose ends; the last of a household to
-/// go carries its purse out through the gate (`World::sink(.., Door::Gate)`). STUB: the bare bookkeeping.
-pub fn depart(w: &mut World, p: PersonId, why: &str) {
-    if p.ix() >= w.persons.len() || !w.persons[p.ix()].present { return; }
-    let h = w.persons[p.ix()].household;
-    gone(w, p, why);
-    w.demo.departures += 1;
-    w.demo.departures_today += 1;
-    if w.households[h.ix()].members.is_empty() {
-        let carried = w.households[h.ix()].money;
-        w.sink(Owner::Household(h), carried, Door::Gate);
-        crate::housing::vacate(w, h, "left town");
-    }
-}
+/// A person leaves town for good (emigration, exile). Handles the same loose ends; one adult going alone takes a
+/// purse for the road (their share of the household's, up to a month's living); the last of a household to go
+/// gives what it owns to kin left behind, or sells it in haste, or leaves it to the town, and carries the purse
+/// out through the gate (`World::sink(.., Door::Gate)`). REAL.
+pub fn depart(w: &mut World, p: PersonId, why: &str) { death::depart(w, p, why) }
 
 /// What death and departure share: off the map, out of work, out of office, out of the household's roll.
 fn gone(w: &mut World, p: PersonId, why: &str) {
@@ -237,22 +274,41 @@ fn gone(w: &mut World, p: PersonId, why: &str) {
     per.jailed_until = None;
     per.travel = None;
     per.next = None;
+    per.activity = Activity::Idle;
     if let Some(s) = per.spouse.take() { if let Some(x) = w.persons.get_mut(s.ix()) { x.spouse = None; } }
+    // The head count stays true between `stats`' reckonings.
+    w.stats.population = w.stats.population.saturating_sub(1);
 }
 
 // ------------------------------------------------------------ what people weigh
 
-/// The chance this person dies today: rising with age and falling health, eased by `Capability::Healing`,
-/// multiplied by anything on them (`Person::mortality`). STUB: 0.
-pub fn death_hazard(_w: &World, _p: PersonId) -> f32 { 0.0 }
-/// What one more child would be worth to a couple, in wellbeing (their care for family against the cost of
-/// keeping a child and the room they have). STUB: 0.
-pub fn child_worth(_w: &World, _mother: PersonId) -> f32 { 0.0 }
-/// What marrying `b` would be worth to `a`, in wellbeing. STUB: 0.
-pub fn marriage_gain(_w: &World, _a: PersonId, _b: PersonId) -> f32 { 0.0 }
-/// How the town looks from the road, against what a household could expect elsewhere: what draws newcomers
-/// (wages against the cost of living, room to live, how those already here fare). STUB: 0.
-pub fn town_appeal(_w: &World) -> f32 { 0.0 }
+/// The chance this person dies today: a Gompertz curve in age (the species' biology: `BACKGROUND_HAZARD`,
+/// `INFANT_HAZARD`, `SENESCENCE_AT_60` doubling about every six years), multiplied as health falls below what a
+/// sound body keeps (four times at health 0), a little more while they are starving or without shelter
+/// (Sustenance and Comfort near nothing), divided by the town's `Capability::Healing`, multiplied by anything on
+/// them (`Person::mortality`). 0 for anyone not here. O(1). REAL.
+pub fn death_hazard(w: &World, p: PersonId) -> f32 { death::hazard(w, p) }
+
+/// What one more child would be worth to a couple, in wellbeing (the change in `Wellbeing::total`, averaged over
+/// the mother and, if she has one under her roof, her husband): the family part for their care for family
+/// (less with each child they have), against the wealth part for what keeping a child costs over a childhood
+/// (out of what the household earns beyond its needs, and out of what it holds), what the law would pay or take
+/// at the birth (`law`'s birth rules as they would fall on them), the leisure a small child takes, and the room
+/// they have (a crowded home, or none). Negative when it is not worth it. REAL.
+pub fn child_worth(w: &World, mother: PersonId) -> f32 { family::child_worth(w, mother) }
+
+/// What marrying `b` would be worth to `a`, in wellbeing (the change in `a`'s `Wellbeing::total`): the company of
+/// someone dear to them as far as they care for family, against the freedom given up, what pooling purses does
+/// to their share, the home they would share against the one they have, a gap in years, and the keep of any
+/// children the other brings. Close kin gain nothing (`close_kin`): they may not. REAL.
+pub fn marriage_gain(w: &World, a: PersonId, b: PersonId) -> f32 { family::marriage_gain(w, a, b) }
+
+/// How the town looks from the road, against what a household could expect elsewhere: the going wage against
+/// the region's (the codex's base wage), whether there is work, whether there is room to live, and how those
+/// already here fare against an ordinary life elsewhere. Above zero, it looks better than staying away. Reads
+/// `stats` only: O(1). REAL.
+pub fn town_appeal(w: &World) -> f32 { migration::town_appeal(w) }
+
 /// A child is born to this mother (and father, if known): makes the person (`inherit`, `inherit_taste`), ties
 /// the kin, `law::emit(Birth)`, counts it. The decision and `law::attempt(HaveChild)` come before. REAL.
 pub fn birth(w: &mut World, mother: PersonId, father: Option<PersonId>) -> Option<PersonId> {
@@ -262,16 +318,35 @@ pub fn birth(w: &mut World, mother: PersonId, father: Option<PersonId>) -> Optio
     let (genes, prefs) = inherit(w, mother, father);
     let taste = inherit_taste(w, mother, father);
     let child = new_person(w, h, None, 0.0, &surname);
+    w.stats.population += 1;
+    let sex = w.persons[child.ix()].sex;
+    let name = name_for_child(w, h, sex);
+    let health = w.rng.gauss(88.0, 5.0).clamp(60.0, 100.0);
     let c = &mut w.persons[child.ix()];
+    c.name = name;
     c.genes = genes;
     c.prefs = prefs;
     c.taste = taste;
     c.mother = Some(mother);
     c.father = father;
+    c.trust = clamp01(0.45 + (c.prefs[Pref::Conformity] - 0.5) * 0.4);
+    c.wants[Want::Health as usize] = health;
     w.persons[mother.ix()].children.push(child);
     if let Some(f) = father { if let Some(x) = w.persons.get_mut(f.ix()) { x.children.push(child); } }
     w.demo.births += 1;
     w.demo.births_today += 1;
+    if !w.is_fork() {
+        let word = if sex == Sex::Female { "daughter" } else { "son" };
+        let (cname, mname) = (w.persons[child.ix()].name.clone(), w.persons[mother.ix()].full_name());
+        let line = format!("Our {word} {cname} was born today.");
+        w.note(mother, "family", line.clone());
+        let text = match father {
+            Some(f) => { w.note(f, "family", line); format!("A {word}, {cname}, was born to {mname} and {}.", w.persons[f.ix()].full_name()) }
+            None => format!("A {word}, {cname}, was born to {mname}."),
+        };
+        let about = [Some(child), Some(mother), father].into_iter().flatten().collect();
+        w.chronicle_about("people", text, about, None);
+    }
     crate::law::emit(w, crate::statute::EventKind::Birth, child);
     Some(child)
 }
@@ -285,17 +360,57 @@ pub fn pref_means(w: &World) -> [f32; N_PREFS] {
     sum
 }
 
+// ------------------------------------------------------------ reckoning worth
+
+/// What a step would be worth to someone, in wellbeing: their `Wellbeing::parts` as they stand, moved by
+/// `delta` (part, change), weighed by their own preferences (`life::reweigh`) against the parts unmoved.
+pub(crate) fn worth_of(w: &World, p: PersonId, delta: &[(Pref, f32)]) -> f32 {
+    let Some(per) = w.get_person(p) else { return 0.0 };
+    let base = per.wellbeing.parts;
+    let mut with = base;
+    for (k, d) in delta {
+        let i = *k as usize;
+        if i < N_PARTS && d.is_finite() { with[i] = (with[i] + d).clamp(-1.0, 1.0); }
+    }
+    crate::life::reweigh(&per.prefs, with).total - crate::life::reweigh(&per.prefs, base).total
+}
+
+/// A lasting change in wellbeing of this much, as coins: what a coin a day is worth to them (`decide::daily_scale`)
+/// times `WELLBEING_DAYS` days per point of wellbeing, over the days they look to (a season for the impatient,
+/// two years for the patient). What goes into an `Act::value` the law weighs.
+pub(crate) fn in_coins(w: &World, p: PersonId, wellbeing: f32) -> f32 {
+    let Some(per) = w.get_person(p) else { return 0.0 };
+    let horizon = DAYS_PER_YEAR as f32 * (0.5 + 1.5 * per.prefs[Pref::Patience]);
+    wellbeing * WELLBEING_DAYS * crate::decide::daily_scale(w, p) * horizon
+}
+/// Days of a person's coin a day that one point of `Wellbeing::total`, held for a day, is worth to them: a change
+/// of a tenth in how they fare matches about a day's income.
+pub const WELLBEING_DAYS: f32 = 10.0;
+
 // ------------------------------------------------------------ time
 
-/// Morning (first of the modules, after `stats`): mortality; coming of age; births; courtship and marriage;
-/// the young leaving home; emigration by the miserable and immigration when the town looks better than the road
-/// (if `Settings::immigration`); weekly, the slow shaping of the young by family, lessons and friends
-/// (preferences and taste). STUB: resets the day's counts.
+/// Morning (first of the modules, after `stats`): mortality (and everyday sickness); coming of age; births;
+/// courtship and marriage, and divorce; the young leaving home; emigration by the miserable, the jobless seeking
+/// their fortune elsewhere, and immigration when the town looks better than the road (if `Settings::immigration`);
+/// weekly, the slow shaping of the young by family, lessons and friends (preferences and taste). Walks the people
+/// a few times and the households once or twice; nothing walks pairs. REAL.
 pub fn start_of_day(w: &mut World) {
     w.demo.births_today = 0;
     w.demo.deaths_today = 0;
     w.demo.arrivals_today = 0;
     w.demo.departures_today = 0;
+    w.demo.marriages_today = 0;
+    w.demo.divorces_today = 0;
+    death::mortality(w);
+    family::coming_of_age(w);
+    family::births(w);
+    family::courtship(w);
+    family::divorces(w);
+    family::leaving_home(w);
+    migration::emigration(w);
+    migration::seeking_fortune(w);
+    migration::immigration(w);
+    if w.weekday() == 0 { upbringing::upbringing(w); }
 }
 
 #[cfg(test)]
@@ -355,5 +470,16 @@ mod tests {
         let a = given_name(&mut w, Sex::Female);
         let b = family_name(&mut w);
         assert!(!a.is_empty() && !b.is_empty() && a.chars().next().unwrap().is_uppercase());
+    }
+
+    #[test]
+    fn the_old_and_the_ailing_are_likelier_to_die() {
+        let (mut w, t) = tiny_world();
+        crate::life::add_want(&mut w, t.elder, Want::Health, 100.0);
+        crate::life::add_want(&mut w, t.tenant, Want::Health, 100.0);
+        let (old, young) = (death_hazard(&w, t.elder), death_hazard(&w, t.tenant));
+        assert!(old > 3.0 * young, "{old} {young}");
+        crate::life::add_want(&mut w, t.tenant, Want::Health, -95.0);
+        assert!(death_hazard(&w, t.tenant) > 3.0 * young);
     }
 }
