@@ -119,6 +119,20 @@ pub struct EconState {
     pub closed: u32,
     /// Stations firms have added to their own lines since the founding (`enterprise::expand`).
     pub expanded: u32,
+    /// Which goods households buy to use up at home (some known practice takes them), rebuilt each morning: the
+    /// goods whose sellers keep a counter for people coming in off the street.
+    #[serde(skip)]
+    pub home_goods: Vec<bool>,
+    /// Days of extra stock a buyer of each good (indexed by `GoodId`) lays in while it is in season, to carry its
+    /// work through the lean stretch of the good's making ahead (0 for what is not seasonal, is out of season now, or
+    /// keeps poorly). Rebuilt each morning.
+    #[serde(skip)]
+    pub lay_in: Vec<f32>,
+    /// Premises going up for firms: (firm, the recipe it means to work there, the parcel, the founder who will
+    /// work it). When the building stands the firm takes it and opens the line (`enterprise::expand`).
+    pub raising: Vec<(FirmId, RecipeId, ParcelId, Option<PersonId>)>,
+    /// Premises firms have put up for themselves since the founding.
+    pub raised: u32,
 }
 
 /// Per-firm state private to this module. Extend freely.
@@ -236,6 +250,19 @@ pub fn start_of_day(w: &mut World) {
     trade::morning(w);
     market::rebuild_sellers(w);
     bank::rebuild_banks(w);
+    let mut home = vec![false; w.codex.goods.len()];
+    for p in w.codex.practices.iter().filter(|p| w.codex.practice_known(p.id)) { for (g, _) in &p.inputs { if let Some(x) = home.get_mut(g.ix()) { *x = w.codex.good(*g).class != crate::codex::GoodClass::Service; } } }
+    w.econ.home_goods = home;
+    let mut lay = vec![0.0f32; w.codex.goods.len()];
+    for r in w.codex.recipes.iter().filter(|r| w.codex.recipe_known(r.id)) {
+        let Some(&(g, _)) = r.outputs.first() else { continue };
+        let perish = w.codex.good(g).perish;
+        if perish >= 0.1 || book::season_now(w, r) < book::season_mean(w, r) { continue; }
+        let lean = manage::lean_ahead(w, r);
+        let days = if perish > 0.0 { lean.min(0.35 / perish) } else { lean };
+        if let Some(x) = lay.get_mut(g.ix()) { *x = x.max(days); }
+    }
+    w.econ.lay_in = lay;
     lapse_seasons(w);
     read_gigs(w);
     let weekly = day.rem_euclid(DAYS_PER_WEEK as i32) == 0;
@@ -650,7 +677,15 @@ pub fn work_done(w: &mut World, p: PersonId, job: u8, slots: u32) {
 /// the people in the building. REAL.
 pub fn staff_present(w: &World, firm: FirmId, building: BuildingId) -> u32 {
     let Some(b) = w.get_building(building) else { return 0 };
-    w.people_at(b.place).iter().filter(|p| { let per = w.person(**p); matches!(per.activity, Activity::Work(i) if per.jobs.get(i as usize).is_some_and(|e| e.firm == firm)) }).count() as u32
+    // (A day hand working the firm's line keeps its counter too.)
+    w.people_at(b.place).iter().filter(|p| {
+        let per = w.person(**p);
+        match per.activity {
+            Activity::Work(i) => per.jobs.get(i as usize).is_some_and(|e| e.firm == firm),
+            Activity::Gig(g) => w.gig(g).is_some_and(|g| g.poster == Owner::Firm(firm)),
+            _ => false,
+        }
+    }).count() as u32
 }
 
 // ------------------------------------------------------------ gigs
@@ -685,7 +720,12 @@ pub fn gig_done(w: &mut World, p: PersonId, gig: GigId, slots: u32) -> f32 {
     let Some(g) = w.gig(gig).copied() else { return 0.0 };
     if g.taker != Some(p) { return 0.0; }
     let share = if g.slots == 0 { 1.0 } else { (slots as f32 / g.slots as f32).clamp(0.0, 1.0) };
-    let paid = crate::law::pay_income(w, g.poster, p, g.pay * share, IncomeKind::Wage);
+    // A learner (taken on a work short of hands) is paid for what they get done, and learns by it.
+    let mastery = if g.skill == w.codex.common { 1.0 } else { w.skill_of(p, g.skill) };
+    let learner = mastery < 0.25;
+    let done = if learner { labour::learner_share(w, g.skill, mastery) } else { 1.0 };
+    let paid = crate::law::pay_income(w, g.poster, p, g.pay * share * done, IncomeKind::Wage);
+    if learner { crate::life::learn(w, p, g.skill, slots.min(g.slots as u32) as f32 / SLOTS_PER_HOUR as f32 / 8.0); }
     // Work on a firm's line goes into its making like any stint.
     if let Owner::Firm(f) = g.poster {
         let hours = slots.min(g.slots as u32) as f32 / SLOTS_PER_HOUR as f32;
@@ -699,7 +739,10 @@ pub fn gig_done(w: &mut World, p: PersonId, gig: GigId, slots: u32) -> f32 {
     }
     w.gigs.retain(|x| x.id != gig);
     let day = w.day();
-    w.econ.gigs_done.push((gig, day, slots.min(g.slots as u32)));
+    // (What a learner did is counted at what it comes to in an able hand's slots.)
+    let worked = slots.min(g.slots as u32);
+    let worked = if learner && !matches!(g.poster, Owner::Firm(_)) { (worked as f32 * done).round() as u32 } else { worked };
+    w.econ.gigs_done.push((gig, day, worked));
     paid
 }
 
@@ -716,10 +759,10 @@ pub fn market_price(w: &World, good: GoodId) -> f32 { w.stats.price.get(good.ix(
 /// remembers (`HouseholdExt::known_sellers`) and, now and then, one more they try - chosen by price, by distance
 /// from where they are, and (for consumables, durables and services) by how the seller's variant sits with their
 /// taste. Never a search of all firms. None if they know of nobody with any to sell.
-pub fn offer(w: &World, p: PersonId, good: GoodId) -> Option<Offer> { if good.ix() >= w.codex.goods.len() { return None; } market::offers(w, p, good, None).into_iter().next() }
+pub fn offer(w: &World, p: PersonId, good: GoodId) -> Option<Offer> { if good.ix() >= w.codex.goods.len() { return None; } market::best_offer(w, p, good, None) }
 
 /// As `offer`, for a service that must be had at premises of a given type (a practice with `Venue::At`).
-pub fn offer_at(w: &World, p: PersonId, good: GoodId, at: BuildingTypeId) -> Option<Offer> { if good.ix() >= w.codex.goods.len() { return None; } market::offers(w, p, good, Some(at)).into_iter().next() }
+pub fn offer_at(w: &World, p: PersonId, good: GoodId, at: BuildingTypeId) -> Option<Offer> { if good.ix() >= w.codex.goods.len() { return None; } market::best_offer(w, p, good, Some(at)) }
 
 /// `buyer`, standing at the firm's premises, buys up to `qty` of a good for their household at no more than
 /// `max_price` a unit. Must: run `law::attempt(Buy)` for the buyer; settle the seller's side (their

@@ -39,7 +39,7 @@ pub fn on_begin(w: &mut World, p: PersonId) {
     let per = &w.persons[p.ix()];
     let (activity, intent, loc) = (per.activity, per.mind.intent, per.loc);
     match (activity, intent) {
-        (Activity::Practice(id), Intent::Practice { practice, firm, host, .. }) if id == practice => begin_practice(w, p, practice, firm, host, loc),
+        (Activity::Practice(id), Intent::Practice { practice, firm, host, slots }) if id == practice => begin_practice(w, p, practice, firm, host, loc, slots as u32),
         (Activity::Work(i), Intent::Work { firm }) => {
             // Indices shift when an engagement ends: find this one by its firm.
             let Some(j) = w.persons[p.ix()].jobs.iter().position(|e| e.firm == firm) else { return fizzle(w, p, "No longer engaged there") };
@@ -79,7 +79,9 @@ pub fn on_begin(w: &mut World, p: PersonId) {
 }
 
 /// A practice begins where it is done: the law is asked, its service bought, its goods taken from the larder.
-fn begin_practice(w: &mut World, p: PersonId, practice: PracticeId, firm: Option<FirmId>, host: Option<PersonId>, loc: PlaceId) {
+fn begin_practice(w: &mut World, p: PersonId, practice: PracticeId, firm: Option<FirmId>, host: Option<PersonId>, loc: PlaceId, planned: u32) {
+    // A short practice planned for longer than it takes is done that many times over (a few handfuls, not one).
+    let reps = repeats(w.codex.practice(practice).slots as u32, planned);
     // The practice's goods, copied out (a handful) so that the world can be changed while going through them.
     let mut inputs = [(GoodId(0), 0.0f32); 6];
     let mut ni = 0;
@@ -108,6 +110,7 @@ fn begin_practice(w: &mut World, p: PersonId, practice: PracticeId, firm: Option
                 return fizzle(w, p, "Turned away");
             }
         } else {
+            let q = &(q * reps as f32);
             if !lawful(w, p, &Act::new(Action::Consume, loc, price * q).good(*g, price, *q).practice(practice)) {
                 w.persons[p.ix()].mind.blocked.push(practice);
                 super::voice::barred(w, p);
@@ -118,6 +121,9 @@ fn begin_practice(w: &mut World, p: PersonId, practice: PracticeId, firm: Option
         }
     }
 }
+
+/// How many times over a short practice is done in the slots planned for it (once, unless planned for longer).
+pub(super) fn repeats(slots: u32, planned: u32) -> u32 { if slots >= 12 { 1 } else { (planned / slots.max(1)).clamp(1, 6) } }
 
 /// Whatever was being done has ended (or is being cut short, `cut`): reckon it.
 pub fn finish(w: &mut World, p: PersonId, cut: bool) {
@@ -242,7 +248,7 @@ fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<P
     let goods_act = pr.inputs.iter().any(|(g, _)| !w.codex.good(*g).effects.is_empty());
     let long = slots >= 12;
     if cut && !long { return; }
-    let share = if long { (done as f32 / slots.max(1) as f32).min(planned.max(1) as f32 / slots.max(1) as f32).min(1.0) } else { 1.0 };
+    let share = if long { (done as f32 / slots.max(1) as f32).min(planned.max(1) as f32 / slots.max(1) as f32).min(1.0) } else { repeats(slots as u32, planned) as f32 };
     let (loc, hh) = (w.persons[p.ix()].loc, w.persons[p.ix()].household);
     let q_home = if venue == Venue::Home { home_factor(w, hh, loc) } else { 1.0 };
     let q_company = company_factor(w, p, company, loc, host, hh);
@@ -326,6 +332,8 @@ pub fn go_to_work(w: &mut World, p: PersonId, job: usize, ends: u32) -> bool {
     // A watch's hands stand where their squad posts them, until the posting or the shift ends (`enforce::post_for`).
     if crate::enforce::shift_terms(w, e.firm).is_some() {
         if let Some(post) = crate::enforce::post_for(w, p).filter(|x| x.ix() < w.places.len()) {
+            // Between one posting and the next, hungry, with something in the pocket: a bite first.
+            if w.persons[p.ix()].activity == Activity::Patrol && !w.life.skeleton && errands::snack(w, p) { return true; }
             let walk = w.travel_slots_for(p, w.persons[p.ix()].loc, post);
             let until = w.persons[p.ix()].legal.post_until.min(ends).max(slot + walk + 1);
             let slots = until.saturating_sub(slot + walk).clamp(1, CHUNK);

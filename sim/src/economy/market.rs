@@ -82,6 +82,46 @@ pub fn offers(w: &World, p: PersonId, good: GoodId, at: Option<BuildingTypeId>) 
     out.into_iter().map(|(_, o)| o).collect()
 }
 
+/// The first of `offers` (the same sellers weighed the same way), without gathering the rest: what a shopper
+/// asking "who would I go to for this?" needs, asked often.
+pub fn best_offer(w: &World, p: PersonId, good: GoodId, at: Option<BuildingTypeId>) -> Option<Offer> {
+    let per = w.get_person(p)?;
+    let h = &w.households[per.household.ix()];
+    let from = per.loc;
+    let mut best: Option<(f32, Offer)> = None;
+    let mut consider = |f: FirmId| {
+        if let Some(t) = at {
+            let Some(fm) = w.get_firm(f) else { return };
+            let Some(site) = counter(w, fm, good) else { return };
+            if w.buildings[site.ix()].kind != t { return; }
+        }
+        if let Some((c, o)) = weigh(w, p, f, good, from) {
+            if best.is_none_or(|(bc, bo)| c < bc || (c == bc && o.firm < bo.firm)) { best = Some((c, o)); }
+        }
+    };
+    // (One pass over the household's list; it holds at most `KNOWN_PER_GOOD` for a good.)
+    let mut ks = [FirmId(0); KNOWN_PER_GOOD + 2];
+    let mut n_known = 0;
+    for (g, f) in &h.econ.known_sellers {
+        if *g != good { continue; }
+        if n_known < ks.len() { ks[n_known] = *f; n_known += 1; }
+        consider(*f);
+    }
+    let known = || ks[..n_known].iter().copied();
+    let pool = w.econ.sellers.get(good.ix()).map(|v| v.as_slice()).unwrap_or(&[]);
+    if !pool.is_empty() && (n_known == 0 || hash01(p.0 as u64, w.slot as u64, good.0 as u64) < WANDER) {
+        let pick = pool[(hash01(p.0 as u64 ^ 0x55, w.slot as u64, good.0 as u64) * pool.len() as f32) as usize % pool.len()];
+        let fresh = !known().any(|f| f == pick);
+        if fresh { consider(pick); }
+        let n = n_known + fresh as usize;
+        if n == 1 && pool.len() > 1 {
+            let other = pool[(hash01(p.0 as u64 ^ 0xAA, w.slot as u64, good.0 as u64) * pool.len() as f32) as usize % pool.len()];
+            if other != pick && !known().any(|f| f == other) { consider(other); }
+        }
+    }
+    best.map(|b| b.1)
+}
+
 /// Remember a seller (the newest first out when the list for a good is full).
 pub fn remember(w: &mut World, h: HouseholdId, good: GoodId, firm: FirmId) {
     let Some(hh) = w.households.get_mut(h.ix()) else { return };

@@ -143,12 +143,15 @@ pub fn own_night(w: &World, p: PersonId) -> (f32, f32) {
     (bed.rem_euclid(24.0), rise.rem_euclid(24.0))
 }
 
-/// The customary mealtimes: the first soon after rising, the last at supper, the rest spread between.
-pub fn near_meal(w: &World, hour: f32, rise: f32) -> bool {
+/// The customary mealtimes: the first soon after rising, the last at supper or, where supper comes early in their
+/// day, an hour and a half before bed (the day's eating spread over the hours they are up), the rest between.
+pub fn near_meal(w: &World, hour: f32, rise: f32, bed: f32) -> bool {
     let cu = &w.codex.culture;
     let meals = cu.meals.clamp(1, 6) as f32;
     let first = rise + 0.5;
     let sup = if cu.sup > first { cu.sup } else { first + 11.0 };
+    let last = rise + hours_until(rise, bed) - 1.5;
+    let sup = if last > sup { last } else { sup };
     if meals <= 1.0 { return (hour - sup).abs() < 1.25; }
     let step = (sup - first) / (meals - 1.0);
     (0..meals as usize).any(|k| { let t = first + step * k as f32; (hour - t).abs() < 1.0 || (hour + 24.0 - t).abs() < 1.0 })
@@ -169,7 +172,7 @@ fn context(w: &World, p: PersonId) -> Ctx {
     let levels = per.wants;
     let wt = menu::weights(&per.prefs, age < ADULT_AGE);
     let mut urgency = [0.0; N_WANT];
-    let meal = near_meal(w, hour, rise);
+    let meal = near_meal(w, hour, rise, bed);
     for want in ALL_WANTS {
         let i = want as usize;
         let d = ((100.0 - levels[i]) / 100.0).clamp(0.0, 1.0);
@@ -314,10 +317,10 @@ pub fn choose(w: &mut World, p: PersonId) {
     if c.age >= 12.0 {
         let quiet = w.life.hh.get(c.hh.ix()).map(|h| h.quiet_until).unwrap_or(0);
         if slot >= quiet {
-            c.need = errands::shopping_need(w, &c);
-            c.need_offer = c.need.and_then(|(g, _, _)| errands::offer(w, p, g)).map(|o| (o.firm, o.place, o.price));
-            let (need, offer) = (c.need, c.need_offer);
-            if let Some(h) = w.life.hh.get_mut(c.hh.ix()) { h.need = need; h.need_offer = offer; h.quiet_until = slot + if need.is_some() { 2 * SLOTS_PER_HOUR } else { 3 * SLOTS_PER_HOUR }; }
+            let pick;
+            (c.need, c.need_offer, pick) = errands::shopping(w, &c);
+            let (need, offer, day) = (c.need, c.need_offer, w.day() + 1);
+            if let Some(h) = w.life.hh.get_mut(c.hh.ix()) { h.need = need; h.need_offer = offer; if pick.is_some() { h.food_pick = (day, pick); } h.quiet_until = slot + if need.is_some() { 2 * SLOTS_PER_HOUR } else { 3 * SLOTS_PER_HOUR }; }
         } else if let Some(h) = w.life.hh.get(c.hh.ix()) {
             c.need = h.need;
             c.need_offer = h.need_offer;
@@ -405,7 +408,9 @@ fn bound(w: &mut World, p: PersonId) -> bool {
             return true;
         }
         // A crowd they mean to join: asked once a day, in the day; the law has its say before they go.
-        if !rising && flags & flag::PROTEST_ASKED == 0 && (10.0..18.0).contains(&hour) {
+        // (Not on an empty stomach with food in the house: they eat first, and are asked again after.)
+        let famished = super::want_now(w, p, Want::Sustenance) < 25.0 && errands::food_in_house(w, w.persons[p.ix()].household) >= 1.0;
+        if !rising && !famished && flags & flag::PROTEST_ASKED == 0 && (10.0..18.0).contains(&hour) {
             w.persons[p.ix()].mind.flags |= flag::PROTEST_ASKED;
             if crate::gov::wants_to_protest(w, p) {
                 let heart = w.map.heart;
@@ -544,10 +549,14 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
     let m = &w.persons[c.p.ix()].mind;
     let mut mult = e.mult * (1.0 + m.habit * f.vice);
     // Done already this morning or afternoon: little wish to do it again so soon; done yesterday, a little less.
+    // (The hungry are less particular: the same food again is food.)
+    let feeds = f.yields().iter().any(|(x, y)| *x == Want::Sustenance && *y > 0.0);
+    let hunger = if feeds { (1.0 - c.levels[Want::Sustenance as usize] / 50.0).clamp(0.0, 1.0) } else { 0.0 };
     for (x, s) in m.recent.iter() {
         if *x != e.practice { continue; }
         let ago = c.slot.saturating_sub(*s);
-        mult *= if ago < 8 * SLOTS_PER_HOUR { 0.2 } else if ago < SLOTS_PER_DAY { 0.7 } else { 0.9 };
+        let pen = if ago < 8 * SLOTS_PER_HOUR { 0.2 } else if ago < SLOTS_PER_DAY { 0.7 } else { 0.9 };
+        mult *= pen + (1.0 - pen) * hunger;
     }
     mult *= 0.85 + 0.3 * hash01(c.p.0, e.practice.0 as u32, c.slot / SLOTS_PER_DAY);
     if c.minding && place != c.home.unwrap_or(place) { mult *= 0.3; }
@@ -565,8 +574,7 @@ pub fn explain(w: &mut World, p: PersonId) -> String {
     super::index::ensure(w);
     menu::ensure(w, p);
     let mut c = context(w, p);
-    c.need = errands::shopping_need(w, &c);
-    c.need_offer = c.need.and_then(|(g, _, _)| errands::offer(w, p, g)).map(|o| (o.firm, o.place, o.price));
+    (c.need, c.need_offer, _) = errands::shopping(w, &c);
     let avail = c.deadline.map(|d| d.saturating_sub(c.slot)).unwrap_or(u32::MAX);
     let per = &w.persons[p.ix()];
     let mut rows: Vec<(f32, String)> = vec![(IDLE_RATE, "nothing much".into())];
