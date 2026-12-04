@@ -175,6 +175,11 @@ pub struct Felt {
     pub slighted: f32,
     /// Respect received (holding office, being deferred to, winning a vote).
     pub honored: f32,
+    // public:
+    /// Harm suffered today from a hazard - goods spoiled or carried off, coin taken, a home ruined, days sick -
+    /// coin-equivalent (written by `public` when a strike falls on them).
+    #[serde(default)]
+    pub stricken: f32,
 }
 
 // ----------------------------------------------------------------- people
