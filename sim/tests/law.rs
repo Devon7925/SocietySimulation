@@ -1166,3 +1166,28 @@ fn an_attempt_costs_microseconds() {
     let limit = if cfg!(debug_assertions) { 400.0 } else { 25.0 };
     assert!(each < limit, "{each} microseconds an attempt");
 }
+
+// ------------------------------------------------------------------ agencies
+
+#[test]
+fn an_agency_enacted_again_is_updated_not_duplicated() {
+    let (mut w, _t, _town) = tiny_town();
+    let watch = r#"{"type":"agency","name":"Night Watch","staff":4,"budget":0,"tasks":[{"task":"enforce","bounty":0}]}"#;
+    let before = w.polity.agencies.len();
+    let a = enact_valid(&mut w, statute("Charter", &[watch]));
+    let firm = w.polity.agencies.iter().find(|x| x.def.name == "Night Watch").unwrap().firm;
+    let bigger = r#"{"type":"agency","name":"Night Watch","staff":6,"budget":0,"tasks":[{"task":"enforce","bounty":0}]}"#;
+    let b = enact_valid(&mut w, statute("Watch Act", &[bigger]));
+    assert_ne!(a, b);
+    let same: Vec<_> = w.polity.agencies.iter().filter(|x| !x.dissolved && x.def.name == "Night Watch").collect();
+    assert_eq!(same.len(), 1, "one watch, not two");
+    assert_eq!(w.polity.agencies.len(), before + 1);
+    assert_eq!(same[0].firm, firm);
+    assert_eq!(same[0].def.staff, 6);
+    assert_eq!(same[0].def.budget, 0.0, "a budget of 0 is left as written");
+    assert!(law::repeal(&mut w, b, "decree"));
+    let same: Vec<_> = w.polity.agencies.iter().filter(|x| !x.dissolved && x.def.name == "Night Watch").collect();
+    assert_eq!(same.len(), 1, "the charter still founds it");
+    assert_eq!(same[0].def.staff, 4, "as the charter writes it");
+    sound(&w);
+}

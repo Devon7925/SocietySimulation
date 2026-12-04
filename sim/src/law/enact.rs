@@ -164,10 +164,15 @@ fn apply(w: &mut World, r: &Ref, clause: &Clause, title: &str) {
 fn undo(w: &mut World, sid: StatuteId, jur: JurId, ci: usize, c: &Clause) {
     match c {
         Clause::Agency(_) | Clause::Unit(_) | Clause::Clerks { .. } | Clause::PublicWorks(_) | Clause::Research { .. } => {
-            // The agency this statute founded goes, unless a statute still in force founds one of that name.
+            // The agency this statute founded goes, unless a statute still in force founds one of that name: then
+            // it stands as the latest of those statutes writes it (founding is by name, so nothing is duplicated).
             if let Some(def) = agency_of_clause(w, c, jur) {
-                let standing = w.statutes.iter().filter(|s| s.is_active() && s.id != sid).any(|s| s.clauses.iter().enumerate().any(|(i, x)| s.clause_binds(i) && agency_of_clause(w, x, s.jur).is_some_and(|d| d.name.eq_ignore_ascii_case(&def.name))));
-                if !standing { dissolve(w, &def.name); }
+                let standing = w.statutes.iter().filter(|s| s.is_active() && s.id != sid).flat_map(|s| s.clauses.iter().enumerate().filter(|(i, _)| s.clause_binds(*i)).filter_map(|(_, x)| agency_of_clause(w, x, s.jur).map(|d| (s.jur, d, s.id))))
+                    .filter(|(_, d, _)| d.name.eq_ignore_ascii_case(&def.name)).last();
+                match standing {
+                    Some((j, d, s)) => found(w, j, &d, s),
+                    None => { dissolve(w, &def.name); }
+                }
             }
         }
         Clause::Instrument(def) => {
