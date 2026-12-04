@@ -1,10 +1,9 @@
 //! Research: scholars, progress, discovery; a firm's own research.
 //!
-//! STATUS: contract and skeleton. `discover` (applying what a tech grants)
-//! and the readings other modules need (`may_use`, `standing_effects`,
-//! `available`, `shown_grants`) are REAL; the daily work of scholars is a
-//! STUB. v1's `sim/legacy/research/` funded ten fixed fields; here the fields
-//! and techs are the codex's graph.
+//! STATUS: written. Files: `work` (the day's close: hours into scholar-days, materials, guesses, finds and their
+//! spillover), `staff` (where scholars work, what they are offered, finding them), `choose` (what a find looks
+//! worth and what an agency picks), `private` (a firm's own research and holding what it finds). v1's
+//! `sim/legacy/research/` funded ten fixed fields; here the fields and techs are the codex's graph.
 //!
 //! How it works
 //! ------------
@@ -21,8 +20,21 @@
 //!    accumulates: maintain it here) and `shown_grants` (how much of what it grants is plain depends on `clarity`).
 //!  * On reaching its cost a tech is **discovered** (`discover`). If a firm did it alone the recipes it grants
 //!    are that firm's alone for a time (`ResearchState::held`) before they become common knowledge - unless the
-//!    law says otherwise (a statute may shorten or lengthen that, or forbid it: `law::attempt(Produce)` with
-//!    `recipe` set is what a rival copying early would face).
+//!    law says otherwise. Each morning the holder's manager puts keeping it to the law as producing the recipe as
+//!    its only maker (`law::attempt(Produce)` with `recipe` set, `share_of_market` 1, `quantity` the days held): a
+//!    statute that forbids that shortens the hold (or, written without the days, forbids holding), and a manager
+//!    who keeps the law gives the recipe to the town (`private::holds`).
+//!  * **Agencies.** An agency with a `research` task is seated in a public building of its jurisdiction and offers
+//!    places in the field's craft: as many as its budget pays for at the going wage with their materials, or the
+//!    staff its mandate sets. `economy` posts openings only for crafts on a firm's lines, so a funder short of
+//!    scholars offers its places itself to those who know the craft (`staff::recruit`, hiring through
+//!    `economy::apply_for`), and offers a little more each day that some turn it down, up to what its budget bears.
+//!  * **Private research.** Each morning a twenty-eighth of the firms look (`consider_private`): what holding a
+//!    shown recipe alone for `HELD_DAYS` would clear, against scholars and materials by the town's guess, weighed
+//!    by the manager (`decide::would_venture`). A firm at its own research keeps a few scholars and gives up when
+//!    its till cannot carry them or none can be had.
+//!  * **Learning.** Scholars learn their craft by doing (`economy::work_done` calls `life::learn`), so a funder's
+//!    pace rises as its scholars master the craft; a find gives each tech that needed it a head start.
 //!
 //! What this module owns: `Codex::{known, capability, yield_of, thrift_of}` and `TechDef::{progress, guess}` (the
 //! only parts of the codex that ever change), and `World::research`.
