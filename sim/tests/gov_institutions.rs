@@ -469,6 +469,30 @@ fn a_split_field_goes_to_a_second_round() {
     healthy(&w);
 }
 
+/// A player living as a townsperson marks that person's ballot as they say: the field in the order they gave,
+/// whatever the person would have thought of the candidates.
+#[test]
+fn a_possessing_player_marks_their_own_ballot() {
+    let mut w = town(17, 200);
+    w.gov.minds.will_stand = Some(stand_some);
+    decree(&mut w, "The Warden Act", vec![office(json!({"name": "Warden", "selection": {"by": "election", "method": "ranked"}, "term_days": 30, "holder": ""}))]);
+    let warden = w.polity.office_by_name(w.polity.town, "Warden").unwrap();
+    let me = w.present_adults().into_iter().find(|p| p.0 % 3 != 0).unwrap();
+    // (The player is still Sovereign, so may not `possess` by the front door; the ballot is what is tested here.)
+    w.polity.player.possessing = Some(me);
+    // Everyone, latest-born first (by number): the order the person's own lights would never give.
+    let mut order = w.present_adults();
+    order.sort_by_key(|p| std::cmp::Reverse(p.0));
+    w.polity.player.overrides.ballots = vec![("warden".to_string(), order.clone())];
+    assert!(run_until(&mut w, 12, |w| w.gov.elections.iter().any(|e| e.seat == SeatRef::Office(warden) && e.ballots.iter().any(|b| b.voter == me))), "{}", dump(&w));
+    let e = w.gov.elections.iter().find(|e| e.seat == SeatRef::Office(warden)).unwrap();
+    let mine: Vec<PersonId> = e.ballots.iter().find(|b| b.voter == me).unwrap().ranking.iter().map(|c| e.candidates[*c as usize].person).collect();
+    let field: Vec<PersonId> = order.iter().copied().filter(|p| e.candidates.iter().any(|c| c.person == *p)).collect();
+    assert!(field.len() >= 2, "a field to choose from");
+    assert_eq!(mine, field, "the ballot ranks the field as the player said");
+    healthy(&w);
+}
+
 // ------------------------------------------------------------ the player's part
 
 /// A bill the council passes waits on the Sovereign's assent; a seat in the Sovereign's gift waits on the player.

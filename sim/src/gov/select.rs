@@ -777,6 +777,20 @@ fn ballot_of(w: &mut World, ix: usize, p: PersonId) -> Ballot {
     let (seat, method) = (e.seat, e.method);
     let field: Vec<(u16, PersonId)> = e.candidates.iter().enumerate().filter(|(c, _)| e.runoff.is_none_or(|(a, b)| *c as u16 == a || *c as u16 == b)).map(|(c, x)| (c as u16, x.person)).collect();
     let weight = weight_of(w, &e.weight.clone(), p);
+    // integration: the player marks the ballot of the person they live as, where they have said how.
+    if w.polity.player.possessing == Some(p) {
+        let name = match seat { SeatRef::Office(o) => w.polity.office(o).def.name.clone(), SeatRef::Body(b) => w.polity.body(b).def.name.clone() };
+        let chosen: Vec<u16> = w.polity.player.overrides.ballots.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name)).map(|(_, order)| order.iter().filter_map(|q| field.iter().find(|(_, x)| x == q).map(|(c, _)| *c)).collect()).unwrap_or_default();
+        if let Some(&first) = chosen.first() {
+            if method.is_list() {
+                let lists = &w.gov.elections[ix].lists;
+                let li = lists.iter().position(|l| l.members.contains(&first));
+                if let Some(li) = li { return Ballot { voter: p, ranking: vec![first], list: Some(li as u16), weight }; }
+            } else {
+                return Ballot { voter: p, ranking: chosen, list: None, weight };
+            }
+        }
+    }
     if method.is_list() {
         let lists = w.gov.elections[ix].lists.clone();
         let mut best: Option<(u16, f32)> = None;

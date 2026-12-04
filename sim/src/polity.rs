@@ -247,6 +247,13 @@ pub struct Overrides {
     pub protest: Option<bool>,
     pub rebel: Option<bool>,
     pub emigrate: Option<bool>,
+    // integration:
+    /// How to mark the ballot in an election for a seat (by the office's or body's name): the candidates in order
+    /// of preference, counted as the method counts any ballot (under approval, those listed are approved; a list
+    /// vote goes to the list of the first listed who stands on one). Candidates not standing are passed over; a seat not named here, or
+    /// none of whose named stand, is voted as the person would.
+    #[serde(default)]
+    pub ballots: Vec<(String, Vec<PersonId>)>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
