@@ -862,6 +862,10 @@ pub struct World {
     pub research: crate::research::ResearchState,
     #[serde(default)]
     pub forecast: crate::forecast::ForecastState,
+    // politics: what people make of their government - drafts awaiting their forecasts, platforms, the day's
+    // protest reckonings, the programme of a rising (`gov::politics::PoliticsState`).
+    #[serde(default)]
+    pub politics: crate::gov::politics::PoliticsState,
 }
 
 fn minus_one() -> i32 { -1 }
@@ -888,6 +892,7 @@ impl World {
             stats, history: Vec::new(), chronicle: Vec::new(), day_begun: -1,
             econ: Default::default(), housing: Default::default(), public: Default::default(), law: Default::default(), enforce: Default::default(), gov: Default::default(),
             life: Default::default(), demo: Default::default(), research: Default::default(), forecast: Default::default(),
+            politics: Default::default(),
         }
     }
     /// As `new`, with an empty codex (for tests of things that need no codex).
