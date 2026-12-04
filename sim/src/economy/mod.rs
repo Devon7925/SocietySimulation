@@ -133,6 +133,9 @@ pub struct EconState {
     pub raising: Vec<(FirmId, RecipeId, ParcelId, Option<PersonId>)>,
     /// Premises firms have put up for themselves since the founding.
     pub raised: u32,
+    /// Goods bespoken of the traders for their next call by those who could not get them this time (whoever
+    /// orders, the good, units): carried in first, before the hold is opened to the town (`trade::morning`).
+    pub bespoken: Vec<(Owner, GoodId, f32)>,
 }
 
 /// Per-firm state private to this module. Extend freely.

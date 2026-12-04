@@ -42,6 +42,7 @@ fn main() {
         Some("found") => return found(&args[1..]),
         Some("calib") => return calib(&args[1..]),
         Some("diag") => return diag(&args[1..]),
+        Some("synth") => return synth_trace(&args[1..]),
         _ => {}
     }
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
@@ -220,6 +221,10 @@ fn calib(args: &[String]) {
         pdays += n0;
         deaths += w.history.last().map(|h| h.deaths).unwrap_or(0);
         if day > 7 { acc13 += fed13; acc22 += fed22; accs += sus; nacc += 1; }
+        if std::env::var("CALIB_MATS").is_ok() && society::economy::traders_in(&w) {
+            let want: f32 = w.housing.sites.iter().map(|s| s.materials_left.iter().map(|(_, q)| q).sum::<f32>()).sum();
+            println!("  traders in day {day}: hold left {:.0} of {:.0}, imported today {:.1}; sites want {:.1}", w.econ.hold_in, w.codex.outside.capacity * w.stats.population as f32 / 100.0, w.econ.imported_today, want);
+        }
         // CALIB_GOOD=<name>: a daily line on one good - made, sold, price, stock with its makers, with firms that
         // use it, and in larders.
         if let Some(g) = std::env::var("CALIB_GOOD").ok().and_then(|n| w.codex.goods.iter().position(|x| x.name == n)) {
@@ -236,7 +241,7 @@ fn calib(args: &[String]) {
                 let mut line = String::new();
                 for fm in w.firms.iter().filter(|f| f.open && f.lines.iter().any(|l| w.codex.recipe(l.recipe).outputs.first().is_some_and(|(x, _)| *x == gid))).take(6) {
                     let b = fm.ext.good_ref(gid).cloned().unwrap_or_default();
-                    line += &format!(" [p{:.2} st{:.0} sales{:.0} lost{:.0} e{:.1} q*{:.0}]", fm.price_of(gid).unwrap_or(0.0), fm.has(gid), b.sales, b.lost, b.elast, society::economy::manage::carry_rate(&w, fm, gid).unwrap_or(-1.0));
+                    line += &format!(" [p{:.2} st{:.0} sales{:.0} lost{:.0} e{:.1}]", fm.price_of(gid).unwrap_or(0.0), fm.has(gid), b.sales, b.lost, b.elast);
                 }
                 println!("   {line}");
             }
@@ -343,6 +348,56 @@ fn calib(args: &[String]) {
     let problems = testkit::check(&w);
     println!("firms: {} open; founded {}, premises raised {} (going up {}), stations added {}, shut {}", w.firms.iter().filter(|f| f.open).count(), w.econ.founded, w.econ.raised, w.econ.raising.len(), w.econ.expanded, w.econ.closed);
     println!("books: {}", if problems.is_empty() { "sound".to_string() } else { format!("{} problems: {:?}", problems.len(), problems.iter().take(3).collect::<Vec<_>>()) });
+}
+
+/// `run synth <seed> <shock> [people]`: the economy's stand-in town (`economy::synth`) for 56 days, with a shock at
+/// day 28 as the economy test lays it on (0 none, 1 shut the biggest, 2 halve the harvest for a fortnight, 3 double
+/// the levy), a line a day: prices, fed, and for each seasonal raw crop its price, made, and stock with makers,
+/// users and larders.
+fn synth_trace(args: &[String]) {
+    use society::economy::synth;
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, shock, people) = (arg(0, 7), arg(1, 2), arg(2, 2000) as u32);
+    let (mut w, mut s) = synth::build(seed, people);
+    let coin0 = w.coin();
+    let base_levy = s.levy;
+    let crops: Vec<usize> = w.codex.recipes.iter().enumerate().filter(|(_, r)| {
+        let g = w.codex.good(r.outputs[0].0);
+        let hi = r.season.iter().cloned().fold(0.0f32, f32::max);
+        let lo = r.season.iter().cloned().fold(f32::INFINITY, f32::min);
+        g.class == society::codex::GoodClass::Raw && !r.season.is_empty() && hi > 1.2 * lo.max(1e-3)
+    }).map(|(i, _)| i).collect();
+    for &i in &crops { let r = &w.codex.recipes[i]; println!("crop {} season {:?} perish {:.3}", w.codex.good(r.outputs[0].0).name, r.season, w.codex.good(r.outputs[0].0).perish); }
+    for pr in w.codex.practices.iter().filter(|p| p.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 0.0)) {
+        println!("  eats: {} {:?} inputs {:?} kit {:?} yields {:?}", pr.name, pr.venue, pr.inputs.iter().map(|(g, q)| (w.codex.good(*g).name.clone(), *q)).collect::<Vec<_>>(), pr.kit.iter().map(|g| w.codex.good(*g).name.clone()).collect::<Vec<_>>(), pr.yields);
+    }
+    let mut halved: Vec<(usize, Vec<(GoodId, f32)>)> = Vec::new();
+    for _ in 0..56 {
+        let d = w.day();
+        if d == 28 {
+            match shock {
+                1 => { let f = w.firms.iter().filter(|f| f.open && !f.is_agency() && f.lines.iter().any(|l| w.codex.good(w.codex.recipe(l.recipe).outputs[0].0).class == society::codex::GoodClass::Consumable)).max_by(|a, b| a.yesterday.revenue.total_cmp(&b.yesterday.revenue)).map(|f| f.id); if let Some(f) = f { society::economy::close_firm(&mut w, f, "a test shut it"); } }
+                2 => { for &i in &crops { let r = &mut w.codex.recipes[i]; halved.push((i, r.outputs.clone())); for o in r.outputs.iter_mut() { o.1 *= 0.5; } } }
+                3 => s.levy = 2.0 * base_levy,
+                _ => {}
+            }
+        }
+        if d == 42 { for (i, o) in halved.drain(..) { w.codex.recipes[i].outputs = o; } }
+        synth::day(&mut w, &mut s);
+        let r = synth::read(&w, &s, coin0);
+        let mut line = format!("day {:>2} prices {:.2} fed {:.2} employed {:.2} firms {}", r.day, r.prices, r.fed, r.employed, r.firms);
+        for &i in &crops {
+            let g = w.codex.recipes[i].outputs[0].0;
+            let (mut made, mut at_makers, mut at_users) = (0.0f32, 0.0f32, 0.0f32);
+            for fm in w.firms.iter().filter(|f| f.open) {
+                if fm.lines.iter().any(|l| w.codex.recipe(l.recipe).outputs.first().is_some_and(|(x, _)| *x == g)) { made += fm.yesterday.produced; at_makers += fm.has(g); }
+                if fm.lines.iter().any(|l| w.codex.recipe(l.recipe).inputs.iter().any(|(x, _)| *x == g)) { at_users += fm.has(g); }
+            }
+            let larders: f32 = w.households.iter().map(|h| h.has(g)).sum();
+            line += &format!(" | {} p{:.2}/{:.2} made {:.0} sold {:.0} makers {:.0} users {:.0} larders {:.0}", w.codex.good(g).name, w.stats.price[g.ix()], w.codex.good(g).base_price, made, w.stats.sold[g.ix()], at_makers, at_users, larders);
+        }
+        println!("{line}");
+    }
 }
 
 /// `run diag <seed> <population> <day> <hour> [person ...]`: live to that hour of that day and show the food trade

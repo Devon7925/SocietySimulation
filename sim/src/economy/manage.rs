@@ -153,30 +153,6 @@ pub fn lean_ahead(w: &World, r: &crate::codex::Recipe) -> f32 {
     lean
 }
 
-/// What a maker of a good whose making has its seasons can sell a day and still have some to sell until the lean
-/// stretch ahead is over: what it holds and what its hands will make meanwhile (at the seasons' multipliers),
-/// less what will perish while it waits, spread over the days to the end of the lean stretch. None where the
-/// making knows no lean stretch, the firm does not make the good as its line's principal output, or the good
-/// keeps too poorly to be carried (more than two fifths of it lost over the stretch). A store made to last is the
-/// maker's own reckoning: it sells no faster than that, by the price, whatever the harvest brings in at once.
-pub fn carry_rate(w: &World, f: &Firm, g: GoodId) -> Option<f32> {
-    let l = f.lines.iter().find(|l| w.codex.recipe(l.recipe).outputs.first().is_some_and(|o| o.0 == g))?;
-    let r = w.codex.recipe(l.recipe);
-    if is_service(w, r) { return None; }
-    let (days, msum) = carry_stretch(w, r)?;
-    if days < 3.0 { return None; }
-    let perish = w.codex.good(g).perish.clamp(0.0, 1.0) / (1.0 + 0.3 * w.codex.level(crate::codex::Capability::Storage) as f32);
-    let keep = (1.0 - perish).powf(days * 0.5);
-    if keep < 0.6 { return None; }
-    // What its hands make in a day at a multiplier of one: the hands in the line's craft, for their hours.
-    let s = r.labour[0].0;
-    let hands = f.staff.iter().filter(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == f.id && e.skill == s)).count() as f32;
-    let (all, _) = batch_hours(r);
-    let per_day = ((hands * hours_a_day(&standard_terms(w, r, None)) - r.overhead_hours).max(0.0)) / all * yield_per_batch(w, r, 1.0);
-    let have = f.has(g) * keep + per_day * msum * (1.0 - perish).powf(days * 0.25);
-    Some(have / days.max(1.0))
-}
-
 /// The value to the firm of one more unit of a good: what its custom would bring at the margin (the price less
 /// what it would lose on the rest by selling more, as its trials have shown its custom answers), worth less the
 /// more it already has standing; or what the traders would give when they next call, less what perishes
@@ -226,8 +202,6 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
     let cover = cover_days(w, &w.firms[firm.ix()], g);
     let bid = super::trade::export_bid(w, g).unwrap_or(0.0);
     let order_price = w.firms[firm.ix()].ext.orders.iter().find(|o| o.good == g && o.comply).and_then(|o| o.price);
-    let carry = if service { None } else { carry_rate(w, &w.firms[firm.ix()], g) };
-    let sold_y = w.firms[firm.ix()].sold_yesterday_of(g);
     let f = &mut w.firms[firm.ix()];
     let b = f.ext.good(g);
     b.cost = cost;
@@ -270,13 +244,6 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
         let turned = b.lost / (b.sales + b.lost).max(0.05);
         if turned > 0.1 || x < 0.3 { 0.8 * (1.0 - turned).min(x / 0.3) } else if x > 1.5 && turned < 0.02 { x - 0.25 } else { 1.0 }
     };
-    // A store to be made to last (see `carry_rate`): the shelf is read against what can be sold a day until the
-    // lean stretch is over, not against the day's custom - asked for faster than that, it stands short however
-    // full it looks; slower, it stands over.
-    let x = match carry {
-        Some(q) => { let b = f.ext.good(g); (q / (0.5 * (sold_y + lost) + 0.5 * (b.sales + b.lost)).max(0.05)).min(x.max(0.8)) }
-        None => x,
-    };
     if x < 0.8 {
         p *= 1.0 + 0.03 * ((0.8 - x) / 0.8).min(1.0);
         if service && lost > 0.05 * f.ext.good(g).sales.max(0.2) { p *= 1.01; }
@@ -286,7 +253,7 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
         p *= 1.0 - 0.03 * (x - 1.25).min(1.0);
     }
     // Never long below cost (a glut that must go aside), nor below what the traders give.
-    let glut = !service && carry.is_none() && stock > 3.0 * (f.ext.good(g).sales.max(0.05) * cover);
+    let glut = !service && stock > 3.0 * (f.ext.good(g).sales.max(0.05) * cover);
     let floor = (if glut { 0.4 * cost } else { cost * 0.95 }).max(bid);
     p = p.max(floor).clamp(def.base_price.max(0.01) * 0.02, def.base_price.max(0.01) * 200.0);
     let b = f.ext.good(g);

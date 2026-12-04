@@ -51,6 +51,26 @@ pub fn morning(w: &mut World) {
         w.econ.hold_in = o.capacity * people / 100.0;
         w.econ.hold_out = o.capacity * people / 100.0;
         if !w.is_fork() { let n = o.name.clone(); w.chronicle("economy", format!("{} have come to trade.", capital(&n))); }
+        deliver_bespoken(w);
+    }
+}
+
+/// Bespeak goods of the traders for their next call (merged with what the same buyer has bespoken of the same good,
+/// never more than asked last). Nothing is paid until they come.
+pub fn bespeak(w: &mut World, buyer: Owner, good: GoodId, qty: f32) {
+    if qty.is_nan() || qty <= 1e-3 || terms(w, good).is_none() { return; }
+    match w.econ.bespoken.iter_mut().find(|(b, g, _)| *b == buyer && *g == good) { Some(x) => x.2 = qty, None => w.econ.bespoken.push((buyer, good, qty)) }
+}
+
+/// The traders have come: what was bespoken of them is handed over first, as far as the hold and each buyer's
+/// purse go, at the asking price with the duty. Bounded by the orders (a handful).
+fn deliver_bespoken(w: &mut World) {
+    let orders = std::mem::take(&mut w.econ.bespoken);
+    for (buyer, good, qty) in orders {
+        if matches!(buyer, Owner::Firm(f) if !w.firms.get(f.ix()).is_some_and(|x| x.open)) { continue; }
+        let into = match buyer { Owner::Firm(f) => Some(f), _ => None };
+        let (q, _) = import(w, buyer, good, qty, f32::INFINITY, into);
+        if let (Owner::Household(h), true) = (buyer, q > 0.0) { super::give_stock(w, h, good, q); }
     }
 }
 fn capital(s: &str) -> String { let mut c = s.chars(); match c.next() { Some(f) => f.to_uppercase().collect::<String>() + c.as_str(), None => String::new() } }
