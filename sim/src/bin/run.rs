@@ -19,6 +19,13 @@
 //!
 //! (`trace-real` and `bench-real` do the same in a town founded by `worldgen`, every module real.)
 //!
+//! `cargo run --release --bin run -- calib [seed] [population] [days] [print-every]`
+//!
+//! A worldgen town, every module real, measured for provisioning and calibration: the share fed at 13:00 and at
+//! 22:00, food in the larders, prices against the codex's reference, wages against the founding's, wage spread,
+//! unemployment, people holding two or more engagements, comfort and wellbeing, deaths; at the end, wages by how
+//! many firms employ the craft (monopsony) and mark-ups by how many sell the good (market structure).
+//!
 //! The same stand-in town, timed: the cost of a simulated day per person (life is nearly all of it while the
 //! other modules are stubs), and how many times a day each person was woken.
 use society::types::*;
@@ -33,6 +40,8 @@ fn main() {
         Some("trace-real") => return trace(&args[1..], true),
         Some("bench-real") => return bench(&args[1..], true),
         Some("found") => return found(&args[1..]),
+        Some("calib") => return calib(&args[1..]),
+        Some("diag") => return diag(&args[1..]),
         _ => {}
     }
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
@@ -93,7 +102,9 @@ fn trace(args: &[String], real: bool) {
     let mut w = town(seed, population, real);
     println!("{}: seed {seed}, {} people in {} households, {} firms; the codex's custom: rise {:.1}, work {:.1}-{:.1}, sup {:.1}, {} meals, rest days {:?}",
         w.town_name, w.present().len(), w.households.len(), w.firms.len(), w.codex.culture.rise, w.codex.culture.work_from, w.codex.culture.work_to, w.codex.culture.sup, w.codex.culture.meals, w.codex.culture.rest_days.iter().map(|d| w.codex.culture.weekdays.get(*d as usize).cloned().unwrap_or_default()).collect::<Vec<_>>());
-    engine::run_days(&mut w, 1);
+    // (`TRACE_WARM=n` lets the town live n days before the people are followed; one by default.)
+    let warm = std::env::var("TRACE_WARM").ok().and_then(|s| s.parse().ok()).unwrap_or(1u32);
+    engine::run_days(&mut w, warm);
     let named: Vec<PersonId> = args.iter().skip(3).filter_map(|s| s.parse().ok()).map(PersonId).collect();
     let who = if named.is_empty() { pick_three(&w) } else { named };
     // Each person is followed over the same days, from the same starting world.
@@ -149,4 +160,169 @@ fn found(args: &[String]) {
     println!("seed {seed}: codex {made:.0} ms, founding {founded:.0} ms");
     let problems = testkit::check(&w);
     if problems.is_empty() { println!("books: sound"); } else { println!("books: {} problems", problems.len()); for p in problems.iter().take(20) { println!("  {p}"); } }
+}
+
+/// Hungry: sustenance below this.
+const HUNGRY: f32 = 30.0;
+
+/// What the founding pays an hour of a craft (as `worldgen` reckons it): the reference wages are measured against.
+fn craft_wage(w: &World, s: SkillId) -> f32 {
+    let learn = w.codex.skills.get(s.ix()).map(|d| d.learn_days).unwrap_or(0.0);
+    w.codex.base_wage.max(0.01) * (1.0 + 0.5 * (learn / 150.0).min(1.6))
+}
+
+/// Goods some practice that answers hunger uses up (the larder's food).
+fn food_goods(w: &World) -> Vec<bool> {
+    let mut v = vec![false; w.codex.goods.len()];
+    for p in &w.codex.practices {
+        if !p.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 0.0) { continue; }
+        for (g, _) in &p.inputs { if w.codex.good(*g).class != society::codex::GoodClass::Service { v[g.ix()] = true; } }
+    }
+    v
+}
+
+fn fed_share(w: &World) -> (f32, f32) {
+    let (mut n, mut fed, mut sum) = (0.0f32, 0.0f32, 0.0f32);
+    for p in w.persons.iter().filter(|p| p.present) {
+        let s = life::want_now(w, p.id, Want::Sustenance);
+        n += 1.0;
+        sum += s;
+        if s >= HUNGRY { fed += 1.0; }
+    }
+    (fed / n.max(1.0), sum / n.max(1.0))
+}
+
+fn calib(args: &[String]) {
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population, days, every) = (arg(0, 4), arg(1, 600) as u32, arg(2, 56) as u32, arg(3, 7).max(1) as u32);
+    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    let food = food_goods(&w);
+    println!("{}: seed {seed}, {} people, {} households, {} firms", w.town_name, w.present().len(), w.households.len(), w.firms.len());
+    println!("{:>4} {:>5} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6} {:>6} {:>5} {:>5} {:>4} {:>6} {:>6} {:>6} {:>5} {:>6}",
+        "day", "pop", "fed13", "fed22", "sus", "larder", "price", "pmed", "wage", "wcv", "unemp", "2+", "comf", "wellb", "health", "dead", "us/pd");
+    let (mut fed13, mut fed22, mut sus) = (0.0f32, 0.0f32, 0.0f32);
+    let (mut acc13, mut acc22, mut accs, mut nacc) = (0.0f32, 0.0f32, 0.0f32, 0u32);
+    let mut deaths = 0u32;
+    let mut cpu = 0.0f64;
+    let mut pdays = 0.0f64;
+    for day in 1..=days {
+        let n0 = w.present().len() as f64;
+        let t = Instant::now();
+        for _ in 0..SLOTS_PER_DAY {
+            let sod = w.slot % SLOTS_PER_DAY;
+            let t0 = Instant::now();
+            if sod == 52 { let (f, s) = fed_share(&w); fed13 = f; sus = s; }
+            if sod == 88 { fed22 = fed_share(&w).0; }
+            cpu -= t0.elapsed().as_secs_f64();
+            engine::step(&mut w);
+        }
+        cpu += t.elapsed().as_secs_f64();
+        pdays += n0;
+        deaths += w.history.last().map(|h| h.deaths).unwrap_or(0);
+        if day > 7 { acc13 += fed13; acc22 += fed22; accs += sus; nacc += 1; }
+        if day % every != 0 && day != days { continue; }
+        let s = &w.stats;
+        let n = s.population.max(1) as f32;
+        let larder: f32 = w.households.iter().map(|h| h.stock.iter().enumerate().filter(|(g, _)| food[*g]).map(|(_, q)| *q).sum::<f32>()).sum::<f32>() / n;
+        // Prices against the reference, weighted by what was sold (value at reference), and their median.
+        let (mut pv, mut pr, mut ratios) = (0.0f32, 0.0f32, Vec::new());
+        for g in 0..w.codex.goods.len() {
+            let base = w.codex.goods[g].base_price;
+            let q = s.sold.get(g).copied().unwrap_or(0.0);
+            if base <= 0.0 || q <= 0.0 { continue; }
+            pv += q * s.price[g];
+            pr += q * base;
+            ratios.push(s.price[g] / base);
+        }
+        ratios.sort_by(|a, b| a.total_cmp(b));
+        let pmed = ratios.get(ratios.len() / 2).copied().unwrap_or(0.0);
+        // Wages against the founding's, and their spread within each craft.
+        let (mut wr, mut wn, mut cv, mut cvn) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let mut by: Vec<Vec<f32>> = vec![Vec::new(); w.codex.skills.len()];
+        for p in w.persons.iter().filter(|p| p.present) { for e in p.jobs.iter().filter(|e| !e.owner) { if let Some(v) = by.get_mut(e.skill.ix()) { v.push(e.wage); } } }
+        for (k, v) in by.iter().enumerate() {
+            if v.is_empty() { continue; }
+            let m = v.iter().sum::<f32>() / v.len() as f32;
+            wr += v.len() as f32 * m / craft_wage(&w, SkillId(k as u16));
+            wn += v.len() as f32;
+            if v.len() >= 3 && m > 0.0 { let var = v.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / v.len() as f32; cv += v.len() as f32 * var.sqrt() / m; cvn += v.len() as f32; }
+        }
+        let multi = w.persons.iter().filter(|p| p.present && p.jobs.len() >= 2).count();
+        println!("{:>4} {:>5} {:>6.3} {:>6.3} {:>5.1} {:>6.2} {:>6.2} {:>6.2} {:>6.2} {:>5.2} {:>5.3} {:>4} {:>6.1} {:>6.3} {:>6.1} {:>5} {:>6.1}",
+            day, s.population, fed13, fed22, sus, larder, if pr > 0.0 { pv / pr } else { 0.0 }, pmed, if wn > 0.0 { wr / wn } else { 0.0 }, if cvn > 0.0 { cv / cvn } else { 0.0 },
+            s.unemployment, multi, s.want_mean[Want::Comfort as usize], s.mean_wellbeing, s.want_mean[Want::Health as usize], deaths, cpu * 1e6 / pdays.max(1.0));
+    }
+    let k = nacc.max(1) as f32;
+    println!("after the first week: fed at 13:00 {:.3}, at 22:00 {:.3}, sustenance at 13:00 {:.1}; {deaths} deaths; {:.1} us per person-day", acc13 / k, acc22 / k, accs / k, cpu * 1e6 / pdays.max(1.0));
+    // Monopsony: each employer's wage in a craft against the founding's, by how many firms employ the craft.
+    let mut emp: Vec<Vec<(FirmId, f32)>> = vec![Vec::new(); w.codex.skills.len()];
+    for p in w.persons.iter().filter(|p| p.present) { for e in p.jobs.iter().filter(|e| !e.owner) { if let Some(v) = emp.get_mut(e.skill.ix()) { v.push((e.firm, e.wage)); } } }
+    let mut groups = [(0.0f32, 0u32, 0u32); 4];
+    for (k, v) in emp.iter().enumerate() {
+        if v.is_empty() || k == w.codex.common.ix() { continue; }
+        let mut firms: Vec<FirmId> = v.iter().map(|x| x.0).collect();
+        firms.sort();
+        firms.dedup();
+        let g = match firms.len() { 1 => 0, 2..=3 => 1, 4..=9 => 2, _ => 3 };
+        for (_, wage) in v { groups[g].0 += wage / craft_wage(&w, SkillId(k as u16)); groups[g].1 += 1; }
+        groups[g].2 += 1;
+    }
+    println!("monopsony: wage / founding wage, by employers in the craft (crafts, hands):");
+    for (g, name) in ["1 employer", "2-3", "4-9", "10+"].iter().enumerate() { let (s, n, c) = groups[g]; if n > 0 { println!("  {:>10}: {:.3} ({c} crafts, {n} hands)", name, s / n as f32); } }
+    // Market structure: mark-up over cost and price against reference, by how many sell the good.
+    let mut groups = [(0.0f32, 0.0f32, 0.0f32, 0u32); 4];
+    for g in 0..w.codex.goods.len() {
+        let (n, q) = (w.stats.sellers.get(g).copied().unwrap_or(0), w.stats.sold.get(g).copied().unwrap_or(0.0));
+        let base = w.codex.goods[g].base_price;
+        if n == 0 || q <= 0.0 || base <= 0.0 { continue; }
+        let k = match n { 1 => 0, 2..=3 => 1, 4..=9 => 2, _ => 3 };
+        let v = q * base;
+        groups[k].0 += v * w.stats.markup.get(g).copied().unwrap_or(0.0);
+        groups[k].1 += v * w.stats.price[g] / base;
+        groups[k].2 += v;
+        groups[k].3 += 1;
+    }
+    println!("market structure: mark-up over cost, price / reference (value-weighted), by sellers of the good:");
+    for (g, name) in ["1 seller", "2-3", "4-9", "10+"].iter().enumerate() { let (m, p, v, c) = groups[g]; if v > 0.0 { println!("  {:>10}: mark-up {:+.3}, price {:.2} ({c} goods)", name, m / v, p / v); } }
+    let problems = testkit::check(&w);
+    println!("books: {}", if problems.is_empty() { "sound".to_string() } else { format!("{} problems", problems.len()) });
+}
+
+/// `run diag <seed> <population> <day> <hour> [person ...]`: live to that hour of that day and show the food trade
+/// as it stands (each food good's sellers, their stock, staff at the counter, what households hold), what people
+/// are doing, and why some would do what they would do.
+fn diag(args: &[String]) {
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population, day, hour) = (arg(0, 4), arg(1, 600) as u32, arg(2, 10) as u32, arg(3, 10) as u32);
+    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    let target = day * SLOTS_PER_DAY + hour * SLOTS_PER_HOUR;
+    while w.slot < target { engine::step(&mut w); }
+    let food = food_goods(&w);
+    println!("day {} {:02}:00; want_fall {:?}; culture rise {} work {}-{} sup {} meals {}", w.day(), w.hour() as u32, w.codex.want_fall, w.codex.culture.rise, w.codex.culture.work_from, w.codex.culture.work_to, w.codex.culture.sup, w.codex.culture.meals);
+    for g in 0..w.codex.goods.len() {
+        if !food[g] { continue; }
+        let gd = &w.codex.goods[g];
+        let sellers = w.econ.sellers.get(g).cloned().unwrap_or_default();
+        let mut line = String::new();
+        let (mut stock, mut staffed) = (0.0f32, 0);
+        for f in &sellers {
+            let fm = &w.firms[f.ix()];
+            let site = fm.lines.iter().find(|l| w.codex.recipe(l.recipe).outputs.iter().any(|(x, _)| x.ix() == g)).map(|l| l.site).or(fm.sites.first().copied());
+            let here = site.map(|b| society::economy::staff_present(&w, *f, b)).unwrap_or(0);
+            if here > 0 { staffed += 1; }
+            stock += fm.has(GoodId(g as u16));
+            if line.len() < 400 { line += &format!(" [{} st{:.0} p{:.2} hands{} here{}]", f.0, fm.has(GoodId(g as u16)), fm.price_of(GoodId(g as u16)).unwrap_or(-1.0), fm.staff.len(), here); }
+        }
+        let hh: f32 = w.households.iter().map(|h| h.has(GoodId(g as u16))).sum();
+        println!("{} ({:?}, base {:.2}, now {:.2}, perish {:.2}): sold {:.1}, {} sellers ({} staffed now), firm stock {:.0}, larders {:.0}\n   {}", gd.name, gd.class, gd.base_price, w.stats.price[g], gd.perish, w.stats.sold[g], sellers.len(), staffed, stock, hh, line);
+    }
+    for p in &w.codex.practices {
+        if !p.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 0.0) || !w.codex.practice_known(p.id) { continue; }
+        println!("practice {}: {:?} {:?}-{:?} slots {} venue {:?} inputs {:?} yields {:?}", p.name, p.id, p.from_hour, p.to_hour, p.slots, p.venue, p.inputs.iter().map(|(g, q)| (w.codex.good(*g).name.clone(), *q)).collect::<Vec<_>>(), p.yields);
+    }
+    let mut acts: std::collections::BTreeMap<String, u32> = Default::default();
+    for p in w.persons.iter().filter(|p| p.present) { *acts.entry(format!("{:?}", p.activity).chars().take(14).collect()).or_default() += 1; }
+    println!("activities: {:?}", acts);
+    let who: Vec<PersonId> = args.iter().skip(4).filter_map(|s| s.parse().ok()).map(PersonId).collect();
+    for p in who { let (a, f) = (w.persons[p.ix()].activity, life::want_now(&w, p, Want::Sustenance)); println!("== {} {:?} food {:.0}\n{}", p.0, a, f, life::explain(&mut w, p)); }
 }
