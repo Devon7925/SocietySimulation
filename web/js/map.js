@@ -27,6 +27,7 @@ export class TownMap {
     this.posX = new Float32Array(0); this.posY = new Float32Array(0); this.posStamp = new Uint32Array(0);
     this.stamp = 1;
     this.following = null;    // person id the camera keeps on
+    this.coverRight = 0;      // screen pixels hidden on the right by a panel
     this.selected = null;     // person id ringed
     this.selectedPlace = null;
     this.overlay = 'none';
@@ -123,6 +124,7 @@ export class TownMap {
       drawBuilding(ctx, look, b.rect[0] * k, b.rect[1] * k, b.rect[2] * k, b.rect[3] * k, k, b.storeys);
     }
     this.town = c;
+    this.townMips = mips(c, k);
   }
 
   setLayers(layers) { this.layers = layers; if (this.st) this.buildOverlay(); }
@@ -219,6 +221,7 @@ export class TownMap {
       }
     }
     this.overlayCanvas = c;
+    this.overlayMips = mips(c, k);
   }
 
   setFrame(frame, people, perf) {
@@ -415,7 +418,9 @@ export class TownMap {
     // Follow camera: ease onto the followed person.
     if (this.following != null) {
       const p = this.positionOf(this.following);
-      if (p) { const k = Math.min(1, dt * 4); this.cx += (p[0] - this.cx) * k; this.cy += (p[1] - this.cy) * k; this.sendView(); }
+      // Keep them in the middle of what is not covered by the inspector on the right.
+      const off = (this.coverRight || 0) / 2 / this.scale;
+      if (p) { const k = Math.min(1, dt * 4); this.cx += (p[0] + off - this.cx) * k; this.cy += (p[1] - this.cy) * k; this.sendView(); }
     }
     const s = this.scale;
     const [ox, oy] = this.toScreen(0, 0);
@@ -424,13 +429,13 @@ export class TownMap {
     const [vx, vy, vw, vh] = this.viewRect(0);
     if (s <= this.townK * 1.6) {
       ctx.imageSmoothingEnabled = s < this.townK;
-      ctx.drawImage(this.town, ox, oy, this.W * s, this.H * s);
+      ctx.drawImage(pickMip(this.townMips, s), ox, oy, this.W * s, this.H * s);
     } else {
       this.drawBuildings(ctx, vx, vy, vw, vh, s);
     }
     if (this.overlayCanvas) {
       ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(this.overlayCanvas, ox, oy, this.W * s, this.H * s);
+      ctx.drawImage(pickMip(this.overlayMips, s), ox, oy, this.W * s, this.H * s);
     }
     if (this.selectedPlace != null && this.placeRect) {
       const j = this.selectedPlace * 4;
@@ -567,4 +572,26 @@ export class TownMap {
     if (!a.length) return { mean: 0, max: 0 };
     return { mean: a.reduce((x, y) => x + y, 0) / a.length, max: Math.max(...a) };
   }
+}
+
+/** Halvings of a layer drawn at k pixels a tile, so that a zoomed-out view scales down a small image, not a large one. */
+function mips(c, k) {
+  const out = [{ c, k }];
+  let cur = c, kk = k;
+  while (cur.width > 512 && kk > 0.5) {
+    const n = document.createElement('canvas');
+    n.width = Math.ceil(cur.width / 2); n.height = Math.ceil(cur.height / 2);
+    const x = n.getContext('2d');
+    x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+    x.drawImage(cur, 0, 0, n.width, n.height);
+    cur = n; kk /= 2;
+    out.push({ c: n, k: kk });
+  }
+  return out;
+}
+/** The smallest level with at least as many pixels a tile as the screen shows. */
+function pickMip(list, scale) {
+  let best = list[0];
+  for (const m of list) if (m.k >= scale) best = m;
+  return best.c;
 }

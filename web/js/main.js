@@ -272,6 +272,7 @@ class App {
     this.map.selectedPlace = null;
     if (follow) this.follow(id);
     $('inspector').hidden = false;
+    this.map.coverRight = $('inspector').offsetWidth;
     person.render(this, $('insp-body'), id);
   }
   follow(id) {
@@ -311,6 +312,7 @@ class App {
     this.map.following = null;
     this.map.sendView(true);
     $('inspector').hidden = true;
+    this.map.coverRight = 0;
   }
   refreshInspector(f) {
     const i = this.inspecting;
