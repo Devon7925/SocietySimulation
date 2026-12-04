@@ -179,7 +179,7 @@ pub fn build_on(codex: Codex, seed: u64, people: u32) -> (World, Synth) {
     }
 
     // ---- the basket, purses and larders.
-    let mut s = Synth { sessions: plan.sessions.clone(), chief: w.codex.practices.iter().map(planner::chief_want).collect(), ref_cost: (0..w.codex.practices.len()).map(|p| base_cost(&w, p)).collect(), kit: plan.basket.kit.clone(), fed: 1.0, ..Default::default() };
+    let mut s = Synth { sessions: plan.sessions.clone(), chief: w.codex.practices.iter().map(planner::chief_want).collect(), ref_cost: (0..w.codex.practices.len()).map(|p| base_cost(&w, p)).collect(), kit: plan.basket.kit.clone(), fed: 1.0, levy: 0.15, ..Default::default() };
     for (pi, p) in w.codex.practices.iter().enumerate() {
         if s.sessions[pi] <= 0.0 { continue; }
         if let Venue::At(b) = p.venue { if let Some((g, _)) = p.inputs.iter().find(|(g, _)| w.codex.good(*g).class == GoodClass::Service) { s.venues.push((pi, *g, b)); } }

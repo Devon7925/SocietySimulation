@@ -19,7 +19,7 @@ fn run(seed: u64, people: u32, days: u32, show: bool) -> (World, synth::Synth, V
             let stations: u32 = w.firms.iter().filter(|f| f.open).map(|f| f.lines.iter().map(|l| l.stations as u32).sum::<u32>()).sum();
             let full = w.firms.iter().filter(|f| f.open && !f.lines.is_empty() && f.staff.len() as u32 >= f.lines.iter().map(|l| l.stations as u32).sum::<u32>()).count();
             println!("seek {}/{}/{}", s.looked, s.found, s.taken);
-            println!("{:?} hired {} stations {} full {} open {} founded {} closed {} | hh {:.0} firms {:.0} purse p10 {:.0} p50 {:.0} p90 {:.0}", r, w.stats.engagements, stations, full, w.econ.hiring.len(), w.econ.founded, w.econ.closed, hh, ff, purses[purses.len() / 10], purses[purses.len() / 2], purses[purses.len() * 9 / 10]);
+            println!("{:?} hired {} stations {} full {} open {} founded {} closed {} grew {} | hh {:.0} firms {:.0} purse p10 {:.0} p50 {:.0} p90 {:.0}", r, w.stats.engagements, stations, full, w.econ.hiring.len(), w.econ.founded, w.econ.closed, w.econ.expanded, hh, ff, purses[purses.len() / 10], purses[purses.len() / 2], purses[purses.len() * 9 / 10]);
         }
         rows.push(r);
     }
@@ -53,11 +53,23 @@ fn explore() {
         let st: u32 = w.firms.iter().filter(|f| f.open).flat_map(|f| f.lines.iter()).filter(|l| w.codex.recipe(l.recipe).outputs[0].0 .0 as usize == *g).map(|l| l.stations as u32).sum();
         println!("{:<12} {:?} value{:.0} sold{:.0} p/base {:.2} markup {:.2} sellers {} stock {:.0} hands {}/{}", d.name, d.class, v, w.stats.sold[*g], w.stats.price[*g] / d.base_price.max(1e-3), w.stats.markup.get(*g).copied().unwrap_or(0.0), w.stats.sellers.get(*g).copied().unwrap_or(0), stock, hands, st);
     }
-    let (_, top) = goods[4];
-    for f in w.firms.iter().filter(|f| f.open && f.price.iter().any(|(g, _)| g.0 as usize == top)).take(5) {
-        println!("{} stock {:.0} {:?}", f.name, f.has(GoodId(top as u16)), f.ext.goods.iter().find(|b| b.good.0 as usize == top));
+    let mut rise: Vec<(f32, usize)> = w.stats.sold.iter().enumerate().map(|(g, q)| (q * (w.stats.price[g] - w.codex.goods[g].base_price), g)).collect();
+    rise.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (v, g) in rise.iter().take(10) {
+        let d = &w.codex.goods[*g];
+        let stock: f32 = w.firms.iter().filter(|f| f.open).map(|f| f.has(GoodId(*g as u16))).sum();
+        let lost: f32 = w.firms.iter().filter(|f| f.open).flat_map(|f| f.ext.goods.iter()).filter(|b| b.good.0 as usize == *g).map(|b| b.lost).sum();
+        let sales: f32 = w.firms.iter().filter(|f| f.open).flat_map(|f| f.ext.goods.iter()).filter(|b| b.good.0 as usize == *g).map(|b| b.sales).sum();
+        let cost: f32 = w.firms.iter().filter(|f| f.open).flat_map(|f| f.ext.goods.iter()).filter(|b| b.good.0 as usize == *g).map(|b| b.cost).sum::<f32>() / w.stats.sellers.get(*g).copied().unwrap_or(1).max(1) as f32;
+        println!("rise {:<12} {:?} {:.0} p/base {:.2} cost/base {:.2} sellers {} stock {:.0} sales {:.1} lost {:.1} perish {:.3}", d.name, d.class, v, w.stats.price[*g] / d.base_price, cost / d.base_price, w.stats.sellers.get(*g).copied().unwrap_or(0), stock, sales, lost, d.perish);
     }
-    for f in w.firms.iter().filter(|f| f.open && f.ext.skills.iter().any(|b| b.hands < b.stations)).take(0) {
+    let top = goods.iter().take(30).map(|(_, g)| *g).filter(|g| w.stats.sellers.get(*g).copied().unwrap_or(0) >= 5).max_by(|a, b| w.stats.markup[*a].total_cmp(&w.stats.markup[*b])).unwrap_or(goods[4].1);
+    println!("most marked up with five sellers or more: {}", w.codex.goods[top].name);
+    for f in w.firms.iter().filter(|f| f.open && f.price.iter().any(|(g, _)| g.0 as usize == top)).take(8) {
+        let b = f.ext.goods.iter().find(|b| b.good.0 as usize == top).cloned().unwrap_or_default();
+        println!("{:<24} stock {:>6.0} price {:.2} base {:.2} cost {:.2} e {:.1} sales {:.1} lost {:.1} asked {:.1} made {:.1} hands {} cash {:.0}", f.name, f.has(GoodId(top as u16)), f.price_of(GoodId(top as u16)).unwrap_or(0.0), b.base, b.cost, b.elast, b.sales, b.lost, b.asked_today, b.made, f.staff.len(), f.cash);
+    }
+    for f in w.firms.iter().filter(|f| f.open && f.ext.skills.iter().any(|b| b.hands < b.stations)).take(14) {
         let b = &f.ext.skills[0];
         let r = w.codex.recipe(f.lines[0].recipe);
         let g = r.outputs[0].0;
@@ -97,6 +109,32 @@ fn food() {
         }
         println!("{line}");
     }
+}
+
+/// Why the idle do not take the places open: for each idle adult and each place open anywhere, whether they
+/// qualify and whether it clears what they would take.
+#[test]
+#[ignore]
+fn seekers() {
+    let (w, _, _) = run(3, 2000, 40, false);
+    let day = w.day();
+    let idle: Vec<PersonId> = w.persons.iter().filter(|p| p.present && p.jobs.is_empty() && p.age_on(day) >= ADULT_AGE && p.age_on(day) < ELDER_AGE).map(|p| p.id).collect();
+    let (mut pairs, mut qual, mut clears) = (0u32, 0u32, 0u32);
+    let mut res: Vec<f32> = Vec::new();
+    for p in &idle {
+        let r = economy::reservation_wage(&w, *p);
+        res.push(r);
+        for (f, s) in &w.econ.hiring {
+            let Some(o) = economy::labour::opening_at(&w, *f, *s) else { continue };
+            pairs += 1;
+            if !economy::qualifies(&w, *f, *p, *s) { continue; }
+            qual += 1;
+            if o.wage >= r { clears += 1; }
+        }
+    }
+    res.sort_by(|a, b| a.total_cmp(b));
+    let wages: Vec<f32> = w.econ.hiring.iter().filter_map(|(f, s)| economy::labour::opening_at(&w, *f, *s)).map(|o| o.wage).collect();
+    println!("idle {} openings {} pairs {} qualify {} clear {} | reservation p10 {:.2} p50 {:.2} p90 {:.2} | wages offered {:?} base {:.2}", idle.len(), w.econ.hiring.len(), pairs, qual, clears, res[res.len() / 10], res[res.len() / 2], res[res.len() * 9 / 10], wages, w.codex.base_wage);
 }
 
 #[test]

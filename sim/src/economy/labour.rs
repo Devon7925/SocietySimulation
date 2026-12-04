@@ -48,7 +48,7 @@ pub fn qualifies(w: &World, firm: FirmId, p: PersonId, skill: SkillId) -> bool {
     }
     if skill == w.codex.common { return true; }
     let m = w.skill_of(p, skill);
-    let learners = f.ext.skills.iter().find(|b| b.skill == skill).is_some_and(|b| b.unfilled >= 5);
+    let learners = f.ext.skills.iter().find(|b| b.skill == skill).is_some_and(|b| b.unfilled >= 2);
     m >= 0.25 || learners
 }
 

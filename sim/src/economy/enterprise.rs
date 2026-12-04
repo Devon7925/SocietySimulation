@@ -96,6 +96,7 @@ fn premises(w: &World, r: RecipeId, vacant: &[(BuildingId, UnitId)], for_sale: &
 
 /// The weekly look: walks households once (a week), and for the few who look this week, the board.
 pub fn week(w: &mut World) {
+    expand(w);
     let trades = board(w);
     if trades.is_empty() { return; }
     // Vacant stations, stalls and offices, and parcels with a building for sale, as the week finds them.
@@ -232,3 +233,46 @@ fn found(w: &mut World, p: PersonId, t: &Trade, hands: u32, prem: Premises, px: 
     let _ = (BuildingClass::Works, GoodClass::Raw);
 }
 fn capital(s: &str) -> String { let mut c = s.chars(); match c.next() { Some(f) => f.to_uppercase().collect::<String>() + c.as_str(), None => String::new() } }
+
+/// Growth: a firm whose every station in a craft is manned, whose next hand there would plainly pay (what they
+/// would add to the takings beating what they would cost by a fifth, as its own books reckon both) and whose
+/// till could keep that hand a fortnight, takes one more station - a vacant unit in the same building if there
+/// is one, else one in another building fit for the work (a new site). Nothing says how large a firm should
+/// grow: premises, the ground a recipe draws on, and the law limit it as they limit entry.
+pub fn expand(w: &mut World) {
+    let day = w.day();
+    let mut vacant: Vec<(BuildingId, UnitId)> = Vec::new();
+    for u in &w.units {
+        if u.tenure != Tenure::Vacant || matches!(u.kind, UnitKind::Dwelling | UnitKind::Room) { continue; }
+        if w.buildings[u.building.ix()].standing { vacant.push((u.building, u.id)); }
+    }
+    if vacant.is_empty() { return; }
+    for fi in 0..w.firms.len() {
+        let f = &w.firms[fi];
+        if !f.open || f.is_agency() || f.ext.suspended || f.lines.is_empty() || day - f.founded_day < 14 { continue; }
+        let firm = f.id;
+        let mut pick: Option<(RecipeId, BuildingId, u16)> = None;
+        for l in &f.lines {
+            let r = w.codex.recipe(l.recipe);
+            let s = r.labour[0].0;
+            let Some(sb) = f.ext.skills.iter().find(|b| b.skill == s) else { continue };
+            if sb.hands < sb.stations || sb.mrp <= 1.2 * sb.cost || sb.cost <= 0.0 { continue; }
+            if f.cash < sb.cost * 14.0 * (sb.hands as f32 + 1.0) { continue; }
+            pick = Some((l.recipe, l.site, l.stations));
+            break;
+        }
+        let Some((recipe, site, stations)) = pick else { continue };
+        let rec = w.codex.recipe(recipe);
+        let fits = |b: BuildingId| {
+            let bl = &w.buildings[b.ix()];
+            bl.standing && bl.kind == rec.building && rec.site.is_none_or(|(res, _)| w.parcels[bl.parcel.ix()].deposit(res) > 0.0) && crate::law::may_use(w, bl.parcel, recipe).is_ok()
+        };
+        let Some(i) = vacant.iter().position(|(b, _)| *b == site).or_else(|| vacant.iter().position(|(b, _)| fits(*b))) else { continue };
+        let (building, unit) = vacant.swap_remove(i);
+        let rent = w.units[unit.ix()].ask.max(0.0);
+        if !crate::housing::lease(w, unit, firm, rent) { continue; }
+        let n = if building == site { stations + 1 } else { 1 };
+        if super::add_line(w, firm, recipe, building, n).is_err() { continue; }
+        w.econ.expanded += 1;
+    }
+}

@@ -117,6 +117,8 @@ pub struct EconState {
     pub exported_today: f32,
     /// Firms shut since the founding.
     pub closed: u32,
+    /// Stations firms have added to their own lines since the founding (`enterprise::expand`).
+    pub expanded: u32,
 }
 
 /// Per-firm state private to this module. Extend freely.

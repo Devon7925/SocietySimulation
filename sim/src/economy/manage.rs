@@ -217,12 +217,16 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
         let b = f.ext.good(g);
         if lost > 0.1 * b.sales.max(1.0) || (cap > 0.0 && b.sales >= 0.9 * cap) { 0.5 } else if cap > 0.0 && b.sales < 0.5 * cap { 1.6 } else { 1.0 }
     } else {
+        // A good that keeps poorly is made day by day and its stock always looks thin, so the shelf is read
+        // together with the custom actually turned away: short when many go without or the shelf is near bare.
         let b = f.ext.good(g);
-        stock / ((b.sales + b.lost).max(0.05) * cover)
+        let x = stock / ((b.sales + b.lost).max(0.05) * cover);
+        let turned = b.lost / (b.sales + b.lost).max(0.05);
+        if turned > 0.1 || x < 0.3 { 0.8 * (1.0 - turned).min(x / 0.3) } else if x > 1.5 && turned < 0.02 { x - 0.25 } else { 1.0 }
     };
     if x < 0.8 {
         p *= 1.0 + 0.03 * ((0.8 - x) / 0.8).min(1.0);
-        if lost > 0.05 * f.ext.good(g).sales.max(0.2) { p *= 1.01; }
+        if service && lost > 0.05 * f.ext.good(g).sales.max(0.2) { p *= 1.01; }
     } else if x <= 1.25 {
         p += 0.05 * (best - p);
     } else {
@@ -448,10 +452,10 @@ pub fn till(w: &mut World, firm: FirmId) {
             if cash > 3.0 * reserve && !f.lines.is_empty() { crate::law::treasury_collect(w, j, Owner::Firm(firm), cash - 3.0 * reserve, None); }
         }
         FirmKind::Coop => {
-            if cash > 2.0 * reserve {
+            if cash > 1.3 * reserve {
                 let members: Vec<PersonId> = f.staff.clone();
                 if !members.is_empty() {
-                    let each = 0.5 * (cash - 2.0 * reserve) / members.len() as f32;
+                    let each = 0.5 * (cash - 1.3 * reserve) / members.len() as f32;
                     let mut out = 0.0;
                     for p in members { let before = w.firms[firm.ix()].cash; crate::law::pay_income(w, Owner::Firm(firm), p, each, IncomeKind::Profit); out += before - w.firms[firm.ix()].cash; }
                     w.firms[firm.ix()].today.dividends += out;
@@ -460,8 +464,8 @@ pub fn till(w: &mut World, firm: FirmId) {
         }
         FirmKind::Private => {
             let shares = f.shares.clone();
-            if cash > 2.0 * reserve && f.ext.wages_owed <= 0.0 && f.loans.iter().all(|l| w.loans[l.ix()].lender == Owner::Firm(firm) || w.loans[l.ix()].closed) {
-                let out = 0.5 * (cash - 2.0 * reserve);
+            if cash > 1.3 * reserve && f.ext.wages_owed <= 0.0 && f.loans.iter().all(|l| w.loans[l.ix()].lender == Owner::Firm(firm) || w.loans[l.ix()].closed) {
+                let out = 0.5 * (cash - 1.3 * reserve);
                 pay_owners(w, firm, &shares, out);
             } else if cash < 0.5 * reserve {
                 // Owners put coin in if they can spare it and the business has not been losing for long.

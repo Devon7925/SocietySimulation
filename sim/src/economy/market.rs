@@ -266,6 +266,9 @@ pub fn procure(w: &mut World, buyer: Owner, good: GoodId, qty: f32, max_price: f
     let mut ranked: Vec<(f32, FirmId)> = cand.into_iter().filter_map(|f| { let x = w.get_firm(f)?; if !x.open || x.has(good) <= 1e-3 { return None; } Some((x.price_of(good)?, f)) }).collect();
     ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let (mut got, mut spent) = (0.0, 0.0);
+    // Custom a seller turned away for want of stock, laid only at the first that fell short and only for what
+    // no one in the end supplied (a buyer passed on to the next seller was not lost to the trade).
+    let mut short_at: Option<FirmId> = None;
     let who = w.answerable(buyer);
     for (price, seller) in ranked {
         if got >= qty - 1e-4 { break; }
@@ -276,7 +279,7 @@ pub fn procure(w: &mut World, buyer: Owner, good: GoodId, qty: f32, max_price: f
         if price > max_price { continue; }
         let f = &w.firms[seller.ix()];
         let have = f.has(good);
-        if have < qty - got { w.firms[seller.ix()].ext.good(good).lost_today += qty - got - have; }
+        if have < qty - got && short_at.is_none() { short_at = Some(seller); }
         let q = (qty - got).min(have).min(if price > 0.0 { w.purse(buyer) / price } else { f32::INFINITY });
         if q <= 1e-4 { continue; }
         let f = &w.firms[seller.ix()];
@@ -308,6 +311,7 @@ pub fn procure(w: &mut World, buyer: Owner, good: GoodId, qty: f32, max_price: f
             }
         }
     }
+    if let (Some(s), true) = (short_at, got < qty - 1e-4) { w.firms[s.ix()].ext.good(good).lost_today += qty - got; }
     if got < qty - 1e-4 && super::traders_in(w) {
         let (q, c) = super::trade::import(w, buyer, good, qty - got, max_price, into);
         got += q;
