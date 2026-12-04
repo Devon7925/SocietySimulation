@@ -142,7 +142,9 @@ fn a_mixed_member_house_matches_the_party_vote() {
     fn band_list(w: &mut World, voter: PersonId, party: PartyId) -> f32 { if w.person(voter).civic.party == Some(party) { 1.0 } else { -1.0 } }
     w.gov.minds.rate_candidate = Some(band_rate);
     w.gov.minds.rate_list = Some(band_list);
-    w.gov.minds.will_stand = Some(stand_some);
+    // Everyone of age stands: a rule that picks people by number can leave a district with nobody standing, and what
+    // is under test is how seats are shared, not who comes forward.
+    w.gov.minds.will_stand = Some(stand_all);
     let districts = w.polity.children(w.polity.town).len() as u32;
     assert!(districts >= 2, "the founded town has districts");
     decree(&mut w, "The Representation Act", vec![body(json!({
@@ -157,11 +159,16 @@ fn a_mixed_member_house_matches_the_party_vote() {
     healthy(&w);
     let seats = w.polity.body(house).seats.clone();
     let electorate_seats = seats.iter().filter(|s| s.group == 0).count() as u32;
-    assert_eq!(electorate_seats, districts, "a member for every district:\n{}", dump(&w));
+    // The founding draws its quarters before anyone lives in them, and a quarter of farmland may have no one on its
+    // roll: there the election is put off for want of candidates. Every district with voters returns a member.
+    let lived_in = w.polity.children(w.polity.town).into_iter().filter(|d| w.households.iter().any(|h| !h.members.is_empty()
+        && w.home_unit_of(h.id).is_some_and(|u| w.parcels[w.buildings[w.units[u.ix()].building.ix()].parcel.ix()].jur == *d)
+        && h.members.iter().any(|m| w.person(*m).present && w.is_adult(*m)))).count() as u32;
+    assert_eq!(electorate_seats, lived_in, "a member for every district with voters:\n{}", dump(&w));
     // The whole house matches the party vote: each party's share of seats is its share of the list vote among the
     // parties over the bar, as near as whole seats allow (more only by overhang).
     let total = seats.len() as f32;
-    assert!(seats.len() as u32 >= districts + districts + 4 - 1, "the list seats are filled: {} seats", seats.len());
+    assert!(seats.len() as u32 >= lived_in + districts + 4 - 1, "the list seats are filled: {} seats", seats.len());
     let voted: Vec<PersonId> = w.present_adults();
     let votes: Vec<f32> = parties.iter().map(|(_, party)| voted.iter().filter(|p| w.person(**p).civic.party == Some(*party)).count() as f32).collect();
     let all: f32 = votes.iter().sum();
