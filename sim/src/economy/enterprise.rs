@@ -31,17 +31,75 @@ struct Trade {
 /// Premises to be had for a recipe: a free station in a building of its type (with the land it needs), and the
 /// rent asked a day; or a parcel with such a building for sale and its price.
 #[derive(Clone, Copy, Debug)]
-enum Premises { Lease { units: [Option<UnitId>; 4], rent: f32, building: BuildingId }, Buy { parcel: ParcelId, building: BuildingId, price: f32 } }
+enum Premises {
+    Lease { units: [Option<UnitId>; 4], rent: f32, building: BuildingId },
+    Buy { parcel: ParcelId, building: BuildingId, price: f32 },
+    /// Empty ground to put the building up on: the land's price (0 if already held) and what raising it is
+    /// reckoned to cost, and the stations it would hold.
+    Build { parcel: ParcelId, land: f32, cost: f32, units: u32 },
+}
+
+/// Days of a founder's horizon lost while premises go up.
+const RAISING_DAYS: f32 = 10.0;
+
+/// Empty ground to put up premises for a recipe on: a parcel the builder holds or one of a few on sale (drawn
+/// at random), big enough for the recipe's building, on the ground it works if it works one, where the law allows
+/// the building and the work. The cheapest per station: (parcel, land price, raising cost, stations). Bounded by
+/// the draws.
+fn ground(w: &mut World, recipe: RecipeId, holder: Owner, skip: &[ParcelId]) -> Option<(ParcelId, f32, f32, u32)> {
+    let r = w.codex.recipe(recipe);
+    let (kind, site) = (r.building, r.site);
+    if !w.codex.building_known(kind) { return None; }
+    let t = w.codex.building(kind);
+    let (min_w, min_h, per10) = (t.min_size.0 as i32, t.min_size.1 as i32, t.units_per_10);
+    let mut cands: Vec<(ParcelId, f32)> = Vec::new();
+    if let Some(hd) = w.holdings_of(holder) { for p in hd.parcels.iter().take(4) { cands.push((*p, 0.0)); } }
+    for _ in 0..6 {
+        if w.housing.for_sale.is_empty() { break; }
+        let p = w.housing.for_sale[w.rng.index(w.housing.for_sale.len())];
+        if let Some(a) = w.parcels[p.ix()].ext.ask { if w.parcels[p.ix()].owner != holder && !cands.iter().any(|(x, _)| *x == p) { cands.push((p, a)); } }
+    }
+    let mut best: Option<(f32, ParcelId, f32, f32, u32)> = None;
+    for (p, land) in cands {
+        let pc = &w.parcels[p.ix()];
+        if pc.building.is_some() || skip.contains(&p) || w.housing.sites.iter().any(|s| s.parcel == p) { continue; }
+        if pc.rect.w < min_w || pc.rect.h < min_h { continue; }
+        if site.is_some_and(|(res, _)| pc.deposit(res) <= 0.0) { continue; }
+        let floor = pc.rect.area() as f32;
+        let units = ((per10 * floor / 10.0).round() as u32).max(1);
+        if crate::law::may_build(w, p, kind, 1, units).is_err() || crate::law::may_use(w, p, recipe).is_err() { continue; }
+        let cost = crate::housing::build_cost(w, kind, floor).coins * 1.25;
+        let per = (land + cost) / units.min(4) as f32;
+        if best.as_ref().is_none_or(|b| per < b.0) { best = Some((per, p, land, cost, units)); }
+    }
+    best.map(|(_, p, l, c, u)| (p, l, c, u))
+}
 
 /// The week's board: every recipe known to the town that yields something people buy, with its going terms.
 fn board(w: &World) -> Vec<Trade> {
     let mut out = Vec::new();
+    // Custom waiting for a seller: households wanting kit for a way of living on their shortlists that nobody in
+    // town sells, as anyone hears it asked after at market. Spread over the horizon as a day's custom. Walks the
+    // households and their members' shortlists once (a week).
+    let mut lacking = vec![0.0f32; w.codex.goods.len()];
+    let mut seen: Vec<GoodId> = Vec::new();
+    for h in w.households.iter().filter(|h| !h.members.is_empty()) {
+        seen.clear();
+        for m in &h.members {
+            for e in w.persons[m.ix()].mind.menu.iter().filter(|e| e.kit_missing) {
+                for g in &w.codex.practice(e.practice).kit {
+                    if h.has(*g) < 0.5 && !seen.contains(g) && w.econ.sellers.get(g.ix()).is_none_or(|v| v.is_empty()) { seen.push(*g); }
+                }
+            }
+        }
+        for g in &seen { lacking[g.ix()] += 1.0 / HORIZON; }
+    }
     for r in &w.codex.recipes {
         if !w.codex.recipe_known(r.id) || !w.codex.building_known(r.building) || r.outputs.is_empty() { continue; }
         if Some(r.outputs[0].0) == w.codex.lending { continue; }
         let g = r.outputs[0].0;
         let price = super::market_price(w, g);
-        let sold = w.stats.sold.get(g.ix()).copied().unwrap_or(0.0);
+        let sold = w.stats.sold.get(g.ix()).copied().unwrap_or(0.0).max(lacking[g.ix()]);
         let mut mat = 0.0;
         for (i, q) in &r.inputs { mat += q * w.codex.thrift(r.id, *i) * super::market_price(w, *i); }
         let (all, _) = batch_hours(r);
@@ -111,6 +169,7 @@ pub fn week(w: &mut World) {
         Some((b, *p, pc.ext.ask?))
     }).collect();
     let col = w.stats.cost_of_living.max(0.01);
+    let mut taken: Vec<ParcelId> = Vec::new();
     for hi in 0..w.households.len() {
         let h = HouseholdId(hi as u32);
         if w.households[hi].members.is_empty() { continue; }
@@ -124,12 +183,23 @@ pub fn week(w: &mut World) {
         let mut best: Option<(f32, usize, u32, Premises, f32)> = None;
         for k in 0..3 {
             let i = w.rng.index(trades.len());
+            let recipe = trades[i].recipe;
+            // Premises to let or to buy; failing those, ground to build on.
+            let prem = match premises(w, recipe, &vacant, &for_sale, h) {
+                Some(x) => x,
+                None => match ground(w, recipe, Owner::Household(h), &taken) { Some((parcel, land, cost, units)) => Premises::Build { parcel, land, cost, units }, None => continue },
+            };
             let t = &trades[i];
-            let Some(prem) = premises(w, t.recipe, &vacant, &for_sale, h) else { continue };
             let _ = k;
-            let (cost, stations) = match prem { Premises::Lease { units, rent, .. } => (rent * HORIZON, units.iter().flatten().count() as u32), Premises::Buy { price, building, .. } => (price, w.buildings[building.ix()].units.len().max(1) as u32) };
+            let (cost, stations) = match prem {
+                Premises::Lease { units, rent, .. } => (rent * HORIZON, units.iter().flatten().count() as u32),
+                Premises::Buy { price, building, .. } => (price, w.buildings[building.ix()].units.len().max(1) as u32),
+                Premises::Build { land, cost, units, .. } => (land + cost, units),
+            };
             let mut pick = (f32::MIN, 0u32, 0.0);
             for hands in 0..stations.min(4) { let (c, px) = prospect(w, t, hands, stations); if c > pick.0 { pick = (c, hands, px); } }
+            // Nothing comes in while the building goes up.
+            if matches!(prem, Premises::Build { .. }) { pick.0 *= 1.0 - RAISING_DAYS / HORIZON; }
             let stake = cost.min(means) + pick.1 as f32 * w.stats.median_wage * 40.0;
             if stake > means { continue; }
             let gain = appeal(w, p, pick.0, stake, cost);
@@ -140,6 +210,7 @@ pub fn week(w: &mut World) {
         match prem {
             Premises::Lease { units, .. } => vacant.retain(|(_, u)| !units.contains(&Some(*u))),
             Premises::Buy { building, .. } => vacant.retain(|(b, _)| *b != building),
+            Premises::Build { parcel, .. } => taken.push(parcel),
         }
         found(w, p, &trades[i], hands, prem, px);
     }
@@ -171,39 +242,78 @@ fn appeal(w: &World, p: PersonId, clear: f32, stake: f32, sunk: f32) -> f32 {
 fn found(w: &mut World, p: PersonId, t: &Trade, hands: u32, prem: Premises, px: f32) {
     let r = w.codex.recipe(t.recipe).clone();
     let h = w.persons[p.ix()].household;
-    let building = match prem { Premises::Lease { building, .. } | Premises::Buy { building, .. } => building };
-    let place = w.buildings[building.ix()].place;
+    let building = match prem { Premises::Lease { building, .. } | Premises::Buy { building, .. } => Some(building), Premises::Build { .. } => None };
+    let parcel = match (prem, building) { (Premises::Build { parcel, .. }, _) => parcel, (_, Some(b)) => w.buildings[b.ix()].parcel, _ => return };
+    let place = match building { Some(b) => w.buildings[b.ix()].place, None => w.street_of(w.parcels[parcel.ix()].jur) };
     let good = r.outputs[0].0;
     let mut act = Act::new(Action::Produce, place, (px * 0.2).max(0.01)).recipe(t.recipe);
     act.good = Some(good);
-    act.building = Some(building);
-    act.parcel = Some(w.buildings[building.ix()].parcel);
+    act.building = building;
+    act.parcel = Some(parcel);
     if !crate::law::attempt(w, p, &act).proceeds() { return; }
     let mut own = Act::new(Action::OwnProperty, place, (px * 0.2).max(0.01));
-    own.building = Some(building);
+    own.building = building;
+    own.parcel = Some(parcel);
     own.units_owned = crate::housing::units_owned(w, Owner::Household(h)) + 1;
     own.good = Some(good);
     own.share_of_market = 0.0;
     if !crate::law::attempt(w, p, &own).proceeds() { return; }
     let name = format!("{} {}", w.households[h.ix()].name, capital(w.codex.role_of(r.labour[0].0)));
     let firm = super::found_firm(w, &format!("{name}s"), FirmKind::Private, vec![(Owner::Household(h), 1.0)], Some(p));
-    let stations = match prem {
-        Premises::Lease { units, rent, .. } => {
+    let (building, stations) = match prem {
+        Premises::Build { parcel, land, cost, .. } => {
+            // The founder puts the land and the raising into the firm; the firm buys the ground and builds, and
+            // opens its line when the building stands (`expand`).
+            let put = (land + cost).min(w.households[h.ix()].money);
+            w.transfer(Owner::Household(h), Owner::Firm(firm), put);
+            let held = w.parcels[parcel.ix()].owner == Owner::Firm(firm) || crate::housing::convey(w, parcel, Owner::Firm(firm), land);
+            let name = format!("the {} {}", w.households[h.ix()].name, w.codex.building(r.building).name);
+            if !held || crate::housing::build(w, Owner::Firm(firm), parcel, r.building, 1, &name).is_err() { super::close_firm(w, firm, "it never opened"); return; }
+            w.econ.raising.push((firm, t.recipe, parcel, Some(p)));
+            let f = &mut w.firms[firm.ix()];
+            // Nobody manages it from the bench until there is a bench (the founder takes it on when it opens).
+            f.manager = None;
+            f.set_price(good, px.max(t.mat * 1.1));
+            f.ext.good(good).base = px.max(t.mat * 1.1);
+            f.ext.plan_hands = (1 + hands) as u16;
+            w.econ.founded += 1;
+            if !w.is_fork() {
+                let what = r.name.clone();
+                w.note(p, "work", format!("Bought ground to build on, to take up {what}."));
+            }
+            return;
+        }
+        Premises::Lease { units, rent, building } => {
             let n = units.iter().flatten().count().max(1) as f32;
             let mut got = 0;
             for u in units.into_iter().flatten() { if crate::housing::lease(w, u, firm, rent / n) { got += 1; } }
-            got
+            (building, got)
         }
-        Premises::Buy { parcel, price, .. } => {
+        Premises::Buy { parcel, price, building } => {
             // The founder puts the price into the firm, and the firm buys the place.
             w.transfer(Owner::Household(h), Owner::Firm(firm), price);
-            if !crate::housing::convey(w, parcel, Owner::Firm(firm), price) { 0 } else {
+            if !crate::housing::convey(w, parcel, Owner::Firm(firm), price) { (building, 0) } else {
                 super::take_site(w, firm, building);
-                w.buildings[building.ix()].units.len().max(1) as u32
+                (building, w.buildings[building.ix()].units.len().max(1) as u32)
             }
         }
     };
     if stations == 0 || super::add_line(w, firm, t.recipe, building, stations as u16).is_err() { super::close_firm(w, firm, "it never opened"); return; }
+    open_line(w, firm, p, &r, hands, px, t.mat);
+    w.econ.founded += 1;
+    if !w.is_fork() {
+        let (who, what) = (w.persons[p.ix()].full_name(), r.name.clone());
+        let at = w.buildings[building.ix()].name.clone();
+        w.chronicle_about("economy", format!("{} has set up at {} to do {}.", who, at, what), vec![p], None);
+        w.note(p, "work", format!("Set up on my own account: {} at {}.", what, at));
+    }
+}
+
+/// A new firm's line is open: the founder's stake, the founder at the bench, the wage and price it starts from,
+/// and the custom it reckons on until custom shows otherwise.
+fn open_line(w: &mut World, firm: FirmId, p: PersonId, r: &crate::codex::Recipe, hands: u32, px: f32, mat: f32) {
+    let h = w.persons[p.ix()].household;
+    let good = r.outputs[0].0;
     let stake = (w.stats.median_wage * 8.0 * 14.0 * (1 + hands) as f32).min(w.households[h.ix()].money * 0.6);
     w.transfer(Owner::Household(h), Owner::Firm(firm), stake);
     let terms = standard_terms(w, &r, None);
@@ -212,41 +322,70 @@ fn found(w: &mut World, p: PersonId, t: &Trade, hands: u32, prem: Premises, px: 
     let clash: Vec<FirmId> = w.persons[p.ix()].jobs.iter().filter(|e| e.terms.clashes(&terms, day) || terms.clashes(&e.terms, day)).map(|e| e.firm).collect();
     for c in clash { super::leave_engagement(w, p, c, "set up on their own"); }
     super::engage(w, firm, p, r.labour[0].0, terms, 0.0, true);
+    if w.firms[firm.ix()].manager.is_none() { w.firms[firm.ix()].manager = Some(p); }
     let wage = w.stats.wage.get(r.labour[0].0.ix()).copied().filter(|x| *x > 0.0).unwrap_or(w.stats.median_wage);
     let f = &mut w.firms[firm.ix()];
-    f.set_price(good, px.max(t.mat * 1.1));
-    f.ext.good(good).base = px.max(t.mat * 1.1);
+    if px > 0.0 {
+        f.set_price(good, px.max(mat * 1.1));
+        f.ext.good(good).base = px.max(mat * 1.1);
+    }
     f.set_wage(r.labour[0].0, wage);
     f.ext.skill(r.labour[0].0).base = wage;
     f.ext.plan_hands = (1 + hands) as u16;
     // Until custom shows otherwise, it reckons on selling what it means to make.
-    let (all, _) = batch_hours(&r);
-    let y = yield_per_batch(w, &r, season_mean(w, &r));
+    let (all, _) = batch_hours(r);
+    let y = yield_per_batch(w, r, season_mean(w, r));
     w.firms[firm.ix()].ext.good(good).sales = ((1 + hands) as f32 * hours_a_day(&terms) - r.overhead_hours).max(0.5) / all * y * 0.8;
-    w.econ.founded += 1;
-    if !w.is_fork() {
-        let (who, what) = (w.persons[p.ix()].full_name(), r.name.clone());
-        let at = w.buildings[building.ix()].name.clone();
-        w.chronicle_about("economy", format!("{} has set up at {} to do {}.", who, at, what), vec![p], None);
-        w.note(p, "work", format!("Set up on my own account: {} at {}.", what, at));
-    }
     let _ = (BuildingClass::Works, GoodClass::Raw);
 }
 fn capital(s: &str) -> String { let mut c = s.chars(); match c.next() { Some(f) => f.to_uppercase().collect::<String>() + c.as_str(), None => String::new() } }
 
+/// Premises a firm had put up that now stand: the firm takes the building and opens its line there (and a
+/// founder waiting on it goes to work). Those whose firm has shut, or whose site is gone, are dropped. Bounded by
+/// the list (a handful).
+fn take_up_raised(w: &mut World) {
+    let mut keep = Vec::with_capacity(w.econ.raising.len());
+    let list = std::mem::take(&mut w.econ.raising);
+    for (firm, recipe, parcel, founder) in list {
+        if !w.firms.get(firm.ix()).is_some_and(|f| f.open) { continue; }
+        let Some(b) = w.parcels[parcel.ix()].building else {
+            if w.housing.sites.iter().any(|s| s.parcel == parcel && s.owner == Owner::Firm(firm)) { keep.push((firm, recipe, parcel, founder)); }
+            continue;
+        };
+        if !w.buildings[b.ix()].standing || w.parcels[parcel.ix()].owner != Owner::Firm(firm) { continue; }
+        let stations = w.buildings[b.ix()].units.len().max(1) as u16;
+        super::take_site(w, firm, b);
+        if super::add_line(w, firm, recipe, b, stations).is_err() { continue; }
+        w.econ.raised += 1;
+        let r = w.codex.recipe(recipe).clone();
+        if let Some(p) = founder.filter(|p| w.persons.get(p.ix()).is_some_and(|x| x.present) && !w.persons[p.ix()].jobs.iter().any(|e| e.firm == firm)) {
+            let hands = w.firms[firm.ix()].ext.plan_hands.saturating_sub(1) as u32;
+            open_line(w, firm, p, &r, hands, 0.0, 0.0);
+        }
+        if !w.is_fork() {
+            let (who, what, at) = (w.firms[firm.ix()].name.clone(), r.name.clone(), w.buildings[b.ix()].name.clone());
+            w.chronicle("economy", format!("{who} has opened {at}, to do {what}."));
+        }
+    }
+    w.econ.raising.extend(keep);
+}
+
 /// Growth: a firm whose every station in a craft is manned, whose next hand there would plainly pay (what they
 /// would add to the takings beating what they would cost by a fifth, as its own books reckon both) and whose
-/// till could keep that hand a fortnight, takes one more station - a vacant unit in the same building if there
-/// is one, else one in another building fit for the work (a new site). Nothing says how large a firm should
-/// grow: premises, the ground a recipe draws on, and the law limit it as they limit entry.
+/// till could keep that hand a fortnight (and the rest half a week), takes one more station - a vacant unit in the same building if there
+/// is one, else one in another building fit for the work (a new site). With none to be had, a firm whose margin
+/// would pay for the building within its horizon puts one up on ground of its own or ground on sale. Nothing
+/// says how large a firm should grow: premises, the ground a recipe draws on, the cost of building, and the law
+/// limit it as they limit entry.
 pub fn expand(w: &mut World) {
     let day = w.day();
+    take_up_raised(w);
     let mut vacant: Vec<(BuildingId, UnitId)> = Vec::new();
     for u in &w.units {
         if u.tenure != Tenure::Vacant || matches!(u.kind, UnitKind::Dwelling | UnitKind::Room) { continue; }
         if w.buildings[u.building.ix()].standing { vacant.push((u.building, u.id)); }
     }
-    if vacant.is_empty() { return; }
+    let mut taken: Vec<ParcelId> = Vec::new();
     for fi in 0..w.firms.len() {
         let f = &w.firms[fi];
         if !f.open || f.is_agency() || f.ext.suspended || f.lines.is_empty() || day - f.founded_day < 14 { continue; }
@@ -257,7 +396,7 @@ pub fn expand(w: &mut World) {
             let s = r.labour[0].0;
             let Some(sb) = f.ext.skills.iter().find(|b| b.skill == s) else { continue };
             if sb.hands < sb.stations || sb.mrp <= 1.2 * sb.cost || sb.cost <= 0.0 { continue; }
-            if f.cash < sb.cost * 14.0 * (sb.hands as f32 + 1.0) { continue; }
+            if f.cash < sb.cost * (14.0 + 3.5 * sb.hands as f32) { continue; }
             pick = Some((l.recipe, l.site, l.stations));
             break;
         }
@@ -267,12 +406,46 @@ pub fn expand(w: &mut World) {
             let bl = &w.buildings[b.ix()];
             bl.standing && bl.kind == rec.building && rec.site.is_none_or(|(res, _)| w.parcels[bl.parcel.ix()].deposit(res) > 0.0) && crate::law::may_use(w, bl.parcel, recipe).is_ok()
         };
-        let Some(i) = vacant.iter().position(|(b, _)| *b == site).or_else(|| vacant.iter().position(|(b, _)| fits(*b))) else { continue };
+        let Some(i) = vacant.iter().position(|(b, _)| *b == site).or_else(|| vacant.iter().position(|(b, _)| fits(*b))) else {
+            raise(w, firm, recipe, &mut taken);
+            continue;
+        };
         let (building, unit) = vacant.swap_remove(i);
         let rent = w.units[unit.ix()].ask.max(0.0);
         if !crate::housing::lease(w, unit, firm, rent) { continue; }
         let n = if building == site { stations + 1 } else { 1 };
         if super::add_line(w, firm, recipe, building, n).is_err() { continue; }
         w.econ.expanded += 1;
+    }
+}
+
+/// No station to be had for a firm that would grow: it weighs putting up a building of its own. What the next
+/// hands would clear (their worth at the margin over their cost, as its books reckon both, for the stations the
+/// building would hold, a few at most) over the horizon, less the days it stands half built, against the land and
+/// the raising; and the till must hold the whole, a fortnight's wage for the new hand and half a week's for the
+/// rest besides. One building at a time.
+fn raise(w: &mut World, firm: FirmId, recipe: RecipeId, taken: &mut Vec<ParcelId>) {
+    if w.econ.raising.iter().any(|(f, ..)| *f == firm) { return; }
+    let s = w.codex.recipe(recipe).labour[0].0;
+    let Some(sb) = w.firms[firm.ix()].ext.skills.iter().find(|b| b.skill == s).cloned() else { return };
+    let cash = w.firms[firm.ix()].cash;
+    let keep = sb.cost * (14.0 + 3.5 * sb.hands as f32);
+    if cash < keep { return; }
+    let g = ground(w, recipe, Owner::Firm(firm), taken);
+    let Some((parcel, land, cost, units)) = g else { return };
+    let clear = (sb.mrp - sb.cost).max(0.0) * 0.6 * units.min(3) as f32 * (HORIZON - RAISING_DAYS);
+    if clear < land + cost || cash < land + cost + keep { return; }
+    let Some(p) = w.firms[firm.ix()].manager.or_else(|| w.firms[firm.ix()].staff.first().copied()) else { return };
+    if land > 0.0 {
+        let place = w.street_of(w.parcels[parcel.ix()].jur);
+        let mut act = Act::new(Action::OwnProperty, place, land).parcel(parcel);
+        act.units_owned = crate::housing::units_owned(w, Owner::Firm(firm)) + units;
+        if !crate::law::attempt(w, p, &act).proceeds() { return; }
+        if !crate::housing::convey(w, parcel, Owner::Firm(firm), land) { return; }
+    }
+    taken.push(parcel);
+    let name = format!("the {} {}", w.firms[firm.ix()].name, w.codex.building(w.codex.recipe(recipe).building).name);
+    if crate::housing::build(w, Owner::Firm(firm), parcel, w.codex.recipe(recipe).building, 1, &name).is_ok() {
+        w.econ.raising.push((firm, recipe, parcel, None));
     }
 }

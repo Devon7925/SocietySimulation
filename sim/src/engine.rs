@@ -155,12 +155,13 @@ mod tests {
     #[test]
     fn people_with_engagements_turn_up_for_them() {
         let (mut w, t) = tiny_world();
-        let job = w.person(t.tenant).jobs[0];
-        let (from, slots) = job.terms.hours();
-        // Run to the middle of their first stint.
+        // Run to the middle of their first stint (its hours as they stand: a firm may move a counter hand's hours
+        // later in the day to keep its counter open for custom after the working day).
         let mut worked = false;
         for _ in 0..SLOTS_PER_DAY {
             step(&mut w);
+            let job = w.person(t.tenant).jobs[0];
+            let (from, slots) = job.terms.hours();
             if w.slot_of_day() == from as u32 + slots as u32 / 2 && job.terms.works_on(w.day()) {
                 worked = matches!(w.person(t.tenant).activity, Activity::Work(_));
                 let site = w.firm(job.firm).sites[0];
