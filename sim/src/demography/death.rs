@@ -17,9 +17,10 @@ const INFANT_YEARS: f32 = 0.8;
 /// The hazard of age at sixty, and how fast it grows (doubling about every six years).
 pub const SENESCENCE_AT_60: f32 = 0.003;
 pub const GOMPERTZ_RATE: f32 = 0.12;
-/// Health a sound body keeps; below it the hazard is multiplied by 1 + 3 x (shortfall / `FRAILTY_RANGE`)^2.
+/// Health a sound body keeps; below it the hazard is multiplied by 1 + `FRAILTY` x (shortfall / `SOUND_HEALTH`)^2,
+/// so at death's door (health 0) by 1 + `FRAILTY`.
 const SOUND_HEALTH: f32 = 75.0;
-const FRAILTY_RANGE: f32 = 25.0;
+pub const FRAILTY: f32 = 3.0;
 /// Starving (Sustenance near nothing) and going without shelter (Comfort near nothing) add to the hazard at most
 /// these shares. (Most of what hunger and exposure do to a body they do through health, which `life` keeps.)
 const HUNGER: f32 = 0.5;
@@ -41,10 +42,10 @@ pub(super) fn hazard(w: &World, p: PersonId) -> f32 {
     let age = per.age_on(w.day()).max(0.0);
     let base = BACKGROUND_HAZARD + INFANT_HAZARD * (-age / INFANT_YEARS).exp() + SENESCENCE_AT_60 * (GOMPERTZ_RATE * (age - 60.0)).exp();
     let health = life::want_now(w, p, Want::Health);
-    let frail = ((SOUND_HEALTH - health) / FRAILTY_RANGE).max(0.0);
+    let frail = ((SOUND_HEALTH - health) / SOUND_HEALTH).clamp(0.0, 1.0);
     let short = |want: Want| ((WANTING - life::want_now(w, p, want)) / WANTING).clamp(0.0, 1.0);
     let (hunger, exposure) = (short(Want::Sustenance), short(Want::Comfort));
-    let h = base * (1.0 + 3.0 * frail * frail) * (1.0 + HUNGER * hunger * hunger) * (1.0 + EXPOSURE * exposure * exposure) / healing(w) * per.mortality(w.slot);
+    let h = base * (1.0 + FRAILTY * frail * frail) * (1.0 + HUNGER * hunger * hunger) * (1.0 + EXPOSURE * exposure * exposure) / healing(w) * per.mortality(w.slot);
     if h.is_finite() { h.clamp(0.0, 1.0) } else { 0.0 }
 }
 

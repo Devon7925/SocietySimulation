@@ -181,12 +181,14 @@ pub(super) fn town_appeal(w: &World) -> f32 {
     wage + work + homes + fare
 }
 
-/// Each day, if the town looks better than the world outside, households may turn up at a gate hoping to settle:
-/// more the better it looks and the bigger it is.
+/// Each day, if the town looks better than the world outside and has a roof to be had, households may turn up at a
+/// gate hoping to settle: more the better it looks and the bigger it is.
 pub(super) fn immigration(w: &mut World) {
     if !w.settings.immigration { return; }
     let gates = valid_gates(w);
     if gates.is_empty() { return; }
+    // Nobody settles in a town with no roof to be had (they might lodge, but they would not come for that).
+    if w.stats.vacant_dwellings == 0 && w.housing.to_let.is_empty() { return; }
     let appeal = town_appeal(w);
     if appeal <= 0.0 { return; }
     let expected = ARRIVALS_PER_HUNDRED * appeal.min(1.0) * w.stats.population as f32 / 100.0;
