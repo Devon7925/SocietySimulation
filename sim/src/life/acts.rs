@@ -9,7 +9,7 @@ use crate::statute::{Act, Action};
 use crate::types::*;
 
 /// A stint longer than this is worked in two halves, with a moment between to break for a bite.
-const CHUNK: u32 = 20;
+pub(super) const CHUNK: u32 = 20;
 
 /// The activity they have just begun came to nothing: they stand a moment and think again.
 fn fizzle(w: &mut World, p: PersonId, line: &str) {

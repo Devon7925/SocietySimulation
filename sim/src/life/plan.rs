@@ -392,16 +392,29 @@ fn bound(w: &mut World, p: PersonId) -> bool {
                 return true;
             }
         }
-        // A crowd they mean to join: asked at most every few hours, in the day.
-        if flags & flag::PROTEST_ASKED == 0 && (10.0..18.0).contains(&hour) {
+        // In a rising, those who have risen go to the square from first light and do not go home till dark
+        // (`gov::politics` sets `Civic::rebelling` and ends it).
+        let rising = w.persons[p.ix()].civic.rebelling && w.gov.unrest.uprising.is_some();
+        if rising && (7.0..21.0).contains(&hour) && crate::gov::wants_to_protest(w, p) {
+            let heart = w.map.heart;
+            w.persons[p.ix()].mind.intent = Intent::None;
+            let doing = if w.is_fork() { String::new() } else { format!("Up in arms at {}", super::voice::place_label(w, heart)) };
+            let slots = ((21.0 - hour) * SLOTS_PER_HOUR as f32).clamp(1.0, acts::CHUNK as f32) as u32;
+            set_out(w, p, heart, Plan { activity: Activity::Rebel, slots, doing, arg: 0 });
+            return true;
+        }
+        // A crowd they mean to join: asked once a day, in the day; the law has its say before they go.
+        if !rising && flags & flag::PROTEST_ASKED == 0 && (10.0..18.0).contains(&hour) {
             w.persons[p.ix()].mind.flags |= flag::PROTEST_ASKED;
             if crate::gov::wants_to_protest(w, p) {
                 let heart = w.map.heart;
-                w.persons[p.ix()].mind.intent = Intent::None;
-                let doing = if w.is_fork() { String::new() } else { format!("Protesting at {}", super::voice::place_label(w, heart)) };
-                set_out(w, p, heart, Plan { activity: Activity::Protest, slots: 8, doing, arg: 0 });
-                w.persons[p.ix()].civic.protesting = true;
-                return true;
+                if super::acts::lawful(w, p, &crate::statute::Act::new(Action::Protest, heart, 0.0)) {
+                    w.persons[p.ix()].mind.intent = Intent::None;
+                    let doing = if w.is_fork() { String::new() } else { format!("Protesting at {}", super::voice::place_label(w, heart)) };
+                    set_out(w, p, heart, Plan { activity: Activity::Protest, slots: 8, doing, arg: 0 });
+                    w.persons[p.ix()].civic.protesting = true;
+                    return true;
+                }
             }
         }
     }
