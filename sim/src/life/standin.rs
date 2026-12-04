@@ -30,17 +30,34 @@ pub fn offer(w: &World, p: PersonId, g: GoodId) -> Option<Offer> {
     let from = w.persons[p.ix()].loc;
     let sellers = w.life.index.sellers.get(g.ix())?;
     // Bounded by the sellers of one good. Those serving now first, then the nearest.
-    sellers.iter().min_by_key(|(f, pl)| (!serving(w, *f, *pl), w.travel_slots(from, *pl))).map(|(f, pl)| Offer { firm: *f, place: *pl, price: price_of(w, *f, g) })
+    sellers.iter().min_by_key(|(f, pl)| (!serving(w, *f, *pl), super::index::dist(w, from, *pl))).map(|(f, pl)| Offer { firm: *f, place: *pl, price: price_of(w, *f, g) })
 }
 
 pub fn offer_at(w: &World, p: PersonId, g: GoodId, at: BuildingTypeId) -> Option<Offer> {
     let from = w.home_of(p).unwrap_or(w.persons[p.ix()].loc);
     let sellers = w.life.index.sellers.get(g.ix())?;
-    sellers.iter().filter(|(_, pl)| w.place_type(*pl) == Some(at)).min_by_key(|(_, pl)| w.travel_slots(from, *pl)).map(|(f, pl)| Offer { firm: *f, place: *pl, price: price_of(w, *f, g) })
+    sellers.iter().filter(|(_, pl)| w.place_type(*pl) == Some(at)).min_by_key(|(_, pl)| super::index::dist(w, from, *pl)).map(|(f, pl)| Offer { firm: *f, place: *pl, price: price_of(w, *f, g) })
 }
 
-fn serving(w: &World, f: FirmId, place: PlaceId) -> bool {
+/// Is the firm selling at that place just now? A service, while its staff are there; goods, through the custom's
+/// day (a shopkeeper minds the counter whoever is at the bench).
+pub fn serving(w: &World, f: FirmId, place: PlaceId) -> bool {
+    let Some(firm) = w.firms.get(f.ix()) else { return false };
+    let services = firm.lines.iter().any(|l| w.codex.recipe(l.recipe).outputs.iter().any(|(g, _)| w.codex.good(*g).class == GoodClass::Service));
+    if !services { let h = w.hour(); return h >= w.rise_hour() + 1.0 && h < w.codex.culture.sup.max(w.rise_hour() + 10.0) + 3.0; }
     match w.place_building(place) { Some(b) => economy::staff_present(w, f, b) > 0, None => true }
+}
+
+/// A room by the night is given up the morning after it was taken.
+pub fn checkout(w: &mut World, p: PersonId) {
+    let h = w.persons[p.ix()].household;
+    if !matches!(w.households[h.ix()].housing, Housing::Nightly { .. }) { return; }
+    let since = w.life.rooms.iter().find(|(x, _)| *x == h).map(|(_, s)| *s).unwrap_or(0);
+    let rise = w.slot_at(w.rise_hour()) + 2 * SLOTS_PER_HOUR;
+    if w.slot >= rise && since < rise.saturating_sub(4 * SLOTS_PER_HOUR) {
+        crate::housing::vacate(w, h, "the night is over");
+        w.life.rooms.retain(|(x, _)| *x != h);
+    }
 }
 
 pub fn buy(w: &mut World, p: PersonId, f: FirmId, g: GoodId, qty: f32, max_price: f32) -> f32 {
@@ -63,6 +80,9 @@ pub fn buy_service(w: &mut World, p: PersonId, f: FirmId, g: GoodId) -> bool {
     let price = price_of(w, f, g);
     let loc = w.persons[p.ix()].loc;
     if !serving(w, f, loc) { return false; }
+    // So many can be served at once: a few for each station of the line that serves it.
+    let stations: u16 = w.firms[f.ix()].lines.iter().filter(|l| w.codex.recipe(l.recipe).outputs.iter().any(|(x, _)| *x == g)).map(|l| l.stations).sum();
+    if w.people_at(loc).len() > 8 * stations.max(1) as usize { return false; }
     let hh = w.persons[p.ix()].household;
     if w.households[hh.ix()].money < price { return false; }
     let paid = w.transfer(Owner::Household(hh), Owner::Firm(f), price);
@@ -93,7 +113,7 @@ pub fn best_gig(w: &World, p: PersonId) -> Option<GigId> {
     // Bounded by the day's postings.
     w.gigs.iter().filter(|g| g.taker.is_none() && g.day == day && (g.from as u32 + g.slots as u32) > slot % SLOTS_PER_DAY + 2 && w.skill_of(p, g.skill) > 0.2)
         .filter(|g| !w.persons[p.ix()].jobs.iter().any(|e| e.terms.stint_at(day, g.from as u32).is_some()))
-        .max_by(|a, b| (a.pay / (1.0 + w.travel_slots(from, a.place) as f32)).total_cmp(&(b.pay / (1.0 + w.travel_slots(from, b.place) as f32))))
+        .max_by(|a, b| (a.pay / (30.0 + super::index::dist(w, from, a.place) as f32)).total_cmp(&(b.pay / (30.0 + super::index::dist(w, from, b.place) as f32))))
         .map(|g| g.id)
 }
 
@@ -140,6 +160,9 @@ pub fn seek(w: &mut World, h: HouseholdId) -> bool {
         for u in rooms {
             if w.housing.rooms_taken.iter().any(|(r, _)| *r == u) { continue; }
             if crate::housing::take_room(w, h, u) {
+                let slot = w.slot;
+                w.life.rooms.retain(|(x, _)| *x != h);
+                w.life.rooms.push((h, slot));
                 // The keeper is paid for the night.
                 if let Some(f) = w.buildings[w.units[u.ix()].building.ix()].firms.first().copied() { w.transfer(Owner::Household(h), Owner::Firm(f), price); }
                 return true;
@@ -167,8 +190,7 @@ pub fn seek(w: &mut World, h: HouseholdId) -> bool {
 
 /// Morning: rooms by the night are given up; a few gigs are posted for the day.
 pub fn morning(w: &mut World) {
-    let nightly: Vec<HouseholdId> = w.households.iter().filter(|h| matches!(h.housing, Housing::Nightly { .. })).map(|h| h.id).collect();
-    for h in nightly { crate::housing::vacate(w, h, "the night is over"); }
+    // (Rooms by the night are given up when their lodgers rise: `checkout`.)
     let day = w.day();
     let n = (w.persons.len() / 60).max(1);
     let firms: Vec<FirmId> = w.firms.iter().filter(|f| f.open && !f.sites.is_empty() && !f.is_agency()).map(|f| f.id).collect();
@@ -516,6 +538,8 @@ pub fn found(codex: Codex, seed: u64, population: u32) -> World {
             let users: Vec<&crate::codex::Practice> = c.practices.iter().filter(|p| p.inputs.iter().any(|(x, _)| *x == g)).collect();
             let (from, to) = users.iter().fold((24.0f32, 0.0f32), |(a, b), p| (a.min(p.from_hour), b.max(if p.to_hour < p.from_hour { p.to_hour + 24.0 } else { p.to_hour })));
             let (from, to) = if users.is_empty() { (wf, wt) } else { (from - 0.25, to + 0.5) };
+            // Open all hours by the practice: kept open from the custom's rising to late evening.
+            let (from, to) = if to - from > 16.0 { (w.rise_hour(), 23.0) } else { (from, to) };
             let span = (to - from).clamp(4.0, 20.0);
             let open = if users.iter().any(|p| p.rest_day_only) { Terms::ALL_DAYS } else { Terms::ALL_DAYS };
             if span > 10.0 {

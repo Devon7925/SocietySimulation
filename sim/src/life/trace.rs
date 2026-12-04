@@ -90,7 +90,7 @@ pub fn trace(w: &mut World, p: PersonId, days: u32) -> String {
             if let Some((s, d, pl, before, with)) = seg.take() {
                 let place = if w.home_of(p) == Some(pl) { "home".to_string() } else { w.place(pl).name.clone() };
                 let what = if d.is_empty() { format!("{:?}", w.persons[p.ix()].activity) } else { d };
-                out += &format!("  {}-{}  {:<48} @ {}{}{}\n", clock(s), clock(w.slot), what, place, with, fmt_wants(&before, &now));
+                out += &format!("  {}-{}  {:<48} @ {}{}{}\n", clock(s), clock(started.min(w.slot)), what, place, with, fmt_wants(&before, &now));
             }
             let per = &w.persons[p.ix()];
             let loc = per.loc;

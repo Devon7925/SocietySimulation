@@ -332,7 +332,7 @@ pub fn scruple(w: &World, pid: PersonId, victim: Option<PersonId>, value: f32) -
     let daily = daily_scale(w, pid);
     let bound = (0.4 + p.prefs[Pref::Conformity] + 0.6 * p.prefs[Pref::Community] + 0.5 * p.prefs[Pref::Fairness] - 0.5 * p.prefs[Pref::Risk]).max(0.05);
     let care = victim.map(|v| regard(w, pid, v)).unwrap_or(0.0);
-    bound * (0.5 * daily + 0.6 * value) + care * value * 2.0
+    bound * (0.8 * daily + 0.8 * value) + care * value * 2.0
 }
 
 #[cfg(test)]

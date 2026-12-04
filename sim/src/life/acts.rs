@@ -108,9 +108,6 @@ fn begin_practice(w: &mut World, p: PersonId, practice: PracticeId, firm: Option
             let took = crate::economy::take_stock(w, hh, *g, *q);
             if took + 1e-4 < *q { return fizzle(w, p, "Finding the larder short"); }
         }
-        // What a good does beyond the practice that uses it (a draught, a balm).
-        let effects = w.codex.good(*g).effects.clone();
-        for e in effects { super::dose(w, p, e); }
     }
 }
 
@@ -191,7 +188,8 @@ pub fn company_factor(w: &World, p: PersonId, pr: &Practice, place: PlaceId, hos
                 if friend { 1.0 } else { (0.4 + 0.1 * here.len().min(5) as f32).min(0.9) }
             }
         },
-        Company::Crowd => (0.35 + 0.65 * (here.len() as f32 / 6.0).min(1.0)).min(1.0),
+        // A few people make a gathering; a crush is less of one.
+        Company::Crowd => { let n = here.len() as f32; if n <= 20.0 { 0.35 + 0.65 * (n / 6.0).min(1.0) } else { (1.0 - (n - 20.0) / 80.0).max(0.5) } }
     }
 }
 
@@ -214,6 +212,8 @@ fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<P
     }
     if !cut {
         for e in &pr.effects { apply_effect(w, p, *e); }
+        // What its goods do beyond the practice that uses them (a draught, a balm).
+        for (g, _) in &pr.inputs { let effects = w.codex.good(*g).effects.clone(); for e in effects { apply_effect(w, p, e); } }
         if let Some((skill, days)) = pr.teaches {
             let teaching = 1.0 + 0.25 * w.codex.level(crate::codex::Capability::Teaching) as f32;
             super::learn(w, p, skill, days * teaching);

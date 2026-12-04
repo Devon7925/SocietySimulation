@@ -67,11 +67,15 @@ pub struct Ctx {
     /// Their own night: the hour they go to bed and the hour they rise.
     pub rise: f32,
     pub in_bed_hours: bool,
+    /// Bedtime is within the hour and a half: a sleep begun now is the night's, not a nap.
+    pub near_bed: bool,
     pub rest_day: bool,
     /// How heavily a coin weighs with them (1 comfortable, up to 4 with nothing put by), per day of income.
     pub coin: f32,
     /// They are the one staying in with small children just now.
     pub minding: bool,
+    /// Their pace just now (anything quickening or slowing them).
+    pub pace: f32,
 }
 
 #[inline]
@@ -137,12 +141,17 @@ fn context(w: &World, p: PersonId) -> Ctx {
             Want::Sustenance => if meal { 2.0 } else if levels[i] < 30.0 { 1.2 } else { 0.45 },
             _ => 1.0,
         };
-        urgency[i] = wt[i] * custom * (0.1 + 2.0 * d * d);
+        urgency[i] = wt[i] * custom * (0.03 + 2.2 * d * d);
     }
+    // A meal lately eaten: the next can wait, however low the want stands (one meal at a sitting, not three).
+    let ate = per.mind.recent.iter().any(|(x, s)| slot.saturating_sub(*s) < 2 * SLOTS_PER_HOUR && w.codex.practices.get(x.ix()).is_some_and(|pr| pr.yields.iter().any(|(k, y)| *k == Want::Sustenance && *y >= 10.0)));
+    if ate { urgency[Want::Sustenance as usize] *= 0.25; }
+    // In their own night, being up is for something pressing: everything but sleep counts for less.
+    if in_bed_hours { for want in ALL_WANTS { if want != Want::Rest { urgency[want as usize] *= 0.35; } } }
     let deadline = next_binding(w, p, slot);
     let coin = crate::decide::dearness(w, p) * COIN_UNITS / crate::decide::daily_scale(w, p);
     let minding = w.life.hh.get(hh.ix()).and_then(|h| h.minder) == Some(p) && small_ones_at_home(w, hh);
-    Ctx { p, slot, hour, age, hh, home, loc: per.loc, levels, urgency, deadline, rise, in_bed_hours, rest_day: w.is_rest_day(), coin, minding }
+    Ctx { p, slot, hour, age, hh, home, loc: per.loc, levels, urgency, deadline, rise, in_bed_hours, near_bed: hours_until(hour, bed) < 1.5, rest_day: w.is_rest_day(), coin, minding, pace: per.pace(slot).max(0.1) }
 }
 
 /// Are any of the household's small children at home just now?
@@ -244,6 +253,7 @@ pub fn choose(w: &mut World, p: PersonId) {
         m.flags = 0;
         m.blocked.clear();
     }
+    if w.life.standin { super::standin::checkout(w, p); }
     if bound(w, p) { return; }
     menu::ensure(w, p);
     let c = context(w, p);
@@ -337,7 +347,8 @@ fn bound(w: &mut World, p: PersonId) -> bool {
 /// The best thing to do now, and what it is worth per slot.
 pub fn best_option(w: &World, c: &Ctx) -> (Opt, f32) {
     let per = &w.persons[c.p.ix()];
-    let mut best = (Opt::Idle, IDLE_RATE);
+    // Lying in bed in the night is worth more than being up and about for nothing.
+    let mut best = (Opt::Idle, if c.in_bed_hours { 4.0 * IDLE_RATE } else { IDLE_RATE });
     let avail = c.deadline.map(|d| d.saturating_sub(c.slot)).unwrap_or(u32::MAX);
     let small = c.age < 6.0;
     let mut had_sleep = false;
@@ -353,7 +364,7 @@ pub fn best_option(w: &World, c: &Ctx) -> (Opt, f32) {
         if let Some((opt, rate)) = plain_sleep(w, c, avail) { if rate > best.1 { best = (opt, rate); } }
     }
     if !small {
-        for e in errands::options(w, c, avail) { if e.1 > best.1 { best = (Opt::Errand(e.0), e.1); } }
+        for e in errands::options(w, c, avail).iter() { if e.1 > best.1 { best = (Opt::Errand(e.0), e.1); } }
     }
     best
 }
@@ -367,8 +378,11 @@ pub(super) fn rest_rate(w: &World) -> f32 {
 fn sleep_slots(c: &Ctx, per_slot: f32, cap: u32, avail: u32) -> u32 {
     let need = ((100.0 - c.levels[Want::Rest as usize]).max(0.0) / per_slot.max(0.1) * 1.05).ceil() as u32;
     let to_rise = (hours_until(c.hour, c.rise) * SLOTS_PER_HOUR as f32).round() as u32;
-    let mut s = need.min(cap);
-    if c.in_bed_hours { s = s.min(to_rise.max(4)); }
+    // In their night they sleep through to their rising, unless they need much less (a draught that halves the need).
+    let night = c.in_bed_hours || c.near_bed;
+    let mut s = if night && need * 13 >= to_rise * 10 { to_rise } else { need };
+    s = s.min(cap + cap / 4);
+    if night { s = s.min(to_rise.max(4)); } else { s = s.min(if c.levels[Want::Rest as usize] < 10.0 { 16 } else { 8 }); } // by day, a nap
     s.min(avail).max(2)
 }
 
@@ -404,7 +418,15 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
     let place = match pr.venue {
         Venue::Home => c.home?,
         Venue::Anywhere => c.loc,
-        Venue::Outdoors | Venue::At(_) => { if small { return None; } e.place? }
+        Venue::Outdoors => { if small { return None; } e.place? }
+        Venue::At(_) => {
+            // Children do not spend the household's coin on themselves.
+            if small || c.age < 14.0 && pr.inputs.iter().any(|(g, _)| w.codex.good(*g).class == GoodClass::Service) { return None; }
+            // They know whether it is open.
+            let pl = e.place?;
+            if let Some(f) = e.firm { if (e.walk as u32) <= 4 && !errands::serving(w, f, pl) { return None; } }
+            pl
+        }
         Venue::Visit => {
             if small { return None; }
             let (f, pl) = errands::host_to_visit(w, c.p)?;
@@ -412,8 +434,13 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
             pl
         }
     };
-    let walk = w.travel_slots_for(c.p, c.loc, place);
-    let back = match c.home { Some(h) if h != place => w.travel_slots(place, h), _ => 0 };
+    // The walk: from home as reckoned when the shortlist was drawn, else as the way lies now.
+    let pace = |s: u32| -> u32 { if s == 0 { 0 } else { ((s as f32 / c.pace).ceil() as u32).max(1) } };
+    let from_home = e.walk != u16::MAX && e.place == Some(place);
+    let walk = if place == c.loc { 0 } else if from_home && c.home == Some(c.loc) { pace(e.walk as u32) } else { w.travel_slots_for(c.p, c.loc, place) };
+    // It must still be its hour when they get there.
+    if walk > 0 && !in_hours((c.hour + walk as f32 / SLOTS_PER_HOUR as f32).rem_euclid(24.0), pr.from_hour, pr.to_hour) { return None; }
+    let back = match c.home { Some(h) if h != place => if from_home { e.walk as u32 } else { w.travel_slots(place, h) }, _ => 0 };
     let long_rest = pr.slots >= 12 && pr.yields.iter().any(|(x, _)| *x == Want::Rest);
     let slots = if long_rest {
         let ry: f32 = pr.yields.iter().filter(|(x, _)| *x == Want::Rest).map(|(_, y)| *y).sum();
@@ -438,8 +465,12 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
     let per = &w.persons[c.p.ix()];
     let vice = menu::vice_of(w, pr);
     let mut mult = e.mult * (1.0 + per.mind.habit * vice);
-    let done_lately = per.mind.recent.iter().filter(|(x, s)| *x == pr.id && c.slot.saturating_sub(*s) < SLOTS_PER_DAY).count();
-    mult *= 1.0 / (1.0 + 0.5 * done_lately as f32);
+    // Done already this morning or afternoon: little wish to do it again so soon; done yesterday, a little less.
+    for (x, s) in per.mind.recent.iter() {
+        if *x != pr.id { continue; }
+        let ago = c.slot.saturating_sub(*s);
+        mult *= if ago < 8 * SLOTS_PER_HOUR { 0.2 } else if ago < SLOTS_PER_DAY { 0.7 } else { 0.9 };
+    }
     mult *= 0.85 + 0.3 * hash01(c.p.0, pr.id.0 as u32, c.slot / SLOTS_PER_DAY);
     if c.minding && place != c.home.unwrap_or(place) { mult *= 0.3; }
     // A child's outings are a child's: near home.
@@ -448,6 +479,28 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
     let cost = e.price * c.coin * if matches!(pr.venue, Venue::At(_)) { 1.0 } else { 0.5 };
     let rate = (value * mult - cost) / (slots as f32 + walk as f32 + 0.5 * back as f32);
     Some((Opt::Practice { practice: pr.id, place, firm: e.firm, host, slots }, rate))
+}
+
+/// Why they would do what they would do now: each option they have, with its worth per slot, best first (for
+/// traces and for the player asking "why").
+pub fn explain(w: &mut World, p: PersonId) -> String {
+    super::index::ensure(w);
+    menu::ensure(w, p);
+    let c = context(w, p);
+    let avail = c.deadline.map(|d| d.saturating_sub(c.slot)).unwrap_or(u32::MAX);
+    let per = &w.persons[p.ix()];
+    let mut rows: Vec<(f32, String)> = vec![(IDLE_RATE, "nothing much".into())];
+    for e in &per.mind.menu {
+        let name = w.codex.practice(e.practice).name.clone();
+        if e.kit_missing { rows.push((f32::NEG_INFINITY, format!("{name} (lacks its kit)"))); continue; }
+        match score_practice(w, &c, e, avail, c.age < 6.0) { Some((_, r)) => rows.push((r, name)), None => rows.push((f32::NEG_INFINITY, format!("{name} (not now)"))) }
+    }
+    if let Some((_, r)) = plain_sleep(w, &c, avail) { rows.push((r, "sleep where they lie".into())); }
+    for (e, r) in errands::options(w, &c, avail).iter() { rows.push((r, format!("{e:?}"))); }
+    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut s = format!("    urgency: {}\n", ALL_WANTS.iter().map(|x| format!("{} {:.2}", x.name(), c.urgency[*x as usize])).collect::<Vec<_>>().join(" "));
+    for (r, n) in rows { if r.is_finite() { s += &format!("    {r:>7.2}  {n}\n"); } else { s += &format!("       --  {n}\n"); } }
+    s
 }
 
 /// Set them about the chosen option.
@@ -483,6 +536,15 @@ pub fn idle(w: &mut World, c: &Ctx) {
     let mut slots = to_hour.max(2);
     if let Some(d) = c.deadline { slots = slots.min(d.saturating_sub(c.slot).max(1)); }
     let fork = w.is_fork();
+    // In their own night with nothing pressing: to bed, or lying in it, until they rise.
+    if c.in_bed_hours && c.home.is_some() {
+        let to_rise = ((hours_until(c.hour, c.rise) * SLOTS_PER_HOUR as f32).round() as u32).max(2);
+        let slots = to_rise.min(c.deadline.map(|d| d.saturating_sub(c.slot).max(2)).unwrap_or(u32::MAX));
+        let h = c.home.unwrap_or(c.loc);
+        w.persons[p.ix()].mind.intent = Intent::Sleep;
+        set_out(w, p, h, Plan { activity: Activity::Sleep, slots, doing: if fork { String::new() } else { "In bed".to_string() }, arg: 0 });
+        return;
+    }
     match c.home {
         Some(h) if h != c.loc => {
             let doing = if fork { String::new() } else { super::voice::at_home_line(w, p) };

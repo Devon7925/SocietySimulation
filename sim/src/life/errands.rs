@@ -26,11 +26,20 @@ fn seek_home(w: &mut World, h: HouseholdId) -> bool { if w.life.standin { standi
 fn steal_from(w: &mut World, p: PersonId, f: FirmId, g: GoodId, q: f32) -> f32 { if w.life.standin { standin::steal(w, p, f, g, q) } else { economy::steal(w, p, f, g, q) } }
 
 /// Is someone serving at a firm's premises at a place just now? (Nobody sells from an empty shop.)
-fn serving(w: &World, f: FirmId, place: PlaceId) -> bool {
+pub fn serving(w: &World, f: FirmId, place: PlaceId) -> bool {
+    if w.life.standin { return standin::serving(w, f, place); }
     match w.place_building(place) { Some(b) => economy::staff_present(w, f, b) > 0, None => true }
 }
 
 // ------------------------------------------------------------ options
+
+/// A handful of errands with their worth (no allocation per waking).
+#[derive(Default)]
+pub struct Few { items: [Option<(Errand, f32)>; 5], n: usize }
+impl Few {
+    fn push(&mut self, x: (Errand, f32)) { if self.n < 5 { self.items[self.n] = Some(x); self.n += 1; } }
+    pub fn iter(&self) -> impl Iterator<Item = (Errand, f32)> + '_ { self.items[..self.n].iter().flatten().copied() }
+}
 
 /// An errand as the planner weighs it.
 #[derive(Clone, Copy, Debug)]
@@ -44,8 +53,8 @@ pub enum Errand {
 }
 
 /// The errands open to them now, each with its worth per slot. A fixed handful, never a search.
-pub fn options(w: &World, c: &Ctx, avail: u32) -> Vec<(Errand, f32)> {
-    let mut out = Vec::new();
+pub fn options(w: &World, c: &Ctx, avail: u32) -> Few {
+    let mut out = Few::default();
     let per = &w.persons[c.p.ix()];
     let flags = per.mind.flags;
     let hunger = c.levels[Want::Sustenance as usize];
@@ -57,7 +66,7 @@ pub fn options(w: &World, c: &Ctx, avail: u32) -> Vec<(Errand, f32)> {
         if flags & flag::SOUGHT_WORK == 0 { if let Some(x) = work_option(w, c, avail) { out.push(x); } }
         if flags & flag::SOUGHT_HOME == 0 { if let Some(x) = home_option(w, c, avail) { out.push(x); } }
     }
-    if c.age >= 10.0 && flags & flag::ASKED == 0 && hunger < 35.0 && !can_eat(w, c) {
+    if c.age >= 10.0 && flags & flag::ASKED == 0 && hunger < 35.0 && !c.in_bed_hours && !can_eat(w, c) {
         if let Some(x) = ask_option(w, c, avail) { out.push(x); }
     }
     if c.age >= 12.0 && flags & flag::STOLE == 0 {
@@ -233,13 +242,14 @@ fn theft_option(w: &World, c: &Ctx, avail: u32, need: Option<(GoodId, f32, f32)>
     // anyone when the house is in want.
     let want = (crate::decide::dearness(w, c.p) - 1.0) / 3.0;
     let lean = (1.0 - pr[Pref::Conformity]) * (0.5 + pr[Pref::Risk]) * (1.3 - pr[Pref::Community]) + 0.6 * want;
-    if hash01(c.p.0, c.slot, 0x7f) > lean * 0.35 { return None; }
+    if hash01(c.p.0, c.slot, 0x7f) > lean * 0.2 { return None; }
     let daily = crate::decide::daily_scale(w, c.p);
     let mut best: Option<(Errand, f32)> = None;
     let mut weigh = |e: Errand, value: f32, seen: f32, victim: Option<PersonId>, place: PlaceId| {
         let walk = w.travel_slots_for(c.p, c.loc, place);
         if walk + 2 > avail { return; }
-        let gain = value * crate::decide::dearness(w, c.p);
+        // A coin is worth half as much again to the comfortable as nothing; to those with nothing put by, twice.
+        let gain = value * (0.5 + 0.5 * (crate::decide::dearness(w, c.p) - 1.0));
         let scruple = crate::decide::scruple(w, c.p, victim, value);
         let shame = seen * daily * (1.0 + 2.0 * pr[Pref::Esteem]) * (1.7 - 1.3 * pr[Pref::Risk]);
         let net = gain - scruple - shame;
@@ -514,7 +524,7 @@ pub fn send_to_lessons(w: &mut World, child: PersonId) -> bool {
     let Some(e) = lesson else { return false };
     let fee = e.price;
     let (pa, ch) = (&w.persons[head.ix()], &w.persons[child.ix()]);
-    let worth = crate::decide::daily_scale(w, head) * 0.3 * (0.4 + 0.6 * pa.prefs[Pref::Family]) * (0.4 + 0.6 * pa.prefs[Pref::Patience]) * (0.5 + pa.education) * (1.2 - ch.education);
+    let worth = crate::decide::daily_scale(w, head) * 0.6 * (0.5 + 0.5 * pa.prefs[Pref::Family]) * (0.5 + 0.5 * pa.prefs[Pref::Patience]) * (0.7 + 0.6 * pa.education) * (1.2 - ch.education);
     let felt = fee * crate::decide::dearness(w, head);
     let can_pay = w.households[hh.ix()].money >= fee * 1.5;
     let mut send = can_pay && worth >= felt;
@@ -575,27 +585,37 @@ pub fn host_to_visit(w: &World, p: PersonId) -> Option<(PersonId, PlaceId)> {
         if !o.present || o.household == per.household { continue; }
         let Some(home) = w.home_of(f.id) else { continue };
         if o.loc != home || o.travel.is_some() { continue; }
-        let s = f.affinity / (1.0 + 0.2 * w.travel_slots(per.loc, home) as f32);
+        let s = f.affinity / (1.0 + 0.01 * super::index::dist(w, per.loc, home) as f32);
         if best.is_none_or(|b| s > b.0) { best = Some((s, f.id, home)); }
     }
     best.map(|(_, f, pl)| (f, pl))
 }
 
-/// At work, hungry, with something to eat in the house that can be eaten anywhere: a bite now (a slot or two).
-/// True if they have stopped to eat.
+/// At work and hungry: a bite now from the pocket (a practice that can be done anywhere, from the larder), or a meal
+/// at a board a step or two away if one is serving. True if they have stopped to eat.
 pub fn snack(w: &mut World, p: PersonId) -> bool {
     if w.persons[p.ix()].wants[Want::Sustenance as usize] > 45.0 { return false; }
     let hh = w.persons[p.ix()].household;
-    let pick = w.persons[p.ix()].mind.menu.iter().find(|e| {
+    let loc = w.persons[p.ix()].loc;
+    let money = w.households[hh.ix()].money;
+    let mut pick: Option<(PracticeId, PlaceId, Option<FirmId>)> = None;
+    for e in &w.persons[p.ix()].mind.menu {
         let pr = w.codex.practice(e.practice);
-        pr.venue == Venue::Anywhere && !e.kit_missing && pr.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 3.0)
-            && pr.inputs.iter().all(|(g, q)| w.codex.good(*g).class != GoodClass::Service && w.households[hh.ix()].has(*g) >= *q)
-    }).map(|e| e.practice);
-    let Some(practice) = pick else { return false };
+        if e.kit_missing || !pr.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 3.0) || pr.slots > 4 { continue; }
+        match pr.venue {
+            Venue::Anywhere if pr.inputs.iter().all(|(g, q)| w.codex.good(*g).class != GoodClass::Service && w.households[hh.ix()].has(*g) >= *q) => { pick = Some((pr.id, loc, None)); break; }
+            Venue::At(_) => {
+                let (Some(pl), Some(f)) = (e.place, e.firm) else { continue };
+                if w.travel_slots_for(p, loc, pl) <= 1 && money >= e.price && serving(w, f, pl) && pick.is_none() { pick = Some((pr.id, pl, Some(f))); }
+            }
+            _ => {}
+        }
+    }
+    let Some((practice, place, firm)) = pick else { return false };
     let pr = w.codex.practice(practice);
-    let (slots, loc) = (pr.slots.max(1) as u32, w.persons[p.ix()].loc);
-    w.persons[p.ix()].mind.intent = Intent::Practice { practice, firm: None, host: None, slots: slots as u16 };
-    let doing = if w.is_fork() { String::new() } else { format!("{} (a break from work)", super::voice::doing_line(w, p, pr, loc, None)) };
-    set_out(w, p, loc, Plan { activity: Activity::Practice(practice), slots, doing, arg: 0 });
+    let slots = pr.slots.max(1) as u32;
+    w.persons[p.ix()].mind.intent = Intent::Practice { practice, firm, host: None, slots: slots as u16 };
+    let doing = if w.is_fork() { String::new() } else { format!("{} (a break from work)", super::voice::doing_line(w, p, pr, place, None)) };
+    set_out(w, p, place, Plan { activity: Activity::Practice(practice), slots, doing, arg: 0 });
     true
 }

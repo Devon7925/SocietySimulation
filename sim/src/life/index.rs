@@ -28,7 +28,13 @@ impl Index {
     pub fn places_of(&self, t: BuildingTypeId) -> &[PlaceId] { self.by_type.get(t.ix()).map(|v| v.as_slice()).unwrap_or(&[]) }
 }
 
-fn key(w: &World) -> (usize, usize, usize, usize) { (w.buildings.len(), w.places.len(), w.firms.len(), w.codex.known.iter().filter(|k| **k).count()) }
+fn key(w: &World) -> (usize, usize, usize, usize) { (w.buildings.len(), w.places.len(), w.firms.len(), w.codex.known.len()) }
+
+/// How far apart two places are, roughly, in tiles (for ranking what is near; `World::travel_slots` for the walk).
+#[inline]
+pub fn dist(w: &World, a: PlaceId, b: PlaceId) -> i32 {
+    match (w.places.get(a.ix()), w.places.get(b.ix())) { (Some(x), Some(y)) => (x.pos.0 - y.pos.0).abs() + (x.pos.1 - y.pos.1).abs(), _ => i32::MAX / 4 }
+}
 
 /// Make sure the index is current (cheap when it is: four lengths compared).
 pub fn ensure(w: &mut World) {

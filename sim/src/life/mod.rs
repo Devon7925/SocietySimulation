@@ -64,6 +64,7 @@ mod wellbeing;
 
 pub use index::Index;
 pub use menu::Entry;
+pub use plan::explain;
 pub use trace::trace;
 pub use wellbeing::{comfort_at, comfort_part, parts_now, shield, ward};
 
@@ -97,6 +98,8 @@ pub struct LifeState {
     /// True when the neighbouring modules are played by `standin` (test drivers, traces and timings while
     /// `economy` and `housing` are being written). Never set in a real game.
     pub standin: bool,
+    /// The stand-in's book of rooms let by the night: who took one, and when (it is theirs until the next morning).
+    pub rooms: Vec<(HouseholdId, u32)>,
     /// The planner's look-up tables (places by building type, open-air places, practices by want), rebuilt each
     /// morning and whenever the town's buildings change in number. Not saved: rebuilt on first use after a load.
     #[serde(skip)]

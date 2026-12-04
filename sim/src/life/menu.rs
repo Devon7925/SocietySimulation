@@ -26,6 +26,8 @@ pub struct Entry {
     pub mult: f32,
     /// The household lacks a durable it needs (it is on the list as something to save toward, not to do).
     pub kit_missing: bool,
+    /// Slots of walking from home to its place at an ordinary pace (`u16::MAX`: not known, or not from home).
+    pub walk: u16,
 }
 
 /// How many practices a person keeps in mind for each want.
@@ -135,7 +137,7 @@ fn entry(w: &World, p: PersonId, pr: &Practice, home: Option<PlaceId>, from: Pla
             // One of the few nearest open places, the same one each time for the same practice (a habit of place).
             let mut near: [(u32, Option<PlaceId>); 3] = [(u32::MAX, None); 3];
             for &pl in &ix.outdoor {
-                let d = w.travel_slots(from, pl);
+                let d = super::index::dist(w, from, pl) as u32;
                 if let Some(k) = (0..3).max_by_key(|k| near[*k].0) { if d < near[k].0 { near[k] = (d, Some(pl)); } }
             }
             let n = near.iter().filter(|x| x.1.is_some()).count();
@@ -149,7 +151,7 @@ fn entry(w: &World, p: PersonId, pr: &Practice, home: Option<PlaceId>, from: Pla
             match pr.inputs.iter().find(|(g, _)| w.codex.good(*g).class == GoodClass::Service) {
                 Some((g, q)) => { let o = errands::offer_at(w, p, *g, bt)?; place = Some(o.place); firm = Some(o.firm); price += o.price * q; }
                 None => {
-                    let pl = ix.places_of(bt).iter().copied().min_by_key(|pl| w.travel_slots(from, *pl))?;
+                    let pl = ix.places_of(bt).iter().copied().min_by_key(|pl| super::index::dist(w, from, *pl))?;
                     place = Some(pl);
                 }
             }
@@ -161,7 +163,8 @@ fn entry(w: &World, p: PersonId, pr: &Practice, home: Option<PlaceId>, from: Pla
     }
     let kit_missing = pr.kit.iter().any(|g| hh.has(*g) < 0.5);
     let vice = vice_of(w, pr);
-    Some(Entry { practice: pr.id, place, firm, price, mult: standing_mult(per, pr, vice), kit_missing })
+    let walk = match (home, place) { (Some(h), Some(pl)) => w.travel_slots(h, pl).min(u16::MAX as u32 - 1) as u16, _ => u16::MAX };
+    Some(Entry { practice: pr.id, place, firm, price, mult: standing_mult(per, pr, vice), kit_missing, walk })
 }
 
 /// Is the shortlist stale? (Drawn more than a week ago, for another home, or before the house's stock of kit changed.)
