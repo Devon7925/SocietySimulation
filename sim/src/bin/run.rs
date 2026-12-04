@@ -26,6 +26,12 @@
 //! unemployment, people holding two or more engagements, comfort and wellbeing, deaths; at the end, wages by how
 //! many firms employ the craft (monopsony) and mark-ups by how many sell the good (market structure).
 //!
+//! `cargo run --release --bin run -- soak [seed] [days] [population]`
+//!
+//! A worldgen town, every module real, lived day by day with the books checked every night (`testkit::check`)
+//! and coin held to what came in and went out through the gates; stops at the first fault. Ends with the
+//! chronicle's highlights: elections, bills and statutes, births and deaths, firms opened and shut.
+//!
 //! The same stand-in town, timed: the cost of a simulated day per person (life is nearly all of it while the
 //! other modules are stubs), and how many times a day each person was woken.
 use society::types::*;
@@ -42,6 +48,7 @@ fn main() {
         Some("found") => return found(&args[1..]),
         Some("calib") => return calib(&args[1..]),
         Some("diag") => return diag(&args[1..]),
+        Some("soak") => return soak(&args[1..]),
         _ => {}
     }
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
@@ -160,6 +167,40 @@ fn found(args: &[String]) {
     println!("seed {seed}: codex {made:.0} ms, founding {founded:.0} ms");
     let problems = testkit::check(&w);
     if problems.is_empty() { println!("books: sound"); } else { println!("books: {} problems", problems.len()); for p in problems.iter().take(20) { println!("  {p}"); } }
+}
+
+/// `run soak [seed] [days] [population]`: live a founded town day by day, checking its books every night.
+fn soak(args: &[String]) {
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, days, population) = (arg(0, 1), arg(1, 56) as u32, arg(2, 2000) as u32);
+    let settings = Settings { population, ..Settings::default() };
+    let mut w = worldgen::generate(seed, &settings);
+    let coin = w.coin();
+    println!("{}: seed {seed}, {} people in {} households, {} firms; coin {coin:.1}", w.town_name, w.present().len(), w.households.len(), w.firms.len());
+    let (mut worst, mut slowest) = (0.0f64, 0.0f64);
+    let started = Instant::now();
+    for day in 1..=days {
+        let t = Instant::now();
+        engine::run_days(&mut w, 1);
+        slowest = slowest.max(t.elapsed().as_secs_f64() * 1000.0);
+        let drift = w.coin() - coin - w.flows.net();
+        worst = worst.max(drift.abs());
+        let problems = testkit::check(&w);
+        let s = &w.stats;
+        println!("day {day:>3}: {} people, wellbeing {:.3}, wage {:.2}, idle {:.1}%, rough {}, firms {}, treasury {:.0}; coin unaccounted {drift:+.6}; books {}", s.population, s.mean_wellbeing, s.median_wage, s.unemployment * 100.0, s.housing.rough, s.firms, s.treasury, if problems.is_empty() { "sound".to_string() } else { format!("{} problems", problems.len()) });
+        if !problems.is_empty() {
+            for p in problems.iter().take(20) { println!("  {p}"); }
+            std::process::exit(1);
+        }
+    }
+    println!("{days} days in {:.1} s (slowest day {slowest:.0} ms); coin {coin:.1} -> {:.1}, {:+.1} through the gates; worst unaccounted {worst:.6}", started.elapsed().as_secs_f64(), w.coin(), w.flows.net());
+    let mut kinds: Vec<(String, usize)> = Vec::new();
+    for c in &w.chronicle { match kinds.iter_mut().find(|(k, _)| *k == c.kind) { Some(x) => x.1 += 1, None => kinds.push((c.kind.clone(), 1)) } }
+    println!("chronicle: {}", kinds.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", "));
+    let tops = ["elected", "The count", "passed", "enacted", "repealed", "struck", "was born", "died", "opened", "shut", "closed", "founded", "rose up", "uprising", "recall"];
+    for c in &w.chronicle {
+        if tops.iter().any(|t| c.text.contains(t)) { println!("  day {:>3} [{}] {}", c.slot / SLOTS_PER_DAY + 1, c.kind, c.text); }
+    }
 }
 
 /// Hungry: sustenance below this.

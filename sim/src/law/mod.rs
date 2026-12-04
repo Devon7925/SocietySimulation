@@ -550,6 +550,13 @@ pub fn lived_impact(w: &World, p: PersonId, sid: StatuteId) -> f32 { fiscal::liv
 /// `scope::WishScope`), its duties demand. No knock-on effects: those are what forecasts are for. Used to
 /// pre-screen drafts, and as the whole of foresight inside a fork. REAL.
 pub fn direct_impact(w: &World, p: PersonId, s: &Statute) -> f32 { impact::direct_impact(w, p, s) }
+// integration:
+/// `direct_impact` for everyone at once, by person index (0 for those not present): what is town-wide in the
+/// reckoning (who a selector picks, what others want to steal, what land and firms a property rule moves) is
+/// worked out once rather than once a person. For callers that would otherwise ask for each person in turn. REAL.
+pub fn direct_impacts(w: &World, s: &Statute) -> Vec<f32> { impact::direct_impacts(w, s) }
+/// `direct_impacts` for these people only, in the order given. REAL.
+pub fn direct_impacts_of(w: &World, s: &Statute, who: &[PersonId]) -> Vec<f32> { impact::direct_impacts_of(w, s, who.iter().copied()) }
 
 /// What holding a legal status would be worth to a person, in coins a day (what it would let them do or spare
 /// them paying, by `direct_impact` with and without). REAL.

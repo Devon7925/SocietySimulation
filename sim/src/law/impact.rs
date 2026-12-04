@@ -23,6 +23,38 @@ struct View<'a> {
     w: &'a World,
     p: PersonId,
     has: Option<(&'a str, bool)>,
+    /// What one reading of a statute for everyone has already reckoned town-wide (`direct_impacts`).
+    town: Option<&'a Town>,
+}
+
+/// The town-wide parts of a clause's reckoning, worked out once for the first person and reused for the rest
+/// (`direct_impacts`): who a selector picks, what others want to steal, what land and firms a property rule moves,
+/// how many are idle. Keyed by the address of the rule's part (and the jurisdiction), so nested and repealed
+/// clauses are told apart.
+#[derive(Default)]
+struct Town {
+    memo: std::cell::RefCell<std::collections::HashMap<(u8, usize, u32), Memo>>,
+}
+enum Memo {
+    /// Everyone's remembered wish to steal, coins a day (each person's own share included), and all households' wealth.
+    Shield { wanted: f32, all: f32 },
+    /// A selector's pool: how many it chooses, how many are in it, and for each person their place in it (u32::MAX
+    /// if not in it).
+    Pool { size: f32, len: f32, rank: Vec<u32> },
+    /// Land a property rule moves: (old owner, new owner, value, what the new owner pays).
+    Land(Vec<(Owner, Owner, f32, f32)>),
+    /// Firms a property rule takes, and what each is worth.
+    Firms(Vec<(FirmId, f32)>),
+    Idle(f32),
+}
+impl Town {
+    fn get<T>(&self, key: (u8, usize, u32), make: impl FnOnce() -> Memo, read: impl FnOnce(&Memo) -> T) -> T {
+        if let Some(m) = self.memo.borrow().get(&key) { return read(m); }
+        let m = make();
+        let out = read(&m);
+        self.memo.borrow_mut().insert(key, m);
+        out
+    }
 }
 impl<'a> View<'a> {
     fn truth(&self, e: &str, extra: &[(&str, f32)]) -> bool {
@@ -53,7 +85,9 @@ impl<'a> View<'a> {
         match self.has { Some((status, value)) => eval_bool(e, &WithHas { base: &base, status, value }, false), None => eval_bool(e, &base, false) }
     }
     /// Someone else, as they are.
-    fn of(&self, p: PersonId) -> View<'a> { View { w: self.w, p, has: if p == self.p { self.has } else { None } } }
+    fn of(&self, p: PersonId) -> View<'a> { View { w: self.w, p, has: if p == self.p { self.has } else { None }, town: self.town } }
+    /// The town-wide memo, when reading for everyone as they are (never when supposing a status).
+    fn memo(&self) -> Option<&'a Town> { if self.has.is_none() { self.town } else { None } }
 }
 
 /// The number of days a person's remembered wishes cover.
@@ -322,16 +356,31 @@ fn duty_cost(w: &World, p: PersonId, c: &Conduct) -> f32 {
 fn shielded(v: &View, c: &Conduct, jur: JurId) -> f32 {
     let (w, p) = (v.w, v.p);
     if !w.is_adult(p) || !subject(w, p, jur) { return 0.0; }
-    let mut wanted = 0.0;
-    for o in w.persons.iter().filter(|o| o.present && o.id != p && !o.wishes.is_empty()) {
+    let wants = |o: &Person| -> f32 {
+        if !o.present || o.wishes.is_empty() { return 0.0; }
         let ov = v.of(o.id);
         let sum: f32 = o.wishes.iter().filter(|x| x.action == Action::Steal && x.value > 0.0 && within(w, x.jur, jur) && ov.wish(&c.who, x) && ov.wish(&c.when, x)).map(|x| x.value).sum();
-        if sum > 0.0 { wanted += sum / wish_span(w, o); }
-    }
+        if sum > 0.0 { sum / wish_span(w, o) } else { 0.0 }
+    };
+    let everyone = || {
+        let wanted: f32 = w.persons.iter().map(|o| wants(o)).sum();
+        Memo::Shield { wanted, all: w.households.iter().map(|x| x.wealth.max(0.0)).sum() }
+    };
+    let (wanted, all) = match v.memo() {
+        // Everyone's, less their own.
+        Some(t) => {
+            let (all_wanted, all) = t.get((1, c as *const Conduct as usize, jur.0), everyone, |m| match m { Memo::Shield { wanted, all } => (*wanted, *all), _ => (0.0, 0.0) });
+            ((all_wanted - wants(w.person(p))).max(0.0), all)
+        }
+        None => {
+            let wanted: f32 = w.persons.iter().filter(|o| o.id != p).map(|o| wants(o)).sum();
+            if wanted <= 0.0 { return 0.0; }
+            (wanted, w.households.iter().map(|x| x.wealth.max(0.0)).sum())
+        }
+    };
     if wanted <= 0.0 { return 0.0; }
     let h = w.person(p).household;
     let mine = w.household(h).wealth.max(0.0) / adults_in(w, h);
-    let all: f32 = w.households.iter().map(|x| x.wealth.max(0.0)).sum();
     if all <= 0.0 { 0.0 } else { wanted * mine / all }
 }
 
@@ -363,35 +412,58 @@ fn property_flow(v: &View, what: Holding, select: &str, to: &Recipient, compensa
     let me = Owner::Household(h);
     let adults = adults_in(w, h);
     let comp = compensation.clamp(0.0, 1.0);
-    let mut flow = 0.0;
-    let mut turn = 0usize;
-    let mut granted = false;
-    match what {
+    // The rule's part names it among all others (the select string may be empty, and so not unique).
+    let key = |tag: u8| (tag, to as *const Recipient as usize, jur.0);
+    let flow = match what {
         Holding::Land => {
-            for pc in w.parcels.iter().filter(|x| within(w, x.jur, jur)) {
-                if !scope::parcel_bool(w, select, pc.id, false) { continue; }
-                // Who a selector would pick cannot be known in advance; other recipients can.
-                let Some((new, sale)) = property::land_recipient(w, jur, pc.id, to, &[], &mut turn) else { continue };
-                if new == pc.owner { continue; }
-                let value = property::parcel_value(w, pc.id);
-                if pc.owner == me { flow -= value * (1.0 - comp) / adults; }
-                if new == me {
-                    if matches!(to, Recipient::Landless) && granted { continue; }
-                    granted = true;
-                    flow += (value - sale.map(|(_, x)| x).unwrap_or(0.0)) / adults;
+            // What moves, from whom to whom: the same for everyone, so worked out once where it can be.
+            let moves = || {
+                let mut turn = 0usize;
+                let mut out = Vec::new();
+                for pc in w.parcels.iter().filter(|x| within(w, x.jur, jur)) {
+                    if !scope::parcel_bool(w, select, pc.id, false) { continue; }
+                    // Who a selector would pick cannot be known in advance; other recipients can.
+                    let Some((new, sale)) = property::land_recipient(w, jur, pc.id, to, &[], &mut turn) else { continue };
+                    if new == pc.owner { continue; }
+                    out.push((pc.owner, new, property::parcel_value(w, pc.id), sale.map(|(_, x)| x).unwrap_or(0.0)));
                 }
+                out
+            };
+            let mine = |list: &[(Owner, Owner, f32, f32)]| {
+                let (mut flow, mut granted) = (0.0, false);
+                for &(owner, new, value, sale) in list {
+                    if owner == me { flow -= value * (1.0 - comp) / adults; }
+                    if new == me {
+                        if matches!(to, Recipient::Landless) && granted { continue; }
+                        granted = true;
+                        flow += (value - sale) / adults;
+                    }
+                }
+                flow
+            };
+            match v.memo() {
+                Some(t) => t.get(key(3), || Memo::Land(moves()), |m| match m { Memo::Land(l) => mine(l), _ => 0.0 }),
+                None => mine(&moves()),
             }
         }
         Holding::Firm => {
-            for f in w.firms.iter().filter(|f| f.open && binds_at(w, jur, firm_place(w, f.id))) {
-                if !scope::firm_bool(w, select, f.id, false) { continue; }
-                let value = property::firm_value(w, f.id);
-                let mine = f.share_of(me);
-                if mine > 0.0 && !matches!(to, Recipient::Auction) { flow -= mine * value * (1.0 - comp) / adults; }
-                if matches!(to, Recipient::Occupants) && f.staff.contains(&p) && f.kind != FirmKind::Coop { flow += value / f.staff.len().max(1) as f32; }
+            let taken = || w.firms.iter().filter(|f| f.open && binds_at(w, jur, firm_place(w, f.id)) && scope::firm_bool(w, select, f.id, false)).map(|f| (f.id, property::firm_value(w, f.id))).collect::<Vec<_>>();
+            let mine = |list: &[(FirmId, f32)]| {
+                let mut flow = 0.0;
+                for &(fid, value) in list {
+                    let f = &w.firms[fid.ix()];
+                    let mine = f.share_of(me);
+                    if mine > 0.0 && !matches!(to, Recipient::Auction) { flow -= mine * value * (1.0 - comp) / adults; }
+                    if matches!(to, Recipient::Occupants) && f.staff.contains(&p) && f.kind != FirmKind::Coop { flow += value / f.staff.len().max(1) as f32; }
+                }
+                flow
+            };
+            match v.memo() {
+                Some(t) => t.get(key(4), || Memo::Firms(taken()), |m| match m { Memo::Firms(l) => mine(l), _ => 0.0 }),
+                None => mine(&taken()),
             }
         }
-    }
+    };
     flow / PROPERTY_HORIZON
 }
 
@@ -399,8 +471,37 @@ fn property_flow(v: &View, what: Holding, select: &str, to: &Recipient, compensa
 fn chosen(v: &View, sel: &Selector, jur: JurId) -> (f32, f32) {
     let (w, p) = (v.w, v.p);
     if sel.pick == Pick::Subject { return (0.0, 1.0); }
-    let pool: Vec<PersonId> = residents(w, jur).into_iter().filter(|m| v.of(*m).truth(&sel.filter, &[])).collect();
     let n = sel.n.max(1) as usize;
+    if let Some(t) = v.memo() {
+        // The pool and each one's place in it (by `by`, ties to the lower number), once for everyone.
+        let make = || {
+            let pool: Vec<PersonId> = residents(w, jur).into_iter().filter(|m| v.of(*m).truth(&sel.filter, &[])).collect();
+            let size = if sel.pick == Pick::All { pool.len() } else { pool.len().min(n) } as f32;
+            let mut rank = vec![u32::MAX; w.persons.len()];
+            if matches!(sel.pick, Pick::Top | Pick::Bottom) {
+                let mut by: Vec<(f32, PersonId)> = pool.iter().map(|m| (v.of(*m).num(&sel.by, &[], 0.0), *m)).collect();
+                let top = sel.pick == Pick::Top;
+                by.sort_by(|a, b| { let o = a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal); (if top { o.reverse() } else { o }).then(a.1.cmp(&b.1)) });
+                for (k, (_, m)) in by.iter().enumerate() { rank[m.ix()] = k as u32; }
+            } else {
+                for m in &pool { rank[m.ix()] = 0; }
+            }
+            Memo::Pool { size, len: pool.len() as f32, rank }
+        };
+        return t.get((2, sel as *const Selector as usize, jur.0), make, |m| {
+            let Memo::Pool { size, len, rank } = m else { return (0.0, 1.0) };
+            let place = rank.get(p.ix()).copied().unwrap_or(u32::MAX);
+            if place == u32::MAX { return (0.0, *size); }
+            let share = match sel.pick {
+                Pick::All => 1.0,
+                Pick::Random => (n as f32 / len.max(1.0)).min(1.0),
+                Pick::Top | Pick::Bottom => if (place as usize) < n { 1.0 } else { 0.0 },
+                Pick::Subject => 0.0,
+            };
+            (share, *size)
+        });
+    }
+    let pool: Vec<PersonId> = residents(w, jur).into_iter().filter(|m| v.of(*m).truth(&sel.filter, &[])).collect();
     let size = if sel.pick == Pick::All { pool.len() } else { pool.len().min(n) } as f32;
     if !pool.contains(&p) { return (0.0, size); }
     let share = match sel.pick {
@@ -468,7 +569,8 @@ fn jobs_gain(v: &View, c: &Clause, jur: JurId) -> f32 {
     let (w, p) = (v.w, v.p);
     let Some(def) = enact::agency_of_clause(w, c, jur) else { return 0.0 };
     if def.staff == 0 || !w.is_adult(p) || !w.person(p).jobs.is_empty() || !subject(w, p, jur) || !v.truth(&def.eligibility, &[]) { return 0.0; }
-    let idle = w.persons.iter().filter(|x| x.present && x.jobs.is_empty() && x.age_on(w.day()) >= ADULT_AGE).count().max(1) as f32;
+    let count = || w.persons.iter().filter(|x| x.present && x.jobs.is_empty() && x.age_on(w.day()) >= ADULT_AGE).count().max(1) as f32;
+    let idle = match v.memo() { Some(t) => t.get((5, 0, 0), || Memo::Idle(count()), |m| match m { Memo::Idle(n) => *n, _ => 1.0 }), None => count() };
     let wage = if def.wage > 0.0 { def.wage } else { w.stats.median_wage.max(w.codex.base_wage) };
     wage * 8.0 * 5.0 / 7.0 * (def.staff as f32 / idle).min(1.0)
 }
@@ -506,8 +608,8 @@ pub fn status_value(w: &World, p: PersonId, status: &str) -> f32 {
     if p.ix() >= w.persons.len() || status.trim().is_empty() { return 0.0; }
     let status = status.trim();
     let ix = idx(w);
-    let with = View { w, p, has: Some((status, true)) };
-    let without = View { w, p, has: Some((status, false)) };
+    let with = View { w, p, has: Some((status, true)), town: None };
+    let without = View { w, p, has: Some((status, false)), town: None };
     let mut value = 0.0;
     let person = w.person(p);
     if !person.wishes.is_empty() {
@@ -537,7 +639,22 @@ pub fn status_value(w: &World, p: PersonId, status: &str) -> f32 {
 pub fn direct_impact(w: &World, p: PersonId, s: &Statute) -> f32 {
     if p.ix() >= w.persons.len() || !w.person(p).present { return 0.0; }
     let jur = resolve_jur(w, s);
-    let v = View { w, p, has: None };
+    let v = View { w, p, has: None, town: None };
     let total: f32 = s.clauses.iter().enumerate().filter(|(i, _)| !s.struck.contains(&(*i as u32))).map(|(_, c)| clause_flow(&v, c, jur, s.id, 0)).sum();
     if total.is_finite() { total } else { 0.0 }
+}
+
+/// See `law::direct_impacts`.
+pub fn direct_impacts(w: &World, s: &Statute) -> Vec<f32> { direct_impacts_of(w, s, w.persons.iter().map(|p| p.id)) }
+
+/// See `law::direct_impacts_of`.
+pub fn direct_impacts_of(w: &World, s: &Statute, who: impl IntoIterator<Item = PersonId>) -> Vec<f32> {
+    let jur = resolve_jur(w, s);
+    let town = Town::default();
+    who.into_iter().map(|p| {
+        if !w.persons.get(p.ix()).is_some_and(|x| x.present) { return 0.0; }
+        let v = View { w, p, has: None, town: Some(&town) };
+        let total: f32 = s.clauses.iter().enumerate().filter(|(i, _)| !s.struck.contains(&(*i as u32))).map(|(_, c)| clause_flow(&v, c, jur, s.id, 0)).sum();
+        if total.is_finite() { total } else { 0.0 }
+    }).collect()
 }

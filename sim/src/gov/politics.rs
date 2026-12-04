@@ -100,6 +100,11 @@ pub struct ImpactCache {
     pub key: u64,
     pub day: i32,
     pub vals: Vec<Option<f32>>,
+    // integration:
+    /// Everyone's first-order flow of the bill (`voters::flows`), reckoned at once when the entry is made: the
+    /// town-wide parts of the reckoning are then worked out once, not once a person.
+    #[serde(default)]
+    pub direct: Vec<f32>,
 }
 
 /// Counts of what townspeople did about their government, for reports and tests.

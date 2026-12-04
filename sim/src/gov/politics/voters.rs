@@ -104,6 +104,20 @@ pub fn flow(w: &World, q: PersonId, s: &Statute) -> f32 {
     v
 }
 
+// integration:
+/// `flow` for everyone at once, by person index (`law::direct_impacts`).
+pub fn flows(w: &World, s: &Statute) -> Vec<f32> {
+    let struck = struck_of(s);
+    if struck.is_empty() { return law::direct_impacts(w, s); }
+    let mut t = s.clone();
+    t.clauses.retain(|c| !matches!(c, Clause::Repeal { .. }));
+    let mut v = law::direct_impacts(w, &t);
+    for old in struck.iter().filter_map(|id| w.statute(*id)).filter(|o| o.is_active()) {
+        for (x, y) in v.iter_mut().zip(law::direct_impacts(w, old)) { *x -= y; }
+    }
+    v
+}
+
 /// The first-order effect of a statute on those someone cares about, in wellbeing.
 pub fn first_order(w: &World, care: &[(PersonId, f32)], s: &Statute) -> f32 {
     care.iter().map(|(q, wt)| wt * felt(flow(w, *q, s) / decide::daily_scale(w, *q))).sum()
@@ -388,12 +402,14 @@ pub(crate) fn cached_flow(w: &mut World, key: u64, q: PersonId, s: &Statute) -> 
         Some(i) => i,
         None => {
             if w.politics.impacts.len() >= 8 { w.politics.impacts.remove(0); }
-            w.politics.impacts.push(ImpactCache { key, day, vals: vec![None; n] });
+            let direct = flows(w, s);
+            w.politics.impacts.push(ImpactCache { key, day, vals: vec![None; n], direct });
             w.politics.impacts.len() - 1
         }
     };
     if let Some(Some(x)) = w.politics.impacts[ix].vals.get(q.ix()).copied() { return x; }
-    let v = flow(w, q, s) + blind_flow(w, q, s);
+    let first = match w.politics.impacts[ix].direct.get(q.ix()) { Some(x) => *x, None => flow(w, q, s) };
+    let v = first + blind_flow(w, q, s);
     let c = &mut w.politics.impacts[ix];
     if c.vals.len() < n { c.vals.resize(n, None); }
     if let Some(x) = c.vals.get_mut(q.ix()) { *x = Some(v); }

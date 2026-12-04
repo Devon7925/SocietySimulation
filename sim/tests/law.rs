@@ -248,6 +248,44 @@ fn every_kind_on(mut w: World, t: Town) {
     sound(&w);
 }
 
+/// `direct_impacts` (everyone at once, town-wide parts reckoned once) agrees with `direct_impact` asked person by
+/// person, for every clause kind and for the parts that walk the town: a ban on theft (what others want to take),
+/// selectors that pick the top few or by lot, land handed to the landless, an agency's jobs.
+fn impacts_agree(mut w: World, t: Town) {
+    society::engine::run_days(&mut w, 2);
+    // Some have lately wanted to steal, more or less.
+    let people: Vec<PersonId> = w.persons.iter().filter(|p| p.present).map(|p| p.id).collect();
+    let place = t.heart;
+    for (k, p) in people.iter().enumerate().filter(|(k, _)| k % 3 == 0) {
+        let wish = Wish::of(&w, &Act::new(Action::Steal, place, 1.0 + k as f32));
+        w.person_mut(*p).wishes.push(wish);
+    }
+    let mut all = every_kind(&w, &t);
+    all.push(testkit::ban(Action::Steal, "true", 2.0));
+    all.push(statute("Rewards", &[
+        r#"{"type":"event","trigger":{"on":"schedule","period":"week","weekday":2},"effects":[{"do":"pay","from":{"party":"treasury"},"to":{"party":"people","filter":"is_adult","pick":"top","by":"wealth","n":3},"amount":"9"},{"do":"pay","from":{"party":"treasury"},"to":{"party":"people","filter":"is_adult","pick":"random","n":2},"amount":"4"},{"do":"punish","whom":{"filter":"is_adult","pick":"bottom","by":"age","n":2},"sanction":{"fine":"3"}}]}"#,
+        r#"{"type":"property","select":"true","to":{"to":"landless"},"compensation":0.3}"#,
+        r#"{"type":"property","what":"firm","select":"true","to":{"to":"occupants"},"compensation":0.5}"#,
+    ]));
+    for (k, s) in all.iter().enumerate() {
+        let many = law::direct_impacts(&w, s);
+        assert_eq!(many.len(), w.persons.len());
+        if k + 2 >= all.len() { assert!(many.iter().any(|x| *x > 1e-4) && many.iter().any(|x| *x < -1e-4), "\"{}\" bears on some for good and some for ill: {many:?}", s.title); }
+        for p in &w.persons {
+            let one = law::direct_impact(&w, p.id, s);
+            assert!((one - many[p.id.ix()]).abs() <= 1e-3 * (1.0 + one.abs()), "\"{}\" for {}: one by one {one}, all at once {}", s.title, p.id.0, many[p.id.ix()]);
+        }
+    }
+}
+
+#[test]
+fn direct_impacts_for_everyone_agree_with_each_on_their_own() {
+    let (w, _, t) = tiny_town();
+    impacts_agree(w, t);
+    let (w, t) = gen_town(5);
+    impacts_agree(w, t);
+}
+
 #[test]
 fn every_clause_kind_validates_enacts_and_is_described_on_the_tiny_world() {
     let (w, _, t) = tiny_town();
