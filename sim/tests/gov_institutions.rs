@@ -554,6 +554,8 @@ fn the_strongest_following_takes_an_office_held_by_force() {
 fn what_government_costs() {
     let pop: u32 = std::env::var("GOV_POP").ok().and_then(|s| s.parse().ok()).unwrap_or(1000);
     let mut w = town(41, pop);
+    // GOV_REAL=1: people's own minds (`politics`), whose cost is then counted in too.
+    if std::env::var("GOV_REAL").is_ok() { w.gov.minds = Minds::default(); }
     let districts = w.polity.children(w.polity.town).len() as u32;
     decree(&mut w, "The Frame", vec![
         office(json!({"name": "President", "powers": ["appoint"], "selection": {"by": "election", "method": "runoff"}, "term_days": 60, "holder": ""})),
