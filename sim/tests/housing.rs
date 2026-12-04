@@ -79,7 +79,9 @@ fn when_incomes_fall_some_go_to_kin_or_the_street() {
     run(&mut w, 84, 0.25);
     let after = counts(&w);
     println!("before: owned {} leased {} guests {} nightly {} rough {}; after incomes fell to a quarter: owned {} leased {} guests {} nightly {} rough {}; evictions {}", before.owned, before.leased, before.guest, before.nightly, before.rough, after.owned, after.leased, after.guest, after.nightly, after.rough, w.housing.tally.evictions - evicted);
-    assert!(after.leased < before.leased, "fewer can keep a lease");
+    // Fewer keep a roof of their own, owned or leased. (Leases alone are no measure: owners who sell up may take a
+    // lease where they cannot keep a house, so the count of leases can rise by a few while homes are lost.)
+    assert!(after.owned + after.leased < before.owned + before.leased, "fewer can keep a home of their own");
     assert!(after.guest + after.rough + after.nightly > before.guest + before.rough + before.nightly);
     assert!(check(&w).is_empty());
 }
