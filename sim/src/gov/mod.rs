@@ -203,10 +203,9 @@ pub(crate) fn rates_list(w: &mut World, voter: PersonId, party: PartyId) -> f32 
 pub(crate) fn leans(w: &mut World, p: PersonId, bill: BillId) -> f32 {
     match w.gov.minds.bill_lean { Some(f) => f(w, p, bill), None => politics::bill_lean(w, p, bill) }
 }
-/// Would `follower` follow `commander` against the government? `politics` has no such function yet; until it
-/// does, a follower goes with a commander they think well of (`decide::regard`).
+/// Would `follower` take up arms behind `commander`? `politics::follows`.
 pub(crate) fn follows(w: &World, follower: PersonId, commander: PersonId) -> bool {
-    match w.gov.minds.follows { Some(f) => f(w, follower, commander), None => crate::decide::regard(w, follower, commander) > 0.0 }
+    match w.gov.minds.follows { Some(f) => f(w, follower, commander), None => politics::follows(w, follower, commander) }
 }
 /// What a seat is worth to a person: `politics::office_worth`.
 pub(crate) fn worth(w: &World, p: PersonId, seat: SeatRef) -> f32 {

@@ -156,6 +156,12 @@ pub fn office_worth(w: &World, p: PersonId, seat: SeatRef) -> f32 { office::offi
 /// How much a person holds against the government just now (0 = nothing): statutes they have found bad to live
 /// under, a life gone worse under a government they do not find rightful.
 pub fn grievance(w: &World, p: PersonId) -> f32 { unrest::grievance(w, p) }
+// integration:
+/// Would `follower` take up arms behind `commander` (to seize an office by force, or to hold it)? Their regard for
+/// the commander, and what the cause asks of them: behind one who holds office, their loyalty to the government
+/// as it stands (`unrest::loyalty`: pay, duty, trust, wages owed) and their taste for order, against the grievance
+/// they hold; behind one who holds none, that grievance and their nerve for a gamble, against that loyalty.
+pub fn follows(w: &World, follower: PersonId, commander: PersonId) -> bool { unrest::follows(w, follower, commander) }
 /// The statutes a person holds against the government, worst first.
 pub fn grudges(w: &World, p: PersonId) -> Vec<StatuteId> { unrest::grudges(w, p).into_iter().map(|(s, _)| s).collect() }
 /// Does this person mean to go and protest today? Called by `life` in the daytime; `life` then runs

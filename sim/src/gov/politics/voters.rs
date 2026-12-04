@@ -435,13 +435,16 @@ pub fn rate_list(w: &mut World, voter: PersonId, party: PartyId) -> f32 {
 
 // ------------------------------------------------------------ bills
 
-/// What a removal motion would remove, as the institutions record it: the member named in the bill's statute
-/// notes (`remove:<person number>`), or the holder of the office named in its title.
+/// What a removal motion would remove, as the institutions record it (`gov::removal_of`): the member it names,
+/// or else whoever holds the office it is moved against.
 fn removal_subject(w: &World, b: &crate::polity::Bill) -> Option<PersonId> {
-    for part in b.statute.notes.split_whitespace() {
-        if let Some(n) = part.strip_prefix("remove:").and_then(|x| x.parse::<u32>().ok()) { return Some(PersonId(n)).filter(|p| p.ix() < w.persons.len()); }
-    }
-    w.polity.offices.iter().filter(|o| !o.abolished && b.statute.title.to_lowercase().contains(&o.def.name.to_lowercase())).find_map(|o| match o.holder { Some(Actor::Person(p)) => Some(p), _ => None })
+    let (seat, member) = super::super::removal_of(w, b.id)?;
+    let who = match (member, seat) {
+        (Some(m), _) => Some(m),
+        (None, super::super::SeatRef::Office(o)) => w.polity.offices.get(o.ix()).and_then(|x| x.holder),
+        (None, super::super::SeatRef::Body(_)) => None,
+    };
+    match who { Some(Actor::Person(p)) if p.ix() < w.persons.len() => Some(p), _ => None }
 }
 
 pub fn bill_lean(w: &mut World, p: PersonId, bill: BillId) -> f32 {
