@@ -259,10 +259,20 @@ fn market_view(w: &World) -> Value {
     json!({"goods": rows, "wages": w.codex.skills.iter().map(|k| json!({"craft": k.name, "wage": s.wage.get(k.id.ix())})).collect::<Vec<_>>(), "traders_in": crate::economy::traders_in(w), "gigs": w.gigs.len()})
 }
 
+/// A voting method in a few words.
+fn method_words(m: &crate::statute::VoteMethod) -> String {
+    match m {
+        crate::statute::VoteMethod::Proportional { formula, threshold, open, .. } => {
+            let f = serde_json::to_value(formula).ok().and_then(|v| v.as_str().map(|x| x.replace('_', " "))).unwrap_or_default();
+            format!("{} list vote{}{}", if f.is_empty() { "a" } else { f.as_str() }, if *threshold > 0.0 { format!(", {:.0}% of the vote to win a seat", threshold * 100.0) } else { String::new() }, if *open { ", open lists" } else { "" })
+        }
+        other => serde_json::to_value(other).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
+    }
+}
 fn describe_selection(s: &Selection) -> String {
     match s {
         Selection::Fixed => "held until removed".into(),
-        Selection::Election { method, franchise, weight, .. } => format!("elected ({}) by those for whom `{franchise}`{}", serde_json::to_value(method).map(|v| v.to_string().replace('"', "")).unwrap_or_default(), if weight == "1" { String::new() } else { format!(", ballots weighted by `{weight}`") }),
+        Selection::Election { method, franchise, weight, .. } => format!("elected ({}) by those for whom `{franchise}`{}", method_words(method), if weight == "1" { String::new() } else { format!(", ballots weighted by `{weight}`") }),
         Selection::Lottery { pool } => format!("drawn by lot from those for whom `{pool}`"),
         Selection::Heredity => "inherited by the holder's eldest child".into(),
         Selection::Appointment { appointer, consent } => match consent { Some((body, share)) => format!("appointed by {appointer} with the consent of {:.0}% of the {body}", share * 100.0), None => format!("appointed by {appointer}") },

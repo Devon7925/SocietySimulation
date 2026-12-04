@@ -498,7 +498,7 @@ export class TownMap {
     const out = [0, 0];
     const k = 1 - Math.exp(-dt * 7);
     const slot = this.displaySlot;
-    const size = Math.max(1.6, Math.min(7, s * 0.32));
+    const size = Math.max(2.4, Math.min(7, s * 0.32));
     const buckets = new Map();
     const acts = this.st.activities;
     for (let i = 0; i < P.length; i += 8) {

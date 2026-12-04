@@ -192,7 +192,9 @@ class App {
       if (this.panel && PANELS[this.panel].mod.onDay) PANELS[this.panel].mod.onDay(this);
     }
     if (this.inspecting && now - this.lastInspect > 1000) { this.lastInspect = now; this.refreshInspector(f); }
+    // The legend's counts: every 1.5 s while running, and always for the last frame before a pause.
     if (now - (this.lastLegend || 0) > 1500) { this.lastLegend = now; this.drawLegend(); }
+    else { clearTimeout(this.legendPending); this.legendPending = setTimeout(() => { this.lastLegend = performance.now(); this.drawLegend(); }, 400); }
   }
 
   drawTop() {

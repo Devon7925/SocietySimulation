@@ -79,27 +79,39 @@ function constituencyWords(c) {
   }
 }
 
-/** A half-circle of seats, coloured by party. */
+/** A half-circle of seats, coloured by party (members standing alone by their seat group), with a legend. */
 function seatChart(b) {
-  const W = 220, H = 70;
+  const n = Math.max(1, b.seats);
+  const rows = Math.max(1, Math.round(Math.sqrt(n / 4)));
+  const R0 = 22, step = 13, dot = Math.min(5, 60 / Math.sqrt(n) + 1.5);
+  const W = 2 * (R0 + step * (rows - 1)) + 20, H = R0 + step * (rows - 1) + 16;
   const c = h('canvas.seats', { width: W * 2, height: H * 2, style: { width: W + 'px', height: H + 'px' } });
   const ctx = c.getContext('2d');
   ctx.scale(2, 2);
-  const n = Math.max(1, b.seats);
-  const parties = [...new Set(b.members.map((m) => m.party || (m.member && m.member.player ? 'You' : 'none')))];
-  const colour = (m) => { if (!m) return '#333'; const p = m.party || (m.member && m.member.player ? 'You' : 'none'); return p === 'none' ? '#999' : p === 'You' ? '#d8b25c' : `hsl(${(parties.indexOf(p) * 137.5) % 360},55%,55%)`; };
-  const rows = Math.max(1, Math.ceil(Math.sqrt(n / 3)));
-  let k = 0;
-  for (let r = 0; r < rows && k < n; r++) {
-    const rad = 26 + r * 12;
-    const inRow = r === rows - 1 ? n - k : Math.round(n / rows);
-    for (let i = 0; i < inRow && k < n; i++, k++) {
-      const a = Math.PI - (inRow === 1 ? Math.PI / 2 : (i / (inRow - 1)) * Math.PI);
-      ctx.fillStyle = colour(b.members[k]);
-      ctx.beginPath(); ctx.arc(W / 2 + Math.cos(a) * rad, H - 6 - Math.sin(a) * rad, 4.5, 0, Math.PI * 2); ctx.fill();
-    }
-  }
-  return c;
+  const keyOf = (m) => (m.member && m.member.player ? 'You' : m.party || `${(b.groups[m.group] && b.groups[m.group].name) || 'seat'} (no party)`);
+  const keys = [...new Set(b.members.map(keyOf))];
+  const colourOf = (k) => (k === 'You' ? '#d8b25c' : `hsl(${(keys.indexOf(k) * 137.5 + 200) % 360},55%,58%)`);
+  // Seats per row in proportion to the row's length; filled from the left, row by row of angle.
+  const radii = Array.from({ length: rows }, (_, r) => R0 + r * step);
+  const total = radii.reduce((x, y) => x + y, 0);
+  const spots = [];
+  let left = n;
+  radii.forEach((rad, r) => {
+    const k = r === rows - 1 ? left : Math.round((n * rad) / total);
+    left -= k;
+    for (let i = 0; i < k; i++) { const a = Math.PI - (k === 1 ? Math.PI / 2 : (i / (k - 1)) * Math.PI); spots.push({ a, x: W / 2 + Math.cos(a) * rad, y: H - 6 - Math.sin(a) * rad }); }
+  });
+  spots.sort((p, q) => q.a - p.a);
+  const members = b.members.slice().sort((x, y) => keys.indexOf(keyOf(x)) - keys.indexOf(keyOf(y)));
+  spots.forEach((p, i) => {
+    const m = members[i];
+    ctx.fillStyle = m ? colourOf(keyOf(m)) : '#3a3a37';
+    ctx.beginPath(); ctx.arc(p.x, p.y, dot, 0, Math.PI * 2); ctx.fill();
+  });
+  const counts = {};
+  for (const m of b.members) counts[keyOf(m)] = (counts[keyOf(m)] || 0) + 1;
+  return h('div.row', c, h('div.seat-legend', keys.map((k) => h('div', h('i', { style: { background: colourOf(k) } }), `${k} ${counts[k]}`)),
+    b.members.length < n ? h('div', h('i', { style: { background: '#3a3a37' } }), `empty ${n - b.members.length}`) : null));
 }
 
 async function elections(app, el) {
