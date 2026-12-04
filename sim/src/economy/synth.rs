@@ -40,6 +40,8 @@ pub struct Synth {
     pub levy: f32,
     /// Nanoseconds spent in the economy's own functions, and in the whole step, today.
     pub econ_ns: u128,
+    /// The same, by part: morning, slots, close, job-seeking, shopping, services (summed over the run).
+    pub parts: [u128; 6],
     pub total_ns: u128,
     /// This morning's seekers, openings they found, and how many were taken on.
     pub looked: u32,
@@ -229,7 +231,7 @@ pub fn day(w: &mut World, s: &mut Synth) {
             crate::research::start_of_day(w);
             let t = Instant::now();
             super::start_of_day(w);
-            s.econ_ns += t.elapsed().as_nanos();
+            { let e = t.elapsed().as_nanos(); s.econ_ns += e; s.parts[0] += e; }
             crate::housing::start_of_day(w);
             crate::life::start_of_day(w);
             morning(w, s);
@@ -245,7 +247,7 @@ pub fn day(w: &mut World, s: &mut Synth) {
         crate::law::on_slot(w);
         let t = Instant::now();
         super::on_slot(w);
-        s.econ_ns += t.elapsed().as_nanos();
+        { let e = t.elapsed().as_nanos(); s.econ_ns += e; s.parts[1] += e; }
         let sod = w.slot_of_day();
         if sod == shop_slot { shop(w, s); }
         for (i, at) in &venue_slots { if *at == sod { services(w, s, *i); } }
@@ -256,12 +258,12 @@ pub fn day(w: &mut World, s: &mut Synth) {
                 let slots = w.gig(g).map(|x| x.slots as u32).unwrap_or(0);
                 let t = Instant::now();
                 super::gig_done(w, p, g, slots);
-                s.econ_ns += t.elapsed().as_nanos();
+                { let e = t.elapsed().as_nanos(); s.econ_ns += e; s.parts[2] += e; }
             }
             levy(w, s);
             let t = Instant::now();
             super::end_of_day(w);
-            s.econ_ns += t.elapsed().as_nanos();
+            { let e = t.elapsed().as_nanos(); s.econ_ns += e; s.parts[2] += e; }
             crate::housing::end_of_day(w);
             crate::public::end_of_day(w);
             crate::law::end_of_day(w);
@@ -315,7 +317,7 @@ fn morning(w: &mut World, s: &mut Synth) {
             let poor: Vec<FirmId> = w.persons[p.ix()].jobs.iter().filter(|e| !e.owner && e.wage < 0.5 * r).map(|e| e.firm).collect();
             for f in poor { super::leave_engagement(w, p, f, "it paid too little to be worth the hours"); }
         }
-        s.econ_ns += t.elapsed().as_nanos();
+        { let e = t.elapsed().as_nanos(); s.econ_ns += e; s.parts[3] += e; }
     }
 }
 
@@ -391,7 +393,7 @@ fn shop(w: &mut World, s: &mut Synth) {
             if w.households[hi].money < cap * 3.0 { continue; }
             if let Some(o) = super::offer(w, buyer, g) { super::buy(w, buyer, o.firm, g, 1.0 - w.households[hi].has(g), cap); }
         }
-        s.econ_ns += t.elapsed().as_nanos();
+        { let e = t.elapsed().as_nanos(); s.econ_ns += e; s.parts[4] += e; }
         // Use up a day of each practice as far as the larder allows.
         for (pi, x) in want.iter().enumerate() {
             if *x <= 0.0 || matches!(w.codex.practices[pi].venue, Venue::At(_)) { continue; }
@@ -410,21 +412,25 @@ fn shop(w: &mut World, s: &mut Synth) {
 /// Sessions at a venue: each household buys what its members' share of the practice comes to.
 fn services(w: &mut World, s: &mut Synth, vi: usize) {
     let (pi, good, at) = s.venues[vi];
-    let t = Instant::now();
+    // (Only the economy's own calls are timed: the stand-in's reckoning of demand is not the economy's cost.)
+    let mut spent = 0u128;
     for hi in 0..w.households.len() {
         let h = HouseholdId(hi as u32);
         let Some(buyer) = w.head_of(h) else { continue };
         let people = w.households[hi].members.len() as f32;
         let x = demand(w, s, h)[pi] * people;
         s.owed[hi][vi] += x;
+        let t = Instant::now();
         while s.owed[hi][vi] >= 1.0 {
             s.owed[hi][vi] -= 1.0;
             let Some(o) = super::offer_at(w, buyer, good, at) else { break };
             if !super::buy_service(w, buyer, o.firm, good) { s.owed[hi][vi] = s.owed[hi][vi].min(1.0); break; }
         }
+        spent += t.elapsed().as_nanos();
         s.owed[hi][vi] = s.owed[hi][vi].min(3.0);
     }
-    s.econ_ns += t.elapsed().as_nanos();
+    s.econ_ns += spent;
+    s.parts[5] += spent;
 }
 
 /// What the stability tests watch, one row a day.

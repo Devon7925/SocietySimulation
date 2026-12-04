@@ -443,5 +443,7 @@ fn timing() {
             if d >= 7 { econ += s.econ_ns; total += s.total_ns; pd += w.persons.iter().filter(|p| p.present).count() as u64; }
         }
         println!("{people:>6} people, {} firms: economy {:.2} us a person-day; the whole stand-in day {:.2} us", w.firms.iter().filter(|f| f.open).count(), econ as f64 / pd as f64 / 1000.0, total as f64 / pd as f64 / 1000.0);
+        let all: u128 = s.parts.iter().sum();
+        println!("        by part (morning, slots, close, seeking, shopping, services): {:?}", s.parts.iter().map(|x| format!("{:.0}%", 100.0 * *x as f64 / all.max(1) as f64)).collect::<Vec<_>>());
     }
 }
