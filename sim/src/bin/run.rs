@@ -52,6 +52,7 @@ fn main() {
         Some("diag") => return diag(&args[1..]),
         Some("synth") => return synth_trace(&args[1..]),
         Some("soak") => return soak(&args[1..]),
+        Some("budget") => return budget(&args[1..]),
         _ => {}
     }
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
@@ -480,6 +481,26 @@ fn synth_trace(args: &[String]) {
             }
         }
         println!("{line}");
+    }
+}
+
+/// `run budget [seed] [people]`: the founded town's budget (`society::budget`), worked out without stepping it:
+/// food by season at full use and with ideal keeping, labour by craft, the wage against the cost of living and
+/// what goods cost to make, and the land free to build on.
+fn budget(args: &[String]) {
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population) = (arg(0, 4), arg(1, 600) as u32);
+    let w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    println!("{}: seed {seed}", w.town_name);
+    print!("{}", society::budget::reckon(&w));
+    if std::env::var("BUDGET_DEBUG").is_ok() {
+        let plan = society::codex::gen::planner::plan(&w.codex);
+        let c = &w.codex;
+        let sus = |pi: usize| c.practices[pi].yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum::<f32>();
+        let b: f32 = plan.basket.sessions.iter().enumerate().map(|(pi, s)| s * sus(pi)).sum();
+        let a: f32 = plan.sessions.iter().enumerate().map(|(pi, s)| s * sus(pi)).sum();
+        println!("planner: sustenance a person a day: basket {b:.1}, with comforts {a:.1}, want_fall {:.1}, unmet {:.1}", c.want_fall[0], plan.basket.unmet[0]);
+        for (pi, s) in plan.basket.sessions.iter().enumerate() { if *s > 0.0 && sus(pi) > 0.0 { let p = &c.practices[pi]; println!("  {} {:.3} sessions x {:.1} seasons {:?} inputs {:?}", p.name, s, sus(pi), p.seasons, p.inputs.iter().map(|(g, q)| format!("{}x{:.2}", c.good(*g).name, q)).collect::<Vec<_>>()); } }
     }
 }
 

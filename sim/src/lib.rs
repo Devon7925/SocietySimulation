@@ -34,6 +34,7 @@ pub mod research;
 
 pub mod forecast;
 pub mod stats;
+pub mod budget;
 pub mod engine;
 pub mod api;
 pub mod testkit;
