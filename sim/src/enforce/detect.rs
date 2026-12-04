@@ -331,7 +331,7 @@ pub(super) fn register_of(w: &World, sid: StatuteId, clause: usize) -> Option<Re
             LevyBase::Income | LevyBase::Wage | LevyBase::Profit | LevyBase::RentIncome | LevyBase::Interest => Register::Income,
             LevyBase::Wealth | LevyBase::LandValue | LevyBase::BuildingValue | LevyBase::Vacancy => Register::Property,
             LevyBase::Head | LevyBase::Toll => Register::Residence,
-            LevyBase::Sale | LevyBase::Import | LevyBase::Export | LevyBase::Nuisance => Register::Trade,
+            LevyBase::Sale | LevyBase::Import | LevyBase::Export | LevyBase::Nuisance | LevyBase::FirmProfit => Register::Trade,
             LevyBase::Payroll => Register::Employment,
             LevyBase::Inheritance => Register::Births,
         },

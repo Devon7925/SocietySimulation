@@ -86,6 +86,7 @@ fn firm_due(w: &World, l: &Levy, jur: JurId, f: &Firm) -> f32 {
         LevyBase::Sale => f.yesterday.revenue,
         LevyBase::Payroll => f.yesterday.wages,
         LevyBase::Nuisance => f.lines.iter().map(|ln| w.codex.nuisance_of(ln.recipe) * ln.stations as f32).sum(),
+        LevyBase::FirmProfit => f.avg_profit,
         _ => 0.0,
     };
     if base <= 0.0 { return 0.0; }
@@ -128,7 +129,7 @@ fn levy_cost(v: &View, l: &Levy, jur: JurId) -> f32 {
             let due: f32 = w.members(h).into_iter().map(|m| v.of(m).levy(l, 1.0).unwrap_or(0.0)).sum();
             due / 7.0 / adults_in(w, h)
         }
-        LevyBase::Sale | LevyBase::Payroll | LevyBase::Nuisance => {
+        LevyBase::Sale | LevyBase::Payroll | LevyBase::Nuisance | LevyBase::FirmProfit => {
             if !adult { return 0.0; }
             // Falls on firms: what the household's own share of each firm it owns would bear.
             let total: f32 = hh.firms.iter().filter_map(|f| w.firms.get(f.ix())).map(|f| f.share_of(Owner::Household(h)) * firm_due(w, l, jur, f)).sum();

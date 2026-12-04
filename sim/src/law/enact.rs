@@ -151,7 +151,7 @@ fn apply(w: &mut World, r: &Ref, clause: &Clause, title: &str) {
                 w.chronicle_about("law", format!("{old} shall henceforth be known as {new}."), Vec::new(), Some(sid));
             }
         }
-        Clause::Zone(_) | Clause::Competence(_) | Clause::Right(_) => {}
+        Clause::Zone(_) | Clause::Competence(_) | Clause::Right(_) | Clause::Reserve(_) => {}
         Clause::Districts(def) => {
             let under = if def.under.trim().is_empty() { jur } else { w.polity.jur_by_name(&def.under).unwrap_or(jur) };
             // A level may redraw only what lies at or beneath it.

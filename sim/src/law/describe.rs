@@ -151,6 +151,7 @@ fn levy(d: &Words, l: &Levy) -> String {
         }
         LevyBase::Vacancy => format!("Each week charges the owner {} for each dwelling or room in {jur} standing empty{}, into the treasury of {jur}. {evasion}", d.amount(&l.rate), if is_everyone(&l.who) { String::new() } else { format!(" (where whoever answers for the owner is among {})", those(&l.who)) }),
         LevyBase::Nuisance => format!("Each week charges each firm in {jur}{} {} for each unit of nuisance its lines make (a recipe's nuisance per station worked a day), into the treasury of {jur}. {evasion}", firms(&l.who), d.amount(&l.rate)),
+        LevyBase::FirmProfit => format!("Takes {} of what each firm working in {jur}{} makes over its costs, each day it makes a profit, from the firm, into the treasury of {jur}. {evasion}", share(&l.rate), firms(&l.who)),
     }
 }
 
@@ -550,6 +551,10 @@ fn clause(d: &Words, c: &Clause) -> String {
                 Protection::Franchise { who: x } => format!("{} may not be denied the vote", those(x)),
             };
             format!("Declares the right \"{}\" in {jur} and beneath it: {what}. Statutes that offend it are refused, and a court that may review can strike those already in force.", r.name.trim())
+        }
+        Clause::Reserve(r) => {
+            let n = w.econ.banks.iter().filter(|b| w.firms.get(b.ix()).is_some_and(|f| f.open) && super::ctx::binds_at(w, d.jid, super::ctx::firm_place(w, **b)) && crate::scope::firm_bool(w, &r.who, **b, false)).count();
+            format!("Requires each bank working in {jur}{} ({n} at present) to keep in its till at least {} of what it owes its depositors, lending none of it.", if is_everyone(&r.who) { String::new() } else { format!(" for which [{}]", r.who.trim()) }, share(&r.ratio))
         }
     }
 }

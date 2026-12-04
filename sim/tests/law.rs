@@ -183,6 +183,7 @@ fn every_kind(w: &World, t: &Town) -> Vec<Statute> {
         ("levy", r#"{"type":"levy","base":"land_value","rate":"0.01"}"#.into()),
         ("levy", format!(r#"{{"type":"levy","base":"sale","rate":"0.1","good":{good},"what":"share_of_market > 0.5"}}"#)),
         ("levy", r#"{"type":"levy","base":"toll","rate":"1","place":"gate"}"#.into()),
+        ("levy", r#"{"type":"levy","base":"firm_profit","rate":"staff >= 4 ? 0.2 : 0.1"}"#.into()),
         ("transfer", r#"{"type":"transfer","amount":"3","who":"is_elder"}"#.into()),
         ("subsidy", r#"{"type":"subsidy","target":"rent","fraction":"0.5","who":"children > 2"}"#.into()),
         ("price", format!(r#"{{"type":"price","target":"wage","skill":{craft},"min":"2"}}"#)),
@@ -210,6 +211,7 @@ fn every_kind(w: &World, t: &Town) -> Vec<Statute> {
         ("plan", format!(r#"{{"type":"plan","for":{},"good":{good},"quota":"stations * 10","price":"2","sanction":{{"fine":"50"}}}}"#, q(&format!("makes({good})")))),
         ("competence", format!(r#"{{"type":"competence","of":{},"matters":[{{"clause":"zone"}},{{"clause":"levy","about":"land_value"}},{{"clause":"conduct"}}]}}"#, q(&format!("districts of {town}")))),
         ("right", r#"{"type":"right","name":"assembly","protects":{"kind":"conduct","action":"protest"}}"#.into()),
+        ("reserve", r#"{"type":"reserve","ratio":"0.25","who":"is_bank"}"#.into()),
         ("repeal", "REPEAL".into()),
         ("abolish", r#"{"type":"abolish","name":"Reeve"}"#.into()),
     ];
@@ -566,6 +568,34 @@ fn sales_tariffs_tolls_payrolls_and_estates_are_taxed() {
     assert!(near(law::inheritance_tax(&mut w, t.owner, 300.0), 90.0));
     assert!(near(had - w.household(h).money, 90.0));
     assert!(near(law::inheritance_tax(&mut w, t.owner, 100.0), 0.0));
+    sound(&w);
+}
+
+#[test]
+fn a_profits_tax_takes_its_share_of_a_days_profit_and_a_reserve_binds_the_banks() {
+    let (mut w, t, _) = tiny_town();
+    assert_eq!(law::profit_tax(&mut w, t.works, 50.0), 0.0, "no levy, no tax");
+    assert_eq!(law::reserve_floor(&w, t.bank), 0.0);
+    let id = enact_valid(&mut w, parse(r#"{"title":"Profits and Banks","clauses":[
+        {"type":"levy","base":"firm_profit","rate":"is_bank ? 0 : 0.2"},
+        {"type":"reserve","ratio":"0.4","who":"is_bank"}]}"#));
+    let (till, before) = (w.firm(t.works).cash, treasury(&w, TOWN));
+    assert!(near(law::profit_tax(&mut w, t.works, 50.0), 10.0));
+    assert!(near(till - w.firm(t.works).cash, 10.0) && near(treasury(&w, TOWN) - before, 10.0));
+    assert!(near(w.firm(t.works).today.tax, 10.0), "booked against the day's profit");
+    assert_eq!(law::profit_tax(&mut w, t.works, -5.0), 0.0, "a day at a loss pays nothing");
+    assert_eq!(law::profit_tax(&mut w, t.bank, 50.0), 0.0, "as `who` and the rate say");
+    // The reserve binds the bank and no other firm, and the bank lends nothing out of it.
+    assert!(near(law::reserve_floor(&w, t.bank), 0.4) && law::reserve_floor(&w, t.works) == 0.0);
+    let h = w.person(t.tenant).household;
+    let cash = w.firm(t.bank).cash;
+    let amount = w.household(h).money.min(100.0);
+    let put = economy::deposit(&mut w, Owner::Household(h), t.bank, amount);
+    assert!(put > 0.0);
+    let lendable = w.firm(t.bank).cash - 0.4 * w.firm(t.bank).bank.as_ref().unwrap().owed();
+    let asks_too_much = economy::loan_offer(&w, Owner::Firm(t.works), lendable + 1.0, None);
+    assert!(asks_too_much.is_none_or(|(o, _)| o != Owner::Firm(t.bank)), "nothing lent out of the reserve (till {cash:.1} + {put:.1})");
+    assert!(w.statute(id).is_some());
     sound(&w);
 }
 

@@ -301,7 +301,7 @@ impl<'a> Gen<'a> {
                 let k = if per_week { 1.0 / DAYS_PER_WEEK as f32 } else if l.base == LevyBase::Inheritance { 1.0 / (40.0 * DAYS_PER_YEAR as f32) } else { 1.0 };
                 sum * self.s.scale * k
             }
-            LevyBase::Sale | LevyBase::Import | LevyBase::Export | LevyBase::Payroll | LevyBase::Nuisance => {
+            LevyBase::Sale | LevyBase::Import | LevyBase::Export | LevyBase::Payroll | LevyBase::Nuisance | LevyBase::FirmProfit => {
                 let m = self.firm_members(&l.who);
                 let mut sum = 0.0;
                 for (i, f) in self.s.firms.clone().into_iter().enumerate() {
@@ -312,6 +312,7 @@ impl<'a> Gen<'a> {
                         LevyBase::Sale => rate_of(sales, None) * sales,
                         LevyBase::Import | LevyBase::Export => rate_of(sales, None) * 0.1 * sales,
                         LevyBase::Payroll => { let pay = scope::firm_num(w, "payroll", f, 0.0); rate_of(pay, None) * pay }
+                        LevyBase::FirmProfit => { let p = firm.avg_profit.max(0.0); rate_of(p, None) * p }
                         _ => rate_of(0.0, None) * firm.lines.iter().map(|ln| w.codex.nuisance_of(ln.recipe)).sum::<f32>() / DAYS_PER_WEEK as f32,
                     };
                 }
@@ -365,6 +366,7 @@ impl<'a> Gen<'a> {
                 LevyBase::Sale => ([0.05, 0.1], true, true),
                 LevyBase::Import | LevyBase::Export => ([0.1, 0.25], true, true),
                 LevyBase::Payroll => ([0.05, 0.1], true, false),
+                LevyBase::FirmProfit => ([0.1, 0.3], true, false),
                 LevyBase::Nuisance => ([0.5 * col, 2.0 * col], true, false),
                 LevyBase::Toll => ([0.05 * col, 0.2 * col], false, false),
                 LevyBase::Vacancy => ([1.0 * col, 3.0 * col], false, false),

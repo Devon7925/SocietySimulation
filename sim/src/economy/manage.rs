@@ -454,7 +454,7 @@ pub fn till(w: &mut World, firm: FirmId) {
         Some(bk) => {
             let owed = bk.owed();
             let lent: f32 = f.loans.iter().map(|l| &w.loans[l.ix()]).filter(|l| !l.closed && l.lender == Owner::Firm(firm)).map(|l| l.principal).sum();
-            (f.cash + lent - owed).min(f.cash - f.ext.bank.reserve * owed)
+            (f.cash + lent - owed).min(f.cash - super::bank::reserve_of(w, firm) * owed)
         }
         None => f.cash,
     };

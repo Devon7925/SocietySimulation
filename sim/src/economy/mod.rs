@@ -358,6 +358,14 @@ pub fn on_slot(_w: &mut World) {}
 pub fn end_of_day(w: &mut World) {
     let day = w.day();
     labour::payroll(w);
+    // integration: the day's profit is booked, and the law takes its levies on it (the state does not tax its own
+    // agencies).
+    for fi in 0..w.firms.len() {
+        let f = &w.firms[fi];
+        if !f.open || f.is_agency() { continue; }
+        let profit = f.today.profit();
+        if profit > 0.0 { crate::law::profit_tax(w, FirmId(fi as u32), profit); }
+    }
     for fi in 0..w.firms.len() { if w.firms[fi].open { manage::till(w, FirmId(fi as u32)); } }
     // What each firm delivered against its orders.
     for f in w.firms.iter_mut() {

@@ -174,6 +174,10 @@ pub enum Clause {
     Competence(CompetenceDef),
     /// Something no statute may do. Only in a constitutional statute.
     Right(RightDef),
+    // integration:
+    /// A legal reserve: the share of what each bank it covers owes its depositors that it must keep in its till,
+    /// lending none of it.
+    Reserve(ReserveRule),
 }
 impl Clause {
     /// The clause's kind, as its JSON `type` (what a `Matter` names).
@@ -184,13 +188,14 @@ impl Clause {
             Clause::Instrument(_) => "instrument", Clause::Court(_) => "court", Clause::Clerks { .. } => "clerks", Clause::Assessment(_) => "assessment", Clause::Abolish { .. } => "abolish",
             Clause::Research { .. } => "research", Clause::PublicWorks(_) => "public_works", Clause::Mint { .. } => "mint", Clause::Repeal { .. } => "repeal", Clause::Declaration { .. } => "declaration",
             Clause::Zone(_) => "zone", Clause::Districts(_) => "districts", Clause::Agency(_) => "agency", Clause::Plan(_) => "plan", Clause::Competence(_) => "competence", Clause::Right(_) => "right",
+            Clause::Reserve(_) => "reserve",
         }
     }
 }
 /// Every clause kind, as `Clause::kind` gives them.
-pub const CLAUSE_KINDS: [&str; 28] = [
+pub const CLAUSE_KINDS: [&str; 29] = [
     "conduct", "levy", "transfer", "subsidy", "price", "status", "event", "property", "office", "body", "procedure", "unit", "instrument", "court", "clerks", "assessment", "abolish",
-    "research", "public_works", "mint", "repeal", "declaration", "zone", "districts", "agency", "plan", "competence", "right",
+    "research", "public_works", "mint", "repeal", "declaration", "zone", "districts", "agency", "plan", "competence", "right", "reserve",
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -481,6 +486,11 @@ pub enum LevyBase {
     Vacancy,
     /// Coins per week per unit of nuisance (`Codex::nuisance_of`) made, from the firm making it.
     Nuisance,
+    // integration:
+    /// Fraction of what a firm makes over its costs, taken from the firm as it books each day's profit (a day
+    /// at a loss pays nothing). `who` is firm scope.
+    #[serde(alias = "profits_tax", alias = "corporate")]
+    FirmProfit,
 }
 impl LevyBase {
     pub fn name(self) -> &'static str {
@@ -488,12 +498,13 @@ impl LevyBase {
             LevyBase::Income => "income", LevyBase::Wage => "wage", LevyBase::Profit => "profit", LevyBase::RentIncome => "rent_income", LevyBase::Interest => "interest", LevyBase::Wealth => "wealth",
             LevyBase::LandValue => "land_value", LevyBase::BuildingValue => "building_value", LevyBase::Head => "head", LevyBase::Sale => "sale", LevyBase::Import => "import", LevyBase::Export => "export",
             LevyBase::Payroll => "payroll", LevyBase::Inheritance => "inheritance", LevyBase::Toll => "toll", LevyBase::Vacancy => "vacancy", LevyBase::Nuisance => "nuisance",
+            LevyBase::FirmProfit => "firm_profit",
         }
     }
 }
-pub const ALL_LEVY_BASES: [LevyBase; 17] = [
+pub const ALL_LEVY_BASES: [LevyBase; 18] = [
     LevyBase::Income, LevyBase::Wage, LevyBase::Profit, LevyBase::RentIncome, LevyBase::Interest, LevyBase::Wealth, LevyBase::LandValue, LevyBase::BuildingValue, LevyBase::Head, LevyBase::Sale,
-    LevyBase::Import, LevyBase::Export, LevyBase::Payroll, LevyBase::Inheritance, LevyBase::Toll, LevyBase::Vacancy, LevyBase::Nuisance,
+    LevyBase::Import, LevyBase::Export, LevyBase::Payroll, LevyBase::Inheritance, LevyBase::Toll, LevyBase::Vacancy, LevyBase::Nuisance, LevyBase::FirmProfit,
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1159,6 +1170,19 @@ pub enum Protection {
     Franchise { who: Expr },
 }
 
+// integration:
+/// A legal reserve requirement (`Clause::Reserve`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReserveRule {
+    #[serde(default)]
+    pub label: String,
+    /// The share (0..1) of what a bank owes its depositors that it must hold in coin; firm scope (the bank).
+    pub ratio: Expr,
+    /// Which banks it binds (firm scope).
+    #[serde(default = "t")]
+    pub who: Expr,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RightDef {
     pub name: String,
@@ -1590,6 +1614,8 @@ mod tests {
             parse(json!({"type": "plan", "for": "makes(\"x\")", "good": "x", "quota": "staff * 10", "price": "2", "sanction": {"fine": "50"}})),
             parse(json!({"type": "competence", "of": "districts of Testhold", "matters": [{"clause": "zone"}, {"clause": "levy", "about": "land_value"}], "exclusive": true})),
             parse(json!({"type": "right", "name": "assembly", "protects": {"kind": "conduct", "action": "protest"}})),
+            parse(json!({"type": "reserve", "ratio": "0.25", "who": "is_bank"})),
+            parse(json!({"type": "levy", "base": "firm_profit", "rate": "0.2"})),
         ]
     }
 
