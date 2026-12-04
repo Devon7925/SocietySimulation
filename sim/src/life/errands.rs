@@ -89,45 +89,162 @@ pub fn can_eat(w: &World, c: &Ctx) -> bool {
     })
 }
 
-/// What the household most lacks for the practices on this person's shortlist: (good, worth of having it in
-/// planner units, how much to buy). Kit the house is saving toward counts once the purse can bear it.
-pub fn shopping_need(w: &World, c: &Ctx) -> Option<(GoodId, f32, f32)> {
+/// A practice that feeds someone from the larder (done at home or anywhere, from goods, needing no counter).
+fn feeds_from_larder(w: &World, pr: &Practice, home: bool) -> bool {
+    (pr.venue == Venue::Anywhere || (home && pr.venue == Venue::Home)) && !pr.inputs.is_empty()
+        && pr.inputs.iter().all(|(g, _)| w.codex.good(*g).class != GoodClass::Service)
+}
+
+/// The good of a practice's inputs that the rest go with (the one that costs most): what makes it this meal.
+fn principal(w: &World, pr: &Practice) -> Option<GoodId> {
+    pr.inputs.iter().max_by(|a, b| (a.1 * w.codex.good(a.0).base_price).total_cmp(&(b.1 * w.codex.good(b.0).base_price))).map(|(g, _)| *g)
+}
+
+/// Days of the household's eating the larder holds: each food good at the most a known way of eating it at home
+/// gets from a unit (counting a way whose other goods are short at half), against what the household eats in a
+/// day. Bounded by the practices that answer hunger (a couple of dozen) and their goods.
+pub fn larder_days(w: &World, hh: HouseholdId, home: bool) -> f32 {
+    let h = &w.households[hh.ix()];
+    let n = h.members.iter().filter(|m| w.persons[m.ix()].present).count().max(1) as f32;
+    let daily = n * w.codex.want_fall[Want::Sustenance as usize].max(1.0) * 0.85;
+    let eats = w.life.index.by_want.get(Want::Sustenance as usize).map(|v| v.as_slice()).unwrap_or(&[]);
+    // (good, points a unit) for each good that is some practice's principal: a short list.
+    let mut ppu: [(GoodId, f32); 16] = [(GoodId(0), 0.0); 16];
+    let mut k = 0;
+    for &id in eats.iter().take(32) {
+        let pr = w.codex.practice(id);
+        if !feeds_from_larder(w, pr, home) || pr.kit.iter().any(|g| h.has(*g) < 0.5) { continue; }
+        let Some(g) = principal(w, pr) else { continue };
+        let q = pr.inputs.iter().find(|(x, _)| *x == g).map(|(_, q)| *q).unwrap_or(1.0).max(1e-3);
+        let y: f32 = pr.yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum();
+        let others = pr.inputs.iter().all(|(x, qx)| *x == g || h.has(*x) >= *qx);
+        let v = y / q * if others { 1.0 } else { 0.5 };
+        match ppu[..k].iter_mut().find(|(x, _)| *x == g) { Some(e) => e.1 = e.1.max(v), None => if k < ppu.len() { ppu[k] = (g, v); k += 1; } }
+    }
+    ppu[..k].iter().map(|(g, v)| h.has(*g) * v).sum::<f32>() / daily
+}
+
+/// Food for the household: when the larder runs low, the way of eating at home that gives the most for the coin
+/// as this person weighs it - among all the town knows, not only their usual fare, and only what someone has to
+/// sell - and the good of it the larder most lacks, with enough for some days (fewer of what spoils). Returns
+/// (good, worth, quantity, from whom). Bounded by the practices that answer hunger and their goods.
+fn food_need(w: &World, c: &Ctx) -> Option<(GoodId, f32, f32, Offer)> {
+    let per = &w.persons[c.p.ix()];
+    let hh = &w.households[c.hh.ix()];
+    let home = c.home.is_some();
+    let days = larder_days(w, c.hh, home);
+    // Somewhat ahead: two days' eating, or three with nobody at home in the day to fetch more.
+    let low = if per.jobs.is_empty() { 2.0 } else { 2.5 };
+    if days >= low { return None; }
+    let n = hh.members.iter().filter(|m| w.persons[m.ix()].present).count().max(1) as f32;
+    let daily = n * w.codex.want_fall[Want::Sustenance as usize].max(1.0) * 0.85;
+    let wt = menu::weights(&per.prefs, false)[Want::Sustenance as usize];
+    let eats = w.life.index.by_want.get(Want::Sustenance as usize).map(|v| v.as_slice()).unwrap_or(&[]);
+    // Offers asked once per good (a handful of goods).
+    let mut asked: [(GoodId, Option<Offer>); 12] = [(GoodId(0), None); 12];
+    let mut na = 0;
+    let mut best: Option<(f32, PracticeId, f32)> = None; // (net per point, practice, mult)
+    for &id in eats.iter().take(32) {
+        let pr = w.codex.practice(id);
+        if !feeds_from_larder(w, pr, home) || !menu::of_age(pr, c.age) || pr.kit.iter().any(|g| hh.has(*g) < 0.5) || pr.slots > 8 { continue; }
+        let y: f32 = pr.yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum();
+        if y < 3.0 { continue; }
+        // What a sitting costs, every good priced as it can be had (what is short must be on sale somewhere).
+        let mut cost = 0.0;
+        let mut ok = true;
+        for (g, q) in &pr.inputs {
+            let o = match asked[..na].iter().find(|(x, _)| *x == *g) { Some((_, o)) => *o, None => { let o = offer(w, c.p, *g); if na < asked.len() { asked[na] = (*g, o); na += 1; } o } };
+            match o { Some(o) => cost += o.price * q, None => { if hh.has(*g) < q * 2.0 { ok = false; break; } cost += economy::market_price(w, *g) * q; } }
+        }
+        if !ok { continue; }
+        let mult = menu::standing_mult(per, pr, menu::vice_of(w, pr));
+        // Worth a point as they like it, less what a point costs them.
+        let net = mult * wt - cost / y * c.coin;
+        if best.is_none_or(|b| net > b.0) { best = Some((net, id, mult)); }
+    }
+    let (_, id, mult) = best?;
+    let pr = w.codex.practice(id);
+    let y: f32 = pr.yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum();
+    // Stock for some days of eating, fewer of what spoils fast.
+    let spoils = pr.inputs.iter().map(|(g, _)| w.codex.good(*g).perish).fold(0.0f32, f32::max);
+    let target = if spoils > 0.0 { (0.35 / spoils).clamp(1.5, 4.0) } else { 4.0 }.max(low);
+    let sittings = ((target - days).max(0.5) * daily / y).ceil().max(1.0);
+    // The good of it the larder most lacks, by what the lack would cost.
+    let mut pick: Option<(f32, GoodId, f32, Offer)> = None;
+    for (g, q) in &pr.inputs {
+        let lack = sittings * q - hh.has(*g);
+        if lack <= 1e-3 { continue; }
+        let Some(o) = asked[..na].iter().find(|(x, _)| *x == *g).and_then(|(_, o)| *o) else { continue };
+        if pick.is_none_or(|b| lack * o.price > b.0) { pick = Some((lack * o.price, *g, lack, o)); }
+    }
+    let (_, g, qty, o) = pick?;
+    let short = (1.0 - days / low).clamp(0.0, 1.0);
+    let worth = y * c.urgency[Want::Sustenance as usize].max(0.25 * wt) * mult * (0.3 + 2.0 * short);
+    Some((g, worth, qty, o))
+}
+
+/// What the household most lacks for the practices on this person's shortlist - its food reckoned as a whole
+/// (`food_need`), the rest practice by practice - and who sells it: ((good, worth of having it in planner units,
+/// how much to buy), (firm, where, price)). Kit the house is saving toward counts once the purse can bear it.
+/// What nobody they know of has to sell is passed over for the next most lacking.
+pub fn shopping(w: &World, c: &Ctx) -> (Option<(GoodId, f32, f32)>, Option<(FirmId, PlaceId, f32)>) {
     let per = &w.persons[c.p.ix()];
     let hh = &w.households[c.hh.ix()];
     let n = hh.members.len().max(1) as f32;
     let cushion = crate::decide::cushion(w, hh);
-    let mut best: Option<(GoodId, f32, f32)> = None;
+    let food = food_need(w, c);
+    let mut cand: [(GoodId, f32, f32); 6] = [(GoodId(0), 0.0, 0.0); 6];
+    let mut k = 0;
     let wt = menu::weights(&per.prefs, false);
     // Bounded by the shortlist.
     for e in &per.mind.menu {
         let pr = w.codex.practice(e.practice);
         if matches!(pr.venue, Venue::At(_)) { continue; }
         let value: f32 = pr.yields.iter().map(|(x, y)| y.max(0.0) * c.urgency[*x as usize].max(0.2 * wt[*x as usize])).sum::<f32>() * e.mult;
+        let mut push = |g: GoodId, worth: f32, qty: f32| {
+            if let Some(x) = cand[..k].iter_mut().find(|x| x.0 == g) { if worth > x.1 { *x = (g, worth, qty); } return; }
+            if k < cand.len() { cand[k] = (g, worth, qty); k += 1; return; }
+            if let Some(x) = cand.iter_mut().min_by(|a, b| a.1.total_cmp(&b.1)) { if worth > x.1 { *x = (g, worth, qty); } }
+        };
         if e.kit_missing {
             // Saving up: a durable is bought once the purse holds it and the cushion besides.
             let Some(&g) = pr.kit.iter().find(|g| hh.has(**g) < 0.5) else { continue };
             let price = economy::market_price(w, g);
             if hh.money < cushion + price { continue; }
-            let worth = value * 3.0;
-            if best.is_none_or(|b| worth > b.1) { best = Some((g, worth, 1.0)); }
+            push(g, value * 3.0, 1.0);
             continue;
         }
+        // Food is reckoned as a whole (above).
+        if pr.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y >= 3.0) { continue; }
         for (g, q) in &pr.inputs {
             if w.codex.good(*g).class == GoodClass::Service { continue; }
             let have = hh.has(*g);
             // How many days of this practice's use the larder holds for the household.
-            let per_day = if pr.yields.iter().any(|(x, _)| *x == Want::Sustenance) { q * n * (w.codex.culture.meals.max(1) as f32 * 0.5) } else { q * n * 0.5 };
+            let per_day = q * n * 0.5;
             let days = have / per_day.max(1e-3);
             if days >= 2.0 { continue; }
             let short = (1.0 - days / 2.0).clamp(0.0, 1.0);
             let worth = value * (0.3 + short) * if have < *q { 1.5 } else { 0.6 };
             // Buy for some days: longer for those who can only get to the shops on rest days.
-            let cover = if per.jobs.is_empty() { 3.0 } else { 5.0 };
-            let qty = (per_day * cover - have).max(*q);
-            if best.is_none_or(|b| worth > b.1) { best = Some((*g, worth, qty)); }
+            let cover: f32 = if per.jobs.is_empty() { 3.0 } else { 5.0 };
+            let spoils = w.codex.good(*g).perish;
+            let cover = if spoils > 0.0 { cover.min((0.35 / spoils).max(1.5)) } else { cover };
+            push(*g, worth, (per_day * cover - have).max(*q));
         }
     }
-    best
+    cand[..k].sort_by(|a, b| b.1.total_cmp(&a.1));
+    // The first that someone has to sell (at most a few asked), set against the food.
+    let mut other: Option<((GoodId, f32, f32), Offer)> = None;
+    for x in cand[..k].iter().take(3) {
+        if food.is_some_and(|f| f.1 >= x.1) { break; }
+        if let Some(o) = offer(w, c.p, x.0) { other = Some((*x, o)); break; }
+    }
+    match (food, other) {
+        (Some(f), Some(o)) if o.0 .1 > f.1 => (Some(o.0), Some((o.1.firm, o.1.place, o.1.price))),
+        (Some((g, worth, qty, o)), _) => (Some((g, worth, qty)), Some((o.firm, o.place, o.price))),
+        (None, Some(o)) => (Some(o.0), Some((o.1.firm, o.1.place, o.1.price))),
+        (None, None) => (cand[..k].first().map(|x| (x.0, x.1, x.2)), None),
+    }
 }
 
 fn shop_option(w: &World, c: &Ctx, avail: u32, need: Option<(GoodId, f32, f32)>) -> Option<(Errand, f32)> {
@@ -373,6 +490,10 @@ pub fn shop_at(w: &mut World, p: PersonId, firm: FirmId, good: GoodId, qty: f32)
         if w.codex.good(good).class == GoodClass::Durable {
             // New kit: the shortlists of the house are drawn again.
             if let Some(h) = w.life.hh.get_mut(hh.ix()) { h.stamp = h.stamp.wrapping_add(1); h.saving_for = None; }
+        } else if !w.persons[p.ix()].mind.menu.iter().any(|e| w.codex.practice(e.practice).inputs.iter().any(|(g, _)| *g == good)) {
+            // Something new in the larder (what there was to be had, not what they usually eat): the house's
+            // shortlists are drawn again so that it is used.
+            if let Some(h) = w.life.hh.get_mut(hh.ix()) { h.stamp = h.stamp.wrapping_add(1); }
         }
         super::voice::bought(w, p, good, got, firm);
     } else {
@@ -642,7 +763,17 @@ pub fn snack(w: &mut World, p: PersonId) -> bool {
     }
     let Some((practice, place, firm)) = pick else { return false };
     let pr = w.codex.practice(practice);
-    let slots = pr.slots.max(1) as u32;
+    // From the pocket, as much as it takes to see them through (a few handfuls at one sitting, not a bite every
+    // quarter hour), as far as the larder goes.
+    let mut reps = 1u32;
+    if firm.is_none() {
+        let y: f32 = pr.yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum();
+        let hh = &w.households[w.persons[p.ix()].household.ix()];
+        let can = pr.inputs.iter().map(|(g, q)| (hh.has(*g) / q.max(1e-3)).floor() as u32).min().unwrap_or(1);
+        let want = ((70.0 - w.persons[p.ix()].wants[Want::Sustenance as usize]) / y.max(1.0)).ceil() as u32;
+        reps = want.min(can).clamp(1, 6);
+    }
+    let slots = pr.slots.max(1) as u32 * reps;
     w.persons[p.ix()].mind.intent = Intent::Practice { practice, firm, host: None, slots: slots as u16 };
     let doing = if w.is_fork() { String::new() } else { format!("{} (a break from work)", super::voice::doing_line(w, p, pr, place, None)) };
     set_out(w, p, place, Plan { activity: Activity::Practice(practice), slots, doing, arg: 0 });

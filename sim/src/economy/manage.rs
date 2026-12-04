@@ -25,6 +25,7 @@ pub fn plan(w: &mut World, firm: FirmId) {
     let goods = sold_goods(w, firm);
     for g in &goods { price(w, firm, *g); }
     hire(w, firm);
+    counter_hours(w, firm);
     buy_inputs(w, firm);
     if !agency || !w.firms[firm.ix()].lines.is_empty() { super::labour::pay_arrears(w, firm); }
     let caps = super::market::service_capacity(w, firm);
@@ -370,6 +371,59 @@ fn hire(w: &mut World, firm: FirmId) {
             let Some((_, base)) = offers.iter().find(|(s, _)| *s == e.skill) else { continue };
             if e.wage < 0.95 * base && profit > 0.0 { e.wage += 0.2 * (base - e.wage); }
             if loss >= 7 && !agency && e.wage > 1.02 * base { e.wage *= 0.99; }
+        }
+    }
+}
+
+/// A seller of what households buy keeps its counter open past the customary day, into the hours when those who
+/// work that day can come: of the hands in a craft whose line stocks the counter, the later-taken half keep hours
+/// that begin half a working day later (a sole hand keeps early or late hours as suits them); so does whoever it
+/// takes on next, while the late hands are fewer. Production is the same either way; custom is not. Agencies keep
+/// their mandate's hours. Bounded by the firm's lines and staff.
+fn counter_hours(w: &mut World, firm: FirmId) {
+    let f = &w.firms[firm.ix()];
+    if f.is_agency() || f.lines.is_empty() || f.ext.suspended { return; }
+    let (early, slots) = work_slots(w);
+    let late = early.saturating_add(slots / 2);
+    if late as u32 + slots as u32 > SLOTS_PER_DAY - 8 { return; }
+    let day = w.day();
+    let mut crafts: Vec<SkillId> = Vec::new();
+    for l in &f.lines {
+        let r = w.codex.recipe(l.recipe);
+        if is_service(w, r) || !r.outputs.iter().any(|(g, _)| w.econ.home_goods.get(g.ix()).copied().unwrap_or(false)) { continue; }
+        if !crafts.contains(&r.labour[0].0) { crafts.push(r.labour[0].0); }
+    }
+    for s in crafts {
+        // (since, person, index of the engagement) for the hands on the customary day or the late one.
+        let mut hands: Vec<(i32, PersonId, usize)> = Vec::new();
+        for p in &w.firms[firm.ix()].staff {
+            for (i, e) in w.persons[p.ix()].jobs.iter().enumerate() {
+                if e.firm != firm || e.skill != s { continue; }
+                if let Terms::Standing { from, slots: n, .. } = e.terms { if n == slots && (from == early || from == late) { hands.push((e.since, *p, i)); } }
+            }
+        }
+        hands.sort();
+        let n = hands.len();
+        let want_late = |n: usize| if n == 1 { usize::from(hash01(firm.0 as u64, s.0 as u64, 0x10a7) < 0.5) } else { n / 2 };
+        let goal = want_late(n);
+        for (k, (_, p, i)) in hands.iter().enumerate() {
+            let to = if k >= n - goal { late } else { early };
+            let e = w.persons[p.ix()].jobs[*i];
+            let Terms::Standing { days, from, .. } = e.terms else { continue };
+            if from == to { continue; }
+            let t = Terms::Standing { days, from: to, slots };
+            // Only if it fits around whatever else they hold.
+            if w.persons[p.ix()].jobs.iter().enumerate().any(|(j, o)| j != *i && (o.terms.clashes(&t, day) || t.clashes(&o.terms, day))) { continue; }
+            // Not in the middle of a stint.
+            if matches!(w.persons[p.ix()].activity, Activity::Work(j) if j as usize == *i) { continue; }
+            w.persons[p.ix()].jobs[*i].terms = t;
+        }
+        let late_now = hands.iter().filter(|(_, p, i)| matches!(w.persons[p.ix()].jobs[*i].terms, Terms::Standing { from, .. } if from == late)).count();
+        if late_now < want_late(n + 1) {
+            let f = &mut w.firms[firm.ix()];
+            if let Some((_, t)) = f.ext.terms.iter_mut().find(|(k, _)| *k == s) {
+                if let Terms::Standing { days, slots: n, .. } = *t { if n == slots { *t = Terms::Standing { days, from: late, slots }; } }
+            }
         }
     }
 }

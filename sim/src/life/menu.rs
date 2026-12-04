@@ -124,6 +124,19 @@ pub fn draw(w: &World, p: PersonId) -> Vec<Entry> {
         let has_own = best.iter().any(|(_, e)| e.is_some_and(|e| e.firm.is_none() && matches!(c.practice(e.practice).venue, Venue::Home | Venue::Anywhere)));
         let extra = if has_own { None } else { own.1.map(|e| (own.0, Some(e))) };
         for (s, e) in best.into_iter().chain(extra) { if let Some(e) = e { if !picked.iter().any(|(x, _)| x.practice == e.practice) { picked.push((e, s)); } } }
+        // What there is in the larder is eaten, whatever one would rather: the ways of eating at home that its
+        // goods allow are kept in mind too (a few, the most filling first).
+        if want == Want::Sustenance {
+            let mut n = 0;
+            for &id in ix.by_want.get(want as usize).map(|v| v.as_slice()).unwrap_or(&[]) {
+                if n >= 3 { break; }
+                let pr = c.practice(id);
+                if picked.iter().any(|(x, _)| x.practice == id) || !of_age(pr, age) || pr.inputs.is_empty() || !matches!(pr.venue, Venue::Home | Venue::Anywhere) { continue; }
+                if pr.inputs.iter().any(|(g, q)| c.good(*g).class == GoodClass::Service || hh.has(*g) < *q) || pr.kit.iter().any(|g| hh.has(*g) < 0.5) { continue; }
+                let e = match memo[id.ix()] { Some(x) => x, None => entry(w, p, pr, home, from) };
+                if let Some(e) = e { picked.push((e, 0.0)); n += 1; }
+            }
+        }
     }
     // Children of school age keep a lesson or two in mind (whether they go is the household's to decide each morning).
     if (5.0..ADULT_AGE).contains(&age) {

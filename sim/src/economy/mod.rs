@@ -119,6 +119,10 @@ pub struct EconState {
     pub closed: u32,
     /// Stations firms have added to their own lines since the founding (`enterprise::expand`).
     pub expanded: u32,
+    /// Which goods households buy to use up at home (some known practice takes them), rebuilt each morning: the
+    /// goods whose sellers keep a counter for people coming in off the street.
+    #[serde(skip)]
+    pub home_goods: Vec<bool>,
 }
 
 /// Per-firm state private to this module. Extend freely.
@@ -236,6 +240,9 @@ pub fn start_of_day(w: &mut World) {
     trade::morning(w);
     market::rebuild_sellers(w);
     bank::rebuild_banks(w);
+    let mut home = vec![false; w.codex.goods.len()];
+    for p in w.codex.practices.iter().filter(|p| w.codex.practice_known(p.id)) { for (g, _) in &p.inputs { if let Some(x) = home.get_mut(g.ix()) { *x = w.codex.good(*g).class != crate::codex::GoodClass::Service; } } }
+    w.econ.home_goods = home;
     lapse_seasons(w);
     read_gigs(w);
     let weekly = day.rem_euclid(DAYS_PER_WEEK as i32) == 0;

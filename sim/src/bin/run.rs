@@ -323,6 +323,10 @@ fn diag(args: &[String]) {
     let mut acts: std::collections::BTreeMap<String, u32> = Default::default();
     for p in w.persons.iter().filter(|p| p.present) { *acts.entry(format!("{:?}", p.activity).chars().take(14).collect()).or_default() += 1; }
     println!("activities: {:?}", acts);
+    let mut starts: std::collections::BTreeMap<u8, u32> = Default::default();
+    for p in w.persons.iter().filter(|p| p.present) { for e in &p.jobs { *starts.entry(e.terms.hours().0).or_default() += 1; } }
+    println!("engagements by first slot: {:?}; home goods {:?}", starts, w.econ.home_goods.iter().filter(|x| **x).count());
+    for p in w.persons.iter().filter(|p| p.present && p.jobs.iter().any(|e| e.terms.hours().0 == 40)).take(6) { println!("  late hand {} {:?} {:?} {}", p.id.0, p.activity, p.jobs.iter().map(|e| (e.terms, e.owner)).collect::<Vec<_>>(), p.doing); }
     let who: Vec<PersonId> = args.iter().skip(4).filter_map(|s| s.parse().ok()).map(PersonId).collect();
     for p in who { let (a, f) = (w.persons[p.ix()].activity, life::want_now(&w, p, Want::Sustenance)); println!("== {} {:?} food {:.0}\n{}", p.0, a, f, life::explain(&mut w, p)); }
 }
