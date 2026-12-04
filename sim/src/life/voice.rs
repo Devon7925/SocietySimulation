@@ -216,9 +216,11 @@ pub fn evening_notes(w: &mut World) {
         if wage > 0.05 {
             let changed = last <= 0.05 || (wage - last).abs() > 0.1 * last;
             if changed || hash01(p.0, w.slot, 0x99) < 0.15 {
-                let hours = per.work.slots_today.iter().map(|(_, s)| *s as f32).sum::<f32>() / SLOTS_PER_HOUR as f32;
+                // (The firm's own tally of today's slots may already be cleared: the day's toil as they lived it.)
+                let hours = per.work.slots_today.iter().map(|(_, s)| *s as f32).sum::<f32>().max(per.mind.toil as f32) / SLOTS_PER_HOUR as f32;
                 let view = if hours > 0.0 && wage / hours < median * 0.8 { " Less than most earn here." } else if hours > 0.0 && wage / hours > median * 1.2 { " Better than most are paid." } else { "" };
-                w.note(p, "money", format!("Paid {wage:.1} {coin} for {hours:.0} hours' work.{view}"));
+                let text = if hours >= 0.5 { format!("Paid {wage:.1} {coin} for {hours:.0} hours' work.{view}") } else { format!("Paid {wage:.1} {coin}.") };
+                w.note(p, "money", text);
             }
             w.persons[i].mind.last_pay = wage;
         }

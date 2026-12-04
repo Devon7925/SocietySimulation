@@ -623,11 +623,18 @@ pub fn snack(w: &mut World, p: PersonId) -> bool {
             _ => {}
         }
     }
-    // Bounded by the known practices that answer hunger (a dozen or two).
+    // Bounded by the known practices that answer hunger (a dozen or two): food from the pocket, or a board close by
+    // the workplace that is serving.
     if pick.is_none() {
         let age = per.age_on(w.day());
-        if let Some(id) = w.life.index.by_want.get(Want::Sustenance as usize).and_then(|v| v.iter().copied().take(24).find(|id| { let pr = w.codex.practice(*id); pocket(pr) && super::menu::of_age(pr, age) })) {
-            pick = Some((id, loc, None));
+        for id in w.life.index.by_want.get(Want::Sustenance as usize).map(|v| v.as_slice()).unwrap_or(&[]).iter().copied().take(24) {
+            let pr = w.codex.practice(id);
+            if !super::menu::of_age(pr, age) || !pr.kit.is_empty() || pr.slots > 4 { continue; }
+            if pocket(pr) { pick = Some((id, loc, None)); break; }
+            let Venue::At(bt) = pr.venue else { continue };
+            let Some((g, q)) = pr.inputs.iter().copied().find(|(g, _)| w.codex.good(*g).class == GoodClass::Service) else { continue };
+            let Some(o) = offer_at(w, p, g, bt) else { continue };
+            if o.price * q <= money && w.travel_slots_for(p, loc, o.place) <= 2 && serving(w, o.firm, o.place) { pick = Some((id, o.place, Some(o.firm))); break; }
         }
     }
     let Some((practice, place, firm)) = pick else { return false };
