@@ -1,7 +1,7 @@
 // Following one person: their day, wants, wellbeing, thoughts and diary,
 // household, home and tenure, engagements, friends and kin.
 import { h, put, clear, fmt, bar, section, kv, personLink, hourOf, cap, toast } from '../dom.js';
-import { ACTIVITY_COLOURS, ACTIVITY_WORDS } from '../look.js';
+import { ACTIVITY_WORDS, keyColour } from '../look.js';
 
 const TENURE = { owner: 'owns their home', renter: 'rents their home', guest: 'staying as guests', lodger: 'lodging by the night', rough: 'sleeping rough' };
 
@@ -25,6 +25,7 @@ function view(app, p) {
   const possessing = app.frame && app.frame.possessing === p.id;
   const act = p.activity ? (typeof p.activity === 'string' ? p.activity : Object.keys(p.activity)[0]) : 'idle';
   const actName = (act || 'idle').toLowerCase();
+  const key = actName === 'practice' ? 'p:' + ((app.map.practiceWant || [])[p.activity.practice] || 'other') : actName;
   const head = h('header.insp-head',
     h('div.insp-title', h('h2', p.name), h('div.sub', `${Math.floor(p.age)} · ${p.sex}${p.immigrant ? ' · came from elsewhere' : ''}${!p.alive ? ' · dead' : !p.present ? ' · gone from the town' : ''}`)),
     h('div.insp-actions',
@@ -34,7 +35,7 @@ function view(app, p) {
       } } }, 'Live as them')),
   );
   const now = h('div.now',
-    h('span.dot', { style: { background: ACTIVITY_COLOURS[actName] || '#aaa' } }),
+    h('span.dot', { style: { background: keyColour(key) } }),
     h('div', h('b', p.doing || cap(ACTIVITY_WORDS[actName] || actName)), h('div.sub', p.travel ? `walking, from ${app.st.places[p.travel.from]?.name || '?'} to ${app.st.places[p.travel.to]?.name || '?'}` : `at `, p.travel ? null : h('a', { href: '#', on: { click: (e) => { e.preventDefault(); app.goToPlace(p.place.id); app.showPlace(p.place.id); } } }, p.place.name))),
   );
   const thought = p.thought ? h('blockquote.thought', `“${p.thought}”`) : null;

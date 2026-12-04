@@ -16,8 +16,9 @@
 // Forecasts: the world is put in hosted mode (`forecast_host`), so a forecast asked for during a step is not
 // computed inline. A pool of further workers, each a fresh instance of the same module, is handed a copy of
 // this instance's memory and computes the job there (`forecast_compute`); the result comes back here and is
-// handed in (`forecast_deliver`). A job the pool has not answered by its due slot is computed inline by the
-// simulation itself, so the pool only ever makes things faster, never different.
+// handed in (`forecast_deliver`). The clock waits at a job's due slot for the pool to answer (up to
+// POOL_PATIENCE); a job the pool still has not answered then is computed inline by the simulation itself, so the
+// pool only ever makes things faster, never different.
 import { Sim } from '../sim.js';
 
 let sim = null;
@@ -35,6 +36,10 @@ const perf = { slotMs: 0, dayMs: 0, dayStart: 0, daySlots: 0, frameMs: 0, slotsP
 const pool = [];
 const dispatched = new Set();
 const gaveUp = new Set(); // jobs the pool could not compute: left to the simulation, at their due slot
+const dueOf = new Map();  // dispatched job -> the slot its result is wanted by
+const POOL_PATIENCE = 30000;
+let curSlot = 0;
+let waitingSince = 0;
 let poolSize = 1;
 
 function startPool(n) {
@@ -51,13 +56,14 @@ function startPool(n) {
 function onPoolMessage(slot, m) {
   if (m.type === 'result') {
     dispatched.delete(m.job);
+    dueOf.delete(m.job);
     if (m.forecast) {
       // A job may meanwhile have been computed inline (it fell due first); deliver says so, and nothing is lost.
       sim.raw({ cmd: 'forecast_deliver', job: m.job, forecast: m.forecast });
     }
   } else if (m.type === 'done') {
     slot.busy = false;
-    for (const j of m.failed || []) { dispatched.delete(j); gaveUp.add(j); }
+    for (const j of m.failed || []) { dispatched.delete(j); dueOf.delete(j); gaveUp.add(j); }
     postJobs();
     dispatchJobs();
   }
@@ -70,7 +76,7 @@ function dispatchJobs() {
   if (!idle) return;
   const pend = sim.raw({ cmd: 'forecast_pending' });
   if (!pend.ok) return;
-  const jobs = pend.jobs.map((j) => j[0]).filter((j) => !dispatched.has(j) && !gaveUp.has(j));
+  const jobs = pend.jobs.filter((j) => !dispatched.has(j[0]) && !gaveUp.has(j[0])).map((j) => { if (j[2] != null) dueOf.set(j[0], j[2]); return j[0]; });
   if (!jobs.length) return;
   // One worker takes a batch: copying the memory is the costly part, so share it among the jobs of the moment.
   const batch = jobs.slice(0, Math.max(1, Math.ceil(jobs.length / pool.filter((s) => !s.busy).length)));
@@ -98,6 +104,7 @@ function sendFrame() {
   const people = sim.bin();
   perf.frameMs = performance.now() - t0;
   lastFrame = f;
+  curSlot = f.slot;
   lastFrameAt = performance.now();
   post({ type: 'frame', frame: f, people, perf: { slotMs: perf.slotMs, dayMs: perf.dayMs, frameMs: perf.frameMs, slotsPerSec: perf.slotsPerSec, speed } }, [people.buffer]);
 }
@@ -113,6 +120,7 @@ function stepOne() {
   while (perf.rateWindow.length && now - perf.rateWindow[0] > 2000) perf.rateWindow.shift();
   perf.slotsPerSec = perf.rateWindow.length / 2;
   if (!r.ok) { post({ type: 'log', level: 'error', text: r.error }); return null; }
+  curSlot = r.slot;
   if (r.slot % 96 === 0) { perf.dayMs = perf.daySlots; perf.daySlots = 0; }
   if (r.forecasts_pending > 0) dispatchJobs();
   return r;
@@ -125,6 +133,20 @@ channel.port1.onmessage = () => { const w = waiters.shift(); if (w) w(); };
 const yieldNow = () => new Promise((r) => { waiters.push(r); channel.port2.postMessage(0); });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** True while a job on the pool falls due with the next step: the clock waits for its answer rather than have the
+ * simulation compute it a second time inline. After POOL_PATIENCE the job is left to the simulation. */
+function poolOwesNext() {
+  let owed = false;
+  for (const [job, due] of dueOf) if (dispatched.has(job) && curSlot + 1 >= due) owed = true;
+  if (!owed) { waitingSince = 0; return false; }
+  const now = performance.now();
+  if (!waitingSince) waitingSince = now;
+  if (now - waitingSince < POOL_PATIENCE) return true;
+  for (const [job, due] of dueOf) if (curSlot + 1 >= due) { gaveUp.add(job); dueOf.delete(job); }
+  waitingSince = 0;
+  return false;
+}
+
 async function loop() {
   if (running) return;
   running = true;
@@ -135,7 +157,10 @@ async function loop() {
     const rate = speed * 96; // slots a second
     budget = Math.min(budget + ((now - lastTick) / 1000) * rate, Math.max(2, rate / 10));
     lastTick = now;
-    if (budget >= 1 || !isFinite(rate)) {
+    if (poolOwesNext()) {
+      if (now - lastFrameAt > 100) sendFrame();
+      await sleep(3);
+    } else if (budget >= 1 || !isFinite(rate)) {
       budget -= 1;
       if (!stepOne()) { speed = 0; break; }
       if (now - lastFrameAt > 33) sendFrame();
@@ -161,7 +186,7 @@ async function forecast(statute, dueIn) {
     const r = sim.raw({ cmd: 'forecast_result', job });
     if (r.ok && r.ready) return { job, ...r };
     const pending = sim.raw({ cmd: 'forecast_pending' }).jobs.some((j) => j[0] === job);
-    if ((!pending || performance.now() - t0 > 120000) && speed === 0) {
+    if ((!pending || performance.now() - t0 > 120000) && speed === 0 && !poolOwesNext()) {
       // Answered (or the pool is too slow): walk the clock to the due slot; a job still unanswered then is computed inline.
       const frame = stepOne();
       if (!frame) throw new Error('the town could not go on');
@@ -190,7 +215,8 @@ self.onmessage = async (e) => {
         const ms = performance.now() - t0;
         if (r.ok && (m.cmd.cmd === 'new' || m.cmd.cmd === 'load')) {
           sim.raw({ cmd: 'forecast_host', on: pool.length > 0 });
-          dispatched.clear();
+          dispatched.clear(); dueOf.clear(); gaveUp.clear();
+          curSlot = r.slot ?? 0;
         }
         post({ type: 'reply', id: m.id, ok: r.ok, value: r.ok ? r : undefined, error: r.ok ? undefined : r.error, ms });
         if (r.ok && m.cmd.cmd !== 'frame' && /^(new|load|step|propose|repeal|assent|possess|possess_random|appoint|confer|direct|settings)$/.test(m.cmd.cmd)) sendFrame();
@@ -209,7 +235,10 @@ self.onmessage = async (e) => {
       case 'step': {
         const t0 = performance.now();
         let r = null;
-        for (let i = 0; i < m.slots; i++) { r = stepOne(); if (!r) break; if (i % 8 === 7) await yieldNow(); }
+        for (let i = 0; i < m.slots; i++) {
+          while (poolOwesNext()) await sleep(3);
+          r = stepOne(); if (!r) break; if (i % 8 === 7) await yieldNow();
+        }
         sendFrame();
         post({ type: 'reply', id: m.id, ok: !!r, value: r, ms: performance.now() - t0 });
         break;

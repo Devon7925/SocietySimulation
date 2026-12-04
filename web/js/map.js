@@ -6,7 +6,7 @@
 // only the buildings in view are drawn, from a grid index. People come as the
 // worker's flat Int32Array (eight numbers each) for the viewport alone; each
 // is drawn where its walk puts it at this moment, eased between frames.
-import { buildingLook, drawBuilding, groundRGB, roadRGB, ACTIVITY_COLOURS, hash, indexColour, heat, hsl } from './look.js';
+import { buildingLook, drawBuilding, groundRGB, roadRGB, ACTIVITY_COLOURS, hash, indexColour, heat, hsl, activityKey, keyColour, practiceWants } from './look.js';
 
 const CELL = 16; // tiles per cell of the building index
 
@@ -48,6 +48,7 @@ export class TownMap {
     const { w, h } = st.map;
     this.W = w; this.H = h;
     const types = st.codex.buildings;
+    this.practiceWant = practiceWants(st.codex);
     this.types = types;
     // Places: positions, rects and doors.
     const n = st.places.length;
@@ -510,14 +511,14 @@ export class TownMap {
       else { x += (out[0] - x) * k; y += (out[1] - y) * k; }
       this.posX[id] = x; this.posY[id] = y; this.posStamp[id] = this.stamp;
       if (x < vx - 1 || y < vy - 1 || x > vx + vw + 1 || y > vy + vh + 1) continue;
-      const act = acts[P[i + 2]] || 'idle';
+      const act = activityKey(acts, P[i + 2], P[i + 3], this.practiceWant);
       if (this.hidden.has(act)) continue;
       let b = buckets.get(act);
       if (!b) { b = []; buckets.set(act, b); }
       b.push(x, y, P[i + 3]);
     }
     for (const [act, b] of buckets) {
-      ctx.fillStyle = ACTIVITY_COLOURS[act] || '#fff';
+      ctx.fillStyle = keyColour(act);
       ctx.beginPath();
       for (let j = 0; j < b.length; j += 3) {
         const [sx, sy] = this.toScreen(b[j], b[j + 1]);

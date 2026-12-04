@@ -99,6 +99,8 @@ fn people_in(w: &World, view: Rect) -> Vec<i64> {
         if age >= ELDER_AGE { flags |= 16; }
         if crate::enforce::squad_of(w, p.id).is_some() { flags |= 32; }
         if p.sex == Sex::Female { flags |= 64; }
+        // At a practice: which one, above the flag bits (practice id + 1), so the map can colour by what it is for.
+        if let Activity::Practice(x) = p.activity { flags |= (x.0 as i64 + 1) << 8; }
         let (from, to, dep, arr) = match p.travel { Some(t) => (t.from.0 as i64, t.to.0 as i64, t.depart as i64, t.arrive as i64), None => (-1, -1, 0, 0) };
         out.extend([p.id.0 as i64, p.loc.0 as i64, p.activity.code() as i64, flags, from, to, dep, arr]);
     };
@@ -755,7 +757,7 @@ fn dispatch(slot: &mut Option<World>, c: &Value) -> Result<Value, String> {
                     match forecast::result(w, id) { Some(f) => { let mut v = forecast_json(w, f); v["ready"] = Value::Bool(true); Ok(v) } None => Ok(json!({"ready": false})) }
                 }
                 "forecast_host" => { forecast::set_hosted(w, c.get("on").and_then(|x| x.as_bool()).unwrap_or(true)); Ok(json!({"hosted": w.forecast.hosted})) }
-                "forecast_pending" => Ok(json!({"jobs": forecast::pending(w).iter().map(|(id, as_of)| json!([id.0, as_of])).collect::<Vec<_>>()})),
+                "forecast_pending" => Ok(json!({"jobs": forecast::pending(w).iter().map(|(id, as_of)| json!([id.0, as_of, w.forecast.jobs.iter().find(|j| j.id == *id).map(|j| j.due)])).collect::<Vec<_>>()})),
                 "forecast_compute" => forecast::compute(w, JobId(num(c, "job")?)).map(|f| json!({"forecast": f})).ok_or_else(|| "this copy of the world cannot compute that job".to_string()),
                 "forecast_deliver" => {
                     let f: forecast::Forecast = serde_json::from_value(c.get("forecast").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;

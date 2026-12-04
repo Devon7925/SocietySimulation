@@ -182,6 +182,24 @@ export const ACTIVITY_COLOURS = {
   idle: '#b8b4a8', travel: '#f0efec', sleep: '#5866a8', practice: '#e0a84a', work: '#4fc47a', gig: '#8ad65a', shop: '#e6d25a', seek: '#c99be0',
   patrol: '#5ab4f0', attend: '#7f9cf5', vote: '#4c8cff', protest: '#ff6a3d', rebel: '#ff2d2d', campaign: '#f07ad0', corvee: '#a08060', jailed: '#777777', crime: '#d63b8a', leaving: '#999999',
 };
+/** Practices are most of what people do; on the map they are coloured by the want each mostly answers. */
+export const WANT_COLOURS = {
+  rest: '#5866a8', sustenance: '#e0a84a', company: '#f08fb8', diversion: '#b07df0', health: '#5ad6c8', comfort: '#c98a5a', safety: '#8fa0b8', standing: '#e8e070', other: '#d0b080',
+};
+/** The legend key of a person record: the activity's name, or for a practice "p:<want>". */
+export function activityKey(acts, code, flags, practiceWant) {
+  const a = acts[code] || 'idle';
+  if (a !== 'practice') return a;
+  const p = (flags >> 8) - 1;
+  return 'p:' + ((p >= 0 && practiceWant[p]) || 'other');
+}
+export function keyColour(k) { return k.startsWith('p:') ? WANT_COLOURS[k.slice(2)] || WANT_COLOURS.other : ACTIVITY_COLOURS[k] || '#fff'; }
+export function keyLabel(k) { return k.startsWith('p:') ? (k === 'p:rest' ? 'resting' : `for ${k.slice(2)}`) : k; }
+export function keyWords(k) { return k.startsWith('p:') ? (k === 'p:rest' ? 'asleep or resting' : `at a practice, for ${k.slice(2)}`) : ACTIVITY_WORDS[k] || k; }
+/** The want each practice mostly answers, by practice id. */
+export function practiceWants(codex) {
+  return (codex.practices || []).map((p) => (p.yields && p.yields.length ? p.yields.slice().sort((a, b) => b[1] - a[1])[0][0] : 'other'));
+}
 export const ACTIVITY_WORDS = {
   idle: 'at leisure', travel: 'walking', sleep: 'asleep', practice: 'at a pastime or meal', work: 'at work', gig: 'on a gig', shop: 'shopping', seek: 'looking for work or a roof',
   patrol: 'on patrol', attend: 'attending', vote: 'voting', protest: 'protesting', rebel: 'in revolt', campaign: 'campaigning', corvee: 'at public labour', jailed: 'locked up', crime: 'up to no good', leaving: 'leaving town',

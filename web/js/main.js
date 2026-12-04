@@ -3,7 +3,7 @@
 import { SimClient } from './rpc.js';
 import { TownMap } from './map.js';
 import { h, put, clear, fmt, pct, clock, when, toast } from './dom.js';
-import { ACTIVITY_COLOURS, ACTIVITY_WORDS } from './look.js';
+import { ACTIVITY_COLOURS, ACTIVITY_WORDS, activityKey, keyColour, keyLabel, keyWords } from './look.js';
 import * as person from './panels/person.js';
 import * as place from './panels/place.js';
 import * as codexPanel from './panels/codex.js';
@@ -157,11 +157,13 @@ class App {
     const acts = this.st ? this.st.activities : Object.keys(ACTIVITY_COLOURS);
     const counts = {};
     const P = this.map.people;
-    for (let i = 2; i < P.length; i += 8) { const a = acts[P[i]]; counts[a] = (counts[a] || 0) + 1; }
-    const list = h('div.legend-acts', acts.filter((a) => counts[a]).map((a) => h('button.lg' + (this.map.hidden.has(a) ? '.off' : ''), {
-      type: 'button', title: `${ACTIVITY_WORDS[a] || a}: click to hide or show`,
+    const pw = this.map.practiceWant || [];
+    for (let i = 0; i < P.length; i += 8) { const a = activityKey(acts, P[i + 2], P[i + 3], pw); counts[a] = (counts[a] || 0) + 1; }
+    const keys = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+    const list = h('div.legend-acts', keys.map((a) => h('button.lg' + (this.map.hidden.has(a) ? '.off' : ''), {
+      type: 'button', title: `${keyWords(a)}: click to hide or show`,
       on: { click: () => { if (this.map.hidden.has(a)) this.map.hidden.delete(a); else this.map.hidden.add(a); this.drawLegend(); } },
-    }, h('i', { style: { background: ACTIVITY_COLOURS[a] } }), `${a} ${counts[a]}`)));
+    }, h('i', { style: { background: keyColour(a) } }), `${keyLabel(a)} ${counts[a]}`)));
     put(el, list);
     if (this.map.legend) put(el, h('div.legend-ov', this.map.legend.map((x) => h('div', h('i', { style: { background: x.colour, border: x.colour === 'transparent' ? '1px solid #666' : '' } }), x.label))));
   }
@@ -179,7 +181,9 @@ class App {
     this.perf = perf;
     this.map.setFrame(f, ppl, perf);
     const now = performance.now();
+    // At most five times a second, but never leaving the last frame undrawn (when paused, it may be the only one).
     if (now - this.lastTop > 200) { this.lastTop = now; this.drawTop(); }
+    else if (!this.topPending) { this.topPending = setTimeout(() => { this.topPending = null; this.lastTop = performance.now(); this.drawTop(); }, 210 - (now - this.lastTop)); }
     if (f.day !== this.day) {
       const first = this.day < 0;
       this.day = f.day;
@@ -256,9 +260,9 @@ class App {
     tip.style.left = `${sx + 14}px`; tip.style.top = `${sy + 10}px`;
     if (x.person != null) {
       const r = x.record;
-      const act = r ? this.st.activities[r[2]] : '';
+      const act = r ? activityKey(this.st.activities, r[2], r[3], this.map.practiceWant || []) : '';
       const pl = r ? this.st.places[r[4] >= 0 ? r[5] : r[1]] : null;
-      tip.textContent = `#${x.person} · ${ACTIVITY_WORDS[act] || act}${pl ? (r[4] >= 0 ? ' to ' : ' at ') + pl.name : ''}`;
+      tip.textContent = `#${x.person} · ${keyWords(act)}${pl ? (r[4] >= 0 ? ' to ' : ' at ') + pl.name : ''}`;
     } else if (x.building) {
       const t = this.codex.buildings[x.building.type];
       tip.textContent = `${x.building.name} · ${t ? t.name : ''} (${x.building.class || ''})`;
