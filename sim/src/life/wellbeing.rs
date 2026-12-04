@@ -131,9 +131,13 @@ fn parts(w: &World, pid: PersonId, day_levels: Option<[f32; N_WANT]>) -> [f32; N
     // fairness
     out[Pref::Fairness as usize] = (0.6 - 1.6 * w.stats.gini - sat(f.slighted / daily)).clamp(-1.0, 1.0);
 
-    // security: the safety they feel, theft suffered lately, disorder seen, punishment, the town's lawlessness.
+    // security: the safety they feel, theft suffered lately, disorder seen, punishment, the lawlessness of the
+    // district they live in (`enforce::disorder_at`) and of the town, a watch seen about the district.
+    let here = w.home_of(p.id).unwrap_or(p.loc);
+    let district = crate::enforce::disorder_at(w, here);
+    let watch = crate::enforce::watch_in(w, w.jur_of_place(here)).min(5) as f32;
     out[Pref::Security as usize] = (0.25 + 0.45 * lvl(levels[Want::Safety as usize]) - 0.8 * sat(p.mind.robbed + f.victimized / daily) - 0.8 * sat(f.punished / daily)
-        - (0.1 * f.disorder).min(0.5) - (3.0 * t.offence).min(0.6)).clamp(-1.0, 1.0);
+        - (0.1 * f.disorder).min(0.5) - 0.6 * district - (1.5 * t.offence).min(0.3) + 0.03 * watch * (0.5 + district)).clamp(-1.0, 1.0);
 
     // continuity: rules and circumstances changing; custom kept.
     out[Pref::Continuity as usize] = (0.4 - 0.3 * t.churn - p.mind.upheaval + 0.15 * p.mind.custom.min(2.0)).clamp(-1.0, 1.0);

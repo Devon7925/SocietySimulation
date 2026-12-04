@@ -135,7 +135,16 @@ pub fn finish(w: &mut World, p: PersonId, cut: bool) {
             m.toil = m.toil.saturating_add(done as u16);
             if paid > 0.0 { super::voice::gig_note(w, p, paid); }
         }
-        Activity::Jailed | Activity::Corvee | Activity::Patrol => { let m = &mut w.persons[p.ix()].mind; m.toil = m.toil.saturating_add(done as u16); }
+        Activity::Patrol => {
+            // A watch stood on a shift is that engagement's work (paid and counted like any stint).
+            if let Intent::Work { firm } = intent {
+                let job = w.persons[p.ix()].jobs.iter().position(|e| e.firm == firm);
+                if let (Some(i), true) = (job, done > 0) { crate::economy::work_done(w, p, i as u8, done); }
+            }
+            let m = &mut w.persons[p.ix()].mind;
+            m.toil = m.toil.saturating_add(done as u16);
+        }
+        Activity::Jailed | Activity::Corvee => { let m = &mut w.persons[p.ix()].mind; m.toil = m.toil.saturating_add(done as u16); }
         Activity::Practice(id) => {
             if let Intent::Practice { practice, host, slots, .. } = intent {
                 if practice == id && done > 0 { end_practice(w, p, practice, host, done, slots as u32, cut); }
@@ -288,6 +297,18 @@ pub fn go_to_work(w: &mut World, p: PersonId, job: usize, ends: u32) -> bool {
     let Some(site) = w.firms.get(e.firm.ix()).and_then(|f| f.sites.first().copied()) else { return false };
     let place = w.buildings[site.ix()].place;
     let slot = w.slot;
+    // A watch's hands stand where their squad posts them, until the posting or the shift ends (`enforce::post_for`).
+    if crate::enforce::shift_terms(w, e.firm).is_some() {
+        if let Some(post) = crate::enforce::post_for(w, p).filter(|x| x.ix() < w.places.len()) {
+            let walk = w.travel_slots_for(p, w.persons[p.ix()].loc, post);
+            let until = w.persons[p.ix()].legal.post_until.min(ends).max(slot + walk + 1);
+            let slots = until.saturating_sub(slot + walk).clamp(1, CHUNK);
+            w.persons[p.ix()].mind.intent = Intent::Work { firm: e.firm };
+            let doing = if w.is_fork() { String::new() } else { format!("On watch at {}", super::voice::place_label(w, post)) };
+            super::set_out(w, p, post, Plan { activity: Activity::Patrol, slots, doing, arg: e.firm.0 as i64 });
+            return true;
+        }
+    }
     let here = w.persons[p.ix()].loc == place;
     // At the bench already, hungry, with something in the pocket: a bite first.
     if here && errands::snack(w, p) { return true; }

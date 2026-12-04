@@ -10,6 +10,8 @@ use super::plan::{flag, Ctx, COIN_UNITS};
 use super::{set_out, standin, Intent, Mark};
 use crate::codex::{GoodClass, Practice, Venue};
 use crate::economy::{self, Offer, Opening};
+use crate::enforce::Trail;
+use crate::law::Verdict;
 use crate::statute::{Act, Action};
 use crate::types::*;
 
@@ -262,8 +264,7 @@ fn theft_option(w: &World, c: &Ctx, avail: u32, need: Option<(GoodId, f32, f32)>
     if let Some((g, _, _)) = need {
         if let Some(o) = c.need_offer.map(|(firm, place, price)| Offer { firm, place, price }) {
             if serving(w, o.firm, o.place) {
-                let n = w.people_at(o.place).len() as f32;
-                let seen = ((0.25 + 0.08 * n) * watch_at(w, o.place)).min(0.95);
+                let seen = crate::enforce::chance_seen(w, c.p, o.place, Trail::Seen, None);
                 let value = o.price * 2.0;
                 weigh(Errand::Steal { from: Mark::Firm(o.firm), place: o.place, good: Some(g), value }, value, seen, None, o.place);
             }
@@ -282,7 +283,7 @@ fn theft_option(w: &World, c: &Ctx, avail: u32, need: Option<(GoodId, f32, f32)>
             let value = (money * 0.3).min(3.0 * daily) + food_in(w, vh).min(4.0) * economy::market_price(w, need.map(|n| n.0).unwrap_or(GoodId(0))) * 0.5;
             if value < 0.2 * daily { continue; }
             let victim = w.head_of(vh);
-            let seen = (0.12 * watch_at(w, pl) * ward_of_house(w, vh)).min(0.9);
+            let seen = crate::enforce::chance_seen(w, c.p, pl, Trail::Private, victim);
             weigh(Errand::Steal { from: Mark::Household(vh), place: pl, good: None, value }, value, seen, victim, pl);
         }
     }
@@ -292,19 +293,13 @@ fn theft_option(w: &World, c: &Ctx, avail: u32, need: Option<(GoodId, f32, f32)>
         let o = here[(hash01(c.p.0, c.slot, 0x41) * here.len() as f32) as usize % here.len()];
         if o != c.p && w.persons[o.ix()].household != c.hh && w.is_adult(o) {
             let value = (w.households[w.persons[o.ix()].household.ix()].money * 0.08).min(daily);
-            let seen = ((0.3 + 0.02 * here.len() as f32) * watch_at(w, c.loc) * super::wellbeing::ward(w, o, crate::public::PlaceEffect::Watch)).min(0.95);
+            let seen = crate::enforce::chance_seen(w, c.p, c.loc, Trail::Seen, Some(o));
             if value > 0.05 * daily { weigh(Errand::Steal { from: Mark::Person(o), place: c.loc, good: None, value }, value, seen, Some(o), c.loc); }
         }
     }
     best
 }
 
-fn watch_at(w: &World, place: PlaceId) -> f32 {
-    crate::public::effect_at(w, place, crate::public::PlaceEffect::Watch) * (1.0 + 0.15 * w.codex.level(crate::codex::Capability::Watching) as f32)
-}
-fn ward_of_house(w: &World, h: HouseholdId) -> f32 {
-    w.households[h.ix()].members.iter().take(12).map(|m| super::wellbeing::ward(w, *m, crate::public::PlaceEffect::Watch)).fold(1.0, f32::max)
-}
 
 // ------------------------------------------------------------ carrying out
 
@@ -394,21 +389,26 @@ pub fn steal_now(w: &mut World, p: PersonId, from: Mark, good: Option<GoodId>, v
     if let Some(g) = good { act = act.good(g, economy::market_price(w, g), 2.0); }
     if let Mark::Person(o) = from { act = act.other(o); }
     if let Mark::Firm(f) = from { act = act.firm(f); }
-    if !super::acts::lawful(w, p, &act) {
+    // The law first (a forbidden theft that goes ahead is enforcement's to notice, count and follow up).
+    let verdict = crate::law::attempt(w, p, &act);
+    if !verdict.proceeds() {
+        if let Verdict::Refrained(sid) | Verdict::Stopped(sid) = verdict { let slot = w.slot; w.persons[p.ix()].mind.barred = Some((sid, slot)); }
         let fork = w.is_fork();
         if !fork { w.persons[p.ix()].thought = "Not worth it. Not today.".to_string(); }
         return;
     }
-    // Is anyone looking? Staff at a counter, a neighbour across the way, the mark themselves.
-    let n = w.people_at(loc).len() as f32;
-    let seen = match from {
-        Mark::Firm(_) => (0.25 + 0.08 * n) * watch_at(w, loc),
-        Mark::Household(h) => 0.12 * watch_at(w, loc) * ward_of_house(w, h),
-        Mark::Person(o) => (0.3 + 0.02 * n) * watch_at(w, loc) * super::wellbeing::ward(w, o, crate::public::PlaceEffect::Watch),
-    }.min(0.95);
-    crate::enforce::note_theft(w);
-    // Whoever is here sees the disorder, if it is seen (bounded by a constant).
-    let caught = w.rng.chance(seen * 0.6);
+    let forbidden = matches!(verdict, Verdict::Violated(_));
+    let victim = match from {
+        Mark::Person(o) => Some(o),
+        Mark::Household(h) => w.head_of(h),
+        Mark::Firm(f) => w.firms.get(f.ix()).and_then(|f| f.manager),
+    };
+    // Is anyone looking? Staff at a counter, a neighbour across the way, the mark themselves (`enforce` says).
+    let trail = if matches!(from, Mark::Household(_)) { Trail::Private } else { Trail::Seen };
+    let seen = crate::enforce::chance_seen(w, p, loc, trail, victim);
+    // Whoever is here sees the disorder, if it is seen (bounded by a constant). Caught in the act by those about:
+    // shamed and sent off empty-handed (what the law then does is enforcement's).
+    let caught = !forbidden && w.rng.chance(seen * 0.6);
     if w.rng.chance(seen) {
         let here: Vec<PersonId> = w.people_at(loc).iter().copied().take(20).collect();
         for o in here { if o != p { w.persons[o.ix()].felt.disorder += 1.0; super::add_want(w, o, Want::Safety, -2.0); } }
@@ -439,12 +439,15 @@ pub fn steal_now(w: &mut World, p: PersonId, from: Mark, good: Option<GoodId>, v
         }
     };
     if taken <= 0.0 { return; }
+    // A theft no statute forbids is counted where it happened (a forbidden one comes through `law`).
+    if !forbidden { crate::enforce::note_theft_at(w, loc, victim, taken); }
     super::voice::stole(w, p, from, taken);
     robbed(w, from, taken);
 }
 
 /// Someone has been robbed of `value` coins' worth: it is felt by them and their household, and it makes them
-/// feel less safe. Bounded by the household's size.
+/// feel less safe. Bounded by the household's size. (`Felt::victimized` is `enforce`'s to add, for the victim it
+/// names: `note_theft_at`, or the chain for a forbidden theft.)
 fn robbed(w: &mut World, from: Mark, value: f32) {
     let victims: Vec<PersonId> = match from {
         Mark::Person(o) => vec![o],
@@ -454,7 +457,6 @@ fn robbed(w: &mut World, from: Mark, value: f32) {
     for v in victims.into_iter().take(12) {
         let daily = crate::decide::daily_scale(w, v);
         let share = value / daily;
-        w.persons[v.ix()].felt.victimized += value;
         w.persons[v.ix()].mind.robbed += share;
         super::add_want(w, v, Want::Safety, -(8.0 + 12.0 * share.min(3.0)));
         super::voice::was_robbed(w, v, from, value);

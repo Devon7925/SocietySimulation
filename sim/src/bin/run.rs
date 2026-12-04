@@ -17,6 +17,8 @@
 //!
 //! `cargo run --release --bin run -- bench [seed] [population] [days]`
 //!
+//! (`trace-real` and `bench-real` do the same in a town founded by `worldgen`, every module real.)
+//!
 //! The same stand-in town, timed: the cost of a simulated day per person (life is nearly all of it while the
 //! other modules are stubs), and how many times a day each person was woken.
 use society::types::*;
@@ -26,8 +28,10 @@ use std::time::Instant;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
-        Some("trace") => return trace(&args[1..]),
-        Some("bench") => return bench(&args[1..]),
+        Some("trace") => return trace(&args[1..], false),
+        Some("bench") => return bench(&args[1..], false),
+        Some("trace-real") => return trace(&args[1..], true),
+        Some("bench-real") => return bench(&args[1..], true),
         Some("found") => return found(&args[1..]),
         _ => {}
     }
@@ -77,10 +81,16 @@ fn pick_three(w: &World) -> Vec<PersonId> {
     [parent, busy, poor, child].into_iter().flatten().collect()
 }
 
-fn trace(args: &[String]) {
+/// The town to follow: `life`'s stand-in town (its own market and lettings), or one founded by `worldgen` with
+/// every module real (`trace-real`, `bench-real`).
+fn town(seed: u64, population: u32, real: bool) -> World {
+    if real { worldgen::generate(seed, &Settings { population, ..Settings::default() }) } else { life::standin::town(seed, population) }
+}
+
+fn trace(args: &[String], real: bool) {
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (seed, days, population) = (arg(0, 1), arg(1, 2) as u32, arg(2, 600) as u32);
-    let mut w = life::standin::town(seed, population);
+    let mut w = town(seed, population, real);
     println!("{}: seed {seed}, {} people in {} households, {} firms; the codex's custom: rise {:.1}, work {:.1}-{:.1}, sup {:.1}, {} meals, rest days {:?}",
         w.town_name, w.present().len(), w.households.len(), w.firms.len(), w.codex.culture.rise, w.codex.culture.work_from, w.codex.culture.work_to, w.codex.culture.sup, w.codex.culture.meals, w.codex.culture.rest_days.iter().map(|d| w.codex.culture.weekdays.get(*d as usize).cloned().unwrap_or_default()).collect::<Vec<_>>());
     engine::run_days(&mut w, 1);
@@ -100,11 +110,11 @@ fn cpu_ns() -> Option<u64> {
     std::fs::read_to_string("/proc/thread-self/schedstat").ok()?.split_whitespace().next()?.parse().ok()
 }
 
-fn bench(args: &[String]) {
+fn bench(args: &[String], real: bool) {
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (seed, population, days) = (arg(0, 1), arg(1, 2000) as u32, arg(2, 7) as u32);
     let started = Instant::now();
-    let mut w = life::standin::town(seed, population);
+    let mut w = town(seed, population, real);
     println!("{}: seed {seed}, {} people, {} households, {} firms ({:.0} ms to found)", w.town_name, w.present().len(), w.households.len(), w.firms.len(), started.elapsed().as_secs_f64() * 1000.0);
     engine::run_days(&mut w, 1);
     let t = Instant::now();
