@@ -1,425 +1,148 @@
-// One person's life: what they are doing and thinking, what they need, who
-// they live with, what they want and how it is going, and their diary.
-import { h, fill, setText, fmt, syncList, clamp } from '../util.js';
-import { meter, dmeter, scale, kv, section, empty, tabs, button } from '../ui.js';
-import { prefLabel, prefHint, prefPoles, diaryTone, sexWord } from '../words.js';
-import { drawFigure, FLAG } from '../draw.js';
-import { civicChoices } from './civic.js';
+// Following one person: their day, wants, wellbeing, thoughts and diary,
+// household, home and tenure, engagements, friends and kin.
+import { h, put, clear, fmt, bar, section, kv, personLink, hourOf, cap, toast } from '../dom.js';
+import { ACTIVITY_WORDS, keyColour } from '../look.js';
 
-const NEEDS = [
-  ['hunger', 'Fed', (v) => 1 - v / 100],
-  ['energy', 'Rested', (v) => v / 100],
-  ['social', 'Company', (v) => v / 100],
-  ['fun', 'Fun', (v) => v / 100],
-  ['health', 'Health', (v) => v / 100],
-];
-const needTone = (x) => (x < 0.25 ? 'bad' : x < 0.5 ? 'warn' : 'good');
+const TENURE = { owner: 'owns their home', renter: 'rents their home', guest: 'staying as guests', lodger: 'lodging by the night', rough: 'sleeping rough' };
 
-export class PersonPanel {
-  constructor(app, id) {
-    this.app = app;
-    this.id = id;
-    this.data = null;
-    this.diarySig = '';
-    this._build();
-    this.offs = [
-      app.events.on('tick', () => this.refresh()),
-      app.events.on('changed', () => this.refresh()),
-      app.events.on('frame', (f) => this._live(f)),
-      app.events.on('follow', () => this._syncFollow()),
-    ];
-    this.refresh();
+export async function render(app, el, id) {
+  put(clear(el), h('p.empty', 'Looking…'));
+  await update(app, el, id, null, true);
+}
+
+export async function update(app, el, id, frame, first = false) {
+  const p = await app.client.try({ cmd: 'person', id });
+  if (!app.inspecting || app.inspecting.kind !== 'person' || app.inspecting.id !== id) return;
+  if (!p) { put(clear(el), h('p.empty', 'Nobody by that number.')); return; }
+  const scroll = el.scrollTop;
+  put(clear(el), view(app, p));
+  if (!first) el.scrollTop = scroll;
+}
+
+function view(app, p) {
+  const coin = app.coin();
+  const following = app.map.following === p.id;
+  const possessing = app.frame && app.frame.possessing === p.id;
+  const act = p.activity ? (typeof p.activity === 'string' ? p.activity : Object.keys(p.activity)[0]) : 'idle';
+  const actName = (act || 'idle').toLowerCase();
+  const key = actName === 'practice' ? 'p:' + ((app.map.practiceWant || [])[p.activity.practice] || 'other') : actName;
+  const head = h('header.insp-head',
+    h('div.insp-title', h('h2', p.name), h('div.sub', `${Math.floor(p.age)} · ${p.sex}${p.immigrant ? ' · came from elsewhere' : ''}${!p.alive ? ' · dead' : !p.present ? ' · gone from the town' : ''}`)),
+    h('div.insp-actions',
+      h('button.btn' + (following ? '.on' : ''), { type: 'button', title: 'Keep the camera on them', on: { click: () => { app.follow(following ? null : p.id); app.showPerson(p.id); } } }, following ? 'Following' : 'Follow'),
+      p.is_child || possessing ? null : h('button.btn', { type: 'button', title: 'Live as this person: you vote, stand and propose as they may', on: { click: async () => {
+        try { await app.client.call({ cmd: 'possess', id: p.id }); app.possessName = p.name; toast(`You are now ${p.name}.`); app.showPerson(p.id); } catch (e) { toast(e.message, 'bad'); }
+      } } }, 'Live as them')),
+  );
+  const now = h('div.now',
+    h('span.dot', { style: { background: keyColour(key) } }),
+    h('div', h('b', p.doing || cap(ACTIVITY_WORDS[actName] || actName)), h('div.sub', p.travel ? `walking, from ${app.st.places[p.travel.from]?.name || '?'} to ${app.st.places[p.travel.to]?.name || '?'}` : `at `, p.travel ? null : h('a', { href: '#', on: { click: (e) => { e.preventDefault(); app.goToPlace(p.place.id); app.showPlace(p.place.id); } } }, p.place.name))),
+  );
+  const thought = p.thought ? h('blockquote.thought', `“${p.thought}”`) : null;
+  return h('div.person',
+    head, now, thought,
+    section('Their day', dayStrip(app, p)),
+    section('Wants', h('div.wants', Object.entries(p.wants).map(([k, v]) => h('div.want', h('span.wl', k), bar(v / 100, { colour: v < 25 ? 'var(--neg)' : v < 50 ? 'var(--warn)' : 'var(--good)', width: 120 }), h('span.wv', fmt(v, 0)))))),
+    section('Wellbeing', h('div.wb-total', h('b', fmt(p.wellbeing.total, 1)), h('span.sub', ' overall')), parts(p.wellbeing.parts)),
+    section('Household', household(app, p, coin)),
+    section('Work', work(app, p, coin)),
+    section('Kin and friends', kin(app, p)),
+    civic(app, p),
+    section('Diary', h('ol.diary', p.diary.slice(0, 40).map((d) => h('li', h('span.when', app.when(d.slot)), h('span.kind.k-' + d.kind, d.kind), d.text)))),
+    section('Character', prefs(p)),
+  );
+}
+
+/** A day of 96 slots: engagements that fall today, gigs, and what the diary says happened, with the present marked. */
+function dayStrip(app, p) {
+  const W = 360, H = 46;
+  const c = h('canvas.daystrip', { width: W * 2, height: H * 2, style: { width: W + 'px', height: H + 'px' } });
+  const ctx = c.getContext('2d');
+  ctx.scale(2, 2);
+  ctx.fillStyle = '#20201e'; ctx.fillRect(0, 12, W, 18);
+  const x = (slot) => (slot / 96) * W;
+  const rise = app.codex.culture.rise ?? 6, sup = app.codex.culture.sup ?? 18;
+  ctx.fillStyle = 'rgba(88,102,168,0.35)';
+  ctx.fillRect(0, 12, x(rise * 4), 18); ctx.fillRect(x((sup + 4) * 4), 12, W - x((sup + 4) * 4), 18);
+  for (const s of p.schedule) {
+    if (!s.today) continue;
+    ctx.fillStyle = s.kind === 'casual' ? '#8ad65a' : s.kind === 'seasonal' ? '#3fae8a' : '#4fc47a';
+    const a = x(s.from), b = x(s.from + s.slots);
+    if (b <= W) ctx.fillRect(a, 14, b - a, 14); else { ctx.fillRect(a, 14, W - a, 14); ctx.fillRect(0, 14, b - W, 14); }
   }
+  const today = Math.floor(p.slot / 96);
+  for (const g of p.gigs) { if (g.day !== today) continue; ctx.fillStyle = '#c8f07a'; ctx.fillRect(x(g.from), 14, x(g.slots), 14); }
+  for (const d of p.today) { ctx.fillStyle = '#e6d25a'; ctx.fillRect(x(d.slot % 96) - 1, 8, 2, 26); }
+  ctx.fillStyle = '#f0efec'; const nx = x(p.slot % 96); ctx.beginPath(); ctx.moveTo(nx - 4, 4); ctx.lineTo(nx + 4, 4); ctx.lineTo(nx, 11); ctx.fill(); ctx.fillRect(nx - 0.5, 11, 1, 20);
+  ctx.fillStyle = '#8f8d86'; ctx.font = '9px system-ui'; ctx.textAlign = 'center';
+  for (let hr = 0; hr <= 24; hr += 6) ctx.fillText(String(hr).padStart(2, '0'), Math.min(W - 6, Math.max(6, x(hr * 4))), 42);
+  const notes = p.today.map((d) => h('li', h('span.when', hourOf(d.slot % 96)), d.text));
+  const jobs = p.schedule.filter((s) => s.today).map((s) => `${hourOf(s.from)}–${hourOf((s.from + s.slots) % 96)} ${s.kind} work`);
+  return h('div', c, h('div.sub', jobs.length ? `Today: ${jobs.join('; ')}.` : p.is_child ? 'A child: no engagements.' : 'No work falls today.'), notes.length ? h('ol.diary.today', notes) : null);
+}
 
-  destroy() { for (const off of this.offs) off(); }
+function parts(partsObj) {
+  const entries = Object.entries(partsObj);
+  const max = Math.max(1e-6, ...entries.map(([, v]) => Math.abs(v)));
+  return h('div.parts', entries.map(([k, v]) => h('div.part', h('span.wl', k), bar(v / max, { signed: true, width: 110 }), h('span.wv', fmt(v, 1)))));
+}
 
-  _build() {
-    const app = this.app;
-    this.portrait = h('canvas', { class: 'portrait', width: 112, height: 112 });
-    this.nameEl = h('h2', { class: 'insp-name' });
-    this.subEl = h('div', { class: 'insp-sub' });
-    this.badges = h('div', { class: 'badges' });
-    this.followBtn = button('Follow', () => app.setFollow(!app.following, true), 'small');
-    this.liveBtn = button('Live as this person', () => this._possess(), 'small', 'Give up watching from above and live as this townsperson, with their rights and no others');
-    this.doingEl = h('div', { class: 'doing' });
-    this.thoughtEl = h('blockquote', { class: 'thought' });
-    this.whereEl = h('div', { class: 'where' });
-    this.withEl = h('div', { class: 'where with' });
-    this.purseEl = h('div', { class: 'where purse' });
-    this.needEls = NEEDS.map(([key, label]) => {
-      const m = meter(0, 'good');
-      return { key, m, el: h('div', { class: 'need', title: label }, h('span', { class: 'need-label', text: label }), m) };
-    });
-    this.gone = h('div', { class: 'gone', hidden: true });
+function household(app, p, coin) {
+  const hh = p.household;
+  const home = hh.home;
+  return h('div',
+    kv([
+      ['Household', hh.name],
+      ['Housing', h('span.tenure.t-' + p.tenure, TENURE[p.tenure] || p.tenure)],
+      home ? ['Home', h('a', { href: '#', on: { click: (e) => { e.preventDefault(); app.goToPlace(home.place); app.showPlace(home.place); } } }, home.name), ` (${home.district})`] : null,
+      ['Purse', `${fmt(hh.money)} ${coin}`], ['Wealth', `${fmt(hh.wealth)} (rank ${hh.rank})`],
+      hh.deposits ? ['Deposits', fmt(hh.deposits)] : null,
+      hh.guests.length ? ['Guests', `${hh.guests.length} household${hh.guests.length > 1 ? 's' : ''}`] : null,
+      hh.buildings.length ? ['Owns', `${hh.buildings.length} building${hh.buildings.length > 1 ? 's' : ''}, ${hh.parcels.length} plot${hh.parcels.length > 1 ? 's' : ''}`] : null,
+      hh.firms.length ? ['Shares in', `${hh.firms.length} firm${hh.firms.length > 1 ? 's' : ''}`] : null,
+    ]),
+    h('div.members', hh.members.map((m) => h('span.member', personLink(app, m), ` ${m.age}`))),
+    hh.stock.length ? h('div.stock', hh.stock.slice(0, 12).map((s) => h('span.chip', `${s.name} ${fmt(s.quantity, 1)}`))) : null,
+  );
+}
 
-    const head = h('header', { class: 'insp-head' },
-      h('div', { class: 'insp-id' }, this.portrait, h('div', { class: 'insp-titles' }, this.nameEl, this.subEl, this.badges)),
-      h('button', { class: 'icon-btn', type: 'button', title: 'Close', 'aria-label': 'Close', onclick: () => app.select(null) }, '✕'));
-    const now = h('div', { class: 'now' },
-      this.gone,
-      h('div', { class: 'now-label', text: 'Right now' }),
-      this.doingEl, this.thoughtEl, this.whereEl, this.withEl, this.purseEl,
-      h('div', { class: 'needs' }, this.needEls.map((n) => n.el)),
-      h('div', { class: 'insp-actions' }, this.followBtn, this.liveBtn));
+function work(app, p, coin) {
+  if (!p.jobs.length && !p.gigs.length) return h('p.empty', p.is_child ? 'A child.' : 'No engagements: idle, or living otherwise.');
+  const rows = p.jobs.map((j) => h('li.job',
+    h('div', h('a', { href: '#', on: { click: (e) => { e.preventDefault(); app.showFirm(j.firm); } } }, j.firm_name || `firm ${j.firm}`), j.owner ? h('span.badge', 'own firm') : null),
+    h('div.sub', `${j.role} (${j.craft}) · ${fmt(j.wage, 2)} ${coin}/h · ${j.terms.terms || ''} · ${fmt(j.hours_per_week, 0)} h/week · since day ${j.since + 1}`)));
+  const gigs = p.gigs.map((g) => h('li.job', h('div', `Gig: ${g.craft} at ${g.place_name}`), h('div.sub', `day ${g.day + 1}, ${hourOf(g.from)}, ${g.slots / 4} h, pays ${fmt(g.pay)}`)));
+  const skills = p.skills.filter((s) => s.mastery > 0.05).sort((a, b) => b.mastery - a.mastery).slice(0, 6);
+  return h('div', h('ul.jobs', rows, gigs), skills.length ? h('div.sub', 'Skills: ', skills.map((s) => `${s.craft} ${Math.round(s.mastery * 100)}%`).join(', ')) : null,
+    h('div.sub', `Income about ${fmt(p.income.avg, 1)} ${coin} a day${p.income.unearned_avg > 0.05 ? ` (${fmt(p.income.unearned_avg, 1)} unearned)` : ''}; today so far: wages ${fmt(p.income.wage, 1)}, other ${fmt(p.income.profit + p.income.rent + p.income.interest + p.income.transfer + p.income.other, 1)}, tax ${fmt(p.income.tax, 1)} · schooling ${pct0(p.education)}`));
+}
+const pct0 = (x) => `${Math.round((x || 0) * 100)}%`;
 
-    this.tabs = tabs([
-      { id: 'diary', label: 'Diary', build: (el) => this._buildDiary(el) },
-      { id: 'mind', label: 'Wellbeing', build: (el) => this._buildMind(el) },
-      { id: 'means', label: 'Home & work', build: (el) => { this.meansEl = el; } },
-      { id: 'ties', label: 'People', build: (el) => { this.tiesEl = el; } },
-      { id: 'law', label: 'Law', build: (el) => { this.lawEl = el; } },
-    ], { onShow: () => this._render(), initial: app._personTab || 'diary' });
-    this.tabs.bar.addEventListener('click', () => { app._personTab = this.tabs.current(); });
-    this.el = h('div', { class: 'insp person-panel' }, head, now, this.tabs.el);
-  }
+function kin(app, p) {
+  const rel = (label, r) => (r ? h('li', h('span.rel', label), personLink(app, r), r.alive ? '' : ' (dead)') : null);
+  return h('ul.kin',
+    rel('spouse', p.spouse), rel('mother', p.mother), rel('father', p.father),
+    p.children.map((c) => rel(`child, ${c.age}`, c)),
+    p.friends.map((f) => h('li', h('span.rel', 'friend'), personLink(app, f), ' ', bar(f.affinity, { width: 50 }))),
+  );
+}
 
-  refresh() {
-    const r = this.app.ask({ cmd: 'person', id: this.id });
-    if (!r.ok) {
-      this.gone.hidden = false;
-      setText(this.gone, `Nothing can be shown for this person: ${r.error}`);
-      return;
-    }
-    this.data = r;
-    this._render();
-  }
+function civic(app, p) {
+  const bits = [];
+  if (p.offices.length) bits.push(['Offices', p.offices.join(', ')]);
+  if (p.bodies.length) bits.push(['Seats', p.bodies.join(', ')]);
+  if (p.party) bits.push(['Party', p.party]);
+  if (p.statuses.length) bits.push(['Statuses', p.statuses.join(', ')]);
+  if (p.convictions) bits.push(['Convictions', String(p.convictions)]);
+  if (p.protesting) bits.push(['Now', 'out in protest']);
+  if (p.rebelling) bits.push(['Now', 'in revolt']);
+  bits.push(['Trust in government', pct0(p.trust)]);
+  const ops = p.opinions.slice(0, 8).map((o) => h('div.part', h('span.wl', o.title), bar(o.opinion, { signed: true, width: 90 })));
+  return section('In public life', kv(bits), ops.length ? h('div.parts', h('div.sub', 'What they think of the laws:'), ops) : null);
+}
 
-  /** Between full refreshes, the frame carries the essentials for the person being watched. */
-  _live(frame) {
-    const f = frame && frame.follow;
-    if (!f || f.id !== this.id || !this.data || !f.alive || !f.present) return;
-    this._now(f.doing, f.thought, f.place, f.needs, f.money);
-  }
-
-  /**
-   * Where they are, or where they are bound; who is with them; what is in the purse.
-   * Read from the map itself, so it keeps step with what the player sees.
-   */
-  _around(placeName, money) {
-    const app = this.app, view = app.view;
-    const me = view.people.get(this.id);
-    const walkingTo = me && me.walk ? view.town.places.get(me.walk.to) : null;
-    const key = walkingTo ? `to:${walkingTo.id}` : `at:${placeName}`;
-    if (key !== this._whereKey) {
-      this._whereKey = key;
-      if (walkingTo) fill(this.whereEl, 'On the way to ', app.placeLink(walkingTo.id, walkingTo.name));
-      else {
-        const d = this.data;
-        const pl = d && d.place && d.place.name === placeName ? d.place : app.placeNamed(placeName);
-        fill(this.whereEl, placeName ? 'At ' : '', pl ? app.placeLink(pl.id, placeName) : placeName || '');
-      }
-    }
-    // Company: others standing in the same place.
-    const with_ = [];
-    if (me && !me.walk) for (const p of view.order) if (p.id !== this.id && !p.walk && p.at === me.at) with_.push(p.id);
-    with_.sort((a, b) => a - b);
-    const wkey = (me ? (me.walk ? 'w' : 'h') : 'x') + with_.join(',');
-    if (wkey !== this._withKey) {
-      this._withKey = wkey;
-      if (!me || me.walk) fill(this.withEl, me ? 'Walking.' : '');
-      else if (!with_.length) fill(this.withEl, 'Alone here.');
-      else {
-        const shown = with_.slice(0, 5);
-        fill(this.withEl, 'With ', shown.map((id, i) => [i ? ', ' : '', app.personLink(id)]), with_.length > shown.length ? ` and ${with_.length - shown.length} more` : '');
-      }
-    }
-    if (money != null) setText(this.purseEl, `Household purse: ${fmt.coins(money)}`);
-  }
-
-  _now(doing, thought, placeName, needs, money) {
-    setText(this.doingEl, doing || '…');
-    setText(this.thoughtEl, thought ? `“${thought}”` : '');
-    this.thoughtEl.hidden = !thought;
-    if (needs) {
-      for (const n of this.needEls) {
-        const def = NEEDS.find((d) => d[0] === n.key);
-        const x = clamp(def[2](needs[n.key] ?? 0), 0, 1);
-        n.m.update(x, needTone(x));
-        n.el.title = `${def[1]}: ${Math.round(x * 100)} out of 100`;
-      }
-    }
-    this._around(placeName, money);
-  }
-
-  _syncFollow() {
-    const app = this.app;
-    const here = app.view.people.has(this.id);
-    this.followBtn.hidden = !here;
-    setText(this.followBtn, app.following ? 'Stop following' : 'Follow');
-    this.followBtn.classList.toggle('on', app.following);
-  }
-
-  _render() {
-    const d = this.data;
-    if (!d) return;
-    const app = this.app;
-    const age = Math.floor(d.age);
-    setText(this.nameEl, d.name);
-    const isChild = Boolean(d.is_child);
-    const work = d.job ? `${d.job.role}${d.job.owner ? ' and owner' : ''} at ${d.job.firm_name}` : isChild ? (d.enrolled ? 'at school' : 'child') : 'no work';
-    setText(this.subEl, `${age}, ${sexWord(d.sex, d.is_child)} · ${work}`);
-    this._portrait(d);
-    // Badges.
-    const badges = [];
-    const me = app.frame && app.frame.possessing === d.id;
-    if (me) badges.push(['you', 'You are living as this person']);
-    for (const o of d.offices || []) badges.push(['office', o]);
-    for (const b of d.bodies || []) badges.push(['office', `Member of the ${b}`]);
-    for (const s of d.statuses || []) badges.push(['status', s.replace(/_/g, ' ')]);
-    if (d.protesting) badges.push(['alarm', 'Protesting']);
-    if (d.rebelling) badges.push(['alarm', 'In revolt']);
-    if (d.jailed_until != null) badges.push(['alarm', 'In jail']);
-    if (d.immigrant) badges.push(['plain', 'Newcomer']);
-    syncList(this.badges, badges, (b) => b.join(':'), (b) => h('span', { class: `badge ${b[0]}`, text: b[1] }));
-    // Presence.
-    const away = !d.alive || !d.present;
-    this.gone.hidden = !away;
-    if (away) setText(this.gone, !d.alive ? `${d.first_name || d.name} has died.` : `${d.first_name || d.name} has left the town.`);
-    this.el.classList.toggle('away', away);
-    if (away) { this._whereKey = ''; this._withKey = ''; }
-    this._now(away ? (d.alive ? 'Gone from the town' : 'Dead') : d.doing, away ? '' : d.thought, away ? '' : d.place ? d.place.name : '', d.needs, d.household ? d.household.money : null);
-    this._syncFollow();
-    this.liveBtn.hidden = !(app.frame && !app.frame.in_office && !me && !d.is_child && !away);
-
-    const tab = this.tabs.current();
-    if (tab === 'diary') this._diary(d);
-    else if (tab === 'mind') this._mind(d);
-    else if (tab === 'means' && this.meansEl) this._means(d);
-    else if (tab === 'ties' && this.tiesEl) this._ties(d);
-    else if (tab === 'law' && this.lawEl) this._law(d);
-  }
-
-  _portrait(d) {
-    let flags = 0;
-    if (d.is_child) flags |= FLAG.CHILD;
-    if (d.sex === 'female') flags |= FLAG.FEMALE;
-    if (d.job && d.job.role === 'enforcer') flags |= FLAG.ENFORCER;
-    if (d.protesting) flags |= FLAG.PROTEST;
-    if (d.rebelling) flags |= FLAG.REBEL;
-    if (d.jailed_until != null) flags |= FLAG.JAILED;
-    const live = this.app.view.people.get(d.id);
-    if (live) flags = live.flags | (flags & (FLAG.PROTEST | FLAG.REBEL | FLAG.JAILED));
-    const key = `${d.id}:${flags}`;
-    if (key === this._portraitKey) return;
-    this._portraitKey = key;
-    const ctx = this.portrait.getContext('2d');
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, 112, 112);
-    ctx.setTransform(2, 0, 0, 2, 0, 0);
-    drawFigure(ctx, flags & (FLAG.PROTEST | FLAG.REBEL) ? 22 : 28, 50, 46, { id: d.id, flags, asleep: false, moving: false, phase: 0 });
-  }
-
-  // ------------------------------------------------------------ diary
-
-  _buildDiary(el) {
-    this.diaryEl = h('div', { class: 'diary' });
-    el.append(this.diaryEl);
-  }
-
-  _diary(d) {
-    const entries = d.diary || [];
-    const cal = this.app.cal;
-    const today = this.app.frame ? this.app.frame.day : 0;
-    const sig = `${today}:${entries.length}:${entries.length ? entries[0].slot + entries[0].text : ''}`;
-    if (sig === this.diarySig) return;
-    this.diarySig = sig;
-    if (!entries.length) {
-      fill(this.diaryEl, empty(d.is_child && d.age < 5 ? 'Too young to keep a diary.' : 'Nothing written yet. The diary fills as their days go by.'));
-      return;
-    }
-    // Newest first, grouped by day.
-    const days = [];
-    for (const e of entries) {
-      const day = cal.day(e.slot);
-      let g = days[days.length - 1];
-      if (!g || g.day !== day) { g = { day, items: [] }; days.push(g); }
-      g.items.push(e);
-    }
-    syncList(this.diaryEl, days, (g) => g.day,
-      () => h('section', { class: 'diary-day' }, h('h4', { class: 'diary-date' }), h('ol', { class: 'diary-list' })),
-      (node, g) => {
-        setText(node.firstChild, cal.relDay(g.day, today));
-        syncList(node.lastChild, g.items, (e) => `${e.slot}:${e.text}`, (e) => h('li', { class: `diary-item ${diaryTone(e.kind)}${this._diaryShown ? ' fresh' : ''}` },
-          h('time', { class: 'diary-time', text: cal.clock(e.slot) }),
-          h('span', { class: 'diary-dot', title: e.kind }),
-          h('span', { class: 'diary-text', text: e.text })));
-      });
-    this._diaryShown = true;
-  }
-
-  // -------------------------------------------------------- wellbeing
-
-  _buildMind(el) {
-    this.totalMeter = dmeter(0);
-    this.totalValue = h('span', { class: 'big-value' });
-    this.partRows = new Map();
-    this.partsEl = h('div', { class: 'parts' },
-      h('div', { class: 'parts-head' }, h('span', { text: 'Part of life' }), h('span', { text: 'How it is going' }), h('span', { text: 'How much they care' })));
-    this.tempEl = h('div', { class: 'temper' });
-    this.tempRows = new Map();
-    el.append(
-      section('Wellbeing overall',
-        h('div', { class: 'total-row' }, this.totalMeter, this.totalValue),
-        h('p', { class: 'hint', text: 'Each part of life below runs from −1 (going badly) to +1 (going well). Overall wellbeing weighs each part by how much this person cares about it.' })),
-      section('The ten parts', this.partsEl),
-      section('Temperament',
-        this.tempEl,
-        h('p', { class: 'hint', text: 'How they decide. Everything this person wants — a job, a drink, an office, a law — follows from these sixteen numbers and their circumstances.' })));
-  }
-
-  _mind(d) {
-    const wb = d.wellbeing || {};
-    this.totalMeter.update(wb.total || 0);
-    setText(this.totalValue, fmt.signed(wb.total || 0));
-    const parts = wb.parts || {};
-    const prefs = d.prefs || {};
-    // The simulation's own order (comfort first), not the alphabet.
-    const order = (this.app.statics && this.app.statics.prefs) || [];
-    const rank = (n) => { const i = order.indexOf(n); return i < 0 ? 99 : i; };
-    for (const name of Object.keys(parts).sort((a, b) => rank(a) - rank(b))) {
-      let row = this.partRows.get(name);
-      if (!row) {
-        row = { bar: dmeter(0), value: h('span', { class: 'part-value' }), care: meter(0, 'care') };
-        row.el = h('div', { class: 'part', title: prefHint(name) },
-          h('span', { class: 'part-name', text: prefLabel(name) }),
-          h('span', { class: 'part-how' }, row.bar, row.value),
-          h('span', { class: 'part-care' }, row.care));
-        this.partRows.set(name, row);
-        this.partsEl.append(row.el);
-      }
-      row.bar.update(parts[name]);
-      setText(row.value, fmt.signed(parts[name], 2));
-      row.care.update(prefs[name] ?? 0);
-      row.care.title = `Cares ${Math.round((prefs[name] ?? 0) * 100)} out of 100`;
-    }
-    for (const name of Object.keys(prefs).sort((a, b) => rank(a) - rank(b))) {
-      if (name in parts) continue;
-      let row = this.tempRows.get(name);
-      if (!row) {
-        const [lo, hi] = prefPoles(name);
-        row = { s: scale(0.5, lo, hi) };
-        row.el = h('div', { class: 'temper-row', title: prefHint(name) },
-          h('span', { class: 'temper-name', text: prefLabel(name) }),
-          h('span', { class: 'temper-lo', text: lo }), row.s, h('span', { class: 'temper-hi', text: hi }));
-        this.tempRows.set(name, row);
-        this.tempEl.append(row.el);
-      }
-      row.s.update(prefs[name]);
-    }
-  }
-
-  // ------------------------------------------------------ home & work
-
-  _means(d) {
-    const app = this.app;
-    const hh = d.household || {};
-    const home = hh.home;
-    const stock = hh.stock || [];
-    const goods = (app.statics && app.statics.goods) || [];
-    const stockText = goods.map((g, i) => `${fmt.num(stock[i] || 0, 1)} ${g}`).join(' · ');
-    const members = (hh.members || []).map((m) => h('li', null, m.id === d.id ? h('span', { text: `${m.name} (${m.age})` }) : app.personLink(m.id, m.name), m.id === d.id ? null : h('span', { class: 'muted', text: ` ${m.age}` })));
-    const job = d.job;
-    const firmPlace = job && job.place != null ? app.placeById(job.place) : null;
-    const inc = d.income || {};
-    const incomeRows = [['Wages', inc.wage], ['Profit', inc.profit], ['Rent received', inc.rent], ['Payments from the treasury', inc.transfer], ['Other', inc.other], ['Tax paid', inc.tax ? -inc.tax : 0]]
-      .filter((r) => r[1]).map((r) => [r[0], fmt.coins(r[1])]);
-    const sig = JSON.stringify([hh, job, inc, d.education, d.skill, d.enrolled]);
-    if (sig === this._meansSig) return;
-    this._meansSig = sig;
-    fill(this.meansEl,
-      section(`The ${hh.name || ''} household`,
-        kv([
-          ['Home', home ? h('span', null, app.placeLink(home.id, home.name), `, ${home.ward}`) : 'None: they are homeless'],
-          ['Tenure', home ? (home.rented ? `Rented at ${fmt.perDay(home.rent)}` : 'They own it') : null],
-          ['Rent unpaid', hh.arrears > 0 ? `${fmt.num(hh.arrears, 1)} days behind` : null],
-          ['Purse', fmt.coins(hh.money)],
-          ['Wealth', h('span', null, fmt.coins(hh.wealth), h('span', { class: 'muted', text: hh.rank ? ` · ${fmt.ordinal(hh.rank)} richest household` : '' }))],
-          ['In the larder', stockText || null],
-        ]),
-        h('div', { class: 'sub-title', text: 'Lives with' }),
-        members.length ? h('ul', { class: 'people-list' }, members) : empty('Nobody.')),
-      section('Work and pay',
-        job ? kv([
-          ['Work', h('span', null, `${job.role[0].toUpperCase()}${job.role.slice(1)} at `, firmPlace ? app.placeLink(firmPlace.id, job.firm_name) : job.firm_name)],
-          ['Position', job.owner ? 'Owner: lives on what the business makes' : 'Employee'],
-          ['Wage', job.owner && !job.wage ? null : fmt.perDay(job.wage)],
-          ['Since', app.cal.dayLabel(job.since_day).toLowerCase()],
-        ]) : empty(d.is_child ? (d.enrolled ? 'A child, enrolled at school.' : 'A child, not at school.') : 'No work at present.'),
-        kv([
-          ['Usual income', inc.avg != null ? fmt.perDay(inc.avg) : null],
-          ['Not from work', inc.unearned_avg > 0.05 ? fmt.perDay(inc.unearned_avg) : null],
-        ]),
-        incomeRows.length ? h('div', null, h('div', { class: 'sub-title', text: 'Today' }), kv(incomeRows)) : null,
-        h('div', { class: 'bars2' },
-          h('div', { class: 'bar-row' }, h('span', { text: 'Schooling' }), meter(d.education || 0, 'care')),
-          h('div', { class: 'bar-row' }, h('span', { text: 'Skill at work' }), meter(d.skill || 0, 'care')))));
-  }
-
-  // ----------------------------------------------------------- people
-
-  _ties(d) {
-    const app = this.app;
-    const sig = JSON.stringify([d.spouse, d.mother, d.father, d.children, d.friends]);
-    if (sig === this._tiesSig) return;
-    this._tiesSig = sig;
-    const rel = (label, r) => (r ? [label, h('span', null, app.personLink(r.id, r.name), r.alive === false ? h('span', { class: 'muted', text: ' (dead)' }) : null)] : null);
-    const kin = [rel(d.sex === 'female' ? 'Husband' : 'Wife', d.spouse), rel('Mother', d.mother), rel('Father', d.father)].filter(Boolean);
-    const kids = (d.children || []).map((c) => h('li', null, app.personLink(c.id, c.name), h('span', { class: 'muted', text: c.alive === false ? ' (dead)' : ` ${c.age}` })));
-    const friends = (d.friends || []).map((f) => h('li', { class: 'friend' }, app.personLink(f.id, f.name), meter(f.affinity, 'care')));
-    fill(this.tiesEl,
-      section('Family',
-        kin.length ? kv(kin) : null,
-        kids.length ? h('div', null, h('div', { class: 'sub-title', text: 'Children' }), h('ul', { class: 'people-list' }, kids)) : null,
-        !kin.length && !kids.length ? empty('No close kin in the town.') : null),
-      section('Friends',
-        friends.length ? h('ul', { class: 'people-list friends' }, friends) : empty('No friends to speak of.'),
-        friends.length ? h('p', { class: 'hint', text: 'The bar shows how close they are. A person’s sense of community follows how their friends are faring.' }) : null));
-  }
-
-  // -------------------------------------------------------------- law
-
-  _law(d) {
-    const app = this.app, cal = app.cal;
-    const me = app.frame && app.frame.possessing === d.id;
-    const sig = JSON.stringify([d.scores, d.trust, d.convictions, d.jailed_until, d.statuses, d.offices, d.bodies, d.opinions, d.protesting, d.rebelling, d.sterile, me, me ? app.gov && app.gov.player : 0, me ? (app.gov && app.gov.bills || []).map((b) => [b.id, b.state, b.you_may_vote]) : 0]);
-    if (sig === this._lawSig) return;
-    this._lawSig = sig;
-    const ops = (d.opinions || []).slice().sort((a, b) => Number(b.active) - Number(a.active) || a.title.localeCompare(b.title));
-    fill(this.lawEl,
-      me ? section('Your choices as this person', civicChoices(app)) : null,
-      section('Standing with the government',
-        h('div', { class: 'bar-row wide' }, h('span', { text: 'Trust in the government' }), meter(d.trust || 0, 'care'), h('span', { class: 'bar-num', text: fmt.pct(d.trust || 0) })),
-        kv([
-          ['Offices', (d.offices || []).join(', ') || 'None'],
-          ['Sits on', (d.bodies || []).join(', ') || null],
-          ['Legal standing', (d.statuses || []).map((s) => s.replace(/_/g, ' ')).join(', ') || 'No special status'],
-          ['Convictions', d.convictions ? String(d.convictions) : 'None'],
-          ['In jail', d.jailed_until != null ? `until ${cal.moment(d.jailed_until)}` : null],
-          ['In the streets', d.rebelling ? 'In open revolt' : d.protesting ? 'Protesting' : null],
-          ['Barred from having children', d.sterile ? 'Yes' : null],
-        ])),
-      (d.scores || []).length ? section('Official assessments',
-        h('div', { class: 'opinions' }, d.scores.map((s) => h('div', { class: 'opinion' },
-          h('span', { class: 'opinion-title' }, String(s.assessment).replace(/_/g, ' '), h('span', { class: 'muted', text: ` · examined on day ${s.day + 1}` })),
-          meter(s.score, 'care'),
-          h('span', { class: 'part-value', text: `${Math.round(s.score * 100)}` })))),
-        h('p', { class: 'hint', text: 'What the clerks wrote down, out of 100. It is the state’s guess at what this person is like, and statutes may act on it; it is not the truth.' })) : null,
-      section('What they make of the laws',
-        ops.length ? h('div', { class: 'opinions' }, ops.map((o) => h('div', { class: 'opinion' },
-          h('span', { class: 'opinion-title' }, o.title, o.active ? null : h('span', { class: 'badge plain', text: 'proposed' })),
-          dmeter(o.opinion),
-          h('span', { class: 'part-value', text: fmt.signed(o.opinion, 2) }))))
-          : empty('No views recorded yet. People form a view of each law in force and each bill put forward.'),
-        ops.length ? h('p', { class: 'hint', text: 'From −1 (strongly against) to +1 (strongly for).' }) : null));
-  }
-
-  async _possess() {
-    const app = this.app;
-    const r = app.ask({ cmd: 'possess', id: this.id });
-    if (!r.ok) { app.toast(`You cannot live as this person: ${r.error}`, 'bad'); return; }
-    app.changed();
-    if (r.possessing !== this.id) { app.toast('The simulation did not put you in this person’s place.', 'warn'); return; }
-    app.toast(`You are now living as ${this.data ? this.data.name : 'this person'}. Their civic choices are under the Law tab here, and in Government.`, 'good');
-    this.tabs.show('law');
-  }
+function prefs(p) {
+  const e = Object.entries(p.prefs);
+  // Preferences run 0..1 about a middle of 0.5: shown as how far each leans, and which way.
+  return h('div.parts', e.map(([k, v]) => h('div.part', h('span.wl', k), bar((v - 0.5) * 2, { signed: true, width: 110 }), h('span.wv', fmt(v, 2)))));
 }

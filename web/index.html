@@ -11,15 +11,15 @@
   <div id="app">
     <header id="topbar">
       <div class="when">
-        <canvas id="dial" width="72" height="72" aria-hidden="true"></canvas>
         <div class="when-text">
           <div class="when-town" id="town-name">&nbsp;</div>
           <div class="when-date" id="date">&nbsp;</div>
         </div>
-        <div class="when-clock" id="clock" aria-live="off">--:--</div>
+        <div class="when-clock" id="clock">--:--</div>
       </div>
       <div class="speeds" id="speeds" role="group" aria-label="Speed of time"></div>
       <div class="stats" id="stats" aria-label="The town at a glance"></div>
+      <div class="perf" id="perf" title="Simulation and drawing times"></div>
       <button class="power" id="power" type="button" title="Your position in the town"></button>
     </header>
 
@@ -27,15 +27,10 @@
 
     <main id="stage">
       <canvas id="map" aria-label="The town"></canvas>
-      <div id="map-ui">
-        <div id="follow-chip" hidden></div>
-        <div id="pending-chip" hidden></div>
-        <div id="hover-tip" hidden></div>
-        <div id="ticker" hidden></div>
-        <div id="map-tools"></div>
-        <div id="legend" hidden></div>
-        <div id="fast-note" hidden>Time is racing: movement is not being drawn.</div>
-      </div>
+      <div id="map-tools"></div>
+      <div id="legend"></div>
+      <div id="hover-tip" hidden></div>
+      <div id="observer" hidden></div>
       <section id="sheet" hidden aria-label="Workspace">
         <header class="sheet-head">
           <h2 id="sheet-title"></h2>
@@ -43,12 +38,14 @@
         </header>
         <div class="sheet-body" id="sheet-body"></div>
       </section>
-      <aside id="inspector" hidden aria-label="Details"></aside>
+      <aside id="inspector" hidden aria-label="Details">
+        <button class="icon-btn insp-close" id="insp-close" type="button" title="Close" aria-label="Close">&#x2715;</button>
+        <div id="insp-body"></div>
+      </aside>
     </main>
 
     <div id="toasts" aria-live="polite"></div>
-    <div id="busy" hidden><div class="busy-box"><span class="spinner"></span><span id="busy-text">Working…</span></div></div>
-    <div id="boot"><div class="boot-box"><span class="spinner"></span><span id="boot-text">Founding the town…</span></div></div>
+    <div id="newgame" hidden></div>
   </div>
   <script type="module" src="js/main.js"></script>
 </body>

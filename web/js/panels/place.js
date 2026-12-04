@@ -1,116 +1,120 @@
-// A place: who owns it, who lives or works there, who is there now, and the
-// books of the business that occupies it.
-import { h, fill, setText, fmt, syncList } from '../util.js';
-import { kv, section, empty, figures } from '../ui.js';
-import { placeKind } from '../words.js';
-import { directOrder } from './shared.js';
+// Places, parcels, buildings and firms in the inspector.
+import { h, put, clear, fmt, section, kv, personLink, table, goodChip, cap } from '../dom.js';
+import { buildingLook, drawBuilding, ACTIVITY_COLOURS } from '../look.js';
 
-export class PlacePanel {
-  constructor(app, id) {
-    this.app = app;
-    this.id = id;
-    this.nameEl = h('h2', { class: 'insp-name' });
-    this.subEl = h('div', { class: 'insp-sub' });
-    this.body = h('div', { class: 'insp-body' });
-    this.presentEl = h('ul', { class: 'people-list present' });
-    this.presentTitle = h('h3', { class: 'sec-title' });
-    this.orderEl = h('div');
-    this.el = h('div', { class: 'insp place-panel' },
-      h('header', { class: 'insp-head' },
-        h('div', { class: 'insp-titles' }, this.nameEl, this.subEl),
-        h('button', { class: 'icon-btn', type: 'button', title: 'Close', 'aria-label': 'Close', onclick: () => app.select(null) }, '✕')),
-      h('div', { class: 'insp-scroll' }, this.body, h('section', { class: 'sec' }, this.presentTitle, this.presentEl), this.orderEl));
-    this.offs = [app.events.on('tick', () => this.refresh()), app.events.on('changed', () => this.refresh()), app.events.on('gov', () => this._orders())];
-    this._orders();
-    this.refresh();
-  }
+export function ownerText(app, o) {
+  if (!o || o.kind === 'none') return 'nobody';
+  if (o.kind === 'firm') return h('a', { href: '#', on: { click: (e) => { e.preventDefault(); app.showFirm(o.id); } } }, o.name);
+  return `${o.name}${o.kind === 'state' ? ' (the state)' : ''}`;
+}
 
-  destroy() { for (const off of this.offs) off(); }
+/** A small picture of a building type, drawn from its seeds as the map draws it. */
+export function swatch(type, w = 46, hgt = 30) {
+  const c = h('canvas.swatch', { width: w * 2, height: hgt * 2, style: { width: w + 'px', height: hgt + 'px' } });
+  const ctx = c.getContext('2d');
+  ctx.scale(2, 2);
+  ctx.fillStyle = '#4e6040'; ctx.fillRect(0, 0, w, hgt);
+  drawBuilding(ctx, buildingLook(type), 4, 3, w - 8, hgt - 6, 9, 1);
+  return c;
+}
 
-  /** If any enforcement unit answers to the player, they may post it here. */
-  _orders() {
-    const app = this.app;
-    const key = app.myUnits().map((u) => u.name).join('|');
-    if (key === this._orderKey) return;
-    this._orderKey = key;
-    fill(this.orderEl, key ? h('section', { class: 'sec' }, h('h3', { class: 'sec-title', text: 'Your orders' }),
-      h('p', { class: 'hint', text: 'An enforcement unit that answers to you can be posted here.' }), directOrder(app, { place: this.id })) : null);
-  }
-
-  refresh() {
-    const app = this.app;
-    const d = app.ask({ cmd: 'place', id: this.id });
-    if (!d.ok) { fill(this.body, empty(`Nothing can be shown for this place: ${d.error}`)); return; }
-    setText(this.nameEl, d.name);
-    setText(this.subEl, `${placeKind(d.kind)} in ${d.ward}`);
-    // Who is here changes every few minutes; the rest only when the facts change.
-    const present = d.present || [];
-    setText(this.presentTitle, present.length ? `Here now (${present.length})` : 'Here now');
-    if (!present.length) fill(this.presentEl, h('li', { class: 'empty', text: 'Nobody.' }));
-    else {
-      if (this.presentEl.firstChild && !this.presentEl.firstChild.dataset.key) fill(this.presentEl);
-      syncList(this.presentEl, present, (p) => p.id,
-        (p) => h('li', null, app.personLink(p.id, p.name), h('span', { class: 'muted doing-line' })),
-        (node, p) => setText(node.lastChild, p.doing ? ` — ${p.doing}` : ''));
-    }
-    const sig = JSON.stringify([d.owner, d.value, d.rent, d.rented, d.firm, d.residents]);
-    if (sig === this._sig) return;
-    this._sig = sig;
-    const f = d.firm;
-    const owner = d.owner || {};
-    const isHome = d.kind === 'home';
-    const parts = [
-      section('The property', kv([
-        ['Owner', `${owner.name ? owner.name[0].toUpperCase() + owner.name.slice(1) : 'Nobody'}${owner.kind === 'state' ? ' (public property)' : ''}`],
-        ['Worth', d.value ? fmt.coins(d.value) : null],
-        ['Let', isHome ? (d.rented ? `To tenants at ${fmt.perDay(d.rent)}` : 'Not let: lived in by its owners, or empty') : null],
-      ])),
-    ];
-    if (isHome || (d.residents || []).length) {
-      parts.push(section('Who lives here', (d.residents || []).length
-        ? h('ul', { class: 'people-list' }, d.residents.map((r) => h('li', null, app.personLink(r.id, r.name))))
-        : empty('Nobody lives here.')));
-    }
-    if (f) {
-      const y = f.yesterday || {};
-      const state = !f.open ? 'Closed' : f.suspended ? 'Shut while trading would be unlawful' : f.illicit != null ? 'Trading in defiance of the law' : 'Open';
-      const profit = (y.revenue || 0) - (y.wages || 0) - (y.input_cost || 0) - (y.tax || 0);
-      parts.push(section(f.name === d.name ? 'The business' : f.name,
-        kv([
-          ['State', h('span', { class: !f.open || f.suspended ? 'text-warn' : f.illicit != null ? 'text-bad' : '' }, state)],
-          ['Owned by', f.owner && f.owner.name ? f.owner.name : null],
-          ['Run by', f.manager ? app.personLink(f.manager.id, f.manager.name) : 'Nobody'],
-          ['Makes', f.output || null],
-        ]),
-        figures([
-          ['Cash', fmt.num(f.cash, 0), 'Coins the business holds'],
-          f.output ? ['In stock', fmt.num(f.stock, 1), `Unsold ${f.output}`] : null,
-          f.price ? ['Price', fmt.num(f.price, 2), 'What it charges, in coins'] : null,
-          ['Wage offered', fmt.num(f.wage_offer, 1), 'Coins a day offered to new hands'],
-          ['Open posts', `${fmt.int(f.vacancies)}`, `Posts unfilled, of ${fmt.int(f.capacity)} places in all`],
-        ]),
-        h('div', { class: 'sub-title', text: 'Yesterday’s books' }),
-        h('table', { class: 'ledger' }, h('tbody', null,
-          ledgerRow('Sold', `${fmt.num(y.sold || 0, 1)} for ${fmt.coins(y.revenue || 0)}`),
-          y.produced ? ledgerRow('Made', fmt.num(y.produced, 1)) : null,
-          ledgerRow('Wages paid', fmt.coins(-(y.wages || 0))),
-          y.input_cost ? ledgerRow('Materials bought', fmt.coins(-y.input_cost)) : null,
-          y.tax ? ledgerRow('Tax', fmt.coins(-y.tax)) : null,
-          ledgerRow('Left over', fmt.coins(profit), profit < 0 ? 'neg' : 'pos'))),
-        kv([
-          ['Usual sales', `${fmt.num(f.avg_sales, 1)} a day`],
-          ['Usual profit', fmt.perDay(f.avg_profit)],
-          ['Materials on hand', f.input > 0.05 ? fmt.num(f.input, 1) : null],
-        ]),
-        h('div', { class: 'sub-title', text: `Who works here (${(f.workers || []).length})` }),
-        (f.workers || []).length
-          ? h('ul', { class: 'people-list' }, f.workers.map((w) => h('li', null, app.personLink(w.id, w.name), h('span', { class: 'muted', text: w.wage ? ` ${fmt.perDay(w.wage)}` : f.manager && f.manager.id === w.id ? ' owner' : '' }))))
-          : empty('Nobody works here.')));
-    }
-    fill(this.body, parts);
+function tenureText(t) {
+  if (!t) return '';
+  switch (t.tenure) {
+    case 'vacant': return 'empty';
+    case 'held': return 'used by the owner';
+    case 'lease': return `let at ${fmt(t.rent, 2)} a day${t.arrears > 0 ? `, ${fmt(t.arrears)} in arrears` : ''}`;
+    case 'nightly': return 'let by the night';
+    default: return t.tenure;
   }
 }
 
-function ledgerRow(label, value, cls) {
-  return h('tr', { class: cls || '' }, h('th', { scope: 'row', text: label }), h('td', { text: value }));
+function buildingSection(app, b) {
+  const type = app.codex.buildings[b.type];
+  const units = b.units || [];
+  const counts = {};
+  for (const u of units) { const k = `${u.kind}: ${tenureText(u.tenure)}`; counts[k] = (counts[k] || 0) + 1; }
+  return section('The building',
+    h('div.row', swatch(type), h('div', h('b', type ? cap(type.name) : b.type_name), h('div.sub', `${b.class} · ${b.storeys} storey${b.storeys > 1 ? 's' : ''}${type?.gloss ? ' · ' + type.gloss : ''}`))),
+    kv([
+      ['Owner', ownerText(app, b.owner)], ['Condition', `${Math.round(b.condition * 100)}%`], ['Value', fmt(b.value)], ['Built', `day ${b.built_day + 1}`],
+      b.firms.length ? ['Firms here', h('span', b.firms.map((f, i) => [i ? ', ' : '', h('a', { href: '#', on: { click: (e) => { e.preventDefault(); app.showFirm(f.id); } } }, f.name)]))] : null,
+    ]),
+    units.length ? h('ul.units', Object.entries(counts).map(([k, n]) => h('li', `${n} × ${k}`))) : null,
+  );
 }
+
+export async function renderPlace(app, el, id) {
+  const p = await app.client.try({ cmd: 'place', id });
+  if (!p) { put(clear(el), h('p.empty', 'Nothing there.')); return; }
+  const parcel = p.building ? await app.client.try({ cmd: 'parcel', id: p.building.parcel }) : null;
+  put(clear(el), 
+    h('header.insp-head', h('div.insp-title', h('h2', p.name), h('div.sub', `${p.kind}${p.public ? ' · open to all' : ''} · ${p.district}`))),
+    section(`Here now: ${p.count}`, h('ul.present', p.present.slice(0, 60).map((x) => h('li', h('span.dot', { style: { background: ACTIVITY_COLOURS[app.st.activities[x.activity]] || '#aaa' } }), personLink(app, x), h('span.sub', ` ${x.doing || ''}`)))), p.count > 60 ? h('p.sub', `and ${p.count - 60} more`) : null),
+    p.building ? buildingSection(app, p.building) : null,
+    parcel ? parcelSection(app, parcel) : null,
+  );
+}
+
+function parcelSection(app, p) {
+  const z = p.zone || {};
+  return section('The plot',
+    kv([
+      ['District', p.district], ['Owner', ownerText(app, p.owner)], ['Land value', `${fmt(p.land_value)} (${fmt(p.land_value / Math.max(1, p.rect[2] * p.rect[3]), 2)} a tile)`],
+      p.for_sale != null ? ['For sale', `asking ${fmt(p.for_sale)}`] : null,
+      ['Zone', z.zone || (z.allow_classes || z.forbid_classes || z.max_storeys ? 'restricted' : 'none: anything may be built')],
+      z.max_storeys ? ['Storeys at most', String(z.max_storeys)] : null,
+      ['Size', `${p.rect[2]} × ${p.rect[3]} tiles`],
+    ]),
+    p.resources.length ? h('div', h('div.sub', 'The land holds:'), h('ul.units', p.resources.map((r) => h('li', `${r.name}: ${fmt(r.amount, 1)} of ${fmt(r.cap, 1)}`)))) : null,
+  );
+}
+
+export async function renderParcel(app, el, id) {
+  const p = await app.client.try({ cmd: 'parcel', id });
+  if (!p) { put(clear(el), h('p.empty', 'No plot there.')); return; }
+  put(clear(el), h('header.insp-head', h('div.insp-title', h('h2', `Plot ${p.id}`), h('div.sub', p.district))), p.building ? buildingSection(app, p.building) : h('p.sub', 'Empty ground.'), parcelSection(app, p));
+}
+
+export async function renderFirm(app, el, id) {
+  const f = await app.client.try({ cmd: 'firm', id });
+  if (!f) { put(clear(el), h('p.empty', 'No such firm.')); return; }
+  const c = app.codex;
+  const coin = app.coin();
+  const y = f.yesterday || {};
+  const profit = (y.revenue || 0) + (y.subsidy || 0) - (y.wages || 0) - (y.input_cost || 0) - (y.rent || 0) - (y.interest || 0) - (y.upkeep || 0) - (y.tax || 0);
+  put(clear(el), 
+    h('header.insp-head', h('div.insp-title', h('h2', f.name), h('div.sub', `${f.kind}${f.jurisdiction ? ' of ' + f.jurisdiction : ''} · since day ${f.founded_day + 1}${f.open ? '' : ' · closed'}`))),
+    section('Who', kv([
+      ['Owners', h('span', f.owners.map((o, i) => [i ? ', ' : '', ownerText(app, o.owner), ` ${Math.round(o.share * 100)}%`]))],
+      ['Manager', f.manager ? personLink(app, f.manager) : '–'],
+      ['Staff', String(f.staff.length)],
+      f.wanted.length ? ['Wants hands', f.wanted.map((w) => `${w.hands} ${w.craft}`).join(', ')] : null,
+    ]), h('div.members', f.staff.slice(0, 30).map((s) => h('span.member', personLink(app, s))))),
+    section('Lines', f.lines.length ? h('ul.lines', f.lines.map((l) => { const r = c.recipes[l.recipe]; return h('li', h('b', l.name || r?.name || '?'), ` ×${l.stations} at `, h('a', { href: '#', on: { click: (e) => { e.preventDefault(); const s = f.sites.find((x) => x.building === l.site); if (s) { app.goToPlace(s.place); } } } }, f.sites.find((x) => x.building === l.site)?.name || 'a site'), r && !r.hidden ? h('div.recipe', recipeLine(app, r)) : null); })) : h('p.empty', 'No lines.')),
+    section('Prices and wages', h('div.chips', f.prices.map((p) => h('span.chip', goodChip(app, p.good), ` ${fmt(p.value, 2)}`))), f.wages.length ? h('div.sub', f.wages.map((w) => `${w.craft} ${fmt(w.wage, 2)}/h`).join(' · ')) : null),
+    section('Books, yesterday', kv([
+      ['Revenue', fmt(y.revenue)], ['Wages', fmt(y.wages)], ['Inputs', fmt(y.input_cost)], ['Rent', fmt(y.rent)], ['Interest', fmt(y.interest)], ['Tax', fmt(y.tax)],
+      ['Profit', h('b', { style: { color: profit < 0 ? 'var(--neg)' : 'var(--pos)' } }, fmt(profit))], ['Average profit', fmt(f.avg_profit)], ['Till', `${fmt(f.cash)} ${coin}`],
+    ])),
+    f.bank ? section('Bank', kv([['Owes depositors', fmt(f.bank.owed)], ['Depositors', String(f.bank.depositors)], ['Pays', `${(f.bank.pays * 100).toFixed(3)}% a day`], ['Charges', `${(f.bank.charges * 100).toFixed(3)}% a day`]])) : null,
+    f.stock.length ? section('Stock', h('div.chips', f.stock.slice(0, 20).map((s) => h('span.chip', goodChip(app, s.good), ` ${fmt(s.quantity, 1)}`)))) : null,
+    f.mandate ? section('Mandate', h('pre.json', JSON.stringify(f.mandate, null, 1))) : null,
+  );
+}
+
+/** inputs (+ tools, hours of crafts) -> outputs, as chips. */
+export function recipeLine(app, r, onGood) {
+  const c = app.codex;
+  const goods = (list) => list.map(([g, q], i) => [i ? ' + ' : '', h('span', fmt(q, q < 1 ? 2 : 1), ' '), goodChip(app, g, onGood)]);
+  return h('span.rline',
+    r.site ? h('span.chip.res', `${c.resources[r.site[0]]?.name || '?'} ${fmt(r.site[1], 1)}`) : null,
+    r.site && r.inputs.length ? ' + ' : null,
+    goods(r.inputs),
+    r.tools && r.tools.length ? h('span.sub', ' with ', goods(r.tools)) : null,
+    h('span.sub', ' · ', r.labour.map(([s, hrs]) => `${fmt(hrs, 1)}h ${c.skills[s]?.name || '?'}`).join(', '), ' → '),
+    goods(r.outputs),
+  );
+}
+
+export { table };
