@@ -10,8 +10,10 @@
 //! What they pay follows from what one more coin of theirs buys. A work's upkeep is shared by everyone who pays
 //! toward it, so a coin buys a household only its worth over the work's whole upkeep - which is little where many
 //! share it. A household pays while that is more than a coin weighs with it (`decide::dearness`), and no more
-//! than the work still lacks after what others (and any agency keeping it) put in. Nothing here says how much the
-//! town as a whole should or will raise.
+//! than the work still lacks after what others (and any agency keeping it) put in. Besides, a household may feel
+//! bound to pay its part - the upkeep shared as the work's good is shared - as far as its head cares for the
+//! community, the more readily the more of the upkeep it sees others meeting. Nothing here says how much the town
+//! as a whole should or will raise.
 use super::*;
 use crate::codex::{BuildingClass, HazardKind};
 
@@ -157,7 +159,7 @@ fn agency_parts(w: &World, works: &[BuildingId]) -> Vec<(BuildingId, f32)> {
     keepers.iter().map(|(b, k)| {
         let Some(a) = k.and_then(|f| w.polity.agency_of(f)) else { return (*b, 0.0) };
         let n = keepers.iter().filter(|(_, x)| *x == *k).count().max(1) as f32;
-        (*b, (a.def.budget / n).min(crate::housing::upkeep_cost(w, *b).coins))
+        (*b, (agencies::allotment(w, a.firm, &a.def) / n).min(crate::housing::upkeep_cost(w, *b).coins))
     }).collect()
 }
 
@@ -228,6 +230,10 @@ fn reckon_worth(w: &mut World, works: &[BuildingId]) {
     w.public.worth = out;
 }
 
+/// How far one bound to their neighbours pays their part when they see nobody else paying (the rest of their part
+/// they pay as they see the work's upkeep met by others).
+const DUTY_ALONE: f32 = 0.3;
+
 /// One payer weighs what to pay toward one work (see the module comment).
 fn weigh(w: &mut World, by: Owner, b: BuildingId, parts: &[(BuildingId, f32)]) {
     if w.buildings[b.ix()].owner == by { return; }
@@ -235,17 +241,28 @@ fn weigh(w: &mut World, by: Owner, b: BuildingId, parts: &[(BuildingId, f32)]) {
     if upkeep <= 0.0 { return; }
     let others: f32 = w.public.subscriptions.iter().filter(|s| s.building == b && s.by != by).map(|s| s.per_day).sum::<f32>() + parts.iter().find(|(x, _)| *x == b).map(|(_, v)| *v).unwrap_or(0.0);
     let lacking = (upkeep - others).max(0.0);
-    let (worth, dear, means) = match by {
+    let (worth, dear, means, duty) = match by {
         Owner::Household(h) => {
             let (dear, _) = weights(w, h);
             let income: f32 = w.adults_of(h).iter().map(|p| w.persons[p.ix()].income.avg).sum();
-            (worth_to(w, h, b), dear, income.max(0.0))
+            let own = own_worth(w, h, b);
+            let worth = own + for_others(w, h, b, own);
+            // Their part, as they see it: the upkeep shared as the work's good is shared, paid as far as they
+            // feel bound to their neighbours, and more readily the more they see others paying - if the work is
+            // worth to the town what it costs (to them, their part is worth what their coin weighs).
+            let total = w.public.worth.iter().find(|(x, _, _)| *x == b).map(|(_, v, _)| *v).unwrap_or(0.0);
+            let part = if total > 0.0 { upkeep * own / total } else { 0.0 };
+            let bound = w.head_of(h).map(|p| w.persons[p.ix()].prefs[Pref::Community]).unwrap_or(0.0);
+            let seen = ((upkeep - lacking) / upkeep).clamp(0.0, 1.0);
+            let duty = if part > 0.0 && worth >= part * dear { part * bound * (DUTY_ALONE + (1.0 - DUTY_ALONE) * seen) } else { 0.0 };
+            (worth, dear, income.max(0.0), duty)
         }
-        Owner::Firm(f) => (firm_worth(w, f, b), 1.0, w.firms[f.ix()].avg_profit.max(0.0) + 0.02 * w.firms[f.ix()].cash),
+        Owner::Firm(f) => (firm_worth(w, f, b), 1.0, w.firms[f.ix()].avg_profit.max(0.0) + 0.02 * w.firms[f.ix()].cash, 0.0),
         _ => return,
     };
     // What one more coin buys them: the work's worth to them over all it costs to keep.
     let per_coin = worth / upkeep;
-    let pay = if per_coin > dear && lacking > 0.0 { lacking.min(means * 0.25 * (1.0 - dear / per_coin)) } else { 0.0 };
+    let reckoned = if per_coin > dear { means * 0.25 * (1.0 - dear / per_coin) } else { 0.0 };
+    let pay = reckoned.max(duty).min(lacking).min(means * 0.25);
     subscribe(w, by, b, pay);
 }

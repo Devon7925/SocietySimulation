@@ -19,9 +19,11 @@ use crate::statute::Shift;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shields {
     None,
-    /// Those the town knows how to build at the founding.
+    /// Those the town knows how to build at the founding, where it reckons they pay.
     Known,
-    /// Every shielding work the codex holds, known or not (as if all were discovered).
+    /// Every shielding work the codex holds, known or not (as if all were discovered), where the town reckons it
+    /// pays: built only where the harm it would spare a year, by households' own reckoning of their exposure,
+    /// passes what it costs to keep and to have built; likewise stocks held against hazards.
     All,
 }
 
@@ -249,8 +251,13 @@ pub fn town(codex: Codex, spec: &Spec) -> (World, Town) {
     if spec.shields != Shields::None {
         let types: Vec<(HazardId, BuildingTypeId, u16)> = w.codex.buildings.iter().filter(|b| b.class == BuildingClass::Infra && (spec.shields == Shields::All || w.codex.building_known(b.id)))
             .flat_map(|b| b.serves.iter().filter_map(move |e| match e { Effect::Shield { hazard, .. } => Some((*hazard, b.id, b.reach)), _ => None })).collect();
+        // What each hazard would cost the town's households a year, by their own reckoning (`exposure`), and the
+        // part of a year a work must spare to pay its keep: the town builds only what it reckons pays.
+        let year = DAYS_PER_YEAR as f32;
+        let at_stake: Vec<f32> = (0..w.codex.hazards.len()).map(|i| { let hz = HazardId(i as u16); strike_rate(&w, hz) * year * hhs.iter().map(|h| exposure(&w, *h, hz)).sum::<f32>() }).collect();
         for (hz, kind, reach) in types {
             let def = w.codex.hazards[hz.ix()].clone();
+            let factor = w.codex.building(kind).serves.iter().find_map(|e| match e { Effect::Shield { hazard, factor } if *hazard == hz => Some(*factor), _ => None }).unwrap_or(1.0);
             // What lies exposed to it, by weight.
             let mut points: Vec<((i32, i32), f32)> = Vec::new();
             match def.kind {
@@ -267,6 +274,10 @@ pub fn town(codex: Codex, spec: &Spec) -> (World, Town) {
                 let best = (0..lots.len()).map(|i| (gain(&lots[i]), i)).max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
                 let Some((g, i)) = best else { break };
                 if g < 0.08 * total { break; }
+                let spared = at_stake[hz.ix()] * g / total * (1.0 - factor);
+                let full = w.codex.build_cost(kind) * 0.9; // a 3x3 lot; costs are per 10 tiles
+                let keep = full * w.codex.building(kind).upkeep + full / 20.0;
+                if spared < keep { break; }
                 let l = lots.remove(i);
                 let p = add_lot(&mut w, Rect::new(l.x, l.y, 3, 3), state);
                 let name = format!("the {}", w.codex.building(kind).name);
@@ -279,10 +290,14 @@ pub fn town(codex: Codex, spec: &Spec) -> (World, Town) {
         let def = AgencyDef { name: "The Keepers of the Works".into(), tasks: vec![Task::Upkeep { works: Vec::new() }], budget: upkeep * 1.5, staff: 4, wage: 0.0, head: String::new(), eligibility: "is_adult".into() };
         let keepers = found_agency(&mut w, town, &def, None);
         t.keepers = Some(keepers);
-        // A stock of each thing that blunts a hazard, enough for everyone.
+        // A stock of each thing that blunts a hazard, enough for everyone, where what it spares is worth what it
+        // costs to hold.
         let people = w.persons.len() as f32;
         for g in 0..w.codex.goods.len() {
-            if w.codex.goods[g].effects.iter().any(|e| matches!(e, Effect::Shield { .. })) { crate::economy::give_firm_stock(&mut w, keepers, GoodId(g as u16), people); }
+            let d = &w.codex.goods[g];
+            let spared: f32 = d.effects.iter().map(|e| match e { Effect::Shield { hazard, factor } => at_stake.get(hazard.ix()).copied().unwrap_or(0.0) * (1.0 - factor), _ => 0.0 }).sum();
+            let hold = people * d.base_price * (d.perish * year + 0.1).min(1.0);
+            if spared > hold && spared > 0.0 { crate::economy::give_firm_stock(&mut w, keepers, GoodId(g as u16), people); }
         }
     }
     // ---- the rest of the land is the town's, to sell to whoever would build.

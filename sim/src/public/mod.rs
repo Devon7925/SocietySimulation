@@ -18,7 +18,8 @@
 //! How the pieces meet
 //! -------------------
 //!  * **Budgets.** Each morning an agency's till is topped up from its jurisdiction's treasury, up to its
-//!    `budget` (`law::treasury_pay`; what could not be granted is a `law::treasury_shortfall`). From then on it
+//!    `budget` (`law::treasury_pay`; what could not be granted is a `law::treasury_shortfall`); an agency with
+//!    staff and a budget of 0 is topped up to its payroll instead (`agencies::allotment`). From then on it
 //!    pays its way like any firm; staff it cannot pay leave of their own accord (`economy`).
 //!  * **Works.** A building of class `Infra` serves everyone within its type's `reach` (0 = the whole town)
 //!    with its type's `serves` effects, scaled by its condition, whoever paid for it. `effect_at` is the one
@@ -53,7 +54,7 @@ mod hazards;
 mod reach;
 mod subscribe;
 
-pub use agencies::agency_loan_terms;
+pub use agencies::{agency_loan_terms, allotment};
 pub use hazards::{exposure, strike_rate, Harm};
 pub use reach::NUISANCE_REACH;
 pub use subscribe::{own_worth, works_reaching};
@@ -275,8 +276,10 @@ pub fn start_of_day(w: &mut World) {
     // Bounded by the number of agencies.
     for i in 0..w.polity.agencies.len() {
         let a = &w.polity.agencies[i];
-        if a.dissolved || a.def.budget <= 0.0 { continue; }
-        let (firm, jur, budget, source) = (a.firm, a.jur, a.def.budget, a.created_by);
+        if a.dissolved { continue; }
+        let budget = agencies::allotment(w, a.firm, &a.def);
+        if budget <= 0.0 { continue; }
+        let (firm, jur, source) = (a.firm, a.jur, a.created_by);
         let want = (budget - w.purse(Owner::Firm(firm))).max(0.0);
         if want <= 0.0 { continue; }
         let paid = crate::law::treasury_pay(w, jur, Owner::Firm(firm), want, source);
@@ -314,6 +317,23 @@ mod tests {
         assert!((w.coin() - before - w.flows.net()).abs() < 1e-2);
         // The founding agency is still there.
         assert!(w.polity.agency_of(t.agency).is_some());
+    }
+
+    #[test]
+    fn an_agency_with_staff_and_no_budget_is_paid_its_payroll() {
+        let (mut w, _) = tiny_world();
+        let def = AgencyDef { name: "Clerks".into(), tasks: vec![Task::Clerk], budget: 0.0, staff: 3, wage: 0.0, head: String::new(), eligibility: "is_adult".into() };
+        let firm = found_agency(&mut w, TOWN, &def, None);
+        let owed = allotment(&w, firm, &def);
+        assert!(owed > 0.0, "three hands at the going wage");
+        let (a, b) = w.work_hours();
+        let going = w.stats.median_wage.max(w.codex.base_wage);
+        assert!(owed <= 3.0 * going.max(w.stats.wage.iter().copied().fold(0.0, f32::max)) * (b - a) + 1e-3);
+        let before = w.purse(Owner::Firm(firm));
+        start_of_day(&mut w);
+        assert!(w.firm(firm).today.grant > 0.0 || w.purse(Owner::Firm(firm)) > before, "granted its payroll");
+        // No staff and no budget: no grant.
+        assert_eq!(allotment(&w, firm, &AgencyDef { staff: 0, ..def }), 0.0);
     }
 
     #[test]

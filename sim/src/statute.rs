@@ -1433,7 +1433,10 @@ pub enum Task {
 pub struct AgencyDef {
     pub name: String,
     pub tasks: Vec<Task>,
-    /// The most the treasury puts into its till in a day (0 = no grant: it must live on what it earns).
+    /// The most the treasury puts into its till in a day: it is topped up to this each morning, an allotment and a
+    /// cap. 0 with `staff` > 0 means "fund its payroll": what its hands earn a day - staff x wage x hours x
+    /// working days, at `wage`, or the going wage for the craft where that is 0 (`public::agencies::allotment`).
+    /// 0 with no staff: no grant; it must live on what it earns.
     #[serde(default)]
     pub budget: f32,
     /// Hands it may engage.

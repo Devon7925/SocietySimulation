@@ -51,6 +51,31 @@ pub(super) fn apply_staffing(w: &mut World, firm: FirmId, def: &AgencyDef) {
     }
 }
 
+/// What the treasury grants an agency a day: its `budget` where that is set; where it is 0 and the agency has
+/// staff, its payroll - what its engaged hands earn a day at their terms, and each hand it still lacks at its wage
+/// (or the going wage for its crafts) for a customary day's hours, five days in seven. Bounded by its staff.
+pub fn allotment(w: &World, firm: FirmId, def: &AgencyDef) -> f32 {
+    if def.budget > 0.0 { return def.budget; }
+    if def.staff == 0 { return 0.0; }
+    let Some(f) = w.firms.get(firm.ix()) else { return 0.0 };
+    let mut pay = 0.0;
+    for p in &f.staff {
+        for j in w.persons[p.ix()].jobs.iter().filter(|j| j.firm == firm) { pay += j.wage * j.terms.hours_per_week() / DAYS_PER_WEEK as f32; }
+    }
+    let lacking = def.staff.saturating_sub(f.staff.len() as u32);
+    if lacking > 0 {
+        let wage = if def.wage > 0.0 { def.wage } else {
+            let crafts = crafts_for(w, def);
+            let going = w.stats.median_wage.max(w.codex.base_wage);
+            let ws: Vec<f32> = crafts.iter().map(|s| w.stats.wage.get(s.ix()).copied().filter(|x| *x > 0.0).unwrap_or(going)).collect();
+            if ws.is_empty() { going } else { ws.iter().sum::<f32>() / ws.len() as f32 }
+        };
+        let (a, b) = w.work_hours();
+        pay += lacking as f32 * wage * (b - a - 1.0).max(1.0) * 5.0 / DAYS_PER_WEEK as f32;
+    }
+    pay
+}
+
 /// An agency that enforces works from its jurisdiction's watch-house, one that keeps registers or inspects from
 /// its hall, where the jurisdiction owns one.
 pub(super) fn seat(w: &mut World, firm: FirmId, jur: JurId, def: &AgencyDef) {

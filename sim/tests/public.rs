@@ -6,19 +6,19 @@ use society::testkit::check;
 
 #[test]
 fn a_synthetic_town_is_sound() {
-    let codex = generate(3, GenOptions::default());
-    let mut spec = Spec::new(3, 600);
+    let codex = generate(5, GenOptions::default());
+    let mut spec = Spec::new(5, 1000);
     spec.shields = Shields::All;
     let (w, t) = harness::town(codex, &spec);
     let bad = check(&w);
     assert!(bad.is_empty(), "{:?}", &bad[..bad.len().min(8)]);
-    assert!(w.persons.len() >= 590 && !t.works.is_empty(), "{} people, {} works, {} parcels", w.persons.len(), t.works.len(), w.parcels.len());
+    assert!(w.persons.len() >= 990 && !t.works.is_empty(), "{} people, {} works, {} parcels", w.persons.len(), t.works.len(), w.parcels.len());
 }
 
 /// Share of the shielding works' upkeep that the town's own subscriptions raise, with no agency keeping them, after
 /// some weeks of households and firms weighing their part. (share raised, the works' worth to the town over their
 /// upkeep, payers)
-fn subscribed_share(seed: u64, people: u32, community: f32, weeks: u32) -> (f32, f32, usize) {
+fn subscribed_share(seed: u64, people: u32, community: f32, weeks: u32) -> (f32, f32, usize, usize) {
     let codex = generate(seed, GenOptions::default());
     let mut spec = Spec::new(seed, people);
     spec.shields = Shields::All;
@@ -31,8 +31,6 @@ fn subscribed_share(seed: u64, people: u32, community: f32, weeks: u32) -> (f32,
     for (_, b) in &t.works {
         let up = society::housing::upkeep_cost(&w, *b).coins;
         let wo = w.public.worth.iter().find(|(x, _, _)| x == b).map(|(_, v, _)| *v).unwrap_or(0.0);
-        // Only the works worth keeping to those they reach, all told.
-        if wo < up { continue; }
         need += up;
         paid += society::public::subscribed(&w, *b);
         worth += wo;
@@ -40,24 +38,28 @@ fn subscribed_share(seed: u64, people: u32, community: f32, weeks: u32) -> (f32,
     let payers = w.public.subscriptions.len();
     let bad = check(&w);
     assert!(bad.is_empty(), "{:?}", &bad[..bad.len().min(6)]);
-    (paid / need.max(1e-6), worth / need.max(1e-6), payers)
+    (paid / need.max(1e-6), worth / need.max(1e-6), payers, t.works.len())
 }
 
 #[test]
 fn private_provision_falls_short_as_the_town_free_rides() {
-    let (paid, worth, payers) = subscribed_share(3, 300, 0.5, 3);
-    println!("300 people, middling care for neighbours: subscriptions raise {:.0}% of the works' upkeep; the works are worth {:.2}x their upkeep to those they reach; {payers} payers", paid * 100.0, worth);
+    let (paid, worth, payers, works) = subscribed_share(5, 1000, 0.5, 3);
+    assert!(works > 0);
+    println!("1000 people, middling care for neighbours: subscriptions raise {:.0}% of the works' upkeep; the works are worth {:.2}x their upkeep to those they reach; {payers} payers", paid * 100.0, worth);
     assert!(paid < 1.0, "nobody is made to, and nobody does, pay for all of it");
 }
 
 #[test]
 #[ignore]
 fn free_riding_print() {
-    let seed: u64 = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
-    for people in [100u32, 300, 1000, 3000] {
-        for community in [0.1f32, 0.5, 0.9] {
-            let (paid, worth, payers) = subscribed_share(seed, people, community, 4);
-            println!("{people:>5} people, mean care for neighbours {community:.1}: subscriptions raise {:>5.1}% of upkeep (works worth {:.2}x upkeep to the town), {payers} payers", paid * 100.0, worth);
+    let seeds: Vec<u64> = std::env::var("SEEDS").ok().map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or(vec![3]);
+    let sizes: Vec<u32> = std::env::var("SIZES").ok().map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or(vec![100, 300, 1000, 3000]);
+    for &seed in &seeds {
+        for &people in &sizes {
+            for community in [0.1f32, 0.5, 0.9] {
+                let (paid, worth, payers, works) = subscribed_share(seed, people, community, 4);
+                println!("seed {seed} {people:>5} people, mean care for neighbours {community:.1}: subscriptions raise {:>5.1}% of the upkeep of {works} works (worth {:.2}x their upkeep to those they reach), {payers} payers", paid * 100.0, worth);
+            }
         }
     }
 }
