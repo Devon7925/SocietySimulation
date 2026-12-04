@@ -2,7 +2,7 @@
 //! everyone engaged, stocked and given coin. `found` in `mod.rs` calls these in order.
 use super::layout::{Layout, Want};
 use super::people::Folk;
-use super::plan::{FirmPlan, HomePlan, Target};
+use super::plan::{FirmPlan, HomePlan};
 use super::terrain::Terrain;
 use super::{names, people, plan, terrain};
 use crate::codex::gen::planner;
@@ -64,7 +64,6 @@ pub struct Founding {
     pub folk: Vec<Folk>,
     pub hh: Vec<HouseholdId>,
     pub plans: Vec<FirmPlan>,
-    pub targets: Vec<Target>,
     pub homes: Vec<HomePlan>,
     pub terrain: Terrain,
     pub layout: Layout,
@@ -102,7 +101,7 @@ pub fn plan(w: &mut World, pop: u32, town: JurId) -> Founding {
     let mut hh = Vec::with_capacity(folk.len());
     for f in &folk { hh.push(crate::demography::new_household(w, &f.surname)); }
     let codex = w.codex.clone();
-    let (plans, targets) = plan::firms(&codex, pop, rng(w));
+    let (plans, _) = plan::firms(&codex, pop, rng(w));
     let homes = plan::dwellings(&codex, folk.len() as u32, rng(w));
     // Land wanted: every footprint, fields at a little over half (they lie at the edge, among the lanes).
     let mut area = 120.0f32;
@@ -117,7 +116,7 @@ pub fn plan(w: &mut World, pop: u32, town: JurId) -> Founding {
     let centre = crossing(&terrain, rng(w));
     let layout = Layout::new(&terrain, centre, radius);
     Founding {
-        pop, town, folk, hh, plans, targets, homes, terrain, layout, items: Vec::new(), lot_item: Vec::new(), radius, wards: Vec::new(), lot_ward: Vec::new(), quarters: Vec::new(),
+        pop, town, folk, hh, plans, homes, terrain, layout, items: Vec::new(), lot_item: Vec::new(), radius, wards: Vec::new(), lot_ward: Vec::new(), quarters: Vec::new(),
         lot_parcel: Vec::new(), item_building: Vec::new(), firm_ids: Vec::new(), owners: Vec::new(), holds: Vec::new(), home_owner: Vec::new(), dwell: Vec::new(), people: Vec::new(),
         heart_place: None, hall: None, watch_house: None,
     }
@@ -216,8 +215,12 @@ pub fn lay_out(w: &mut World, f: &mut Founding) {
     let mut pending: Vec<usize> = (0..items.len()).collect();
     for round in 0..12 {
         let mut failed = Vec::new();
+        // What would not fit anywhere this round will not fit again until the roads grow: skip its like.
+        let mut hopeless: Vec<(Option<usize>, (i32, i32))> = Vec::new();
         for &i in &pending {
-            match f.layout.place(&f.terrain, &items[i].want) { Some(l) => items[i].lot = Some(l), None => failed.push(i) }
+            let key = (items[i].want.res, items[i].want.dims[0]);
+            if hopeless.contains(&key) { failed.push(i); continue; }
+            match f.layout.place(&f.terrain, &items[i].want) { Some(l) => items[i].lot = Some(l), None => { failed.push(i); hopeless.push(key); } }
         }
         if failed.is_empty() { break; }
         let mut lanes = Vec::new();
@@ -256,10 +259,13 @@ pub fn lay_out(w: &mut World, f: &mut Founding) {
     }
     // The wilds: for each resource, open country beyond the town where it can be gathered.
     for res in 0..codex.resources.len().min(32) {
-        let d = (w.rng.int(6, 10), w.rng.int(6, 10));
-        let want = Want { dims: vec![d, (5, 5), (4, 4)], dist: r * 1.35, res: Some(res), res_share: 0.35 };
-        if let Some(l) = f.layout.place(&f.terrain, &want) { items.push(Item { what: What::Wilds(res), want, lot: Some(l) }); }
+        let d = (w.rng.int(5, 9), w.rng.int(5, 9));
+        let want = Want { dims: vec![d], dist: r * 1.1, res: Some(res), res_share: 0.35 };
+        if let Some(l) = f.layout.wild_lot(&f.terrain, &mut w.rng, res, r * 1.1, d) { items.push(Item { what: What::Wilds(res), want, lot: Some(l) }); }
     }
+    let unplaced = items.iter().filter(|i| i.lot.is_none()).count();
+    w.chronicle("land", format!("The town is founded on {} ground, about a first crossing.", match f.terrain.form.name().as_str() { "plain" => "open plain".to_string(), n => n.to_string() }));
+    if unplaced > 0 { w.chronicle("land", format!("At the founding no room was found for {unplaced} of the buildings planned.")); }
     f.lot_item = vec![usize::MAX; f.layout.lots.len()];
     for (i, it) in items.iter().enumerate() { if let Some(l) = it.lot { f.lot_item[l] = i; } }
     f.items = items;
@@ -760,18 +766,23 @@ fn rota_mask(c: &crate::codex::Codex, k: usize) -> u8 {
 fn slot_of(hour: f32) -> u8 { ((hour.rem_euclid(24.0) * SLOTS_PER_HOUR as f32).round() as u32 % SLOTS_PER_DAY) as u8 }
 
 /// When the hands of a line stand at their stations: the working day for things made; for a service, from a little
-/// before its customers come.
-fn shift_start(w: &World, r: RecipeId) -> (u8, bool) {
+/// before its customers come - and where they keep coming late into the evening, a second watch that runs to
+/// their last hour. Returns (first watch, second watch, is a service).
+fn shift_start(w: &World, r: RecipeId) -> (u8, Option<u8>, bool) {
     let c = &w.codex;
     let (from, _) = w.work_hours();
-    let Some(out) = c.recipe(r).outputs.first().map(|o| o.0) else { return (slot_of(from), false) };
-    if c.good(out).class != GoodClass::Service { return (slot_of(from), false); }
-    let mut hours: Vec<f32> = c.practices.iter().filter(|p| p.inputs.iter().any(|(g, _)| *g == out)).map(|p| p.from_hour).collect();
-    if hours.is_empty() { return (slot_of(from), true); }
-    hours.sort_by(|a, b| a.total_cmp(b));
-    let h = hours[hours.len() / 2];
+    let Some(out) = c.recipe(r).outputs.first().map(|o| o.0) else { return (slot_of(from), None, false) };
+    if c.good(out).class != GoodClass::Service { return (slot_of(from), None, false); }
+    let windows: Vec<(f32, f32)> = c.practices.iter().filter(|p| p.inputs.iter().any(|(g, _)| *g == out)).map(|p| (p.from_hour, p.to_hour)).collect();
+    if windows.is_empty() { return (slot_of(from), None, true); }
+    let mut starts: Vec<f32> = windows.iter().map(|x| x.0).collect();
+    starts.sort_by(|a, b| a.total_cmp(b));
+    let h = starts[starts.len() / 2];
     let start = if h - 1.0 < from || h > 23.0 { from } else { h - 1.0 };
-    (slot_of(start), true)
+    // The last hour any of its customers may begin, as hours after the first watch begins.
+    let last = windows.iter().map(|(a, b)| { let end = if b < a { b + 24.0 } else { *b }; end }).fold(0.0f32, f32::max);
+    let late = if last - start > 10.0 { Some(slot_of(last - 8.0)) } else { None };
+    (slot_of(start), late, true)
 }
 
 /// What an hour of a craft is paid at the founding: the base wage, more for crafts that take longer to learn.
@@ -803,10 +814,11 @@ fn posts_of(w: &World, firm: FirmId, rota: &mut usize) -> Vec<Post> {
             alloc[i].2 = -1.0;
             left -= 1;
         }
-        let (from, service) = shift_start(w, l.recipe);
+        let (first, late, service) = shift_start(w, l.recipe);
         for (s, k, _) in alloc {
-            for _ in 0..k {
+            for j in 0..k {
                 let days = if service { *rota += 1; rota_mask(&w.codex, *rota) } else { work_mask(&w.codex) };
+                let from = match late { Some(l) if j % 2 == 1 => l, _ => first };
                 out.push(Post { firm, skill: s, terms: Terms::Standing { days, from, slots: 32 } });
             }
         }
@@ -918,6 +930,7 @@ pub fn staff(w: &mut World, f: &mut Founding, agencies: &[(FirmId, u32, bool)]) 
         }
         posts.push(list);
     }
+    let evening_from = slot_of(w.work_hours().0 + 8.0);
     let mut unfilled = 0u32;
     let mut round = 0;
     loop {
@@ -928,11 +941,10 @@ pub fn staff(w: &mut World, f: &mut Founding, agencies: &[(FirmId, u32, bool)]) 
             let post = &posts[p][round];
             let (firm, skill, terms) = (post.firm, post.skill, post.terms);
             let wage = w.firms[firm.ix()].wage_of(skill).unwrap_or(w.codex.base_wage);
-            let who = pool.pop().or_else(|| reserve.pop()).or_else(|| {
-                // Nobody free: someone already engaged whose hours leave room for this too.
-                let n = w.persons.len();
-                (0..40).map(|_| PersonId(w.rng.index(n) as u32)).find(|q| { let x = &w.persons[q.ix()]; x.present && x.age_on(day) >= ADULT_AGE && x.jobs.len() < 2 && !x.jobs.iter().any(|e| e.firm == firm || e.terms.clashes(&terms, day)) })
-            });
+            // Now and then an evening post is taken by someone already at work by day, if the hours allow.
+            let evening = matches!(terms, Terms::Standing { from, .. } if from >= evening_from);
+            let moonlight = if evening && w.rng.chance(0.25) { moonlighter(w, firm, terms, day) } else { None };
+            let who = moonlight.or_else(|| pool.pop()).or_else(|| reserve.pop()).or_else(|| moonlighter(w, firm, terms, day));
             match who {
                 Some(q) if economy::engage(w, firm, q, skill, terms, wage, false) => { learn(w, q, skill, 0.55); }
                 _ => { unfilled += 1; let fm = &mut w.firms[firm.ix()]; match fm.wanted.iter_mut().find(|(s, _)| *s == skill) { Some(x) => x.1 += 1, None => fm.wanted.push((skill, 1)) } }
@@ -954,6 +966,16 @@ pub fn staff(w: &mut World, f: &mut Founding, agencies: &[(FirmId, u32, bool)]) 
         w.persons[p].income.avg = daily;
     }
     unfilled
+}
+
+/// Someone already engaged elsewhere, but not here, whose hours leave room for these too (a few tried at random).
+fn moonlighter(w: &mut World, firm: FirmId, terms: Terms, day: i32) -> Option<PersonId> {
+    let n = w.persons.len();
+    if n == 0 { return None; }
+    (0..40).map(|_| PersonId(w.rng.index(n) as u32)).find(|q| {
+        let x = &w.persons[q.ix()];
+        x.present && x.age_on(day) >= ADULT_AGE && !x.jobs.is_empty() && x.jobs.len() < 2 && !x.jobs.iter().any(|e| e.firm == firm || e.terms.clashes(&terms, day))
+    })
 }
 
 /// Mastery of a craft for someone engaged in it (common labour needs none).

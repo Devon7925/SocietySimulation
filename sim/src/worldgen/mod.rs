@@ -251,3 +251,4 @@ pub fn subdivide(w: &mut World, near: (i32, i32), size: (i32, i32)) -> Option<Pa
     w.parcels[id.ix()].land_value = rect.area() as f32 * w.codex.base_wage.max(0.01);
     Some(id)
 }
+

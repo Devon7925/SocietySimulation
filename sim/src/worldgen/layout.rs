@@ -158,15 +158,23 @@ impl Layout {
         while made < n && tries < n * 12 + 20 {
             tries += 1;
             if self.road_tiles.is_empty() { break; }
-            // Of a few road tiles picked at random, branch from the one nearest the middle.
-            let mut pick = self.road_tiles[rng.index(self.road_tiles.len())];
-            for _ in 0..3 {
+            // Of a few road tiles picked at random that have open land beside them, branch from the one nearest
+            // the middle: the town fills out from its heart, and once the heart is full, grows at its edge.
+            let mut pick: Option<(i32, i32)> = None;
+            for _ in 0..8 {
                 let q = self.road_tiles[rng.index(self.road_tiles.len())];
-                if self.dist(q) < self.dist(pick) { pick = q; }
+                if !self.open_beside(t, q) { continue; }
+                if pick.is_none_or(|p| self.dist(q) < self.dist(p)) { pick = Some(q); }
             }
+            let Some(pick) = pick else { continue };
             if self.street_from(t, rng, pick) { made += 1; }
         }
         made
+    }
+
+    /// Is there dry land free of roads and lots beside this tile?
+    fn open_beside(&self, t: &Terrain, p: (i32, i32)) -> bool {
+        DIRS.iter().any(|d| { let (x, y) = (p.0 + d.0, p.1 + d.1); self.ix(x, y).is_some() && !self.is_road(x, y) && !self.is_taken(x, y) && !t.water(x, y) })
     }
 
     fn street_from(&mut self, t: &Terrain, rng: &mut Rng, from: (i32, i32)) -> bool {
@@ -365,6 +373,23 @@ impl Layout {
         None
     }
 
-    /// Slots left along the roads (for vacant lots), shuffled within rings.
-    pub fn open_slots(&self) -> usize { self.rings.iter().map(|r| r.len()).sum() }
+    /// A lot in open country where resource `res` lies, at least `min_dist` from the crossing where it can be (any
+    /// distance otherwise), its door the nearest road. Looks at a bounded number of tiles picked at random.
+    pub fn wild_lot(&mut self, t: &Terrain, rng: &mut Rng, res: usize, min_dist: f32, dims: (i32, i32)) -> Option<usize> {
+        let mut best: Option<(Rect, (i32, i32), f32)> = None;
+        for _ in 0..4000 {
+            let (x, y) = (rng.int(1, self.w - 2), rng.int(1, self.h - 2));
+            if !t.has_res(x, y, res) || self.is_taken(x, y) || self.is_road(x, y) { continue; }
+            let r = Rect::new(x - dims.0 / 2, y - dims.1 / 2, dims.0, dims.1);
+            if !self.free(t, r) || self.res_share(t, r, res) < 0.35 { continue; }
+            let Some(door) = self.nearest_road(r.centre(), 30) else { continue };
+            let d = self.dist((x, y));
+            // Beyond the town and near a road is best.
+            let score = if d >= min_dist { 1000.0 - d } else { d };
+            if best.is_none_or(|b| score > b.2) { best = Some((r, door, score)); }
+            if d >= min_dist && best.is_some() && rng.chance(0.05) { break; }
+        }
+        let (r, door, _) = best?;
+        Some(self.take(r, door))
+    }
 }
