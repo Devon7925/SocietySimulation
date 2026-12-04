@@ -177,6 +177,37 @@ pub fn found_agency(w: &mut World, jur: JurId, def: &AgencyDef, source: Option<S
     firm
 }
 
+/// Make a firm already taken into public ownership an agency of `jur` with this mandate: it keeps its name, staff,
+/// engagements, premises, lines, stock and till, is recorded as an agency (`Polity::agencies`), and from the next
+/// morning is funded (`allotment`) and sets about its tasks like any other. If it is not yet owned by `jur` it is
+/// made so (`economy::set_owners`, no coin moves: compensation is the caller's). If it is already an agency, its
+/// mandate is replaced. A `def.staff` of 0 is read as "the hands it has". Called by `law` when a statute hands a
+/// firm to the state. Returns false for a closed or unknown firm. REAL.
+pub fn adopt_firm(w: &mut World, jur: JurId, firm: FirmId, def: &AgencyDef, source: Option<StatuteId>) -> bool {
+    if !w.firms.get(firm.ix()).is_some_and(|f| f.open) || jur.ix() >= w.polity.jurisdictions.len() { return false; }
+    let mut def = def.clone();
+    if def.name.trim().is_empty() { def.name = w.firms[firm.ix()].name.clone(); }
+    if def.staff == 0 { def.staff = w.firms[firm.ix()].staff.len() as u32; }
+    if w.firms[firm.ix()].kind != FirmKind::Agency(jur) { crate::economy::set_owners(w, firm, FirmKind::Agency(jur), Vec::new()); }
+    match w.polity.agencies.iter_mut().find(|a| !a.dissolved && a.firm == firm) {
+        Some(a) => { a.jur = jur; a.def = def.clone(); if source.is_some() { a.created_by = source; } }
+        None => w.polity.agencies.push(Agency { firm, jur, def: def.clone(), dissolved: false, created_by: source }),
+    }
+    agencies::apply_staffing(w, firm, &def);
+    if w.firms[firm.ix()].sites.is_empty() { agencies::seat(w, firm, jur, &def); }
+    true
+}
+
+/// The mandate a firm taken by the state carries on with unless told otherwise: run the lines it runs, priced as
+/// any firm would, with the hands it has, its payroll funded. Bounded by its lines.
+pub fn mandate_of(w: &World, firm: FirmId) -> AgencyDef {
+    let f = &w.firms[firm.ix()];
+    let mut recipes: Vec<String> = Vec::new();
+    for l in &f.lines { let n = w.codex.recipe(l.recipe).name.clone(); if !recipes.contains(&n) { recipes.push(n); } }
+    let tasks = if recipes.is_empty() { Vec::new() } else { vec![Task::Operate { recipes, pricing: Pricing::Market }] };
+    AgencyDef { name: f.name.clone(), tasks, budget: 0.0, staff: f.staff.len() as u32, wage: 0.0, head: String::new(), eligibility: "is_adult".into() }
+}
+
 /// Dissolve an agency by name: its record is closed and its firm shut (`economy::close_firm`; its staff are let
 /// go, what it held returns to its jurisdiction). True if one was found. Called by `law` (repeal, `Abolish`). REAL.
 pub fn dissolve_agency(w: &mut World, name: &str) -> bool {
@@ -334,6 +365,33 @@ mod tests {
         assert!(w.firm(firm).today.grant > 0.0 || w.purse(Owner::Firm(firm)) > before, "granted its payroll");
         // No staff and no budget: no grant.
         assert_eq!(allotment(&w, firm, &AgencyDef { staff: 0, ..def }), 0.0);
+    }
+
+    #[test]
+    fn a_firm_taken_by_the_state_becomes_an_agency_and_keeps_its_hands() {
+        let (mut w, t) = tiny_world();
+        let firm = t.works;
+        assert!(!w.firm(firm).staff.is_empty() && !w.firm(firm).lines.is_empty());
+        let staff = w.firm(firm).staff.clone();
+        let lines = w.firm(firm).lines.len();
+        let def = mandate_of(&w, firm);
+        assert!(adopt_firm(&mut w, TOWN, firm, &def, None));
+        assert_eq!(w.firm(firm).kind, FirmKind::Agency(TOWN));
+        assert!(w.firm(firm).shares.is_empty());
+        assert_eq!(w.firm(firm).staff, staff, "its hands stay");
+        assert!(staff.iter().all(|p| w.person(*p).jobs.iter().any(|j| j.firm == firm)), "on their engagements");
+        assert_eq!(w.firm(firm).lines.len(), lines);
+        assert!(w.polity.agency_of(firm).is_some());
+        // Adopted again: one record, mandate replaced.
+        assert!(adopt_firm(&mut w, TOWN, firm, &AgencyDef { budget: 5.0, ..def.clone() }, None));
+        assert_eq!(w.polity.agencies.iter().filter(|a| a.firm == firm && !a.dissolved).count(), 1);
+        assert_eq!(w.polity.agency_of(firm).unwrap().def.budget, 5.0);
+        // Funded and run like any other agency.
+        let before = w.coin();
+        start_of_day(&mut w);
+        assert!(w.firm(firm).today.grant > 0.0 || w.purse(Owner::Firm(firm)) >= 5.0 - 1e-3, "topped up to its allotment");
+        assert!((w.coin() - before - w.flows.net()).abs() < 1e-2);
+        assert!(check(&w).is_empty(), "{:?}", check(&w));
     }
 
     #[test]
