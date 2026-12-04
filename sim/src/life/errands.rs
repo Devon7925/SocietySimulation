@@ -128,7 +128,7 @@ pub fn larder_days(w: &World, hh: HouseholdId, home: bool) -> f32 {
 /// as this person weighs it - among all the town knows, not only their usual fare, and only what someone has to
 /// sell - and the good of it the larder most lacks, with enough for some days (fewer of what spoils). Returns
 /// (good, worth, quantity, from whom). Bounded by the practices that answer hunger and their goods.
-fn food_need(w: &World, c: &Ctx) -> Option<(GoodId, f32, f32, Offer)> {
+fn food_need(w: &World, c: &Ctx, pick: &mut Option<PracticeId>) -> Option<(GoodId, f32, f32, Offer)> {
     let per = &w.persons[c.p.ix()];
     let hh = &w.households[c.hh.ix()];
     let home = c.home.is_some();
@@ -147,7 +147,14 @@ fn food_need(w: &World, c: &Ctx) -> Option<(GoodId, f32, f32, Offer)> {
     let mut asked: [(GoodId, Option<Offer>); 12] = [(GoodId(0), None); 12];
     let mut na = 0;
     let mut best: Option<(f32, PracticeId, f32)> = None; // (net per point, practice, mult)
-    for &id in eats.iter().take(32) {
+    // The dish the house settled on today is weighed alone; the whole list only once a day or when it fails.
+    let kept = w.life.hh.get(c.hh.ix()).and_then(|h| if h.food_pick.0 == w.day() + 1 { h.food_pick.1 } else { None }).filter(|id| eats.contains(id));
+    let one = kept.map(|id| [id]);
+    let list: &[PracticeId] = match &one { Some(x) => x, None => eats };
+    for pass in 0..2 {
+    if pass == 1 { if best.is_some() || kept.is_none() { break; } }
+    let list = if pass == 0 { list } else { eats };
+    for &id in list.iter().take(32) {
         let pr = w.codex.practice(id);
         if !feeds_from_larder(w, pr, home) || !menu::of_age(pr, c.age) || pr.slots > 8 { continue; }
         let y: f32 = pr.yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum();
@@ -174,6 +181,8 @@ fn food_need(w: &World, c: &Ctx) -> Option<(GoodId, f32, f32, Offer)> {
         let net = mult * wt - cost / y * c.coin - pr.slots as f32 / y * 0.5;
         if best.is_none_or(|b| net > b.0) { best = Some((net, id, mult)); }
     }
+    }
+    *pick = best.map(|b| b.1);
     let (_, id, mult) = best?;
     let pr = w.codex.practice(id);
     let short = (1.0 - days / low).clamp(0.0, 1.0);
@@ -210,12 +219,13 @@ fn food_need(w: &World, c: &Ctx) -> Option<(GoodId, f32, f32, Offer)> {
 /// (`food_need`), the rest practice by practice - and who sells it: ((good, worth of having it in planner units,
 /// how much to buy), (firm, where, price)). Kit the house is saving toward counts once the purse can bear it.
 /// What nobody they know of has to sell is passed over for the next most lacking.
-pub fn shopping(w: &World, c: &Ctx) -> (Option<(GoodId, f32, f32)>, Option<(FirmId, PlaceId, f32)>) {
+pub fn shopping(w: &World, c: &Ctx) -> (Option<(GoodId, f32, f32)>, Option<(FirmId, PlaceId, f32)>, Option<PracticeId>) {
     let per = &w.persons[c.p.ix()];
     let hh = &w.households[c.hh.ix()];
     let n = hh.members.len().max(1) as f32;
     let cushion = crate::decide::cushion(w, hh);
-    let food = food_need(w, c);
+    let mut pick = None;
+    let food = food_need(w, c, &mut pick);
     let mut cand: [(GoodId, f32, f32); 6] = [(GoodId(0), 0.0, 0.0); 6];
     let mut k = 0;
     let wt = menu::weights(&per.prefs, false);
@@ -262,12 +272,13 @@ pub fn shopping(w: &World, c: &Ctx) -> (Option<(GoodId, f32, f32)>, Option<(Firm
         if food.is_some_and(|f| f.1 >= x.1) { break; }
         if let Some(o) = offer(w, c.p, x.0) { other = Some((*x, o)); break; }
     }
-    match (food, other) {
+    let (need, offer) = match (food, other) {
         (Some(f), Some(o)) if o.0 .1 > f.1 => (Some(o.0), Some((o.1.firm, o.1.place, o.1.price))),
         (Some((g, worth, qty, o)), _) => (Some((g, worth, qty)), Some((o.firm, o.place, o.price))),
         (None, Some(o)) => (Some(o.0), Some((o.1.firm, o.1.place, o.1.price))),
         (None, None) => (cand[..k].first().map(|x| (x.0, x.1, x.2)), None),
-    }
+    };
+    (need, offer, pick)
 }
 
 fn shop_option(w: &World, c: &Ctx, avail: u32, need: Option<(GoodId, f32, f32)>) -> Option<(Errand, f32)> {

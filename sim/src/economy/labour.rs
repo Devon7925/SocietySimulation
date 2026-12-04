@@ -171,12 +171,14 @@ pub fn best_gig(w: &World, p: PersonId) -> Option<GigId> {
     let reserve = reservation_wage(w, p);
     let mut best: Option<(f32, GigId)> = None;
     // Bounded by the day's postings.
-    for g in w.gigs.iter().filter(|g| g.day == day && g.taker.is_none()) {
+    let now = w.slot_of_day();
+    for g in w.gigs.iter().filter(|g| g.day == day && g.taker.is_none() && g.from as u32 >= now) {
+        let hours = g.slots as f32 / SLOTS_PER_HOUR as f32;
+        // (What it pays before tax and the walk is the most it could come to: below the reservation, passed over.)
+        if g.pay / hours.max(0.25) < reserve || best.is_some_and(|b| g.pay / hours.max(0.25) <= b.0) { continue; }
         if g.skill != w.codex.common && w.skill_of(p, g.skill) < 0.25 { continue; }
         let t = Terms::Casual { day, from: g.from, slots: g.slots };
         if per.jobs.iter().any(|e| e.terms.clashes(&t, day) || t.clashes(&e.terms, day)) { continue; }
-        if (g.from as u32) < w.slot_of_day() { continue; }
-        let hours = g.slots as f32 / SLOTS_PER_HOUR as f32;
         let walk = w.travel_slots(per.loc, g.place) as f32 / SLOTS_PER_HOUR as f32;
         let per_hour = net(w, p, g.pay / hours.max(0.25), hours) * hours / (hours + walk);
         if per_hour < reserve { continue; }

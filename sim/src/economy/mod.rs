@@ -751,10 +751,10 @@ pub fn market_price(w: &World, good: GoodId) -> f32 { w.stats.price.get(good.ix(
 /// remembers (`HouseholdExt::known_sellers`) and, now and then, one more they try - chosen by price, by distance
 /// from where they are, and (for consumables, durables and services) by how the seller's variant sits with their
 /// taste. Never a search of all firms. None if they know of nobody with any to sell.
-pub fn offer(w: &World, p: PersonId, good: GoodId) -> Option<Offer> { if good.ix() >= w.codex.goods.len() { return None; } market::offers(w, p, good, None).into_iter().next() }
+pub fn offer(w: &World, p: PersonId, good: GoodId) -> Option<Offer> { if good.ix() >= w.codex.goods.len() { return None; } market::best_offer(w, p, good, None) }
 
 /// As `offer`, for a service that must be had at premises of a given type (a practice with `Venue::At`).
-pub fn offer_at(w: &World, p: PersonId, good: GoodId, at: BuildingTypeId) -> Option<Offer> { if good.ix() >= w.codex.goods.len() { return None; } market::offers(w, p, good, Some(at)).into_iter().next() }
+pub fn offer_at(w: &World, p: PersonId, good: GoodId, at: BuildingTypeId) -> Option<Offer> { if good.ix() >= w.codex.goods.len() { return None; } market::best_offer(w, p, good, Some(at)) }
 
 /// `buyer`, standing at the firm's premises, buys up to `qty` of a good for their household at no more than
 /// `max_price` a unit. Must: run `law::attempt(Buy)` for the buyer; settle the seller's side (their

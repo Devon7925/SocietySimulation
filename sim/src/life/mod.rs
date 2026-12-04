@@ -131,6 +131,9 @@ pub struct HhMind {
     pub need_offer: Option<(FirmId, PlaceId, f32)>,
     /// The day (plus one) the home's quality was last read, and what it was (it changes slowly).
     pub q_home: (i32, f32),
+    /// The day (plus one) the house last weighed what to eat, and the dish it settled on: kept to through the day
+    /// unless what it needs can no longer be had (prices and stocks move daily; the weighing is redone then).
+    pub food_pick: (i32, Option<PracticeId>),
 }
 
 /// The town-wide readings wellbeing is measured against, refreshed nightly.

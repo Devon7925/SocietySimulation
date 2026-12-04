@@ -317,9 +317,10 @@ pub fn choose(w: &mut World, p: PersonId) {
     if c.age >= 12.0 {
         let quiet = w.life.hh.get(c.hh.ix()).map(|h| h.quiet_until).unwrap_or(0);
         if slot >= quiet {
-            (c.need, c.need_offer) = errands::shopping(w, &c);
-            let (need, offer) = (c.need, c.need_offer);
-            if let Some(h) = w.life.hh.get_mut(c.hh.ix()) { h.need = need; h.need_offer = offer; h.quiet_until = slot + if need.is_some() { 2 * SLOTS_PER_HOUR } else { 3 * SLOTS_PER_HOUR }; }
+            let pick;
+            (c.need, c.need_offer, pick) = errands::shopping(w, &c);
+            let (need, offer, day) = (c.need, c.need_offer, w.day() + 1);
+            if let Some(h) = w.life.hh.get_mut(c.hh.ix()) { h.need = need; h.need_offer = offer; if pick.is_some() { h.food_pick = (day, pick); } h.quiet_until = slot + if need.is_some() { 2 * SLOTS_PER_HOUR } else { 3 * SLOTS_PER_HOUR }; }
         } else if let Some(h) = w.life.hh.get(c.hh.ix()) {
             c.need = h.need;
             c.need_offer = h.need_offer;
@@ -573,7 +574,7 @@ pub fn explain(w: &mut World, p: PersonId) -> String {
     super::index::ensure(w);
     menu::ensure(w, p);
     let mut c = context(w, p);
-    (c.need, c.need_offer) = errands::shopping(w, &c);
+    (c.need, c.need_offer, _) = errands::shopping(w, &c);
     let avail = c.deadline.map(|d| d.saturating_sub(c.slot)).unwrap_or(u32::MAX);
     let per = &w.persons[p.ix()];
     let mut rows: Vec<(f32, String)> = vec![(IDLE_RATE, "nothing much".into())];
