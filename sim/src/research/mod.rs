@@ -1,10 +1,9 @@
 //! Research: scholars, progress, discovery; a firm's own research.
 //!
-//! STATUS: contract and skeleton. `discover` (applying what a tech grants)
-//! and the readings other modules need (`may_use`, `standing_effects`,
-//! `available`, `shown_grants`) are REAL; the daily work of scholars is a
-//! STUB. v1's `sim/legacy/research/` funded ten fixed fields; here the fields
-//! and techs are the codex's graph.
+//! STATUS: written. Files: `work` (the day's close: hours into scholar-days, materials, guesses, finds and their
+//! spillover), `staff` (where scholars work, what they are offered, finding them), `choose` (what a find looks
+//! worth and what an agency picks), `private` (a firm's own research and holding what it finds). v1's
+//! `sim/legacy/research/` funded ten fixed fields; here the fields and techs are the codex's graph.
 //!
 //! How it works
 //! ------------
@@ -21,14 +20,32 @@
 //!    accumulates: maintain it here) and `shown_grants` (how much of what it grants is plain depends on `clarity`).
 //!  * On reaching its cost a tech is **discovered** (`discover`). If a firm did it alone the recipes it grants
 //!    are that firm's alone for a time (`ResearchState::held`) before they become common knowledge - unless the
-//!    law says otherwise (a statute may shorten or lengthen that, or forbid it: `law::attempt(Produce)` with
-//!    `recipe` set is what a rival copying early would face).
+//!    law says otherwise. Each morning the holder's manager puts keeping it to the law as producing the recipe as
+//!    its only maker (`law::attempt(Produce)` with `recipe` set, `share_of_market` 1, `quantity` the days held): a
+//!    statute that forbids that shortens the hold (or, written without the days, forbids holding), and a manager
+//!    who keeps the law gives the recipe to the town (`private::holds`).
+//!  * **Agencies.** An agency with a `research` task is seated in a public building of its jurisdiction and offers
+//!    places in the field's craft: as many as its budget pays for at the going wage with their materials, or the
+//!    staff its mandate sets. `economy` posts openings only for crafts on a firm's lines, so a funder short of
+//!    scholars offers its places itself to those who know the craft (`staff::recruit`, hiring through
+//!    `economy::apply_for`), and offers a little more each day that some turn it down, up to what its budget bears.
+//!  * **Private research.** Each morning a twenty-eighth of the firms look (`consider_private`): what holding a
+//!    shown recipe alone for `HELD_DAYS` would clear, against scholars and materials by the town's guess, weighed
+//!    by the manager (`decide::would_venture`). A firm at its own research keeps a few scholars and gives up when
+//!    its till cannot carry them or none can be had.
+//!  * **Learning.** Scholars learn their craft by doing (`economy::work_done` calls `life::learn`), so a funder's
+//!    pace rises as its scholars master the craft; a find gives each tech that needed it a head start.
 //!
 //! What this module owns: `Codex::{known, capability, yield_of, thrift_of}` and `TechDef::{progress, guess}` (the
 //! only parts of the codex that ever change), and `World::research`.
 use crate::codex::{Effect, TechGrant};
 use crate::types::*;
 use serde::{Deserialize, Serialize};
+
+pub mod choose;
+pub mod private;
+pub mod staff;
+pub mod work;
 
 /// Someone's scholars pointed at something.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -49,6 +66,31 @@ pub struct ResearchState {
     pub shields: Vec<(crate::codex::HazardId, f32)>,
     /// The day each tech was found (by `TechId`; -1 for those known at the founding).
     pub found_day: Vec<(TechId, i32)>,
+    // research:
+    /// What the town reckoned each tech would take before anyone worked at it (the codex's first `guess`), kept
+    /// from the first day of work so that the guess can be drawn from it toward the truth.
+    pub first_guess: Vec<(TechId, f32)>,
+    /// Who has put work into each tech so far. A firm whose scholars alone found a tech holds what it grants.
+    pub contrib: Vec<(TechId, FirmId)>,
+    /// Firms researching on their own account: what they mean to keep on, and when they began.
+    pub private: Vec<Private>,
+    /// Scholar-days of work each funder got done at the last close (after materials), for those who watch.
+    pub done: Vec<(FirmId, f32)>,
+    /// Scholar-days done since the founding, all funders together.
+    pub total_done: f32,
+}
+
+/// A firm's own research, as its manager means to carry it on.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Private {
+    pub firm: FirmId,
+    pub tech: TechId,
+    /// Scholars it means to keep.
+    pub scholars: u16,
+    pub since: i32,
+    /// What the manager reckoned, on beginning, the find would bring in over the hold, and cost.
+    pub gain: f32,
+    pub cost: f32,
 }
 
 /// Days a firm keeps to itself a recipe it discovered alone, where no statute says otherwise.
@@ -61,11 +103,12 @@ pub fn available(w: &World) -> Vec<TechId> {
 }
 
 /// What is plain to the town about what an undiscovered tech would grant: all of it when found; before that,
-/// the first `clarity` share of its grants (at least none, at most all). The rest is "something in <field>". REAL.
+/// the first `clarity` share of its grants, to the nearest whole grant (so a tech that grants one thing shows it when its
+/// clarity is a half or more). The rest is "something in <field>". REAL.
 pub fn shown_grants(w: &World, tech: TechId) -> Vec<TechGrant> {
     let Some(t) = w.codex.techs.get(tech.ix()) else { return Vec::new() };
     if w.codex.known.get(tech.ix()).copied().unwrap_or(false) { return t.grants.clone(); }
-    let n = (t.clarity.clamp(0.0, 1.0) * t.grants.len() as f32).floor() as usize;
+    let n = ((t.clarity.clamp(0.0, 1.0) * t.grants.len() as f32).round() as usize).min(t.grants.len());
     t.grants.iter().take(n).cloned().collect()
 }
 
@@ -124,16 +167,134 @@ pub fn discover(w: &mut World, tech: TechId, by: Option<FirmId>) {
     crate::law::emit_about(w, crate::statute::EventKind::Discovery, None);
 }
 
-/// Morning: agencies with a `research` task choose or confirm what they study (`begin`); held recipes whose time
-/// is up become common knowledge. STUB: releases held recipes.
+/// Morning (after `public` has funded the agencies, before `economy` plans): held recipes whose time is up become
+/// common knowledge, and holders ask the law whether they may go on holding (`private::holds`); agencies with a
+/// `research` task choose or confirm what they study (`begin`; told a field, the director picks by the town's
+/// guesses and what is shown, see `choose`), are seated, and offer the places their budget pays for; firms at their
+/// own research keep on or give up, and a rotating share of firms weigh beginning (`consider_private`); every
+/// funder lays in the materials for the day's work (`economy::procure`). Bounded by the agencies, the projects, a
+/// twenty-eighth of the firms, and - only on a morning when some funder is short of scholars - one walk over the
+/// people per craft wanted.
 pub fn start_of_day(w: &mut World) {
+    private::holds(w);
+    // Projects whose funder has shut, whose tech is found, or (an agency) whose mandate no longer asks for it, end.
+    let keep: Vec<bool> = w.research.projects.iter().map(|p| {
+        let open = w.get_firm(p.funder).is_some_and(|f| f.open);
+        let known = w.codex.known.get(p.tech.ix()).copied().unwrap_or(true);
+        let mandated = !w.get_firm(p.funder).is_some_and(|f| f.is_agency()) || research_task(w, p.funder).is_some();
+        open && !known && mandated
+    }).collect();
+    let mut i = 0;
+    w.research.projects.retain(|_| { i += 1; keep[i - 1] });
+    // Agencies: bounded by the agencies.
+    // (funder, craft, scholars wanted, most it would offer an hour, and for an agency whose budget is all it has to go
+    // on: that budget, the materials a scholar uses a day, a scholar's hours a day)
+    let mut short: Vec<(FirmId, SkillId, u16, f32, Option<(f32, f32, f32)>)> = Vec::new();
+    for ai in 0..w.polity.agencies.len() {
+        let a = &w.polity.agencies[ai];
+        if a.dissolved || !w.get_firm(a.firm).is_some_and(|f| f.open) { continue; }
+        let firm = a.firm;
+        let Some(subject) = research_task(w, firm) else { continue };
+        let current = w.research.projects.iter().find(|p| p.funder == firm).map(|p| p.tech);
+        match choose::agency_target(w, firm, &subject) {
+            Some(t) if current != Some(t) => { let _ = begin(w, firm, t); }
+            Some(_) => {}
+            None => { w.research.projects.retain(|p| p.funder != firm); continue; }
+        }
+        staff::seat(w, firm);
+        let Some(tech) = w.research.projects.iter().find(|p| p.funder == firm).map(|p| p.tech) else { continue };
+        let craft = w.codex.field(w.codex.tech(tech).field).scholars;
+        let have = work::scholars(w, firm, craft).len() as u16;
+        let def = &w.polity.agencies[ai].def;
+        // Its budget buys so many scholars at the going wage for the craft (or its own set wage), with their materials;
+        // it will offer up to what keeps that many within the budget.
+        let budget = crate::public::allotment(w, firm, def);
+        let tm = staff::terms(w);
+        let h_day = (tm.hours_per_week() / DAYS_PER_WEEK as f32).max(1.0);
+        let mats = staff::materials_a_day(w, tech) * h_day / work::DAY_HOURS;
+        let base = if def.wage > 0.0 { def.wage } else { staff::going(w, craft) };
+        let want = if def.staff > 0 { have + w.firms[firm.ix()].wants(craft) } else {
+            (budget / (base * h_day + mats).max(1e-3)).floor().clamp(0.0, MOST_AGENCY_SCHOLARS as f32) as u16
+        };
+        let cap = if def.wage > 0.0 { def.wage } else { ((budget / want.max(1) as f32 - mats) / h_day).max(base) };
+        let spread = if def.wage > 0.0 || def.staff > 0 { None } else { Some((budget, mats, h_day)) };
+        if want > have { short.push((firm, craft, want, cap, spread)); }
+    }
+    private::keep_on(w);
+    // A rotating share of firms weigh research of their own. Bounded by a twenty-eighth of the firms.
     let day = w.day();
-    w.research.held.retain(|(_, _, until)| *until > day);
+    let n = w.firms.len();
+    for fi in 0..n {
+        if (fi as i32 + day).rem_euclid(private::LOOK_EVERY) != 0 { continue; }
+        consider_private(w, FirmId(fi as u32));
+    }
+    for p in w.research.private.clone() {
+        let craft = w.codex.field(w.codex.tech(p.tech).field).scholars;
+        let cap = 2.0 * staff::going(w, craft);
+        if (work::scholars(w, p.firm, craft).len() as u16) < p.scholars { short.push((p.firm, craft, p.scholars, cap, None)); }
+    }
+    // Places offered to those who know the craft: one walk over the people for each craft wanted this morning.
+    let mut pools: Vec<(SkillId, Vec<PersonId>)> = Vec::new();
+    for (firm, craft, want, cap, spread) in short {
+        if !pools.iter().any(|(c, _)| *c == craft) { let k = staff::knowers(w, craft); pools.push((craft, k)); }
+        let pool = &pools.iter().find(|(c, _)| *c == craft).map(|(_, k)| k.clone()).unwrap_or_default();
+        // Where fewer know the craft than the budget would pay for, it may offer those few more.
+        let (want, cap) = match spread {
+            Some((budget, mats, h_day)) => { let n = want.min(pool.len().max(1) as u16).max(1); (n, cap.max((budget / n as f32 - mats) / h_day)) }
+            None => (want, cap),
+        };
+        staff::recruit(w, firm, craft, want, pool, cap);
+    }
+    // Materials for the day's work. Bounded by the projects and their materials.
+    let tm = staff::terms(w);
+    let working = tm.works_on(day);
+    for p in w.research.projects.clone() {
+        if !working { break; }
+        let t = w.codex.tech(p.tech);
+        if t.materials.is_empty() { continue; }
+        let craft = w.codex.field(t.field).scholars;
+        let mats = t.materials.clone();
+        let n = work::scholars(w, p.funder, craft).len() as f32;
+        if n <= 0.0 { continue; }
+        let days = n * tm.hours().1 as f32 / SLOTS_PER_HOUR as f32 / work::DAY_HOURS * 1.2;
+        for (g, q) in mats {
+            let need = days * q - w.firms[p.funder.ix()].has(g);
+            if need <= 1e-3 { continue; }
+            let cap = staff::price(w, g) * 2.0;
+            let (_, paid) = crate::economy::procure(w, Owner::Firm(p.funder), g, need, cap, Some(p.funder));
+            w.firms[p.funder.ix()].today.input_cost += paid;
+        }
+    }
+}
+
+/// Most scholars an agency's budget engages.
+pub const MOST_AGENCY_SCHOLARS: u16 = 200;
+
+/// The subject of an agency's (first) research task, if it has one.
+pub fn research_task(w: &World, firm: FirmId) -> Option<String> {
+    w.polity.agency_of(firm)?.def.tasks.iter().find_map(|t| match t { crate::statute::Task::Research { subject } => Some(subject.clone()), _ => None })
+}
+
+/// A firm with spare means weighs researching, on its own account, a tech that would grant a recipe it could use
+/// (it has premises of the recipe's kind) or sell (it sells what the recipe makes): what holding that recipe alone
+/// for `HELD_DAYS` would bring in, on what it would clear a day by today's prices, against what the scholars and
+/// materials would cost to get there by the town's guess - weighed by its manager as any uncertain outlay that pays
+/// later (`decide::would_venture`: patience, taste for risk, and how far the guess may be out). Only what is shown of
+/// a tech's grants counts. If it goes ahead it begins (`begin`) and offers places for a few scholars from the next
+/// morning on. Called from this module's morning for a rotating share of firms. True if it began. Bounded by the
+/// techs available and their grants.
+pub fn consider_private(w: &mut World, firm: FirmId) -> bool { private::consider(w, firm) }
+
+/// Scholars a funder has at work on its project now.
+pub fn scholars_of(w: &World, funder: FirmId) -> u32 {
+    let Some(p) = w.research.projects.iter().find(|p| p.funder == funder) else { return 0 };
+    let craft = w.codex.field(w.codex.tech(p.tech).field).scholars;
+    work::scholars(w, funder, craft).len() as u32
 }
 
 /// The day's close, before `economy::end_of_day`: scholars' hours become progress; guesses sharpen; techs whose
-/// cost is reached are discovered. See the module comment. STUB.
-pub fn end_of_day(_w: &mut World) {}
+/// cost is reached are discovered. See the module comment. Bounded by the projects and their funders' staff.
+pub fn end_of_day(w: &mut World) { work::close(w) }
 
 #[cfg(test)]
 mod tests {
