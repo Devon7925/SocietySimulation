@@ -3,9 +3,8 @@
 //! nothing of its own accord), so these exercise the law's own logic, playing the neighbouring modules' parts
 //! where needed.
 use society::codex::gen::{self, GenOptions};
-use society::codex::{BuildingClass, Codex, GoodClass, Want};
+use society::codex::{Codex, GoodClass};
 use society::law::{self, Verdict};
-use society::polity::Actor;
 use society::statute::*;
 use society::testkit::{self, tiny_world, Tiny, NORTH, SOUTH, TOWN};
 use society::types::*;
