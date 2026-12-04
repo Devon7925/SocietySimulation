@@ -19,8 +19,13 @@ pub(super) const MAX_SEEN: usize = 12;
 pub(super) const MAX_PASSING: usize = 6;
 /// A place with more people than this is not searched through for a watchman unless the hourly count put one there.
 const SCAN_ALL: usize = 96;
-/// How a crowd hides an act: each pair of eyes notices `CROWD / (CROWD + n)` as much among `n` people as alone.
+/// How a crowd hides an act from a watchman: he notices `CROWD / (CROWD + n)` as much among `n` people as alone
+/// (but never less than 0.4 as much: he is looking for it).
 const CROWD: f32 = 12.0;
+/// How a crowd hides an act from everyone else: each notices `HIDE / (HIDE + n)` as much among `n` people as alone,
+/// so that however many are there, the chance that any of them notices levels off (at about four in five out of
+/// doors) - a crowd is where a cutpurse works.
+const HIDE: f32 = 3.0;
 
 /// Someone in a position to notice an act.
 #[derive(Clone, Copy, Debug)]
@@ -108,12 +113,13 @@ pub(super) fn eyes(w: &World, offender: PersonId, place: PlaceId, trail: Trail, 
     }
     // The victim, if they are here: it is happening to them.
     if let Some(v) = victim.filter(|v| *v != offender && here.contains(v) && !duty.contains(v)) {
-        if w.get_person(v).is_some_and(|q| looking(w, q)) { out.push(Eye { who: v, p: (0.9 * m.min(1.0)).clamp(0.0, 0.97), duty: None, weight: 1.0 }); }
+        // Half the time a deft hand goes unfelt.
+        if w.get_person(v).is_some_and(|q| looking(w, q)) { out.push(Eye { who: v, p: (0.5 * m).clamp(0.0, 0.97), duty: None, weight: 1.0 }); }
     }
     // Others here.
     let (base, dilute) = match trail {
         Trail::Private => (0.85, 1.0),
-        _ => (if pl.outdoor { 0.5 } else { 0.65 }, CROWD / (CROWD + n as f32)),
+        _ => (if pl.outdoor { 0.5 } else { 0.65 }, HIDE / (HIDE + n as f32)),
     };
     let others = n.saturating_sub(1 + duty.len());
     let mut asked = 0usize;
@@ -141,7 +147,7 @@ pub(super) fn eyes(w: &World, offender: PersonId, place: PlaceId, trail: Trail, 
             let by = w.people_at(street);
             let ns = by.len();
             if ns > 0 {
-                let d = CROWD / (CROWD + ns as f32);
+                let d = HIDE / (HIDE + ns as f32);
                 let start = offset.wrapping_mul(7) % ns;
                 let first = out.len();
                 let mut taken = 0usize;
