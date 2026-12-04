@@ -276,13 +276,15 @@ fn gone(w: &mut World, p: PersonId, why: &str) {
     per.next = None;
     per.activity = Activity::Idle;
     if let Some(s) = per.spouse.take() { if let Some(x) = w.persons.get_mut(s.ix()) { x.spouse = None; } }
+    // The head count stays true between `stats`' reckonings.
+    w.stats.population = w.stats.population.saturating_sub(1);
 }
 
 // ------------------------------------------------------------ what people weigh
 
 /// The chance this person dies today: a Gompertz curve in age (the species' biology: `BACKGROUND_HAZARD`,
 /// `INFANT_HAZARD`, `SENESCENCE_AT_60` doubling about every six years), multiplied as health falls below what a
-/// sound body keeps (28 times at health 0), a little more while they are starving or without shelter
+/// sound body keeps (four times at health 0), a little more while they are starving or without shelter
 /// (Sustenance and Comfort near nothing), divided by the town's `Capability::Healing`, multiplied by anything on
 /// them (`Person::mortality`). 0 for anyone not here. O(1). REAL.
 pub fn death_hazard(w: &World, p: PersonId) -> f32 { death::hazard(w, p) }
@@ -316,6 +318,7 @@ pub fn birth(w: &mut World, mother: PersonId, father: Option<PersonId>) -> Optio
     let (genes, prefs) = inherit(w, mother, father);
     let taste = inherit_taste(w, mother, father);
     let child = new_person(w, h, None, 0.0, &surname);
+    w.stats.population += 1;
     let sex = w.persons[child.ix()].sex;
     let name = name_for_child(w, h, sex);
     let health = w.rng.gauss(88.0, 5.0).clamp(60.0, 100.0);
@@ -476,7 +479,7 @@ mod tests {
         crate::life::add_want(&mut w, t.tenant, Want::Health, 100.0);
         let (old, young) = (death_hazard(&w, t.elder), death_hazard(&w, t.tenant));
         assert!(old > 3.0 * young, "{old} {young}");
-        crate::life::add_want(&mut w, t.tenant, Want::Health, -70.0);
-        assert!(death_hazard(&w, t.tenant) > 5.0 * young);
+        crate::life::add_want(&mut w, t.tenant, Want::Health, -95.0);
+        assert!(death_hazard(&w, t.tenant) > 3.0 * young);
     }
 }

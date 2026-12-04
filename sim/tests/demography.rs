@@ -360,18 +360,27 @@ fn marriage_forms_households() {
         t.w.persons[x.ix()].friends.retain(|f| f.id != y);
         t.w.persons[x.ix()].friends.push(Friend { id: y, affinity: 0.9 });
     }
-    let (ha, hb) = (t.w.persons[a.ix()].household, t.w.persons[b.ix()].household);
-    let households = t.w.households.len();
+    let at_home_now = |w: &World, p: PersonId| { let x = &w.persons[p.ix()]; [x.mother, x.father].iter().flatten().any(|q| w.persons[q.ix()].present && w.persons[q.ix()].household == x.household) };
     let coin = t.w.coin() - t.w.flows.net();
     let mut married = false;
+    // As things stood the morning they married: their households, and whether both still lived with their parents.
+    let (mut ha, mut hb, mut both_home, mut households) = (HouseholdId(0), HouseholdId(0), false, 0);
     for _ in 0..3 * YEAR {
+        (ha, hb) = (t.w.persons[a.ix()].household, t.w.persons[b.ix()].household);
+        both_home = at_home_now(&t.w, a) && at_home_now(&t.w, b);
+        households = t.w.households.len();
         self::day(&mut t);
         if t.w.persons[a.ix()].spouse == Some(b) { married = true; break; }
     }
     assert!(married, "two who are fond of each other and would each gain married");
     let (na, nb) = (t.w.persons[a.ix()].household, t.w.persons[b.ix()].household);
     assert_eq!(na, nb, "the married live together");
-    assert!(na != ha && na != hb && na.ix() >= households, "and, both having lived with their parents, set up a household of their own");
+    println!("married on day {}; both had lived with their parents: {both_home}", t.w.day());
+    if both_home {
+        assert!(na != ha && na != hb && na.ix() >= households, "both having lived with their parents, they set up a household of their own");
+    } else {
+        assert!(na == ha || na == hb, "one moved in with the other");
+    }
     assert!(t.w.households[na.ix()].money > 0.0, "with something from each family's purse");
     // (The flows are running f32 totals of a year of the stand-in's wages and spending: allow their rounding.)
     let slack = 1.0 + 1e-5 * (t.w.flows.trade_in as f64 + t.w.flows.trade_out as f64);
@@ -550,17 +559,4 @@ fn demography_is_cheap() {
     let p95 = days[days.len() * 95 / 100];
     println!("demography::start_of_day over {} person-days: median day {per:.0} ns per person, 95th centile {p95:.0}, mean {mean:.0}", t.person_days);
     if !cfg!(debug_assertions) { assert!(per < 2000.0, "{per:.0} ns per person-day"); }
-}
-
-#[test]
-#[ignore]
-fn explore_child_worth() {
-    let mut t = town(41, 800, DECENT);
-    run_years(&mut t, 1);
-    let day = t.w.day();
-    let mut v: Vec<(f32, bool, usize, f32)> = t.w.persons.iter().filter(|p| p.present && p.sex == Sex::Female && (17.0..44.0).contains(&p.age_on(day)))
-        .map(|p| (demography::child_worth(&t.w, p.id), p.spouse.is_some(), p.children.len(), t.w.households[p.household.ix()].money / t.w.stats.cost_of_living)).collect();
-    v.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for x in v.iter().step_by(v.len() / 20 + 1) { println!("{x:?}"); }
-    println!("women {}, married {}", v.len(), v.iter().filter(|x| x.1).count());
 }

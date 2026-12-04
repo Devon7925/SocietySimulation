@@ -152,7 +152,8 @@ pub(super) fn seeking_fortune(w: &mut World) {
         if w.demo.seekers.iter().any(|(q, _)| *q == p.id) { continue; }
         let age = p.age_on(day);
         if !(ADULT_AGE + 1.0..45.0).contains(&age) || w.demo.is_leaving(p.household) || w.polity.player.possessing == Some(p.id) { continue; }
-        if p.income.avg > 0.5 * cost { continue; }
+        // Only the destitute: those earning less than a quarter of their keep.
+        if p.income.avg > 0.25 * cost { continue; }
         if p.children.iter().any(|c| w.persons.get(c.ix()).is_some_and(|c| c.present && c.age_on(day) < ADULT_AGE)) { continue; }
         // Nor whoever answers alone for others under the roof.
         let hh = &w.households[p.household.ix()];
@@ -291,6 +292,7 @@ pub fn arrive(w: &mut World, gate: PlaceId, appeal: f32) -> Option<HouseholdId> 
     let came = w.mint(Owner::Household(h), purse, Door::Gate);
     w.demo.coin_in += came;
     housing::seek(w, h);
+    w.stats.population += members.len() as u32;
     w.demo.arrivals += members.len() as u32;
     w.demo.arrivals_today += members.len() as u32;
     if !w.is_fork() {
