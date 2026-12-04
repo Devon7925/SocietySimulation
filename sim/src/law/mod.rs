@@ -55,6 +55,30 @@ use crate::statute::*;
 use crate::types::*;
 use serde::{Deserialize, Serialize};
 
+mod assess;
+mod conduct;
+mod ctx;
+mod describe;
+mod districts;
+mod enact;
+mod events;
+mod fiscal;
+mod impact;
+pub mod index;
+mod manual;
+mod plans;
+mod property;
+mod review;
+mod status;
+mod validate;
+mod zoning;
+
+pub use assess::examination_sd;
+pub use conduct::attend_place;
+pub use fiscal::toll_due;
+pub use manual::{manual_examples, Example};
+pub use plans::plan_stakes;
+
 /// A status that the player, as holder of the appointing office, has yet to confer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PendingAppointment {
@@ -67,11 +91,17 @@ pub struct PendingAppointment {
     pub vacancies: u32,
 }
 
-/// What the law keeps between days. (Add a `#[serde(skip)]` index of the clauses in force here, as v1 did:
-/// `attempt` and the tax doors are called constantly and must not walk the statute book.)
+/// What the law keeps between days, and the look-up tables over the clauses in force (rebuilt, never saved).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LawState {
+    /// Which clauses bear on which action, levy base, priced thing, schedule and event: indices only, rebuilt
+    /// whenever the statute book no longer matches its stamp (so it heals itself after a load).
+    #[serde(skip)]
+    pub index: index::Index,
+    /// Nesting of event rules firing from within effects (guards against loops).
+    #[serde(skip)]
+    pub(crate) depth: u8,
     /// Appointments to statuses waiting on the player (see `pending_appointments`).
     pub pending: Vec<PendingAppointment>,
     /// Firms whose manager has decided to keep this week's sales off the books.
@@ -108,6 +138,10 @@ pub struct FiscalState {
     pub impact: Vec<Impact>,
     /// Coins the treasury promised them today and could not pay.
     pub short_today: f32,
+    /// Income received today, and smoothed over about a week, by kind: wage, profit, rent, interest. (What
+    /// they reckon hiding it would save, and what a proposed levy on one kind would take.)
+    pub today_kind: [f32; 4],
+    pub avg_kind: [f32; 4],
 }
 
 /// The outcome of someone setting out to do something.
@@ -200,13 +234,13 @@ pub struct Offends {
 /// people's representatives may still enact such a thing by amending the constitution first.
 ///
 /// STUB: accepts everything.
-pub fn validate(_w: &World, _s: &Statute) -> Vec<String> { Vec::new() }
+pub fn validate(w: &World, s: &Statute) -> Vec<String> { validate::validate(w, s) }
 
 /// Each clause as one exact plain-English sentence: what will mechanically happen, with this world's names.
 /// This is what the player reads before enacting.
 ///
 /// STUB: names each clause's kind.
-pub fn describe(_w: &World, s: &Statute) -> Vec<String> { s.clauses.iter().map(|c| format!("A {} clause.", c.kind().replace('_', " "))).collect() }
+pub fn describe(w: &World, s: &Statute) -> Vec<String> { describe::describe(w, s) }
 
 /// The complete reference for a drafter, generated for this world: the fixed grammar (every clause with its JSON
 /// shape and an example, every variable in every scope: `scope::*_VARS`), plus this world's glossary (goods and
@@ -215,16 +249,7 @@ pub fn describe(_w: &World, s: &Statute) -> Vec<String> { s.clauses.iter().map(|
 /// drafting model, so it must be accurate to the serde shapes in `statute.rs`.
 ///
 /// STUB: the glossary of names only.
-pub fn manual(w: &World) -> String {
-    let c = &w.codex;
-    let list = |v: Vec<&str>| v.join(", ");
-    format!(
-        "Goods: {}.\nCrafts: {}.\nBuilding types: {}.\nPractices: {}.\nFields of study: {}.\nHazards: {}.\nDays: {}.\nSeasons: {}.\n",
-        list(c.goods.iter().map(|g| g.name.as_str()).collect()), list(c.skills.iter().map(|g| g.name.as_str()).collect()), list(c.buildings.iter().map(|g| g.name.as_str()).collect()),
-        list(c.practices.iter().map(|g| g.name.as_str()).collect()), list(c.fields.iter().map(|g| g.name.as_str()).collect()), list(c.hazards.iter().map(|g| g.name.as_str()).collect()),
-        list(c.culture.weekdays.iter().map(|g| g.as_str()).collect()), list(c.seasons.iter().map(|g| g.name.as_str()).collect()),
-    )
-}
+pub fn manual(w: &World) -> String { manual::manual(w) }
 
 // ------------------------------------------------------------ the statute book
 
@@ -252,17 +277,7 @@ pub fn next_id(w: &mut World) -> StatuteId {
 /// And rebuild the index.
 ///
 /// STUB: does the bookkeeping (id, jurisdiction, status, date, the book) and applies no clause.
-pub fn enact(w: &mut World, mut s: Statute, passed_by: &str) -> StatuteId {
-    if s.id.0 == 0 || w.statutes.iter().any(|x| x.id == s.id) { s.id = next_id(w); }
-    s.jur = w.polity.jur_by_name(&s.jurisdiction).unwrap_or(w.polity.town);
-    s.status = StatuteStatus::Active;
-    s.enacted_day = Some(w.day());
-    s.passed_by = passed_by.to_string();
-    let id = s.id;
-    w.statutes.push(s);
-    rebuild(w);
-    id
-}
+pub fn enact(w: &mut World, s: Statute, passed_by: &str) -> StatuteId { enact::enact(w, s, passed_by) }
 
 /// Strike a statute from the book. Standing effects of institutional clauses are undone where that is meaningful:
 /// an agency or unit it created is dissolved (`public::dissolve_agency`, `enforce::disband`), a court it set
@@ -270,19 +285,12 @@ pub fn enact(w: &mut World, mut s: Statute, passed_by: &str) -> StatuteId {
 /// (that takes `Abolish`), and districts stay as drawn. True if it was in force.
 ///
 /// STUB: marks it repealed and undoes nothing.
-pub fn repeal(w: &mut World, id: StatuteId, _how: &str) -> bool {
-    let day = w.day();
-    let Some(s) = w.statute_mut(id) else { return false };
-    if !s.is_active() { return false; }
-    s.status = StatuteStatus::Repealed;
-    s.repealed_day = Some(day);
-    rebuild(w);
-    true
-}
+pub fn repeal(w: &mut World, id: StatuteId, how: &str) -> bool { enact::repeal(w, id, how) }
 
 /// Rebuild the look-up tables over the clauses in force. Called by `enact`, `repeal`, after a load (`api`), and by
-/// anyone who has changed the statute book by hand (tests). STUB: there are no tables yet.
-pub fn rebuild(_w: &mut World) {}
+/// anyone who has changed the statute book by hand (tests). Also registers the names of the statuses and
+/// assessments the clauses in force define. REAL.
+pub fn rebuild(w: &mut World) { index::rebuild(w) }
 
 /// Does a statute bind acts done at this place? (It is in force and the place lies within its jurisdiction.) REAL.
 pub fn applies_at(w: &World, sid: StatuteId, place: PlaceId) -> bool {
@@ -301,9 +309,7 @@ pub fn subject_to(w: &World, p: PersonId, jur: JurId) -> bool {
 /// How an act of this kind comes to light: in the open, behind doors, or only as a hole in the books.
 /// (Out of doors: seen. In a building that is not public: private. Lending, letting, hiring and the like: paper.)
 /// STUB: by where it is done.
-pub fn trail_for(w: &World, act: &Act) -> Trail {
-    match w.get_place(act.place) { Some(p) if p.outdoor || p.public => Trail::Seen, _ => Trail::Private }
-}
+pub fn trail_for(w: &World, act: &Act) -> Trail { conduct::trail_for(w, act) }
 
 /// Someone is about to do something. THE question every module asks before any act the law might care about, at
 /// the moment and place it is done, with a truthful `Act` (see `Act`'s fields: fill in everything that is true).
@@ -318,19 +324,19 @@ pub fn trail_for(w: &World, act: &Act) -> Trail {
 /// The caller must honour the verdict: go ahead only if `Verdict::proceeds`.
 ///
 /// STUB: everything is lawful.
-pub fn attempt(_w: &mut World, _p: PersonId, _act: &Act) -> Verdict { Verdict::Lawful }
+pub fn attempt(w: &mut World, p: PersonId, act: &Act) -> Verdict { conduct::attempt(w, p, act) }
 
 /// Like `attempt` but for someone who will not knowingly break the law (an agency, the scrupulous), and without
 /// recording anything: is this act free of any ban? STUB: yes.
-pub fn permitted(_w: &World, _p: PersonId, _act: &Act) -> bool { true }
+pub fn permitted(w: &World, p: PersonId, act: &Act) -> bool { conduct::permitted(w, p, act) }
 
 /// The `Require` rule, if any, that binds this person to `action` right now (a district's duties bind those who
 /// live in it). `life` asks at the moments that matter - the hour lessons begin, the morning of a poll, the hour of
 /// a summons - then decides with `would_shirk` and reports with `duty_outcome`. STUB: none.
-pub fn duty(_w: &World, _p: PersonId, _action: Action) -> Option<Duty> { None }
+pub fn duty(w: &World, p: PersonId, action: Action) -> Option<Duty> { conduct::duty(w, p, action) }
 
 /// As `duty`, for the duty to do one particular practice (a compulsory rite, lesson or cure). STUB: none.
-pub fn duty_to_practise(_w: &World, _p: PersonId, _practice: PracticeId) -> Option<Duty> { None }
+pub fn duty_to_practise(w: &World, p: PersonId, practice: PracticeId) -> Option<Duty> { conduct::duty_to_practise(w, p, practice) }
 
 /// The clause behind a duty. REAL.
 pub fn duty_clause(w: &World, duty: Duty) -> Option<&Conduct> {
@@ -340,24 +346,24 @@ pub fn duty_clause(w: &World, duty: Duty) -> Option<&Conduct> {
 /// Would the person (or, for a child, their guardian) neglect this duty, given that fulfilling it costs them
 /// `cost` coins' worth of time or money? (`decide::would_break` against the sanction and the chance of its being
 /// noticed.) STUB: no.
-pub fn would_shirk(_w: &mut World, _p: PersonId, _duty: Duty, _cost: f32) -> bool { false }
+pub fn would_shirk(w: &mut World, p: PersonId, duty: Duty, cost: f32) -> bool { conduct::would_shirk(w, p, duty, cost) }
 
 /// The person has decided whether to fulfil a duty. Call once per occasion. Fulfilling it adds `cost` to
 /// `Felt::constrained`; refusing is an offence handed to `enforce::report_offence`. True if they were stopped or
 /// punished on the spot. STUB: records nothing.
-pub fn duty_outcome(_w: &mut World, _p: PersonId, _duty: Duty, _fulfilled: bool, _cost: f32) -> bool { false }
+pub fn duty_outcome(w: &mut World, p: PersonId, duty: Duty, fulfilled: bool, cost: f32) -> bool { conduct::duty_outcome(w, p, duty, fulfilled, cost) }
 
 /// The legal limits, if any, on a price asked of or paid to `who` (the buyer, tenant, borrower or worker) at
 /// `place`: `Clause::Price` rules for this target in force there whose `who` holds. `price` is what is proposed
 /// (so the answer can name the rule it would break). None when no rule applies. Callers: `economy` (every sale
 /// and every wage), `housing` (rents), lenders (interest). STUB: none.
-pub fn price_bounds(_w: &World, _target: Priced, _who: PersonId, _price: f32, _place: PlaceId) -> Option<Bounds> { None }
+pub fn price_bounds(w: &World, target: Priced, who: PersonId, price: f32, place: PlaceId) -> Option<Bounds> { fiscal::price_bounds(w, target, who, price, place) }
 
 /// A seller, landlord, lender or employer (`offender`: for a firm, its manager) is about to charge or pay `price`
 /// where `b` sets a legal limit. `gain` is what breaking the limit is worth to them in coins. `Lawful` if the
 /// price is within bounds; `Refrained` if they will keep to the limit (the caller then uses the bound);
 /// `Violated` if they go ahead off the books; `Stopped` if they tried and were caught. STUB: lawful.
-pub fn price_breach(_w: &mut World, _offender: PersonId, _b: &Bounds, _target: Priced, _price: f32, _gain: f32, _place: PlaceId) -> Verdict { Verdict::Lawful }
+pub fn price_breach(w: &mut World, offender: PersonId, b: &Bounds, target: Priced, price: f32, gain: f32, place: PlaceId) -> Verdict { conduct::price_breach(w, offender, b, target, price, gain, place) }
 
 // ------------------------------------------------------------ land
 
@@ -381,31 +387,31 @@ pub fn may_use(w: &World, parcel: ParcelId, recipe: RecipeId) -> Result<(), (Sta
 /// district's and the town's both bind). Called by `enact` / `repeal` of a statute with a zone, by `redistrict`,
 /// and by `worldgen` / `housing` after adding parcels (pass the new ones; None = all). Walks parcels x zone
 /// clauses: not for per-slot use. STUB: leaves the cache as it is.
-pub fn rezone(_w: &mut World, _only: Option<&[ParcelId]>) {}
+pub fn rezone(w: &mut World, only: Option<&[ParcelId]>) { zoning::rezone(w, only) }
 
 /// Carry out a `Districts` clause: create the districts named or needed under `under`, assign every parcel under
 /// it to one (`World::assign_district`; `Scheme::Equal` and `Drawn` must give compact, contiguous districts),
 /// dissolve districts left empty, give each new district a street place (`World::add_place`, `Map::streets`),
 /// re-zone, and tell `gov::districts_redrawn` so that bodies elected by district follow the new lines at their
 /// next election. Statutes of a dissolved district lapse. Returns how many parcels changed district. STUB: none.
-pub fn redistrict(_w: &mut World, _jur: JurId, _def: &DistrictsDef, _source: Option<StatuteId>) -> u32 { 0 }
+pub fn redistrict(w: &mut World, jur: JurId, def: &DistrictsDef, source: Option<StatuteId>) -> u32 { districts::redistrict(w, jur, def, source) }
 
 /// Carry out a change of ownership ordered by statute (`Clause::Property`, `Effect::MoveProperty`). An owner who
 /// stands to lose decides for themselves whether to give the thing up (`decide::would_break`); if they refuse, the
 /// seizure happens only if some enforcer of the jurisdiction is willing to carry it out. Land moves through
 /// `housing::convey` (price 0, compensation paid by `treasury_pay`); firms through `economy::set_owners`. STUB: nothing moves.
-pub fn execute_transfer(_w: &mut World, _sid: StatuteId, _what: Holding, _select: &str, _to: &Recipient, _compensation: f32, _subject: Option<PersonId>) -> TransferOutcome { TransferOutcome::default() }
+pub fn execute_transfer(w: &mut World, sid: StatuteId, what: Holding, select: &str, to: &Recipient, compensation: f32, subject: Option<PersonId>) -> TransferOutcome { property::execute_transfer(w, sid, what, select, to, compensation, subject) }
 
 // ------------------------------------------------------------ plans
 
 /// The production orders binding a firm this week (`Clause::Plan`s in force whose `for` matches it). `economy`
 /// reads these each morning: a manager decides, as with any rule, whether the firm complies (`decide::would_break`
 /// against the plan's sanction), and reports the week's outcome with `plan_outcome`. STUB: none.
-pub fn orders_for(_w: &World, _firm: FirmId) -> Vec<Order> { Vec::new() }
+pub fn orders_for(w: &World, firm: FirmId) -> Vec<Order> { plans::orders_for(w, firm) }
 
 /// A firm's week against one order is over: it delivered so much. A shortfall is an offence by its manager, with
 /// a paper trail. STUB: records nothing.
-pub fn plan_outcome(_w: &mut World, _firm: FirmId, _order: &Order, _delivered: f32) {}
+pub fn plan_outcome(w: &mut World, firm: FirmId, order: &Order, delivered: f32) { plans::plan_outcome(w, firm, order, delivered) }
 
 // ------------------------------------------------------------ competences and rights
 
@@ -420,21 +426,16 @@ pub fn plan_outcome(_w: &mut World, _firm: FirmId, _order: &Order, _delivered: f
 /// is not of the kind required; a `Property` clause paying less than a `Protection::Property` requires; a levy
 /// above a `LevyCap`; a franchise narrower than a `Protection::Franchise`; any clause on a matter outside the
 /// enacting level's competence. STUB: nothing offends.
-pub fn offends(_w: &World, _s: &Statute) -> Vec<Offends> { Vec::new() }
+pub fn offends(w: &World, s: &Statute) -> Vec<Offends> { review::offends(w, s) }
 
 /// May this level legislate on this clause's matter, by the `Competence` clauses in force? (Anything, if none is in
 /// force anywhere.) STUB: yes.
-pub fn competent(_w: &World, _jur: JurId, _clause: &Clause) -> bool { true }
+pub fn competent(w: &World, jur: JurId, clause: &Clause) -> bool { review::competent(w, jur, clause) }
 
 /// A court has struck a statute (clause None) or one clause of it: record it (`Statute::struck`, or repeal the
 /// whole), undo the standing effects as `repeal` would, chronicle it. Called by `gov::hear_challenge`. STUB: marks
 /// the clause struck.
-pub fn strike(w: &mut World, sid: StatuteId, clause: Option<usize>, _by: &str) {
-    match clause {
-        None => { repeal(w, sid, "struck by the court"); }
-        Some(i) => if let Some(s) = w.statute_mut(sid) { if !s.struck.contains(&(i as u32)) { s.struck.push(i as u32); } },
-    }
-}
+pub fn strike(w: &mut World, sid: StatuteId, clause: Option<usize>, by: &str) { enact::strike(w, sid, clause, by) }
 
 // ------------------------------------------------------------ the treasury's doors
 
@@ -479,68 +480,60 @@ pub fn treasury_shortfall(w: &mut World, jur: JurId, amount: f32) {
 /// less is paid: compare the return with what you expected and deal with the shortfall yourself.
 ///
 /// STUB: moves the coin and records the income; withholds nothing.
-pub fn pay_income(w: &mut World, payer: Owner, p: PersonId, gross: f32, kind: IncomeKind) -> f32 {
-    let Some(per) = w.get_person(p) else { return 0.0 };
-    let h = per.household;
-    let paid = w.transfer(payer, Owner::Household(h), gross);
-    if paid <= 0.0 { return 0.0; }
-    let inc = &mut w.persons[p.ix()].income;
-    match kind { IncomeKind::Wage => inc.wage += paid, IncomeKind::Profit => inc.profit += paid, IncomeKind::Rent => inc.rent += paid, IncomeKind::Interest => inc.interest += paid, IncomeKind::Transfer => inc.transfer += paid, IncomeKind::Other => inc.other += paid }
-    paid
-}
+pub fn pay_income(w: &mut World, payer: Owner, p: PersonId, gross: f32, kind: IncomeKind) -> f32 { fiscal::pay_income(w, payer, p, gross, kind) }
 
 /// The tax that would be withheld from a payment of this kind and size to this person, as they stand: what someone
 /// weighing an engagement, a letting or a loan reckons with. STUB: none.
-pub fn expected_tax(_w: &World, _p: PersonId, _amount: f32, _kind: IncomeKind) -> f32 { 0.0 }
+pub fn expected_tax(w: &World, p: PersonId, amount: f32, kind: IncomeKind) -> f32 { fiscal::expected_tax(w, p, amount, kind) }
 
 /// A firm has just sold `value` coins' worth of `good` at `place`: take the sales levies due from its till
 /// (through `treasury_collect`), unless its manager keeps the sale off the books. Returns the tax taken. Called
 /// by `economy` on every sale, after the buyer has paid. STUB: none.
-pub fn sale_tax(_w: &mut World, _firm: FirmId, _good: GoodId, _value: f32, _place: PlaceId) -> f32 { 0.0 }
+pub fn sale_tax(w: &mut World, firm: FirmId, good: GoodId, value: f32, place: PlaceId) -> f32 { fiscal::sale_tax(w, firm, good, value, place) }
 /// The rate `sale_tax` would take, for a firm reckoning its price. STUB: 0.
-pub fn sale_tax_rate(_w: &World, _firm: FirmId, _good: GoodId) -> f32 { 0.0 }
+pub fn sale_tax_rate(w: &World, firm: FirmId, good: GoodId) -> f32 { fiscal::sale_tax_rate(w, firm, good) }
 
 /// A firm has just paid `wages` coins in wages: take the payroll levies due from its till. Returns the tax taken.
 /// Called by `economy`'s payroll. STUB: none.
-pub fn payroll_tax(_w: &mut World, _firm: FirmId, _wages: f32) -> f32 { 0.0 }
+pub fn payroll_tax(w: &mut World, firm: FirmId, wages: f32) -> f32 { fiscal::payroll_tax(w, firm, wages) }
 /// The rate `payroll_tax` would take on a wage in this craft. STUB: 0.
-pub fn payroll_tax_rate(_w: &World, _firm: FirmId, _skill: SkillId) -> f32 { 0.0 }
+pub fn payroll_tax_rate(w: &World, firm: FirmId, skill: SkillId) -> f32 { fiscal::payroll_tax_rate(w, firm, skill) }
 
 /// The duty on bringing a good in from outside (`import`) or sending it out, as a fraction of its value. STUB: 0.
-pub fn tariff_rate(_w: &World, _import: bool, _good: GoodId) -> f32 { 0.0 }
+pub fn tariff_rate(w: &World, import: bool, good: GoodId) -> f32 { fiscal::tariff_rate(w, import, good) }
 /// Goods worth `value` have just crossed with the outside traders on `payer`'s account: take the duty from them.
 /// Returns the duty taken. Called by `economy` when it deals with the traders. STUB: none.
-pub fn collect_tariff(_w: &mut World, _payer: Owner, _import: bool, _good: GoodId, _value: f32) -> f32 { 0.0 }
+pub fn collect_tariff(w: &mut World, payer: Owner, import: bool, good: GoodId, value: f32) -> f32 { fiscal::collect_tariff(w, payer, import, good, value) }
 
 /// A person is about to enter a place: the toll due there, if any (0 when there is none, which must cost almost
 /// nothing to find out: `life` asks on every arrival). The person weighs paying, going elsewhere or slipping
 /// through as with any rule; this takes the toll from their household if they pay. Returns what was paid. STUB: 0.
-pub fn toll(_w: &mut World, _p: PersonId, _place: PlaceId) -> f32 { 0.0 }
+pub fn toll(w: &mut World, p: PersonId, place: PlaceId) -> f32 { fiscal::toll(w, p, place) }
 
 /// An estate is passing: take the inheritance levies from the deceased's household before the heirs divide it.
 /// Returns the tax taken. Called by `demography`. STUB: none.
-pub fn inheritance_tax(_w: &mut World, _deceased: PersonId, _estate: f32) -> f32 { 0.0 }
+pub fn inheritance_tax(w: &mut World, deceased: PersonId, estate: f32) -> f32 { fiscal::inheritance_tax(w, deceased, estate) }
 
 /// The share of a price the treasury would pay for this buyer / tenant / borrower / worker (0..=1). STUB: 0.
-pub fn subsidy_rate(_w: &World, _who: PersonId, _target: Priced) -> f32 { 0.0 }
+pub fn subsidy_rate(w: &World, who: PersonId, target: Priced) -> f32 { fiscal::subsidy_rate(w, who, target) }
 /// A sale, a day's rent, a week's interest or a wage of `gross` coins is being settled for `who`: pay the
 /// treasury's share to `to` (the seller, landlord, lender; for a wage subsidy, the employer). Returns what the
 /// treasury paid; the buyer owes the rest. When the treasury is short it pays what it can. STUB: none.
-pub fn subsidy(_w: &mut World, _who: PersonId, _target: Priced, _gross: f32, _to: Owner) -> f32 { 0.0 }
+pub fn subsidy(w: &mut World, who: PersonId, target: Priced, gross: f32, to: Owner) -> f32 { fiscal::subsidy(w, who, target, gross, to) }
 
 /// What a statute has in fact cost (-) or paid (+) this person, in coins a day (a smoothed record of taxes
 /// taken, transfers and subsidies received, fines). `life` forms opinions from it. STUB: 0.
-pub fn lived_impact(_w: &World, _p: PersonId, _sid: StatuteId) -> f32 { 0.0 }
+pub fn lived_impact(w: &World, p: PersonId, sid: StatuteId) -> f32 { fiscal::lived_impact(w, p, sid) }
 
 /// The first-order effect of a statute (in force or proposed) on one person, in coins a day, on their present
 /// record: what its levies would take, its transfers pay, its bans stop (by replaying `Person::wishes`:
 /// `scope::WishScope`), its duties demand. No knock-on effects: those are what forecasts are for. Used to
 /// pre-screen drafts, and as the whole of foresight inside a fork. STUB: 0.
-pub fn direct_impact(_w: &World, _p: PersonId, _s: &Statute) -> f32 { 0.0 }
+pub fn direct_impact(w: &World, p: PersonId, s: &Statute) -> f32 { impact::direct_impact(w, p, s) }
 
 /// What holding a legal status would be worth to a person, in coins a day (what it would let them do or spare
 /// them paying, by `direct_impact` with and without). STUB: 0.
-pub fn status_value(_w: &World, _p: PersonId, _status: &str) -> f32 { 0.0 }
+pub fn status_value(w: &World, p: PersonId, status: &str) -> f32 { impact::status_value(w, p, status) }
 
 // ------------------------------------------------------------ statuses
 
@@ -560,14 +553,14 @@ pub fn set_status(w: &mut World, p: PersonId, name: &str, on: bool) -> bool {
 /// The cheapest status on sale to `p` that would make `act` lawful for them, if the act is forbidden to them as
 /// they stand. For decisions where a person knows what they mean to do and reckons the fee into it (taking up a
 /// trade, building). STUB: none.
-pub fn licence_for(_w: &mut World, _p: PersonId, _act: &Act) -> Option<Licence> { None }
+pub fn licence_for(w: &mut World, p: PersonId, act: &Act) -> Option<Licence> { status::licence_for(w, p, act) }
 /// `p` pays the fee and holds the status. False (and nothing paid) if the household cannot find the coin. STUB: false.
-pub fn buy_licence(_w: &mut World, _p: PersonId, _l: &Licence) -> bool { false }
+pub fn buy_licence(w: &mut World, p: PersonId, l: &Licence) -> bool { status::buy_licence(w, p, l) }
 
 /// Statuses waiting on the player to confer. REAL.
 pub fn pending_appointments(w: &World) -> &[PendingAppointment] { &w.law.pending }
 /// The player confers a status that is theirs to give. Returns how many were appointed. STUB: refuses.
-pub fn resolve_appointment(_w: &mut World, _statute: StatuteId, _clause: usize, _people: &[PersonId]) -> Result<u32, String> { Err("appointments are not yet made here".into()) }
+pub fn resolve_appointment(w: &mut World, statute: StatuteId, clause: usize, people: &[PersonId]) -> Result<u32, String> { status::resolve_appointment(w, statute, clause, people) }
 
 // ------------------------------------------------------------ event rules
 
@@ -576,7 +569,7 @@ pub fn resolve_appointment(_w: &mut World, _statute: StatuteId, _clause: usize, 
 /// (Conviction), `economy` (Hire, Closure), `housing` (Eviction), `gov` (Election). STUB: nothing listens.
 pub fn emit(w: &mut World, event: EventKind, subject: PersonId) { emit_about(w, event, Some(subject)) }
 /// As `emit`, for events with no one person at their centre (Enactment, Discovery, Calamity). STUB.
-pub fn emit_about(_w: &mut World, _event: EventKind, _subject: Option<PersonId>) {}
+pub fn emit_about(w: &mut World, event: EventKind, subject: Option<PersonId>) { events::emit_about(w, event, subject) }
 
 // ------------------------------------------------------------ assessments
 
@@ -595,16 +588,23 @@ pub fn error_sd(w: &World, cost: f32) -> f32 {
 /// walking all parcels per person). A day's work over people is allowed here; nothing per slot.
 /// STUB: clears the per-statute tallies.
 pub fn start_of_day(w: &mut World) {
+    index::ensure(w);
     w.law.books_day = w.day();
     for s in w.statutes.iter_mut() {
         s.stats.today_offences = 0;
         s.stats.today_refrained = 0;
     }
+    fiscal::fold_day(w);
+    status::daily(w);
+    fiscal::run_mint(w);
+    if w.weekday() == 0 { fiscal::weekly(w); }
+    fiscal::pay_transfers(w);
+    assess::daily(w);
 }
 
 /// Every slot: event rules with a schedule fire at their own hour. Must cost nothing when none is due (keep the
 /// next due slot). STUB.
-pub fn on_slot(_w: &mut World) {}
+pub fn on_slot(w: &mut World) { events::on_slot(w) }
 
 /// Night: fold today's offence / compliance counts into each statute's flout rate, and refresh its approval from
 /// people's opinions. REAL (as v1).
