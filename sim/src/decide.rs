@@ -335,6 +335,29 @@ pub fn scruple(w: &World, pid: PersonId, victim: Option<PersonId>, value: f32) -
     bound * (0.8 * daily + 0.8 * value) + care * value * 2.0
 }
 
+// research: an outlay now for an uncertain return later.
+/// How much an uncertain return later is worth to this person now, in coins: `gain` (their best reckoning of it)
+/// after about `wait_days`, discounted by how little they weigh the future (`Pref::Patience`: a day's wait costs the
+/// impatient more), and shaded for the uncertainty - the reckoning may be out by about `spread` of itself either way
+/// - by how little they like a gamble (`Pref::Risk`). No dice.
+pub fn venture_value(w: &World, pid: PersonId, gain: f32, spread: f32, wait_days: f32) -> f32 {
+    let Some(per) = w.get_person(pid) else { return 0.0 };
+    let (patience, risk) = (per.prefs[Pref::Patience].clamp(0.0, 1.0), per.prefs[Pref::Risk].clamp(0.0, 1.0));
+    let horizon = 30.0 + 300.0 * patience;
+    let later = (-wait_days.max(0.0) / horizon).exp();
+    let caution = (1.0 - risk) * 0.5 * spread.clamp(0.0, 1.5);
+    gain.max(0.0) * later * (1.0 - caution).max(0.05)
+}
+
+/// Would this person lay out `cost` coins (their own or what they answer for) for an uncertain return later? When
+/// what it is worth to them (`venture_value`), with a wobble of the day's mood, beats the outlay. Founding, research,
+/// any investment whose payoff is a reckoning: one arithmetic for everyone.
+pub fn would_venture(w: &mut World, pid: PersonId, gain: f32, spread: f32, cost: f32, wait_days: f32) -> bool {
+    let v = venture_value(w, pid, gain, spread, wait_days);
+    let mood = (0.2 * w.rng.gauss(0.0, 1.0)).exp();
+    v * mood > cost.max(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
