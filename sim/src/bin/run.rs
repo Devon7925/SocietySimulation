@@ -94,6 +94,11 @@ fn trace(args: &[String]) {
     }
 }
 
+/// Nanoseconds this thread has spent on a processor (Linux), if the system says.
+fn cpu_ns() -> Option<u64> {
+    std::fs::read_to_string("/proc/thread-self/schedstat").ok()?.split_whitespace().next()?.parse().ok()
+}
+
 fn bench(args: &[String]) {
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (seed, population, days) = (arg(0, 1), arg(1, 2000) as u32, arg(2, 7) as u32);
@@ -102,12 +107,14 @@ fn bench(args: &[String]) {
     println!("{}: seed {seed}, {} people, {} households, {} firms ({:.0} ms to found)", w.town_name, w.present().len(), w.households.len(), w.firms.len(), started.elapsed().as_secs_f64() * 1000.0);
     engine::run_days(&mut w, 1);
     let t = Instant::now();
-    let wakes0: u64 = 0;
-    let _ = wakes0;
+    let cpu0 = cpu_ns();
     engine::run_days(&mut w, days);
     let secs = t.elapsed().as_secs_f64();
+    let cpu = cpu_ns().zip(cpu0).map(|(b, a)| (b - a) as f64 / 1e9);
     let n = w.present().len().max(1) as f64;
     println!("{} days in {:.1} ms: {:.2} ms a day, {:.2} us per person-day", days, secs * 1000.0, secs * 1000.0 / days as f64, secs * 1e6 / days as f64 / n);
+    // On a busy machine the wall clock overstates: the time this thread actually ran, where the system says.
+    if let Some(c) = cpu { println!("on the processor: {:.1} ms, {:.2} us per person-day", c * 1000.0, c * 1e6 / days as f64 / n); }
     // How often each person is woken in a day (counted on a further day, outside the timing).
     let mut wakes = 0u64;
     for _ in 0..SLOTS_PER_DAY { let slot = w.slot; wakes += w.persons.iter().filter(|p| p.present && p.until <= slot).count() as u64; engine::step(&mut w); }

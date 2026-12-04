@@ -92,6 +92,8 @@ pub struct Ctx {
     /// What their home does for rest and comfort, and the household company to be had there now (read once).
     pub q_home: f32,
     pub q_household: f32,
+    /// Their bed hour.
+    pub bed: f32,
     /// The day's going (the season's pace), for reckoning walks.
     pub going: f32,
     /// What the household most lacks for their practices, if anyone has looked lately (see `choose`).
@@ -147,7 +149,8 @@ fn context(w: &World, p: PersonId) -> Ctx {
     let age = per.age_on(w.day());
     let hh = per.household;
     let home = w.home_of(p);
-    let (bed, rise) = own_night(w, p);
+    let today = w.day() + 1;
+    let (bed, rise) = if per.mind.night.0 == today && per.mind.night.1 as usize == per.jobs.len() { (per.mind.night.2, per.mind.night.3) } else { own_night(w, p) };
     // Their night - unless they are already rested (a draught that halves the need for sleep leaves them up early).
     let in_bed_hours = in_hours(hour, bed, rise) && per.wants[Want::Rest as usize] < 88.0;
     let levels = per.wants;
@@ -173,9 +176,19 @@ fn context(w: &World, p: PersonId) -> Ctx {
     let coin = crate::decide::dearness(w, p) * COIN_UNITS / crate::decide::daily_scale(w, p);
     let minding = w.life.hh.get(hh.ix()).and_then(|h| h.minder) == Some(p) && small_ones_at_home(w, hh);
     Ctx { p, slot, hour, age, hh, home, loc: per.loc, levels, urgency, deadline, rise, in_bed_hours, near_bed: hours_until(hour, bed) < 1.5, rest_day: w.is_rest_day(), coin, minding, pace: per.pace(slot).max(0.1),
-        q_home: home.map(|h| super::acts::home_factor(w, hh, h)).unwrap_or(1.0),
+        q_home: home.map(|h| match w.life.hh.get(hh.ix()) { Some(m) if m.q_home.0 == today => m.q_home.1, _ => super::acts::home_factor(w, hh, h) }).unwrap_or(1.0),
         q_household: home.map(|h| super::acts::company_factor(w, p, crate::codex::Company::Household, h, None, hh)).unwrap_or(0.35),
-        going: w.going(), need: None }
+        going: w.going(), need: None, bed }
+}
+
+/// Keep what `context` reckoned that holds for the day: their night, the home's quality.
+fn remember(w: &mut World, c: &Ctx) {
+    let today = w.day() + 1;
+    let per = &mut w.persons[c.p.ix()];
+    if per.mind.night.0 != today || per.mind.night.1 as usize != per.jobs.len() {
+        per.mind.night = (today, per.jobs.len().min(255) as u8, c.bed, c.rise);
+    }
+    if c.home.is_some() { if let Some(h) = w.life.hh.get_mut(c.hh.ix()) { if h.q_home.0 != today { h.q_home = (today, c.q_home); } } }
 }
 
 /// Are any of the household's small children at home just now?
@@ -282,11 +295,17 @@ pub fn choose(w: &mut World, p: PersonId) {
     if bound(w, p) { return; }
     menu::ensure(w, p);
     let mut c = context(w, p);
-    // What the house lacks, looked into at most every couple of hours by any one of them (when nothing is found).
-    let quiet = w.life.hh.get(c.hh.ix()).map(|h| h.quiet_until).unwrap_or(0);
-    if slot >= quiet && c.age >= 12.0 {
-        c.need = errands::shopping_need(w, &c);
-        if c.need.is_none() { if let Some(h) = w.life.hh.get_mut(c.hh.ix()) { h.quiet_until = slot + 2 * SLOTS_PER_HOUR; } }
+    remember(w, &c);
+    // What the house lacks, looked into by one of them at most every hour or two (and again once someone has shopped).
+    if c.age >= 12.0 {
+        let quiet = w.life.hh.get(c.hh.ix()).map(|h| h.quiet_until).unwrap_or(0);
+        if slot >= quiet {
+            c.need = errands::shopping_need(w, &c);
+            let need = c.need;
+            if let Some(h) = w.life.hh.get_mut(c.hh.ix()) { h.need = need; h.quiet_until = slot + if need.is_some() { SLOTS_PER_HOUR } else { 2 * SLOTS_PER_HOUR }; }
+        } else {
+            c.need = w.life.hh.get(c.hh.ix()).and_then(|h| h.need);
+        }
     }
     let (best, rate) = best_option(w, &c);
     let _ = rate;

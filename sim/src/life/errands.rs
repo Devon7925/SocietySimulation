@@ -372,6 +372,8 @@ pub fn shop_at(w: &mut World, p: PersonId, firm: FirmId, good: GoodId, qty: f32)
     let price = offer(w, p, good).filter(|o| o.firm == firm).map(|o| o.price).unwrap_or(economy::market_price(w, good));
     let got = buy(w, p, firm, good, qty, price * 1.3 + 0.01);
     let hh = w.persons[p.ix()].household;
+    // What the house lacks is looked into afresh.
+    if let Some(h) = w.life.hh.get_mut(hh.ix()) { h.quiet_until = 0; h.need = None; }
     if got > 0.0 {
         if w.codex.good(good).class == GoodClass::Durable {
             // New kit: the shortlists of the house are drawn again.

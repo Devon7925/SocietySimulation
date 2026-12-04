@@ -174,7 +174,10 @@ fn entry(w: &World, p: PersonId, pr: &Practice, home: Option<PlaceId>, from: Pla
 pub fn stale(w: &World, p: PersonId) -> bool {
     let per = &w.persons[p.ix()];
     let m = &per.mind;
-    if m.menu.is_empty() || w.day() - m.menu_day >= 7 || m.menu_home != w.home_of(p) { return true; }
+    // (An empty shortlist - a babe in arms has few practices - is drawn again no more than daily.)
+    // (`menu_day` is the day drawn plus one, nought if never.)
+    let today = w.day() + 1;
+    if m.menu_day == 0 || (m.menu.is_empty() && m.menu_day != today) || today - m.menu_day >= 7 || m.menu_home != w.home_of(p) { return true; }
     let stamp = w.life.hh.get(per.household.ix()).map(|h| h.stamp).unwrap_or(0);
     stamp != m.menu_stamp
 }
@@ -183,7 +186,7 @@ pub fn stale(w: &World, p: PersonId) -> bool {
 pub fn ensure(w: &mut World, p: PersonId) -> bool {
     if !stale(w, p) { return false; }
     let menu = draw(w, p);
-    let (day, home) = (w.day(), w.home_of(p));
+    let (day, home) = (w.day() + 1, w.home_of(p));
     let stamp = w.life.hh.get(w.persons[p.ix()].household.ix()).map(|h| h.stamp).unwrap_or(0);
     let m = &mut w.persons[p.ix()].mind;
     m.menu = menu;

@@ -119,8 +119,12 @@ pub struct HhMind {
     pub minder: Option<PersonId>,
     /// Bumped when what the house owns changes enough that its members' shortlists should be drawn again.
     pub stamp: u32,
-    /// Someone looked into what the house lacks and found nothing wanting: not looked into again until this slot.
+    /// Someone looked into what the house lacks: not looked into again until this slot (sooner once someone shops).
     pub quiet_until: u32,
+    /// What they found the house lacks (good, worth, quantity), if anything.
+    pub need: Option<(GoodId, f32, f32)>,
+    /// The day (plus one) the home's quality was last read, and what it was (it changes slowly).
+    pub q_home: (i32, f32),
 }
 
 /// The town-wide readings wellbeing is measured against, refreshed nightly.
@@ -205,6 +209,8 @@ pub struct Mind {
     pub wards: Vec<(Effect, u32)>,
     /// The shift in each preference that lasting `Disposition` doses have put on them, as last applied.
     pub applied: [f32; N_PREFS],
+    /// Their own night (bed and rising hours) as reckoned on a day (plus one) with so many engagements.
+    pub night: (i32, u8, f32, f32),
 
     // ---- what changed in their circumstances (for upheaval) and what they have come to expect
     pub snap_jobs: u32,
