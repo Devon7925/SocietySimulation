@@ -57,9 +57,30 @@ fn explore() {
             }
         }
     }
+    println!("private {:?} held {:?}", w.research.private, w.research.held);
     for e in w.chronicle.iter().filter(|e| e.text.contains("worked out") || e.text.contains("common")) { println!("  day {}: {}", e.slot / SLOTS_PER_DAY, e.text); }
     sound(&w);
 }
 
 #[allow(dead_code)]
 fn recipe_of(w: &World, t: TechId) -> Option<RecipeId> { w.codex.tech(t).grants.iter().find_map(|g| match g { TechGrant::Recipe { recipe } => Some(*recipe), _ => None }) }
+
+#[test]
+#[ignore]
+fn prospects() {
+    let seed: u64 = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
+    let people: u32 = std::env::var("PEOPLE").ok().and_then(|s| s.parse().ok()).unwrap_or(600);
+    let mut w = town(seed, people);
+    engine::run_days(&mut w, 3);
+    let mut n = 0;
+    for f in 0..w.firms.len() {
+        let firm = FirmId(f as u32);
+        if let Some((t, g, c, k)) = research::private::prospect(&w, firm) {
+            n += 1;
+            let mgr = w.firm(firm).manager;
+            let v = mgr.map(|m| society::decide::venture_value(&w, m, g, 1.0, 30.0)).unwrap_or(0.0);
+            println!("{} cash {:.0}: {} gain {:.0} cost {:.0} scholars {k} felt {:.0}", w.firm(firm).name, w.firm(firm).cash, w.codex.tech(t).name, g, c, v);
+        }
+    }
+    println!("{n} of {} firms have a prospect", w.firms.len());
+}

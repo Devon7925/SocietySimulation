@@ -32,16 +32,16 @@ fn uses_craft(w: &World, firm: FirmId, craft: SkillId) -> bool {
     w.get_firm(firm).is_some_and(|f| f.lines.iter().any(|l| w.codex.recipe(l.recipe).labour.iter().any(|(s, _)| *s == craft)))
 }
 
-/// See `research::consider_private`.
-pub fn consider(w: &mut World, firm: FirmId) -> bool {
-    let Some(f) = w.get_firm(firm) else { return false };
-    if !f.open || f.is_agency() || f.is_bank() || f.sites.is_empty() { return false; }
-    if w.research.projects.iter().any(|p| p.funder == firm) { return false; }
-    let Some(manager) = f.manager.filter(|m| w.get_person(*m).is_some_and(|p| p.present)) else { return false };
+/// The best research a firm could take up on its own account, as its manager would see it: the tech (one whose shown
+/// grants include a recipe it could use or sell, studied in a craft its lines do not use), what holding that recipe
+/// for `HELD_DAYS` would bring in, what getting there would cost (scholars and materials, by the town's guess), and
+/// how many scholars it would keep. None if nothing is worth a look. Bounded by the techs available and their grants.
+pub fn prospect(w: &World, firm: FirmId) -> Option<(TechId, f32, f32, u16)> {
+    let f = w.get_firm(firm)?;
+    if !f.open || f.is_agency() || f.is_bank() || f.sites.is_empty() { return None; }
     let cash = f.cash;
     let tm = staff::terms(w);
     let n_days = tm.hours_per_week() / DAYS_PER_WEEK as f32 / work::DAY_HOURS;
-    // The best prospect among what can be studied: a recipe plain among its grants that the firm could use or sell.
     let mut best: Option<(f32, TechId, f32, f32, u16)> = None; // (gain over cost, tech, gain, cost, scholars)
     for t in available(w) {
         let craft = w.codex.field(w.codex.tech(t).field).scholars;
@@ -49,21 +49,29 @@ pub fn consider(w: &mut World, firm: FirmId) -> bool {
         let a_day: f32 = shown_grants(w, t).iter().map(|g| match g { TechGrant::Recipe { recipe } => worth_to(w, firm, *recipe), _ => 0.0 }).sum();
         if a_day <= 0.0 { continue; }
         let gain = a_day * HELD_DAYS as f32;
-        let left = choose::remaining(w, t);
+        let left = choose::remaining(w, t) / choose::pace(w, t);
         let one = staff::cost_a_day(w, firm, t);
-        // As many scholars as it could keep for a fortnight from a third of its till, within reason.
-        let n = ((cash / 3.0 / (one * 14.0).max(1e-3)).floor() as u16).clamp(0, MOST_SCHOLARS);
+        // As many scholars as it could keep for a fortnight from half its till, within reason.
+        let n = ((cash / 2.0 / (one * 14.0).max(1e-3)).floor() as u16).clamp(0, MOST_SCHOLARS);
         if n == 0 { continue; }
-        let left = left / choose::pace(w, t);
         let cost = left / (n as f32 * n_days).max(1e-3) * one * n as f32;
-        if cost > 0.8 * cash + gain { continue; }
         let ratio = gain / cost.max(1e-3);
         if best.is_none_or(|b| ratio > b.0) { best = Some((ratio, t, gain, cost, n)); }
     }
-    let Some((_, tech, gain, cost, n)) = best else { return false };
+    best.map(|(_, t, g, c, n)| (t, g, c, n))
+}
+
+/// See `research::consider_private`.
+pub fn consider(w: &mut World, firm: FirmId) -> bool {
+    let Some(f) = w.get_firm(firm) else { return false };
+    if w.research.projects.iter().any(|p| p.funder == firm) { return false; }
+    let Some(manager) = f.manager.filter(|m| w.get_person(*m).is_some_and(|p| p.present)) else { return false };
+    let Some((tech, gain, cost, n)) = prospect(w, firm) else { return false };
     let t = w.codex.tech(tech);
     // How sure anyone can be of the guess: less the further the work has gone.
     let spread = 1.0 - (t.progress / t.guess.max(1.0)).clamp(0.0, 0.9);
+    let tm = staff::terms(w);
+    let n_days = tm.hours_per_week() / DAYS_PER_WEEK as f32 / work::DAY_HOURS;
     let wait = choose::remaining(w, tech) / choose::pace(w, tech) / (n as f32 * n_days).max(1e-3);
     if !crate::decide::would_venture(w, manager, gain, spread, cost, wait) { return false; }
     if begin(w, firm, tech).is_err() { return false; }
