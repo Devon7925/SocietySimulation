@@ -135,6 +135,11 @@ pub fn week(w: &mut World) {
             if gain > WORTH_IT && best.as_ref().is_none_or(|b| gain > b.0) { best = Some((gain, i, pick.1, prem, pick.2)); }
         }
         let Some((_, i, hands, prem, px)) = best else { continue };
+        // Whatever this founder takes is no longer free for the next.
+        match prem {
+            Premises::Lease { units, .. } => vacant.retain(|(_, u)| !units.contains(&Some(*u))),
+            Premises::Buy { building, .. } => vacant.retain(|(b, _)| *b != building),
+        }
         found(w, p, &trades[i], hands, prem, px);
     }
 }
@@ -213,6 +218,10 @@ fn found(w: &mut World, p: PersonId, t: &Trade, hands: u32, prem: Premises, px: 
     f.set_wage(r.labour[0].0, wage);
     f.ext.skill(r.labour[0].0).base = wage;
     f.ext.plan_hands = (1 + hands) as u16;
+    // Until custom shows otherwise, it reckons on selling what it means to make.
+    let (all, _) = batch_hours(&r);
+    let y = yield_per_batch(w, &r, season_mean(w, &r));
+    w.firms[firm.ix()].ext.good(good).sales = ((1 + hands) as f32 * hours_a_day(&terms) - r.overhead_hours).max(0.5) / all * y * 0.8;
     w.econ.founded += 1;
     if !w.is_fork() {
         let (who, what) = (w.persons[p.ix()].full_name(), r.name.clone());

@@ -276,8 +276,10 @@ pub fn procure(w: &mut World, buyer: Owner, good: GoodId, qty: f32, max_price: f
         if price > max_price { continue; }
         let f = &w.firms[seller.ix()];
         let have = f.has(good);
+        if have < qty - got { w.firms[seller.ix()].ext.good(good).lost_today += qty - got - have; }
         let q = (qty - got).min(have).min(if price > 0.0 { w.purse(buyer) / price } else { f32::INFINITY });
-        if q <= 1e-4 { w.firms[seller.ix()].ext.good(good).lost_today += qty - got; continue; }
+        if q <= 1e-4 { continue; }
+        let f = &w.firms[seller.ix()];
         let site = counter(w, f, good).unwrap_or(BuildingId(0));
         let place = w.buildings.get(site.ix()).map(|b| b.place).unwrap_or(w.map.heart);
         let price = match who { Some(p) => match seller_terms(w, seller, p, good, price, q, place) { Some(x) => x, None => continue }, None => price };

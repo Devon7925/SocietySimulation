@@ -62,6 +62,11 @@ pub struct SkillBook {
     /// Days running a place in this craft stood open with nobody taking it; days running the last hand did not pay.
     pub unfilled: u16,
     pub slack: u16,
+    /// This morning's reckoning: what one more hand would add a day, what they would cost, hands and stations.
+    pub mrp: f32,
+    pub cost: f32,
+    pub hands: u16,
+    pub stations: u16,
 }
 
 /// The state of one line's work today.
@@ -111,12 +116,12 @@ pub const TRIAL: f32 = 0.03;
 
 impl crate::economy::FirmExt {
     pub fn good(&mut self, g: GoodId) -> &mut GoodBook {
-        let i = match self.goods.iter().position(|b| b.good == g) { Some(i) => i, None => { self.goods.push(GoodBook { good: g, elast: 3.0, ..Default::default() }); self.goods.len() - 1 } };
+        let i = match self.goods.iter().position(|b| b.good == g) { Some(i) => i, None => { self.goods.push(GoodBook { good: g, elast: 10.0, ..Default::default() }); self.goods.len() - 1 } };
         &mut self.goods[i]
     }
     pub fn good_ref(&self, g: GoodId) -> Option<&GoodBook> { self.goods.iter().find(|b| b.good == g) }
     pub fn skill(&mut self, s: SkillId) -> &mut SkillBook {
-        let i = match self.skills.iter().position(|b| b.skill == s) { Some(i) => i, None => { self.skills.push(SkillBook { skill: s, supply: 4.0, ..Default::default() }); self.skills.len() - 1 } };
+        let i = match self.skills.iter().position(|b| b.skill == s) { Some(i) => i, None => { self.skills.push(SkillBook { skill: s, supply: 10.0, ..Default::default() }); self.skills.len() - 1 } };
         &mut self.skills[i]
     }
     pub fn line(&mut self, r: RecipeId, site: BuildingId) -> &mut LineBook {
@@ -186,8 +191,9 @@ pub fn standard_terms(w: &World, r: &Recipe, seasonal_until: Option<i32>) -> Ter
 /// Hours a hand on such terms works in an average day of the week.
 pub fn hours_a_day(t: &Terms) -> f32 { t.hours_per_week() / DAYS_PER_WEEK as f32 }
 
-/// How much a worker gets done in an hour, by mastery of the craft: a novice a third, a master the whole.
-pub fn efficiency(w: &World, skill: SkillId, mastery: f32) -> f32 { if skill == w.codex.common { 1.0 } else { 0.3 + 0.7 * mastery.clamp(0.0, 1.0) } }
+/// How much a worker gets done in an hour against a fair hand (mastery two thirds, what the recipes' hours are
+/// reckoned for): a novice a quarter, a master a third more.
+pub fn efficiency(w: &World, skill: SkillId, mastery: f32) -> f32 { if skill == w.codex.common { 1.0 } else { (0.25 + 0.75 * mastery.clamp(0.0, 1.0) / 0.67).clamp(0.25, 1.35) } }
 
 /// What a unit of a good costs a firm to buy: what it last paid, else what it lately sold for in town.
 pub fn input_price(w: &World, f: &Firm, g: GoodId) -> f32 {

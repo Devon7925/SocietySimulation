@@ -111,22 +111,26 @@ pub fn cover_days(w: &World, f: &Firm, g: GoodId) -> f32 {
     let def = w.codex.good(g);
     let mut days = COVER_DAYS;
     if let Some(l) = line_for(w, f, g) {
-        let r = w.codex.recipe(l.recipe);
-        let mean = season_mean(w, r).max(1e-3);
-        if season_now(w, r) >= 0.8 * mean {
-            // Count the days ahead until the line is lean, then the lean days after.
-            let today = w.day_of_year();
-            let mut lean = 0.0;
-            let mut started = false;
-            for k in 1..DAYS_PER_YEAR {
-                let m = season_on(w, r, today + k) / mean;
-                if m < 0.6 { started = true; lean += 1.0; } else if started { break; }
-            }
-            days += lean;
-        }
+        // The stock must carry custom through the next lean stretch of its line: from today if today is lean,
+        // else from when the present good spell ends.
+        days += lean_ahead(w, w.codex.recipe(l.recipe));
     }
     if def.perish > 0.0 { days = days.min((0.35 / def.perish).max(1.5)); }
     days
+}
+
+/// Days in the next stretch when a recipe's season makes it dear to work (under seven tenths of its mean),
+/// counted from today if today is such a day.
+pub fn lean_ahead(w: &World, r: &crate::codex::Recipe) -> f32 {
+    let mean = season_mean(w, r).max(1e-3);
+    let today = w.day_of_year();
+    let mut lean = 0.0;
+    let mut started = false;
+    for k in 0..DAYS_PER_YEAR {
+        let m = season_on(w, r, today + k) / mean;
+        if m < 0.7 { started = true; lean += 1.0; } else if started { break; }
+    }
+    lean
 }
 
 /// The value to the firm of one more unit of a good: what its custom would bring at the margin (the price less
@@ -201,18 +205,28 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
     b.asked_today = 0.0;
     let lost = b.lost_today;
     b.lost_today = 0.0;
-    // Move the base by how custom and stock stand.
+    // Move the base by how custom and stock stand. With stock about right, the price the firm's own trials say
+    // pays best: cost marked up by as much as its custom will bear (the more sharply custom answers its price,
+    // the nearer cost). Short of stock (or of room, at a venue): dearer, the shorter the faster. Stock standing
+    // beyond what custom takes: cheaper.
     let mut p = b.base;
-    if service {
+    let e = b.elast;
+    let best = if e > 1.05 { cost * e / (e - 1.0) } else { cost * 21.0 };
+    let x = if service {
         let cap: f32 = f.ext.capacity.iter().filter(|(k, _)| *k == g).map(|(_, c)| *c).sum();
         let b = f.ext.good(g);
-        let full = cap > 0.0 && b.sales >= 0.9 * cap;
-        if lost > 0.1 * b.sales.max(1.0) || full { p *= 1.02; } else if cap > 0.0 && b.sales < 0.5 * cap { p *= 0.985; }
+        if lost > 0.1 * b.sales.max(1.0) || (cap > 0.0 && b.sales >= 0.9 * cap) { 0.5 } else if cap > 0.0 && b.sales < 0.5 * cap { 1.6 } else { 1.0 }
     } else {
         let b = f.ext.good(g);
-        let target = (b.sales + b.lost).max(0.05) * cover;
-        let x = stock / target;
-        if lost > 0.05 * b.sales.max(0.2) || x < 0.4 { p *= 1.02; } else if x > 2.5 { p *= 0.97; } else if x > 1.25 { p *= 0.99; }
+        stock / ((b.sales + b.lost).max(0.05) * cover)
+    };
+    if x < 0.8 {
+        p *= 1.0 + 0.03 * ((0.8 - x) / 0.8).min(1.0);
+        if lost > 0.05 * f.ext.good(g).sales.max(0.2) { p *= 1.01; }
+    } else if x <= 1.25 {
+        p += 0.05 * (best - p);
+    } else {
+        p *= 1.0 - 0.03 * (x - 1.25).min(1.0);
     }
     // Never long below cost (a glut that must go aside), nor below what the traders give.
     let glut = !service && stock > 3.0 * (f.ext.good(g).sales.max(0.05) * cover);
@@ -281,7 +295,9 @@ fn hire(w: &mut World, firm: FirmId) {
         // Seasonal hands when the season, not the year, makes the hand pay.
         let mean_next = if service { next } else { (out(hands as f32 + 1.0) - out(hands as f32)) / season.max(1e-3) * season_mean(w, &r) * (v - mat) };
         let seasonal = !service && next > mlc && mean_next < mlc && season > 1.2 * season_mean(w, &r);
-        let open = hands < stations && (next > 1.05 * mlc || new_firm || (agency && hands < stations && f.cash > wage * h * 5.0 && next > 0.0));
+        // Nobody is taken on whom the till could not keep, with the rest, for half a week.
+        let can_pay = f.cash >= (hands as f32 + 1.0) * wage * h * 3.5;
+        let open = hands < stations && can_pay && (next > mlc || new_firm || (agency && next > 0.0));
         if open {
             let n = (stations - hands).min(1 + (stations - hands) / 3);
             wanted.push((s, n));
@@ -292,6 +308,7 @@ fn hire(w: &mut World, firm: FirmId) {
         // The wage: raised while a place stands empty; lowered when hands come readily; the trial either side.
         let f = &mut w.firms[firm.ix()];
         let sb = f.ext.skill(s);
+        (sb.mrp, sb.cost, sb.hands, sb.stations) = (next, mlc, hands, stations);
         if sb.base <= 0.0 { sb.base = wage; }
         // Read yesterday's trial.
         let salt = firm.0.wrapping_mul(13).wrapping_add(s.0 as u32);
@@ -329,9 +346,12 @@ fn hire(w: &mut World, firm: FirmId) {
     if agency { for (s, n) in f.wanted.clone() { if !wanted.iter().any(|(k, _)| *k == s) && !terms.iter().any(|(k, _)| *k == s) { wanted.push((s, n)); } } }
     f.wanted = wanted;
     for (s, t) in terms { match f.ext.terms.iter_mut().find(|(k, _)| *k == s) { Some(e) => e.1 = t, None => f.ext.terms.push((s, t)) } }
+    // A hand is let go when for a week they have not earned half their wage at the margin, and the firm is not
+    // making money (a firm in profit keeps its people through a slack spell rather than lose them).
+    let (losing, cash_short) = { let f = &w.firms[firm.ix()]; (f.avg_profit < 0.0, f.cash < f.ext.costs * 3.0) };
     for s in layoffs {
         let slack = w.firms[firm.ix()].ext.skills.iter().find(|b| b.skill == s).map(|b| b.slack).unwrap_or(0);
-        if slack >= 5 {
+        if slack >= 7 && (losing || cash_short) {
             w.firms[firm.ix()].ext.skill(s).slack = 0;
             super::labour::lay_off(w, firm, s, "the work no longer pays for the hand");
         }
@@ -418,7 +438,10 @@ pub fn exports(w: &mut World, firm: FirmId) {
 pub fn till(w: &mut World, firm: FirmId) {
     let f = &w.firms[firm.ix()];
     if !f.open { return; }
-    let reserve = (f.ext.costs.max(0.5) * 7.0).max(w.codex.base_wage * 8.0);
+    // What it keeps in hand: a week of its usual costs, or of the wages of a full complement at its stations,
+    // whichever is more (so that it can take on the hands its work would pay for).
+    let complement: f32 = f.lines.iter().map(|l| { let r = w.codex.recipe(l.recipe); l.stations as f32 * wage_for(w, f, r.labour[0].0) * hours_a_day(&standard_terms(w, r, None)) }).sum();
+    let reserve = (f.ext.costs.max(0.5) * 7.0).max(complement * 7.0).max(w.codex.base_wage * 8.0);
     let cash = f.cash;
     match f.kind {
         FirmKind::Agency(j) => {
