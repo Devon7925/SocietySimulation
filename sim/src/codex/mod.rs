@@ -678,19 +678,29 @@ impl Codex {
         self.seasons.iter().find(|s| (day_of_year as u16) >= s.start && (day_of_year as u16) < s.start + s.days).map(|s| s.id).unwrap_or_default()
     }
     /// Look a thing up by the name a statute or a player would use (case and plural-insensitive on the last `s`).
-    pub fn good_named(&self, name: &str) -> Option<GoodId> { let n = norm(name); self.goods.iter().find(|g| norm(&g.name) == n).map(|g| g.id) }
-    pub fn recipe_named(&self, name: &str) -> Option<RecipeId> { let n = norm(name); self.recipes.iter().find(|g| norm(&g.name) == n).map(|g| g.id) }
-    pub fn practice_named(&self, name: &str) -> Option<PracticeId> { let n = norm(name); self.practices.iter().find(|g| norm(&g.name) == n).map(|g| g.id) }
-    pub fn skill_named(&self, name: &str) -> Option<SkillId> { let n = norm(name); self.skills.iter().find(|g| norm(&g.name) == n || norm(&g.role) == n).map(|g| g.id) }
-    pub fn building_named(&self, name: &str) -> Option<BuildingTypeId> { let n = norm(name); self.buildings.iter().find(|g| norm(&g.name) == n).map(|g| g.id) }
-    pub fn field_named(&self, name: &str) -> Option<FieldId> { let n = norm(name); self.fields.iter().find(|g| norm(&g.name) == n).map(|g| g.id) }
-    pub fn tech_named(&self, name: &str) -> Option<TechId> { let n = norm(name); self.techs.iter().find(|g| norm(&g.name) == n).map(|g| g.id) }
-    pub fn hazard_named(&self, name: &str) -> Option<HazardId> { let n = norm(name); self.hazards.iter().find(|g| norm(&g.name) == n).map(|g| g.id) }
+    pub fn good_named(&self, name: &str) -> Option<GoodId> { let n = norm(name); self.goods.iter().find(|g| is_norm(&g.name, &n)).map(|g| g.id) }
+    pub fn recipe_named(&self, name: &str) -> Option<RecipeId> { let n = norm(name); self.recipes.iter().find(|g| is_norm(&g.name, &n)).map(|g| g.id) }
+    pub fn practice_named(&self, name: &str) -> Option<PracticeId> { let n = norm(name); self.practices.iter().find(|g| is_norm(&g.name, &n)).map(|g| g.id) }
+    pub fn skill_named(&self, name: &str) -> Option<SkillId> { let n = norm(name); self.skills.iter().find(|g| is_norm(&g.name, &n) || is_norm(&g.role, &n)).map(|g| g.id) }
+    pub fn building_named(&self, name: &str) -> Option<BuildingTypeId> { let n = norm(name); self.buildings.iter().find(|g| is_norm(&g.name, &n)).map(|g| g.id) }
+    pub fn field_named(&self, name: &str) -> Option<FieldId> { let n = norm(name); self.fields.iter().find(|g| is_norm(&g.name, &n)).map(|g| g.id) }
+    pub fn tech_named(&self, name: &str) -> Option<TechId> { let n = norm(name); self.techs.iter().find(|g| is_norm(&g.name, &n)).map(|g| g.id) }
+    pub fn hazard_named(&self, name: &str) -> Option<HazardId> { let n = norm(name); self.hazards.iter().find(|g| is_norm(&g.name, &n)).map(|g| g.id) }
 }
 
 fn norm(s: &str) -> String {
     let t = s.trim().to_lowercase().replace(['_', '-'], " ");
     t.strip_suffix('s').map(|x| x.to_string()).unwrap_or(t)
+}
+
+/// `norm(s) == n`, for `n` already normalised: without making a string when `s` is plain ASCII (as the codex's own
+/// names are; a lookup by name compares against every entry, and scopes look names up as they are evaluated).
+fn is_norm(s: &str, n: &str) -> bool {
+    if !s.is_ascii() { return norm(s) == n; }
+    let t = s.trim_matches(|c: char| c.is_whitespace()).as_bytes();
+    let low = |b: u8| match b.to_ascii_lowercase() { b'_' | b'-' => b' ', x => x };
+    let len = if t.last().is_some_and(|b| low(*b) == b's') { t.len() - 1 } else { t.len() };
+    len == n.len() && t[..len].iter().zip(n.as_bytes()).all(|(a, b)| low(*a) == *b)
 }
 
 // ------------------------------------------------- additions for the core
@@ -719,8 +729,8 @@ impl Codex {
     #[inline] pub fn resource(&self, r: ResourceId) -> &ResourceDef { &self.resources[r.ix()] }
     #[inline] pub fn hazard(&self, h: HazardId) -> &HazardDef { &self.hazards[h.ix()] }
     #[inline] pub fn field(&self, f: FieldId) -> &FieldDef { &self.fields[f.ix()] }
-    pub fn resource_named(&self, name: &str) -> Option<ResourceId> { let n = norm(name); self.resources.iter().find(|g| norm(&g.name) == n).map(|g| g.id) }
-    pub fn season_named(&self, name: &str) -> Option<SeasonId> { let n = norm(name); self.seasons.iter().find(|g| norm(&g.name) == n).map(|g| g.id) }
+    pub fn resource_named(&self, name: &str) -> Option<ResourceId> { let n = norm(name); self.resources.iter().find(|g| is_norm(&g.name, &n)).map(|g| g.id) }
+    pub fn season_named(&self, name: &str) -> Option<SeasonId> { let n = norm(name); self.seasons.iter().find(|g| is_norm(&g.name, &n)).map(|g| g.id) }
     /// Is this recipe / practice / building type usable with what the town knows?
     pub fn recipe_known(&self, r: RecipeId) -> bool { self.recipes.get(r.ix()).is_some_and(|x| self.has(x.tech)) }
     pub fn practice_known(&self, p: PracticeId) -> bool { self.practices.get(p.ix()).is_some_and(|x| self.has(x.tech)) }
@@ -743,4 +753,15 @@ impl Codex {
     }
     /// What one who follows a craft is called ("glasswright"); "hand" for a craft the codex does not hold.
     pub fn role_of(&self, s: SkillId) -> &str { self.skills.get(s.ix()).map(|d| d.role.as_str()).unwrap_or("hand") }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_matched_as_its_normal_form_is() {
+        let names = ["bread", "Bread", " Breads ", "BREADS", "salt-fish", "salt_fish", "Salt Fishes", "s", "S", "", " ", "ss", "glass", "glasses", "\u{b}loaves\t", "fish-", "\u{d6}lbrot", "\u{3a3}\u{39f}\u{3a6}\u{399}\u{391}\u{3a3}", "caf\u{e9}"];
+        for a in names { for b in names { assert_eq!(is_norm(a, &norm(b)), norm(a) == norm(b), "{a:?} against {b:?}"); } }
+    }
 }

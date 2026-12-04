@@ -30,7 +30,7 @@ fn steal_from(w: &mut World, p: PersonId, f: FirmId, g: GoodId, q: f32) -> f32 {
 /// Is someone serving at a firm's premises at a place just now? (Nobody sells from an empty shop.)
 pub fn serving(w: &World, f: FirmId, place: PlaceId) -> bool {
     if w.life.standin { return standin::serving(w, f, place); }
-    match w.place_building(place) { Some(b) => economy::staff_present(w, f, b) > 0, None => true }
+    match w.place_building(place) { Some(b) => economy::any_staff_present(w, f, b), None => true }
 }
 
 // ------------------------------------------------------------ options

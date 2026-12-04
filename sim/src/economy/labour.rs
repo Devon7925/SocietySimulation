@@ -75,7 +75,12 @@ pub fn best_opening(w: &World, p: PersonId) -> Option<Opening> {
     if !per.present || !w.is_adult(p) || per.jailed_until.is_some() { return None; }
     let h = &w.households[per.household.ix()];
     let mut firms: Vec<FirmId> = Vec::new();
-    let mut add = |f: FirmId| if !firms.contains(&f) { firms.push(f) };
+    // (Each firm once, in the order first heard of: a mark per firm rather than a look down the list.)
+    let mut seen = vec![0u64; w.firms.len() / 64 + 1];
+    let mut add = |f: FirmId| {
+        let (k, b) = (f.ix() / 64, 1u64 << (f.ix() % 64));
+        match seen.get_mut(k) { Some(x) => if *x & b == 0 { *x |= b; firms.push(f) }, None => if !firms.contains(&f) { firms.push(f) } }
+    };
     for (_, f) in &h.econ.known_sellers { add(*f); }
     for m in &h.members { for e in &w.persons[m.ix()].jobs { add(e.firm); } }
     let n = w.econ.hiring.len();

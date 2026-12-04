@@ -699,14 +699,22 @@ pub fn work_done(w: &mut World, p: PersonId, job: u8, slots: u32) {
 pub fn staff_present(w: &World, firm: FirmId, building: BuildingId) -> u32 {
     let Some(b) = w.get_building(building) else { return 0 };
     // (A day hand working the firm's line keeps its counter too.)
-    w.people_at(b.place).iter().filter(|p| {
-        let per = w.person(**p);
-        match per.activity {
-            Activity::Work(i) => per.jobs.get(i as usize).is_some_and(|e| e.firm == firm),
-            Activity::Gig(g) => w.gig(g).is_some_and(|g| g.poster == Owner::Firm(firm)),
-            _ => false,
-        }
-    }).count() as u32
+    w.people_at(b.place).iter().filter(|p| serves(w, firm, **p)).count() as u32
+}
+
+/// `staff_present(..) > 0`, looking no further than the first found.
+pub fn any_staff_present(w: &World, firm: FirmId, building: BuildingId) -> bool {
+    let Some(b) = w.get_building(building) else { return false };
+    w.people_at(b.place).iter().any(|p| serves(w, firm, *p))
+}
+
+fn serves(w: &World, firm: FirmId, p: PersonId) -> bool {
+    let per = w.person(p);
+    match per.activity {
+        Activity::Work(i) => per.jobs.get(i as usize).is_some_and(|e| e.firm == firm),
+        Activity::Gig(g) => w.gig(g).is_some_and(|g| g.poster == Owner::Firm(firm)),
+        _ => false,
+    }
 }
 
 // ------------------------------------------------------------ gigs

@@ -242,6 +242,20 @@ pub fn compute(w: &World, id: JobId) -> Option<Forecast> {
     Some(forecast_from(base, &job.change, &w.forecast.base).0)
 }
 
+/// As `compute`, keeping in this copy of the world the baselines it had to run, so that the next job of the same
+/// moment computed in it does not run them again (a host's worker handed several jobs at once). The answer is the
+/// same either way.
+pub fn compute_keeping(w: &mut World, id: JobId) -> Option<Forecast> {
+    let job = w.forecast.jobs.iter().find(|j| j.id == id)?;
+    if let Some(r) = &job.result { return Some(r.clone()); }
+    let (f, bases) = {
+        let base: &World = if w.slot == job.as_of { w } else { &w.forecast.snaps.iter().find(|s| s.as_of == job.as_of)?.world };
+        forecast_from(base, &job.change, &w.forecast.base)
+    };
+    for b in bases { if !w.forecast.base.iter().any(|x| x.as_of == b.as_of && x.horizon == b.horizon && x.sample == b.sample) { w.forecast.base.push(b); } }
+    Some(f)
+}
+
 /// A host hands in a job's result. False if there is no such job or it already has one.
 pub fn deliver(w: &mut World, id: JobId, f: Forecast) -> bool {
     let Some(j) = w.forecast.jobs.iter_mut().find(|j| j.id == id) else { return false };
