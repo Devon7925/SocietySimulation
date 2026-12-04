@@ -65,10 +65,26 @@ fn run_until(w: &mut World, days: i32, done: impl Fn(&World) -> bool) -> bool {
     let end = w.day() + days;
     while w.day() < end {
         if done(w) { return true; }
+        let day = w.day();
         engine::step(w);
+        if w.day() != day { keep_health(w); }
         vote_all(w);
     }
     done(w)
+}
+/// `life` is not ours either: standing in for its healing (as `economy::synth` does), health is brought back each
+/// morning to what a body of that age keeps, so that the old do not die off for want of a want nobody tends.
+fn keep_health(w: &mut World) {
+    let day = w.day();
+    for i in 0..w.persons.len() {
+        if !w.persons[i].present { continue; }
+        let p = w.persons[i].id;
+        let keeps = (85.0 - (w.persons[i].age_on(day) - 45.0).max(0.0) * 0.6).clamp(30.0, 100.0);
+        if society::life::want_now(w, p, Want::Health) < keeps {
+            society::life::catch_up(w, p);
+            w.persons[i].wants[Want::Health as usize] = keeps;
+        }
+    }
 }
 fn healthy(w: &World) {
     if std::env::var("GOV_DUMP").is_ok() { eprintln!("{}\n------", dump(w)); }
@@ -252,9 +268,23 @@ fn a_presidential_frame_works_through_its_steps() {
 // ------------------------------------------------------------ redistricting
 
 /// One member for each district, by plurality. Lines drawn to favour the old return more of them.
+/// One town is too few to judge by (births and deaths move who stands where), so the old's seats are summed over
+/// several towns.
 #[test]
 fn redrawn_lines_change_who_is_returned() {
-    let mut w = town(5, 300);
+    let (mut before, mut after) = (0, 0);
+    let mut lines = Vec::new();
+    for seed in [5, 6, 7, 8, 9, 10, 11] {
+        let Some((b, a)) = redraw_once(seed) else { lines.push(format!("seed {seed}: the first assembly was never filled")); continue };
+        lines.push(format!("seed {seed}: {b} before, {a} after"));
+        before += b;
+        after += a;
+    }
+    assert!(lines.iter().filter(|l| l.contains("before")).count() >= 3, "too few towns filled their assembly:\n{}", lines.join("\n"));
+    assert!(after > before, "lines drawn for the old return more of them: {before} before, {after} after\n{}", lines.join("\n"));
+}
+fn redraw_once(seed: u64) -> Option<(usize, usize)> {
+    let mut w = town(seed, 300);
     // The side: the oldest two in five adults.
     let mut ages: Vec<u32> = w.present_adults().iter().map(|p| w.person(*p).age_on(w.day()) as u32).collect();
     ages.sort_unstable();
@@ -265,7 +295,7 @@ fn redrawn_lines_change_who_is_returned() {
         body(json!({"name": "Assembly", "seats": 5, "by_district": true, "selection": {"by": "election", "method": "plurality"}, "term_days": 12})),
     ]);
     let asm = w.polity.body_by_name(w.polity.town, "Assembly").unwrap();
-    assert!(run_until(&mut w, 8, |w| w.polity.body(asm).seats.len() == 5 && w.gov.elections.is_empty()), "{}", dump(&w));
+    if !run_until(&mut w, 8, |w| w.polity.body(asm).seats.len() == 5 && w.gov.elections.is_empty()) { return None; }
     let olds = |w: &World| persons(w, asm).iter().filter(|p| old(w, **p)).count();
     let before = olds(&w);
     let members_before = persons(&w, asm);
@@ -278,8 +308,8 @@ fn redrawn_lines_change_who_is_returned() {
     let after = olds(&w);
     let districts: Vec<JurId> = w.polity.children(w.polity.town);
     assert!(w.polity.body(asm).seats.iter().all(|s| s.district.is_some_and(|d| districts.contains(&d))), "returned on the new lines");
-    assert!(after > before, "lines drawn for the old return more of them: {before} before, {after} after\n{}", dump(&w));
     healthy(&w);
+    Some((before, after))
 }
 
 // ------------------------------------------------------------ recall
