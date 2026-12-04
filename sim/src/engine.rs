@@ -54,10 +54,11 @@ thread_local! {
 pub fn set_probe(f: Option<fn(&'static str)>) { PROBE.with(|p| p.set(f)); }
 
 #[inline]
-fn probe(part: &'static str) { PROBE.with(|p| if let Some(f) = p.get() { f(part) }); }
+pub fn probe(part: &'static str) { PROBE.with(|p| if let Some(f) = p.get() { f(part) }); }
 
 fn start_of_day(w: &mut World) {
     let fork = w.is_fork();
+    w.refresh_place_roads();
     stats::refresh(w);
     probe("stats::refresh");
     demography::start_of_day(w);

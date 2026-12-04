@@ -1087,6 +1087,7 @@ pub(super) fn morning(w: &mut World) {
     let (due, waiting): (Vec<Drafting>, Vec<Drafting>) = std::mem::take(&mut w.politics.drafting).into_iter().partition(|d| d.due <= slot);
     w.politics.drafting = waiting;
     for d in due { weigh(w, d); }
+    crate::engine::probe("gov: draft weigh");
     w.politics.drafted.retain(|(p, d)| day - *d < DRAFT_EVERY * 4 && w.persons.get(p.ix()).is_some_and(|x| x.present));
     w.politics.weighed.retain(|(_, _, d)| day - *d < REMEMBERED);
     let mut cands = legislators(w);
