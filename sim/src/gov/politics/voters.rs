@@ -19,7 +19,7 @@ use std::cmp::Ordering;
 pub fn felt(days_of_income: f32) -> f32 { (days_of_income * 0.5).tanh() * 0.3 }
 
 /// How far principle (liberty, order, fairness, custom) weighs beside interest, in wellbeing.
-const PRINCIPLE: f32 = 0.04;
+const PRINCIPLE: f32 = 0.025;
 /// How far a change in the voter's own lot while the candidate sat moves the voter's rating of them.
 const RECORD: f32 = 8.0;
 
@@ -250,11 +250,14 @@ fn task_flow(w: &World, q: PersonId, h: HouseholdId, jur: JurId, t: &Task, adult
 /// least; custom against change. Read from what the clauses are, not from whom they touch.
 pub fn principle(w: &World, p: PersonId, s: &Statute, repeal: bool) -> f32 {
     let pr = w.person(p).prefs;
-    let (mut liberty, mut order, mut fair, mut custom, mut kin) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let (mut liberty, mut order, mut fair, mut custom, mut kin, mut keep) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
     for c in &s.clauses {
         match c {
             Clause::Conduct(k) => {
-                liberty -= 1.0;
+                // Forbidding what wrongs others takes little liberty anyone holds dear, and keeps what one has.
+                let wrongs = k.mode == Mode::Forbid && matches!(k.action, Action::Steal | Action::Bribe | Action::TakeBribe);
+                liberty -= if wrongs { 0.2 } else { 1.0 };
+                if wrongs && k.action == Action::Steal { keep += 0.6; } else if wrongs { fair += 0.3; }
                 if matches!(k.action, Action::Steal | Action::Bribe | Action::TakeBribe | Action::BeOutside | Action::Protest) { order += 1.0; }
                 if k.action == Action::HaveChild { kin -= 1.0; }
                 if !is_everyone(&k.who) { fair -= 0.7; }
@@ -277,7 +280,7 @@ pub fn principle(w: &World, p: PersonId, s: &Statute, repeal: bool) -> f32 {
     }
     custom -= 0.5 + 0.1 * s.clauses.len().min(5) as f32;
     let sign = if repeal { -1.0 } else { 1.0 };
-    let mut v = sign * (pr[Pref::Autonomy] * liberty + pr[Pref::Security] * order + pr[Pref::Fairness] * fair + pr[Pref::Family] * kin);
+    let mut v = sign * (pr[Pref::Autonomy] * liberty + pr[Pref::Security] * order + pr[Pref::Fairness] * fair + pr[Pref::Family] * kin + (0.5 + pr[Pref::Wealth]) * keep);
     // A change of custom grates whichever way it goes; striking a rule long lived under is a change too.
     if repeal {
         let age = s.enacted_day.map(|d| w.day() - d).unwrap_or(0);

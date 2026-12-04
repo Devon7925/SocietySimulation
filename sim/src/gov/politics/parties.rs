@@ -46,7 +46,7 @@ pub fn party_worth(w: &World, p: PersonId, id: PartyId) -> f32 {
         seat += chance * (pr[Pref::Esteem] * 0.35 + 0.1);
     }
     let crowd = (party.members.len() as f32).ln_1p() * 0.02 * pr[Pref::Sociability];
-    0.3 * kin + 0.15 * leader + seat + crowd - 0.05 - 0.1 * pr[Pref::Leisure]
+    0.3 * kin + 0.3 * leader + seat + crowd - 0.05 - 0.1 * pr[Pref::Leisure]
 }
 
 /// What founding a party would be worth to a person: a seat to lead a list toward, if seats are elected; nothing if
@@ -56,7 +56,7 @@ fn founding_worth(w: &World, p: PersonId) -> f32 {
     let pr = w.person(p).prefs;
     let friends = w.person(p).friends.iter().filter(|f| f.affinity > 0.3 && w.persons.get(f.id.ix()).is_some_and(|x| x.present && x.civic.party.is_none())).count() as f32;
     if friends < 2.0 { return f32::NEG_INFINITY; }
-    pr[Pref::Esteem] * 0.4 + 0.1 * pr[Pref::Autonomy] + 0.03 * friends.min(6.0) - 0.25 - 0.2 * pr[Pref::Leisure]
+    pr[Pref::Esteem] * 0.4 + 0.1 * pr[Pref::Autonomy] + 0.03 * friends.min(6.0) - 0.3 - 0.2 * pr[Pref::Leisure]
 }
 
 fn name_for(w: &World, founder: PersonId) -> String {
@@ -106,7 +106,15 @@ pub(super) fn morning(w: &mut World) {
             let id = super::super::found_party(w, p, &name);
             w.politics.tally.parties_founded += 1;
             w.chronicle_about("politics", format!("{} has founded the {name}.", w.person(p).full_name()), vec![p], None);
-            let _ = id;
+            // Their friends hear of it first.
+            let friends: Vec<PersonId> = w.person(p).friends.iter().filter(|f| f.affinity > 0.3).map(|f| f.id).take(8).collect();
+            for f in friends {
+                let ok = w.persons.get(f.ix()).is_some_and(|x| x.present && x.civic.party.is_none() && x.jailed_until.is_none()) && w.is_adult(f) && w.polity.player.possessing != Some(f);
+                if ok && party_worth(w, f, id) > STICK && may(w, f, Action::JoinParty) {
+                    super::super::join_party(w, f, Some(id));
+                    w.politics.tally.joined += 1;
+                }
+            }
         }
     }
     order_lists(w);
