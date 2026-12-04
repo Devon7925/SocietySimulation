@@ -535,9 +535,10 @@ pub fn shop_at(w: &mut World, p: PersonId, firm: FirmId, good: GoodId, qty: f32)
         if w.codex.good(good).class == GoodClass::Durable {
             // New kit: the shortlists of the house are drawn again.
             if let Some(h) = w.life.hh.get_mut(hh.ix()) { h.stamp = h.stamp.wrapping_add(1); h.saving_for = None; }
-        } else if !w.persons[p.ix()].mind.menu.iter().any(|e| !e.kit_missing && w.codex.practice(e.practice).inputs.iter().any(|(g, _)| *g == good)) {
-            // Something new in the larder (what there was to be had, not what they usually eat, or what they have
-            // no kit to use as they usually would): the house's shortlists are drawn again so that it is used.
+        } else if w.households[hh.ix()].members.iter().any(|m| !w.persons[m.ix()].mind.menu.iter().any(|e| !e.kit_missing && w.codex.practice(e.practice).inputs.iter().any(|(g, _)| *g == good))) {
+            // Something new in the larder (what there was to be had, not what one of the house usually eats, or what
+            // they have no kit to use as they usually would): the house's shortlists are drawn again so that it is
+            // used, by all of them.
             if let Some(h) = w.life.hh.get_mut(hh.ix()) { h.stamp = h.stamp.wrapping_add(1); }
         }
         super::voice::bought(w, p, good, got, firm);

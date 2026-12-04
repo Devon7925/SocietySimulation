@@ -38,6 +38,11 @@ pub struct GoodBook {
     pub posted: f32,
     pub made_today: f32,
     pub exported: f32,
+    /// The slot of the day (plus one; nought for none) at which a buyer first found the shelf (or the room) short
+    /// today, and what had sold by then: what custom it turned away is reckoned from these at the day's turn
+    /// (`manage::turned_away`), so that a shopper who tries one seller after another is not counted short at each.
+    pub short_slot: u16,
+    pub sold_short: f32,
 }
 
 /// What a firm knows about one craft it engages.
@@ -150,6 +155,25 @@ pub fn season_mean(w: &World, r: &Recipe) -> f32 {
 pub fn season_on(w: &World, r: &Recipe, day_of_year: u32) -> f32 {
     let s = w.codex.season_on(day_of_year % DAYS_PER_YEAR).ix();
     if r.season.len() == w.codex.seasons.len() { r.season.get(s).copied().unwrap_or(1.0) } else { 1.0 }
+}
+
+/// The stretch a store of a recipe's output must be made to last: from today to the end of the next lean
+/// stretch of its making (days under seven tenths of its mean, as `manage::lean_ahead` reckons them), in days,
+/// and the season multipliers summed over those days (what the making will add meanwhile, per unit of a day's
+/// making at a multiplier of one). None for making that knows no lean stretch, or while in it. Bounded by the year's days.
+pub fn carry_stretch(w: &World, r: &Recipe) -> Option<(f32, f32)> {
+    if r.season.len() != w.codex.seasons.len() || r.season.is_empty() { return None; }
+    let mean = season_mean(w, r).max(1e-3);
+    let today = w.day_of_year();
+    // In the lean stretch itself there is nothing to hold back: what is held is sold as the shelf bears.
+    if season_on(w, r, today) / mean < 0.7 { return None; }
+    let (mut seen, mut sum) = (false, 0.0f32);
+    for k in 0..DAYS_PER_YEAR {
+        let m = season_on(w, r, today + k).max(0.0);
+        if m / mean < 0.7 { seen = true; } else if seen { return Some((k as f32, sum)); }
+        sum += m;
+    }
+    None
 }
 
 /// Hours of all crafts in a batch, and of its principal craft.

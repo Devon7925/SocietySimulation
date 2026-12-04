@@ -84,6 +84,11 @@ pub struct Site {
     /// Builder-hours it took in all (for the chronicle and for how far along it is).
     #[serde(default)]
     pub hours_total: f32,
+    // economy (builders' pay):
+    /// What the payer has come to offer over the going rate in the builder's craft, as a share of it: raised a
+    /// step each morning its hours went mostly unworked the day before, eased back as they are taken up.
+    #[serde(default)]
+    pub premium: f32,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

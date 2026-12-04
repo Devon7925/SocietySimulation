@@ -387,20 +387,21 @@ pub fn expand(w: &mut World) {
     }
     let mut taken: Vec<ParcelId> = Vec::new();
     for fi in 0..w.firms.len() {
+        w.firms[fi].ext.saving_for = 0.0;
         let f = &w.firms[fi];
         if !f.open || f.is_agency() || f.ext.suspended || f.lines.is_empty() || day - f.founded_day < 14 { continue; }
         let firm = f.id;
-        let mut pick: Option<(RecipeId, BuildingId, u16)> = None;
+        let mut pick: Option<(RecipeId, BuildingId, u16, bool)> = None;
         for l in &f.lines {
             let r = w.codex.recipe(l.recipe);
             let s = r.labour[0].0;
             let Some(sb) = f.ext.skills.iter().find(|b| b.skill == s) else { continue };
             if sb.hands < sb.stations || sb.mrp <= 1.2 * sb.cost || sb.cost <= 0.0 { continue; }
-            if f.cash < sb.cost * (14.0 + 3.5 * sb.hands as f32) { continue; }
-            pick = Some((l.recipe, l.site, l.stations));
+            let can_keep = f.cash >= sb.cost * (14.0 + 3.5 * sb.hands as f32);
+            pick = Some((l.recipe, l.site, l.stations, can_keep));
             break;
         }
-        let Some((recipe, site, stations)) = pick else { continue };
+        let Some((recipe, site, stations, can_keep)) = pick else { continue };
         let rec = w.codex.recipe(recipe);
         let fits = |b: BuildingId| {
             let bl = &w.buildings[b.ix()];
@@ -410,6 +411,7 @@ pub fn expand(w: &mut World) {
             raise(w, firm, recipe, &mut taken);
             continue;
         };
+        if !can_keep { continue; }
         let (building, unit) = vacant.swap_remove(i);
         let rent = w.units[unit.ix()].ask.max(0.0);
         if !crate::housing::lease(w, unit, firm, rent) { continue; }
@@ -423,18 +425,19 @@ pub fn expand(w: &mut World) {
 /// hands would clear (their worth at the margin over their cost, as its books reckon both, for the stations the
 /// building would hold, a few at most) over the horizon, less the days it stands half built, against the land and
 /// the raising; and the till must hold the whole, a fortnight's wage for the new hand and half a week's for the
-/// rest besides. One building at a time.
+/// rest besides. One building at a time. Where it would pay but the till cannot hold it yet, the firm keeps back
+/// from its owners what it lacks (`FirmExt::saving_for`, read by `manage::till`) until it can.
 fn raise(w: &mut World, firm: FirmId, recipe: RecipeId, taken: &mut Vec<ParcelId>) {
     if w.econ.raising.iter().any(|(f, ..)| *f == firm) { return; }
     let s = w.codex.recipe(recipe).labour[0].0;
     let Some(sb) = w.firms[firm.ix()].ext.skills.iter().find(|b| b.skill == s).cloned() else { return };
     let cash = w.firms[firm.ix()].cash;
     let keep = sb.cost * (14.0 + 3.5 * sb.hands as f32);
-    if cash < keep { return; }
     let g = ground(w, recipe, Owner::Firm(firm), taken);
     let Some((parcel, land, cost, units)) = g else { return };
     let clear = (sb.mrp - sb.cost).max(0.0) * 0.6 * units.min(3) as f32 * (HORIZON - RAISING_DAYS);
-    if clear < land + cost || cash < land + cost + keep { return; }
+    if clear < land + cost { return; }
+    if cash < land + cost + keep { w.firms[firm.ix()].ext.saving_for = land + cost; return; }
     let Some(p) = w.firms[firm.ix()].manager.or_else(|| w.firms[firm.ix()].staff.first().copied()) else { return };
     if land > 0.0 {
         let place = w.street_of(w.parcels[parcel.ix()].jur);

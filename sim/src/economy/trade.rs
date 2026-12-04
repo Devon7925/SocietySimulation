@@ -31,6 +31,9 @@ pub fn export_price(w: &World, good: GoodId) -> Option<f32> {
 /// What the traders would bid for a good when they next call, net of the duty (whether or not they are in): what
 /// a firm deciding whether to make for them reckons with.
 pub fn export_bid(w: &World, good: GoodId) -> Option<f32> { terms(w, good).map(|(_, bid)| bid * (1.0 - crate::law::tariff_rate(w, false, good).clamp(0.0, 1.0))) }
+/// What the traders would ask for a unit when they next call, with the duty (whether or not they are in): what a
+/// buyer of something nobody in town makes reckons it costs.
+pub fn import_ask(w: &World, good: GoodId) -> Option<f32> { terms(w, good).map(|(ask, _)| ask * (1.0 + crate::law::tariff_rate(w, true, good).max(0.0))) }
 /// Days until the traders next stand in town (0 if they are in).
 pub fn days_to_call(w: &World) -> i32 { if super::traders_in(w) { 0 } else { (w.econ.traders_due - w.day()).max(0) } }
 

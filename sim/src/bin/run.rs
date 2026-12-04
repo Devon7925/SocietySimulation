@@ -232,6 +232,14 @@ fn calib(args: &[String]) {
                 if uses { at_users += fm.has(gid); users_cash += fm.cash; }
             }
             let larders: f32 = w.households.iter().map(|h| h.has(gid)).sum();
+            if std::env::var("CALIB_FIRMS").is_ok() {
+                let mut line = String::new();
+                for fm in w.firms.iter().filter(|f| f.open && f.lines.iter().any(|l| w.codex.recipe(l.recipe).outputs.first().is_some_and(|(x, _)| *x == gid))).take(6) {
+                    let b = fm.ext.good_ref(gid).cloned().unwrap_or_default();
+                    line += &format!(" [p{:.2} st{:.0} sales{:.0} lost{:.0} e{:.1} q*{:.0}]", fm.price_of(gid).unwrap_or(0.0), fm.has(gid), b.sales, b.lost, b.elast, society::economy::manage::carry_rate(&w, fm, gid).unwrap_or(-1.0));
+                }
+                println!("   {line}");
+            }
             println!("  {} day {day}: made {made:.0} sold {:.0} price {:.2} at makers {at_makers:.0} at users {at_users:.0} (their cash {users_cash:.0}) larders {larders:.0}",
                 w.codex.goods[g].name, w.stats.sold.get(g).copied().unwrap_or(0.0), w.stats.price.get(g).copied().unwrap_or(0.0));
         }
@@ -310,6 +318,28 @@ fn calib(args: &[String]) {
     }
     println!("market structure: mark-up over cost, price / reference (value-weighted), by sellers of the good:");
     for (g, name) in ["1 seller", "2-3", "4-9", "10+"].iter().enumerate() { let (m, p, v, c) = groups[g]; if v > 0.0 { println!("  {:>10}: mark-up {:+.3}, price {:.2} ({c} goods)", name, m / v, p / v); } }
+    // CALIB_GOODS=1: each good sold, with its sellers, what sold, price and cost against reference, mark-up.
+    if std::env::var("CALIB_GOODS").is_ok() {
+        for g in 0..w.codex.goods.len() {
+            let (n, q) = (w.stats.sellers.get(g).copied().unwrap_or(0), w.stats.sold.get(g).copied().unwrap_or(0.0));
+            if n == 0 || q <= 0.0 { continue; }
+            let base = w.codex.goods[g].base_price.max(1e-3);
+            let (mut cq, mut cs) = (0.0f32, 0.0f32);
+            for f in w.firms.iter().filter(|f| f.open) { if let Some(b) = f.ext.good_ref(GoodId(g as u16)) { if b.sales > 0.0 { cq += b.sales; cs += b.sales * b.cost; } } }
+            println!("  {:<14} {:?} sellers {:>2} sold {:>7.1} price/ref {:>5.2} cost/ref {:>5.2} mark-up {:+.2} perish {:.2}", w.codex.goods[g].name, w.codex.goods[g].class, n, q, w.stats.price[g] / base, if cq > 0.0 { cs / cq / base } else { 0.0 }, w.stats.markup.get(g).copied().unwrap_or(0.0), w.codex.goods[g].perish);
+        }
+    }
+    // CALIB_MATS=1: what sites still want, and for each such good who makes it (recipe known? its building known?
+    // a maker open?) and whether the traders carry it.
+    if std::env::var("CALIB_MATS").is_ok() {
+        let mut wanted: Vec<(GoodId, f32)> = Vec::new();
+        for s in &w.housing.sites { for (g, q) in &s.materials_left { match wanted.iter_mut().find(|x| x.0 == *g) { Some(x) => x.1 += q, None => wanted.push((*g, *q)) } } }
+        for (g, q) in wanted {
+            let makers: Vec<String> = w.codex.recipes.iter().filter(|r| r.outputs.first().is_some_and(|o| o.0 == g)).map(|r| format!("{} known {} bld {} site {:?} open {}", r.name, w.codex.recipe_known(r.id), w.codex.building_known(r.building), r.site.map(|(res, _)| res), w.firms.iter().filter(|f| f.open && f.lines.iter().any(|l| l.recipe == r.id)).count())).collect();
+            let gd = w.codex.good(g);
+            println!("  site wants {:<12} {:>6.1}: base {:.2} market {:.2} outside {:.2} (sell x{:.2}, every {} days) tradeable {}; makers {:?}", gd.name, q, gd.base_price, society::economy::market_price(&w, g), gd.outside_price, w.codex.outside.sell, w.codex.outside.every_days, gd.tradeable, makers);
+        }
+    }
     let problems = testkit::check(&w);
     println!("firms: {} open; founded {}, premises raised {} (going up {}), stations added {}, shut {}", w.firms.iter().filter(|f| f.open).count(), w.econ.founded, w.econ.raised, w.econ.raising.len(), w.econ.expanded, w.econ.closed);
     println!("books: {}", if problems.is_empty() { "sound".to_string() } else { format!("{} problems: {:?}", problems.len(), problems.iter().take(3).collect::<Vec<_>>()) });

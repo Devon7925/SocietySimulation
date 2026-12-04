@@ -180,6 +180,9 @@ pub struct FirmExt {
     pub bank: book::BankBook,
     /// The day it last borrowed.
     pub borrowed_day: i32,
+    /// Coin it is keeping back from its owners toward premises of its own that its books say would pay
+    /// (`enterprise::expand`): the land and the raising, as last reckoned. Nought when it means to build nothing.
+    pub saving_for: f32,
 }
 
 /// A production order (`law::orders_for`) as a firm carries it through a week.
