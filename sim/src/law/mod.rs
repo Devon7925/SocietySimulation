@@ -372,15 +372,13 @@ pub fn price_breach(w: &mut World, offender: PersonId, b: &Bounds, target: Price
 /// what it refuses is not built - unless whoever administers it is paid to look away (`enforce::offer_bribe`,
 /// by `housing`). `housing::build` must ask this, and `attempt(Action::Build)` as well. REAL.
 pub fn may_build(w: &World, parcel: ParcelId, kind: BuildingTypeId, storeys: u8, units: u32) -> Result<(), (StatuteId, usize)> {
-    let (Some(pc), Some(t)) = (w.get_parcel(parcel), w.codex.buildings.get(kind.ix())) else { return Ok(()) };
-    if pc.zone.permits(kind, t.class, storeys, units, pc.rect.area()) { Ok(()) } else { Err(pc.zone.by.map(|(s, c)| (s, c as usize)).unwrap_or((StatuteId(0), 0))) }
+    zoning::may_build(w, parcel, kind, storeys, units)
 }
 
 /// May this recipe be taken up at a building on this parcel (a change of use)? The parcel's zone may cap the
 /// nuisance a recipe makes. `economy` asks before a firm adds a line. REAL.
 pub fn may_use(w: &World, parcel: ParcelId, recipe: RecipeId) -> Result<(), (StatuteId, usize)> {
-    let Some(pc) = w.get_parcel(parcel) else { return Ok(()) };
-    match pc.zone.nuisance_max { Some(m) if w.codex.nuisance_of(recipe) > m => Err(pc.zone.by.map(|(s, c)| (s, c as usize)).unwrap_or((StatuteId(0), 0))), _ => Ok(()) }
+    zoning::may_use(w, parcel, recipe)
 }
 
 /// Recompute every parcel's `zone` from the `Zone` clauses in force (the tightest of all that cover it: a
