@@ -1107,7 +1107,7 @@ fn auction(w: &mut World, seat: SeatRef, g: u8, district: Option<JurId>) -> Fill
     let jur = seat_jur(w, seat).unwrap_or(w.polity.town);
     let pool = willing(w, seat, g, district);
     let mut bids: Vec<(PersonId, f32)> = pool.into_iter().filter_map(|p| {
-        let value = super::office_worth(w, p, seat).max(0.0) * decide::daily_scale(w, p) * 28.0;
+        let value = super::worth(w, p, seat).max(0.0) * decide::daily_scale(w, p) * 28.0;
         let bid = value.min(w.hh_of(p).money.max(0.0) * 0.8);
         (bid >= 1.0).then_some((p, bid))
     }).collect();
@@ -1324,7 +1324,7 @@ fn coups(w: &mut World) {
             None => Vec::new(),
         };
         if mine <= force(w, &defenders) * 1.2 { continue; }
-        let worth = super::office_worth(w, chief, SeatRef::Office(id));
+        let worth = super::worth(w, chief, SeatRef::Office(id));
         let danger = 0.1 + 0.3 * (1.0 - w.person(chief).prefs[Pref::Risk]);
         if !is_played(w, chief) && worth <= if o.holder.is_some() { danger } else { 0.0 } { continue; }
         let against = o.holder.map(|h| format!(" from {}", actor_name(w, h))).unwrap_or_default();

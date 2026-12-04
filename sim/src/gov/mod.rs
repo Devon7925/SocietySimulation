@@ -172,10 +172,12 @@ pub struct Minds {
     pub bill_lean: Option<fn(&mut World, PersonId, BillId) -> f32>,
     /// Would `follower` take up arms behind `commander`?
     pub follows: Option<fn(&World, PersonId, PersonId) -> bool>,
+    /// What a seat is worth to a person (for bidding on it, or seizing it).
+    pub office_worth: Option<fn(&World, PersonId, SeatRef) -> f32>,
 }
 impl std::fmt::Debug for Minds {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Minds").field("will_stand", &self.will_stand.is_some()).field("rate_candidate", &self.rate_candidate.is_some()).field("rate_list", &self.rate_list.is_some()).field("bill_lean", &self.bill_lean.is_some()).field("follows", &self.follows.is_some()).finish()
+        f.debug_struct("Minds").field("will_stand", &self.will_stand.is_some()).field("rate_candidate", &self.rate_candidate.is_some()).field("rate_list", &self.rate_list.is_some()).field("bill_lean", &self.bill_lean.is_some()).field("follows", &self.follows.is_some()).field("office_worth", &self.office_worth.is_some()).finish()
     }
 }
 
@@ -201,6 +203,10 @@ pub(crate) fn leans(w: &mut World, p: PersonId, bill: BillId) -> f32 {
 /// does, a follower goes with a commander they think well of (`decide::regard`).
 pub(crate) fn follows(w: &World, follower: PersonId, commander: PersonId) -> bool {
     match w.gov.minds.follows { Some(f) => f(w, follower, commander), None => crate::decide::regard(w, follower, commander) > 0.0 }
+}
+/// What a seat is worth to a person: `politics::office_worth`.
+pub(crate) fn worth(w: &World, p: PersonId, seat: SeatRef) -> f32 {
+    match w.gov.minds.office_worth { Some(f) => f(w, p, seat), None => politics::office_worth(w, p, seat) }
 }
 /// A name for the chronicle.
 pub(crate) fn actor_name(w: &World, a: Actor) -> String {

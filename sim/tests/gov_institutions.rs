@@ -42,7 +42,7 @@ fn rate_list_by_side(w: &mut World, voter: PersonId, party: PartyId) -> f32 {
 }
 fn lean(_w: &mut World, p: PersonId, _bill: BillId) -> f32 { if CONTRARY.with(|c| c.get()) == Some(p) { -1.0 } else { LEAN.with(|l| l.get()) } }
 
-fn minds() -> Minds { Minds { will_stand: Some(stand_all), rate_candidate: Some(rate_by_side), rate_list: Some(rate_list_by_side), bill_lean: Some(lean), follows: None } }
+fn minds() -> Minds { Minds { will_stand: Some(stand_all), rate_candidate: Some(rate_by_side), rate_list: Some(rate_list_by_side), bill_lean: Some(lean), follows: None, office_worth: None } }
 
 // ------------------------------------------------------------ the town and its days
 
@@ -427,6 +427,66 @@ fn a_split_field_goes_to_a_second_round() {
     let provost = w.polity.office_by_name(w.polity.town, "Provost").unwrap();
     assert!(run_until(&mut w, 12, |w| holder(w, provost).is_some()), "{}", dump(&w));
     assert!(chronicle_has(&w, "second round"), "{}", dump(&w));
+    healthy(&w);
+}
+
+// ------------------------------------------------------------ the player's part
+
+/// A bill the council passes waits on the Sovereign's assent; a seat in the Sovereign's gift waits on the player.
+#[test]
+fn the_player_assents_and_appoints() {
+    let mut w = town(37, 200);
+    decree(&mut w, "The Advice Act", vec![
+        body(json!({"name": "Council", "seats": 3, "selection": {"by": "election", "method": "plurality"}, "term_days": 60})),
+        office(json!({"name": "Clerk of the Rolls", "selection": {"by": "appointment", "appointer": "Sovereign"}, "holder": ""})),
+        procedure(json!({"proposers": [{"who": "office", "name": "Sovereign"}, {"who": "body", "name": "Council"}],
+            "steps": [{"step": "body", "name": "Council"}, {"step": "assent", "office": "Sovereign"}]})),
+    ]);
+    let council = w.polity.body_by_name(w.polity.town, "Council").unwrap();
+    let clerk = w.polity.office_by_name(w.polity.town, "Clerk of the Rolls").unwrap();
+    assert!(run_until(&mut w, 8, |w| w.polity.body(council).seats.len() == 3 && !gov::pending_appointments(w).is_empty()), "{}", dump(&w));
+    let pick = w.present_adults()[5];
+    assert!(gov::player_appoint(&mut w, SeatRef::Body(council), pick).is_err());
+    gov::player_appoint(&mut w, SeatRef::Office(clerk), pick).unwrap();
+    assert_eq!(holder(&w, clerk), Some(pick));
+    let member = persons(&w, council)[0];
+    let id = propose(&mut w, member, "A Lamp Act", vec![Clause::Declaration { text: "Lamps are lit at dusk.".into(), rename_town: String::new() }]).unwrap();
+    assert!(gov::player_assent(&mut w, id, true).is_err(), "nothing waits on the player yet");
+    assert!(run_until(&mut w, 10, |w| matches!(bill(w, id).state, BillState::Assent { .. })), "{:#?}", bill(&w, id).history);
+    gov::player_assent(&mut w, id, true).unwrap();
+    assert_eq!(bill(&w, id).state, BillState::Passed);
+    assert_eq!(w.statute(bill(&w, id).statute.id).unwrap().passed_by, "assent of the Sovereign");
+    healthy(&w);
+}
+
+// ------------------------------------------------------------ force
+
+/// An office held by force goes to the commander of the strongest armed following whose hands will follow them.
+#[test]
+fn the_strongest_following_takes_an_office_held_by_force() {
+    let mut w = town(31, 240);
+    fn loyal(_: &World, _: PersonId, _: PersonId) -> bool { true }
+    fn coveted(_: &World, _: PersonId, _: SeatRef) -> f32 { 1.0 }
+    w.gov.minds.follows = Some(loyal);
+    w.gov.minds.office_worth = Some(coveted);
+    // The founding watch is put under a captain from its own ranks. (A commander from outside its ranks becomes its
+    // manager without joining its staff, which `testkit::check` objects to: not this module's to mend.)
+    let squad = w.polity.squads.iter().find(|s| !s.disbanded).expect("the town keeps a watch").clone();
+    let captain = w.firms[squad.firm.ix()].staff[0];
+    let mut watch = squad.def.clone();
+    watch.commander = "Captain".into();
+    watch.armed = true;
+    let name = watch.name.clone();
+    decree(&mut w, "The Guard Act", vec![
+        office(json!({"name": "Captain", "holder": captain.0.to_string()})),
+        Clause::Unit(watch),
+        office(json!({"name": "Protector", "selection": {"by": "force"}, "holder": ""})),
+    ]);
+    let protector = w.polity.office_by_name(w.polity.town, "Protector").unwrap();
+    let hands = |w: &World| w.polity.squad_by_name(&name).map(|s| w.firms[w.polity.squads[s.ix()].firm.ix()].staff.len()).unwrap_or(0);
+    assert!(run_until(&mut w, 20, |w| holder(w, protector).is_some()), "the guard has {} hands; squads {:?}\n{}", hands(&w), w.polity.squads.iter().map(|s| (s.def.name.clone(), s.def.commander.clone(), w.firms[s.firm.ix()].staff.len())).collect::<Vec<_>>(), dump(&w));
+    assert_eq!(holder(&w, protector), Some(captain), "{}", dump(&w));
+    assert!(chronicle_has(&w, "took the office of Protector"), "{}", dump(&w));
     healthy(&w);
 }
 
