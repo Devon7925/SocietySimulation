@@ -327,3 +327,21 @@ fn cost_breakdown() {
         println!("  one survey: {:.2} ms, {k} drafts kept", t0.elapsed().as_secs_f64() * 1e3);
     }
 }
+
+#[test]
+fn who_takes_up_arms_behind_a_commander_follows_from_grievance_nerve_and_loyalty() {
+    let (mut w, t) = testkit::tiny_world();
+    // The keeper holds no office: following them is a rising against the government.
+    assert!(!w.polity.holds_any(Actor::Person(t.keeper)));
+    let set = |w: &mut World, trust: f32, risk: f32, conformity: f32| {
+        let p = w.person_mut(t.idle);
+        p.trust = trust;
+        p.prefs[Pref::Risk] = risk;
+        p.prefs[Pref::Conformity] = conformity;
+    };
+    set(&mut w, 0.0, 1.0, 0.0);
+    assert!(politics::follows(&w, t.idle, t.keeper), "the aggrieved and bold go with them");
+    set(&mut w, 1.0, 0.0, 1.0);
+    assert!(!politics::follows(&w, t.idle, t.keeper), "the content and wary stay home");
+    assert!(politics::follows(&w, t.keeper, t.keeper));
+}

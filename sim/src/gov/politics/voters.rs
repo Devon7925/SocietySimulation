@@ -104,6 +104,20 @@ pub fn flow(w: &World, q: PersonId, s: &Statute) -> f32 {
     v
 }
 
+// integration:
+/// `flow` for everyone at once, by person index (`law::direct_impacts`).
+pub fn flows(w: &World, s: &Statute) -> Vec<f32> {
+    let struck = struck_of(s);
+    if struck.is_empty() { return law::direct_impacts(w, s); }
+    let mut t = s.clone();
+    t.clauses.retain(|c| !matches!(c, Clause::Repeal { .. }));
+    let mut v = law::direct_impacts(w, &t);
+    for old in struck.iter().filter_map(|id| w.statute(*id)).filter(|o| o.is_active()) {
+        for (x, y) in v.iter_mut().zip(law::direct_impacts(w, old)) { *x -= y; }
+    }
+    v
+}
+
 /// The first-order effect of a statute on those someone cares about, in wellbeing.
 pub fn first_order(w: &World, care: &[(PersonId, f32)], s: &Statute) -> f32 {
     care.iter().map(|(q, wt)| wt * felt(flow(w, *q, s) / decide::daily_scale(w, *q))).sum()
@@ -388,15 +402,17 @@ pub(crate) fn cached_flow(w: &mut World, key: u64, q: PersonId, s: &Statute) -> 
         Some(i) => i,
         None => {
             if w.politics.impacts.len() >= 8 { w.politics.impacts.remove(0); }
-            w.politics.impacts.push(ImpactCache { key, day, vals: vec![f32::NAN; n] });
+            let direct = flows(w, s);
+            w.politics.impacts.push(ImpactCache { key, day, vals: vec![None; n], direct });
             w.politics.impacts.len() - 1
         }
     };
-    if let Some(x) = w.politics.impacts[ix].vals.get(q.ix()).copied().filter(|x| !x.is_nan()) { return x; }
-    let v = flow(w, q, s) + blind_flow(w, q, s);
+    if let Some(Some(x)) = w.politics.impacts[ix].vals.get(q.ix()).copied() { return x; }
+    let first = match w.politics.impacts[ix].direct.get(q.ix()) { Some(x) => *x, None => flow(w, q, s) };
+    let v = first + blind_flow(w, q, s);
     let c = &mut w.politics.impacts[ix];
-    if c.vals.len() < n { c.vals.resize(n, f32::NAN); }
-    if let Some(x) = c.vals.get_mut(q.ix()) { *x = v; }
+    if c.vals.len() < n { c.vals.resize(n, None); }
+    if let Some(x) = c.vals.get_mut(q.ix()) { *x = Some(v); }
     v
 }
 
@@ -435,13 +451,16 @@ pub fn rate_list(w: &mut World, voter: PersonId, party: PartyId) -> f32 {
 
 // ------------------------------------------------------------ bills
 
-/// What a removal motion would remove, as the institutions record it: the member named in the bill's statute
-/// notes (`remove:<person number>`), or the holder of the office named in its title.
+/// What a removal motion would remove, as the institutions record it (`gov::removal_of`): the member it names,
+/// or else whoever holds the office it is moved against.
 fn removal_subject(w: &World, b: &crate::polity::Bill) -> Option<PersonId> {
-    for part in b.statute.notes.split_whitespace() {
-        if let Some(n) = part.strip_prefix("remove:").and_then(|x| x.parse::<u32>().ok()) { return Some(PersonId(n)).filter(|p| p.ix() < w.persons.len()); }
-    }
-    w.polity.offices.iter().filter(|o| !o.abolished && b.statute.title.to_lowercase().contains(&o.def.name.to_lowercase())).find_map(|o| match o.holder { Some(Actor::Person(p)) => Some(p), _ => None })
+    let (seat, member) = super::super::removal_of(w, b.id)?;
+    let who = match (member, seat) {
+        (Some(m), _) => Some(m),
+        (None, super::super::SeatRef::Office(o)) => w.polity.offices.get(o.ix()).and_then(|x| x.holder),
+        (None, super::super::SeatRef::Body(_)) => None,
+    };
+    match who { Some(Actor::Person(p)) if p.ix() < w.persons.len() => Some(p), _ => None }
 }
 
 pub fn bill_lean(w: &mut World, p: PersonId, bill: BillId) -> f32 {

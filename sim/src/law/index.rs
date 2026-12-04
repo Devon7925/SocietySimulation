@@ -43,6 +43,7 @@ impl Ref {
     pub fn event<'a>(&self, w: &'a World) -> Option<&'a EventRule> { match self.get(w)? { Clause::Event(c) => Some(c), _ => None } }
     pub fn plan<'a>(&self, w: &'a World) -> Option<&'a PlanDef> { match self.get(w)? { Clause::Plan(c) => Some(c), _ => None } }
     pub fn assessment<'a>(&self, w: &'a World) -> Option<&'a AssessmentDef> { match self.get(w)? { Clause::Assessment(c) => Some(c), _ => None } }
+    pub fn reserve<'a>(&self, w: &'a World) -> Option<&'a ReserveRule> { match self.get(w)? { Clause::Reserve(c) => Some(c), _ => None } }
 }
 
 /// What a ban's `when` pins the act to, when it says so plainly (a conjunct `good == "name"`).
@@ -155,6 +156,9 @@ pub struct Index {
     pub competences: Vec<Ref>,
     pub rights: Vec<Ref>,
     pub assessments: Vec<Ref>,
+    // integration:
+    /// Legal reserves on banks.
+    pub reserves: Vec<Ref>,
 }
 
 fn slot<T>(v: &mut Vec<Vec<T>>, i: usize) -> &mut Vec<T> {
@@ -239,6 +243,7 @@ impl Index {
                     Clause::Zone(_) => ix.zones.push(r),
                     Clause::Competence(_) => ix.competences.push(r),
                     Clause::Right(_) => ix.rights.push(r),
+                    Clause::Reserve(_) => ix.reserves.push(r),
                     Clause::Assessment(_) => ix.assessments.push(r),
                     _ => {}
                 }

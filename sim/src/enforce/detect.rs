@@ -319,7 +319,7 @@ pub(super) fn detection_chance(w: &World, offender: PersonId, sid: StatuteId, pl
 pub(super) fn register_of(w: &World, sid: StatuteId, clause: usize) -> Option<Register> {
     Some(match w.statute(sid)?.clauses.get(clause)? {
         Clause::Conduct(c) => match c.action {
-            Action::HaveChild | Action::Marry => Register::Births,
+            Action::HaveChild | Action::Marry | Action::Divorce => Register::Births,
             Action::OwnProperty | Action::Build => Register::Property,
             Action::Work | Action::Employ | Action::HoldJob | Action::PublicLabor => Register::Employment,
             Action::Buy | Action::Sell | Action::Produce => Register::Trade,
@@ -331,7 +331,7 @@ pub(super) fn register_of(w: &World, sid: StatuteId, clause: usize) -> Option<Re
             LevyBase::Income | LevyBase::Wage | LevyBase::Profit | LevyBase::RentIncome | LevyBase::Interest => Register::Income,
             LevyBase::Wealth | LevyBase::LandValue | LevyBase::BuildingValue | LevyBase::Vacancy => Register::Property,
             LevyBase::Head | LevyBase::Toll => Register::Residence,
-            LevyBase::Sale | LevyBase::Import | LevyBase::Export | LevyBase::Nuisance => Register::Trade,
+            LevyBase::Sale | LevyBase::Import | LevyBase::Export | LevyBase::Nuisance | LevyBase::FirmProfit => Register::Trade,
             LevyBase::Payroll => Register::Employment,
             LevyBase::Inheritance => Register::Births,
         },

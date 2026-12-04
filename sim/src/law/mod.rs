@@ -510,6 +510,15 @@ pub fn payroll_tax(w: &mut World, firm: FirmId, wages: f32) -> f32 { fiscal::pay
 /// The rate `payroll_tax` would take on a wage in this craft. REAL.
 pub fn payroll_tax_rate(w: &World, firm: FirmId, skill: SkillId) -> f32 { fiscal::payroll_tax_rate(w, firm, skill) }
 
+// integration:
+/// A firm has just booked `profit` coins of profit for the day (what it made over its costs; nothing on a day at a
+/// loss): take the `firm_profit` levies due from its till. Returns the tax taken. Called by `economy` at the close
+/// of each firm's day. REAL.
+pub fn profit_tax(w: &mut World, firm: FirmId, profit: f32) -> f32 { fiscal::profit_tax(w, firm, profit) }
+/// The share (0..1) of what this bank owes its depositors that the law says it must keep in its till (the highest
+/// `reserve` clause binding it; 0 if none). Banks lend nothing below it. REAL.
+pub fn reserve_floor(w: &World, bank: FirmId) -> f32 { fiscal::reserve_floor(w, bank) }
+
 /// The duty on bringing a good in from outside (`import`) or sending it out, as a fraction of its value. REAL.
 pub fn tariff_rate(w: &World, import: bool, good: GoodId) -> f32 { fiscal::tariff_rate(w, import, good) }
 /// Goods worth `value` have just crossed with the outside traders on `payer`'s account: take the duty from them.
@@ -541,6 +550,13 @@ pub fn lived_impact(w: &World, p: PersonId, sid: StatuteId) -> f32 { fiscal::liv
 /// `scope::WishScope`), its duties demand. No knock-on effects: those are what forecasts are for. Used to
 /// pre-screen drafts, and as the whole of foresight inside a fork. REAL.
 pub fn direct_impact(w: &World, p: PersonId, s: &Statute) -> f32 { impact::direct_impact(w, p, s) }
+// integration:
+/// `direct_impact` for everyone at once, by person index (0 for those not present): what is town-wide in the
+/// reckoning (who a selector picks, what others want to steal, what land and firms a property rule moves) is
+/// worked out once rather than once a person. For callers that would otherwise ask for each person in turn. REAL.
+pub fn direct_impacts(w: &World, s: &Statute) -> Vec<f32> { impact::direct_impacts(w, s) }
+/// `direct_impacts` for these people only, in the order given. REAL.
+pub fn direct_impacts_of(w: &World, s: &Statute, who: &[PersonId]) -> Vec<f32> { impact::direct_impacts_of(w, s, who.iter().copied()) }
 
 /// What holding a legal status would be worth to a person, in coins a day (what it would let them do or spare
 /// them paying, by `direct_impact` with and without). REAL.

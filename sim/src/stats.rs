@@ -117,7 +117,6 @@ pub fn refresh(w: &mut World) {
     let mut rents: Vec<f32> = w.units.iter().filter(|u| u.kind == UnitKind::Dwelling).filter_map(|u| match u.tenure { Tenure::Lease { rent, .. } => Some(rent), _ => None }).collect();
     let vacant = w.units.iter().filter(|u| u.kind == UnitKind::Dwelling && u.tenure == Tenure::Vacant && w.buildings[u.building.ix()].standing).count() as u32;
     let enforcers = crate::enforce::enforcers_of(w, w.polity.town).len() as u32;
-    let cost_of_living = crate::life::cost_of_living(w);
     let (deposits, lent) = (w.firms.iter().filter_map(|f| f.bank.as_ref()).map(|b| b.owed()).sum::<f32>(), w.loans.iter().filter(|l| !l.closed).map(|l| l.principal).sum::<f32>());
     let (a, people) = (adults.max(1) as f32, pop.max(1) as f32);
     let (coin, open_firms, techs) = (w.coin() as f32, w.firms.iter().filter(|f| f.open).count() as u32, w.codex.known.iter().filter(|k| **k).count() as u32);
@@ -146,7 +145,10 @@ pub fn refresh(w: &mut World) {
     s.engagements = engagements;
     s.unemployment = if working_age > 0 { (working_age - engaged) as f32 / working_age as f32 } else { 0.0 };
     s.hours_week = if working_age > 0 { hours / working_age as f32 } else { 0.0 };
-    s.cost_of_living = cost_of_living;
+    // What living costs is reckoned from this refresh's rents (and today's prices), not the last one's: a town just founded
+    // has had no refresh before, and would reckon its living without any rent.
+    w.stats.cost_of_living = crate::life::cost_of_living(w);
+    let s = &mut w.stats;
     s.firms = open_firms;
     s.deposits = deposits;
     s.lent = lent;

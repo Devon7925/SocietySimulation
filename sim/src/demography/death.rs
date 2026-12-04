@@ -4,7 +4,7 @@ use crate::codex::{Capability, Effect};
 use crate::public::{self, PlaceEffect};
 use crate::statute::{Act, Action, EventKind};
 use crate::types::*;
-use crate::{decide, housing, law, life};
+use crate::{decide, economy, housing, law, life};
 
 // The species' biology. The codex says nothing of how long its people live, so these are the constants of the
 // one kind of body there is. Years are short (28 days): a day's hazard at 60 of 0.003 is about 8% a year.
@@ -197,6 +197,12 @@ fn pass_estate(w: &mut World, h: HouseholdId, lost: Option<PersonId>) {
     withdraw_all(w, h);
     if let Some(d) = lost { let estate = w.households[h.ix()].money.max(0.0); if estate > 0.0 { law::inheritance_tax(w, d, estate); } }
     let heirs = lost.map(|d| heirs_of(w, d, h)).unwrap_or_default();
+    // integration: its debts pass to the heirs in turn (`economy::assign_loan`); with none, they stay with the
+    // estate for the lender to call in.
+    if !heirs.is_empty() {
+        let debts: Vec<LoanId> = w.households[h.ix()].loans.iter().copied().filter(|l| w.loans.get(l.ix()).is_some_and(|x| !x.closed && x.borrower == Owner::Household(h))).collect();
+        for (i, l) in debts.into_iter().enumerate() { economy::assign_loan(w, l, Owner::Household(heirs[i % heirs.len()])); }
+    }
     let who = lost.map(|d| w.persons[d.ix()].full_name()).unwrap_or_else(|| format!("the {} household", w.households[h.ix()].name));
     let money = w.households[h.ix()].money.max(0.0);
     if heirs.is_empty() {

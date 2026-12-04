@@ -26,6 +26,14 @@
 //! unemployment, people holding two or more engagements, comfort and wellbeing, deaths; at the end, wages by how
 //! many firms employ the craft (monopsony) and mark-ups by how many sell the good (market structure).
 //!
+//! `cargo run --release --bin run -- soak [seed] [days] [population] [council]`
+//!
+//! A worldgen town, every module real, lived day by day with the books checked every night (`testkit::check`)
+//! and coin held to what came in and went out through the gates; stops at the first fault. Ends with the
+//! chronicle's highlights: elections, bills and statutes, births and deaths, firms opened and shut. With
+//! `council`, the Sovereign first decrees an elected council and mayor, a court, and a way to make law without
+//! the Sovereign, and steps aside: the town then governs itself.
+//!
 //! The same stand-in town, timed: the cost of a simulated day per person (life is nearly all of it while the
 //! other modules are stubs), and how many times a day each person was woken.
 use society::types::*;
@@ -42,6 +50,7 @@ fn main() {
         Some("found") => return found(&args[1..]),
         Some("calib") => return calib(&args[1..]),
         Some("diag") => return diag(&args[1..]),
+        Some("soak") => return soak(&args[1..]),
         _ => {}
     }
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
@@ -160,6 +169,69 @@ fn found(args: &[String]) {
     println!("seed {seed}: codex {made:.0} ms, founding {founded:.0} ms");
     let problems = testkit::check(&w);
     if problems.is_empty() { println!("books: sound"); } else { println!("books: {} problems", problems.len()); for p in problems.iter().take(20) { println!("  {p}"); } }
+}
+
+/// The Sovereign's last decree: a council and a mayor elected, a judge the mayor names, laws made by the council
+/// with the mayor's assent, and no Sovereign.
+fn self_government(w: &mut World) {
+    use society::statute::*;
+    let clause = |v: &str| -> Clause { serde_json::from_str(v).unwrap_or_else(|e| panic!("{v}: {e}")) };
+    let mut s = Statute::draft("The Charter of Self-Government", vec![
+        Clause::Right(RightDef { name: "assembly".into(), protects: Protection::Conduct { action: Action::Protest, who: "true".into(), when: "true".into() } }),
+        clause(r#"{"type":"body","name":"Council","seats":7,"selection":{"by":"election","method":"plurality"},"term_days":28}"#),
+        clause(r#"{"type":"office","name":"Mayor","powers":["appoint","command"],"selection":{"by":"election","method":"runoff"},"term_days":28,"holder":""}"#),
+        clause(r#"{"type":"office","name":"Judge","powers":["judge"],"selection":{"by":"appointment","appointer":"Mayor","consent":["Council",0.5]},"holder":""}"#),
+        Clause::Court(CourtDef { mode: CourtMode::Judge { office: "Judge".into() }, review: true, seats: 0 }),
+        clause(r#"{"type":"procedure","proposers":[{"who":"body","name":"Council"}],"steps":[{"step":"body","name":"Council"}],"veto":{"office":"Mayor","overrides":[["Council",0.667]]}}"#),
+        Clause::Abolish { name: "Sovereign".into() },
+    ]);
+    s.jurisdiction = w.polity.jur_name(w.polity.town).to_string();
+    let errors = society::law::validate(w, &s);
+    assert!(errors.is_empty(), "{errors:#?}");
+    society::gov::introduce(w, s, society::polity::Actor::Player, society::polity::BillKind::Enact, None).expect("the Sovereign decrees");
+}
+
+/// `run soak [seed] [days] [population]`: live a founded town day by day, checking its books every night.
+fn soak(args: &[String]) {
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, days, population) = (arg(0, 1), arg(1, 56) as u32, arg(2, 2000) as u32);
+    let settings = Settings { population, ..Settings::default() };
+    let mut w = worldgen::generate(seed, &settings);
+    if args.get(3).is_some_and(|a| a == "council") { self_government(&mut w); }
+    let coin = w.coin();
+    println!("{}: seed {seed}, {} people in {} households, {} firms; coin {coin:.1}", w.town_name, w.present().len(), w.households.len(), w.firms.len());
+    let (mut worst, mut slowest) = (0.0f64, 0.0f64);
+    let started = Instant::now();
+    for day in 1..=days {
+        let t = Instant::now();
+        engine::run_days(&mut w, 1);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        slowest = slowest.max(ms);
+        let drift = w.coin() - coin - w.flows.net();
+        worst = worst.max(drift.abs());
+        let problems = testkit::check(&w);
+        let s = &w.stats;
+        println!("day {day:>3}: {} people, wellbeing {:.3}, wage {:.2}, idle {:.1}%, rough {}, firms {}, treasury {:.0}; {ms:.0} ms; coin unaccounted {drift:+.6}; books {}", s.population, s.mean_wellbeing, s.median_wage, s.unemployment * 100.0, s.housing.rough, s.firms, s.treasury, if problems.is_empty() { "sound".to_string() } else { format!("{} problems", problems.len()) });
+        if !problems.is_empty() {
+            for p in problems.iter().take(20) { println!("  {p}"); }
+            std::process::exit(1);
+        }
+    }
+    println!("{days} days in {:.1} s (slowest day {slowest:.0} ms); coin {coin:.1} -> {:.1}, {:+.1} through the gates; worst unaccounted {worst:.6}", started.elapsed().as_secs_f64(), w.coin(), w.flows.net());
+    let mut kinds: Vec<(String, usize)> = Vec::new();
+    for c in &w.chronicle { match kinds.iter_mut().find(|(k, _)| *k == c.kind) { Some(x) => x.1 += 1, None => kinds.push((c.kind.clone(), 1)) } }
+    println!("chronicle: {}", kinds.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", "));
+    // Births and deaths by their count (and deaths by cause); everything else in full.
+    let born = w.chronicle.iter().filter(|c| c.kind == "people" && c.text.contains("was born")).count();
+    let mut causes: Vec<(String, usize)> = Vec::new();
+    for c in w.chronicle.iter().filter(|c| c.kind == "people") {
+        let Some(k) = c.text.find(" died of ") else { continue };
+        let cause = c.text[k + 9..].trim_end_matches('.').to_string();
+        match causes.iter_mut().find(|(x, _)| *x == cause) { Some(x) => x.1 += 1, None => causes.push((cause, 1)) }
+    }
+    causes.sort_by(|a, b| b.1.cmp(&a.1));
+    println!("born {born}; died {} ({})", causes.iter().map(|x| x.1).sum::<usize>(), causes.iter().map(|(c, n)| format!("{c} {n}")).collect::<Vec<_>>().join(", "));
+    for c in w.chronicle.iter().filter(|c| c.kind != "people") { println!("  day {:>3} [{}] {}", c.slot / SLOTS_PER_DAY + 1, c.kind, c.text); }
 }
 
 /// Hungry: sustenance below this.

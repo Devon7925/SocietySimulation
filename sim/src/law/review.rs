@@ -183,6 +183,7 @@ fn burdened_by(b: LevyBase) -> &'static [Action] {
         LevyBase::Wealth | LevyBase::LandValue | LevyBase::BuildingValue | LevyBase::Vacancy => &[Action::OwnProperty],
         LevyBase::Head => &[Action::Dwell],
         LevyBase::Nuisance => &[Action::Produce],
+        LevyBase::FirmProfit => &[Action::Produce, Action::Sell],
         LevyBase::Inheritance => &[],
     }
 }
@@ -220,7 +221,7 @@ fn beyond(s: &Sanction, max: Option<f32>) -> bool {
 fn exceeds_cap(w: &World, l: &Levy, cap: &str) -> bool {
     if let (Some(r), Some(m)) = (constant(&l.rate), constant(cap)) { return r > m + 1e-6; }
     let amounts = [1.0, 10.0, 100.0, 1000.0, 10000.0];
-    let firm_base = matches!(l.base, LevyBase::Sale | LevyBase::Payroll | LevyBase::Nuisance);
+    let firm_base = matches!(l.base, LevyBase::Sale | LevyBase::Payroll | LevyBase::Nuisance | LevyBase::FirmProfit);
     if firm_base {
         for f in w.firms.iter().filter(|f| f.open).take(200) {
             for a in amounts {

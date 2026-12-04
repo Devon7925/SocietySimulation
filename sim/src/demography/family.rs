@@ -329,7 +329,7 @@ pub(super) fn marry(w: &mut World, a: PersonId, b: PersonId) {
 
 /// Each morning a few married people weigh their marriage afresh (what it is worth to them now, as `marriage_gain`
 /// reckons it); one who would be better out of it, by more than the bar, leaves - if the law allows (put to it as
-/// `Marry` with quantity -1). They take their share of the purse, and a mother takes the children not grown; the
+/// `Divorce`, the spouse as `subject`). They take their share of the purse, and a mother takes the children not grown; the
 /// one who goes looks for a roof. Walks the people once.
 pub(super) fn divorces(w: &mut World) {
     let mut out: Vec<(PersonId, PersonId, f32)> = Vec::new();
@@ -343,9 +343,8 @@ pub(super) fn divorces(w: &mut World) {
         let (ga, gb) = (marriage_gain(w, a, b), marriage_gain(w, b, a));
         let (leaver, other, g) = if ga <= gb { (a, b, ga) } else { (b, a, gb) };
         if g >= -DIVORCE_BAR { continue; }
-        let mut act = Act::new(Action::Marry, w.persons[leaver.ix()].loc, in_coins(w, leaver, -g));
+        let mut act = Act::new(Action::Divorce, w.persons[leaver.ix()].loc, in_coins(w, leaver, -g));
         act.other = Some(other);
-        act.quantity = -1.0;
         if !law::attempt(w, leaver, &act).proceeds() { continue; }
         divorce(w, leaver, other);
     }

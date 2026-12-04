@@ -42,7 +42,12 @@ fn rate_list_by_side(w: &mut World, voter: PersonId, party: PartyId) -> f32 {
 }
 fn lean(_w: &mut World, p: PersonId, _bill: BillId) -> f32 { if CONTRARY.with(|c| c.get()) == Some(p) { -1.0 } else { LEAN.with(|l| l.get()) } }
 
-fn minds() -> Minds { Minds { will_stand: Some(stand_all), rate_candidate: Some(rate_by_side), rate_list: Some(rate_list_by_side), bill_lean: Some(lean), follows: None, office_worth: None } }
+/// Nobody takes to the square. (With `life` real, a town's view of the statutes it lives under - and so its
+/// protests and risings - follows how its first weeks go; a rising that repeals the frame under test is opinion,
+/// which these tests leave out. `a_month_with_real_minds` keeps it in.)
+fn stay_home(_w: &mut World, _p: PersonId) -> bool { false }
+
+fn minds() -> Minds { Minds { will_stand: Some(stand_all), rate_candidate: Some(rate_by_side), rate_list: Some(rate_list_by_side), bill_lean: Some(lean), follows: None, office_worth: None, protests: Some(stay_home) } }
 
 // ------------------------------------------------------------ the town and its days
 
@@ -265,6 +270,46 @@ fn a_presidential_frame_works_through_its_steps() {
     healthy(&w);
 }
 
+/// A court whose judge is the player does not rule by itself: the challenge waits on the player, who may strike
+/// what offends or let it stand, and nothing else.
+#[test]
+fn the_player_sitting_as_judge_rules_on_a_challenge() {
+    let mut w = town(7, 200);
+    let town = w.polity.town;
+    decree(&mut w, "The Bill of Rights", vec![
+        Clause::Right(RightDef { name: "assembly".into(), protects: Protection::Conduct { action: Action::Protest, who: "true".into(), when: "true".into() } }),
+        office(json!({"name": "Judge", "powers": ["judge"], "selection": {"by": "appointment", "appointer": "Sovereign"}, "holder": "player"})),
+        Clause::Court(CourtDef { mode: CourtMode::Judge { office: "Judge".into() }, review: true, seats: 0 }),
+    ]);
+    let ban = decree(&mut w, "A Quiet Streets Act", testkit::ban(Action::Protest, "true", 2.0).clauses);
+    let fair = decree(&mut w, "A Fair Act", vec![Clause::Declaration { text: "All is well.".into(), rename_town: String::new() }]);
+    let who = w.present_adults()[0];
+    let day = w.day();
+    for sid in [ban, fair] { w.gov.challenges.push(gov::review::Challenge { court: town, statute: sid, challenger: who, filed_day: day, hearing_day: day + 1 }); }
+    // The day of the hearing passes; nobody rules but the player.
+    assert!(!run_until(&mut w, 3, |w| w.statute(ban).is_some_and(|s| !s.clause_binds(0))));
+    assert!(w.gov.challenges.iter().any(|c| c.statute == ban), "the challenge waits on the player\n{}", dump(&w));
+    assert!(chronicle_has(&w, "awaits the judgment of the player"), "{}", dump(&w));
+    // What the player may not do.
+    assert!(gov::player_rule(&mut w, town, fair, true).is_err(), "nothing in it offends");
+    let other = w.polity.jurisdictions.iter().map(|j| j.id).find(|j| *j != town);
+    if let Some(j) = other { assert!(gov::player_rule(&mut w, j, ban, true).is_err(), "not the player's court"); }
+    // Let the fair act stand; strike the ban.
+    assert!(gov::player_rule(&mut w, town, fair, false).is_ok());
+    assert!(gov::player_rule(&mut w, town, ban, true).is_ok());
+    assert!(!w.statute(ban).unwrap().clause_binds(0), "the ban is struck");
+    assert!(w.statute(fair).unwrap().is_active());
+    assert!(w.gov.challenges.is_empty());
+    assert!(gov::player_rule(&mut w, town, ban, false).is_err(), "nothing left before the court");
+    // A court whose judge is not the player is no business of the player's.
+    let judge = w.polity.office_by_name(town, "Judge").unwrap();
+    w.polity.offices[judge.ix()].holder = Some(Actor::Person(who));
+    let ban2 = decree(&mut w, "A Second Quiet Streets Act", testkit::ban(Action::Protest, "true", 2.0).clauses);
+    w.gov.challenges.push(gov::review::Challenge { court: town, statute: ban2, challenger: w.present_adults()[1], filed_day: w.day(), hearing_day: w.day() + 1 });
+    assert!(gov::player_rule(&mut w, town, ban2, true).is_err());
+    healthy(&w);
+}
+
 // ------------------------------------------------------------ redistricting
 
 /// One member for each district, by plurality. Lines drawn to favour the old return more of them.
@@ -285,6 +330,9 @@ fn redrawn_lines_change_who_is_returned() {
 }
 fn redraw_once(seed: u64) -> Option<(usize, usize)> {
     let mut w = town(seed, 300);
+    // A town just founded is still finding its homes (with `life` and `housing` real, a quarter of its adults move
+    // house in its first weeks): lines drawn on where people live mean something once it has settled.
+    run_until(&mut w, 21, |_| false);
     // The side: the oldest two in five adults.
     let mut ages: Vec<u32> = w.present_adults().iter().map(|p| w.person(*p).age_on(w.day()) as u32).collect();
     ages.sort_unstable();
@@ -458,6 +506,30 @@ fn a_split_field_goes_to_a_second_round() {
     let provost = w.polity.office_by_name(w.polity.town, "Provost").unwrap();
     assert!(run_until(&mut w, 12, |w| holder(w, provost).is_some()), "{}", dump(&w));
     assert!(chronicle_has(&w, "second round"), "{}", dump(&w));
+    healthy(&w);
+}
+
+/// A player living as a townsperson marks that person's ballot as they say: the field in the order they gave,
+/// whatever the person would have thought of the candidates.
+#[test]
+fn a_possessing_player_marks_their_own_ballot() {
+    let mut w = town(17, 200);
+    w.gov.minds.will_stand = Some(stand_some);
+    decree(&mut w, "The Warden Act", vec![office(json!({"name": "Warden", "selection": {"by": "election", "method": "ranked"}, "term_days": 30, "holder": ""}))]);
+    let warden = w.polity.office_by_name(w.polity.town, "Warden").unwrap();
+    let me = w.present_adults().into_iter().find(|p| p.0 % 3 != 0).unwrap();
+    // (The player is still Sovereign, so may not `possess` by the front door; the ballot is what is tested here.)
+    w.polity.player.possessing = Some(me);
+    // Everyone, latest-born first (by number): the order the person's own lights would never give.
+    let mut order = w.present_adults();
+    order.sort_by_key(|p| std::cmp::Reverse(p.0));
+    w.polity.player.overrides.ballots = vec![("warden".to_string(), order.clone())];
+    assert!(run_until(&mut w, 12, |w| w.gov.elections.iter().any(|e| e.seat == SeatRef::Office(warden) && e.ballots.iter().any(|b| b.voter == me))), "{}", dump(&w));
+    let e = w.gov.elections.iter().find(|e| e.seat == SeatRef::Office(warden)).unwrap();
+    let mine: Vec<PersonId> = e.ballots.iter().find(|b| b.voter == me).unwrap().ranking.iter().map(|c| e.candidates[*c as usize].person).collect();
+    let field: Vec<PersonId> = order.iter().copied().filter(|p| e.candidates.iter().any(|c| c.person == *p)).collect();
+    assert!(field.len() >= 2, "a field to choose from");
+    assert_eq!(mine, field, "the ballot ranks the field as the player said");
     healthy(&w);
 }
 

@@ -54,6 +54,13 @@ pub fn judge(w: &World, lender: Owner, base_rate: f32, borrower: Owner, amount: 
     None
 }
 
+// integration:
+/// The share of what a bank owes its depositors that it keeps in its till: its own choice, or the law's floor
+/// (`law::reserve_floor`) where that is higher.
+pub(crate) fn reserve_of(w: &World, bank: FirmId) -> f32 {
+    w.firms.get(bank.ix()).map(|f| f.ext.bank.reserve).unwrap_or(0.0).max(crate::law::reserve_floor(w, bank))
+}
+
 /// See `economy::loan_offer`.
 pub fn loan_offer(w: &World, borrower: Owner, amount: f32, secured_on: Option<BuildingId>) -> Option<(Owner, f32)> {
     let mut best: Option<(Owner, f32)> = None;
@@ -61,7 +68,7 @@ pub fn loan_offer(w: &World, borrower: Owner, amount: f32, secured_on: Option<Bu
     for b in &w.econ.banks {
         let f = &w.firms[b.ix()];
         let Some(bk) = f.bank.as_ref() else { continue };
-        let lendable = f.cash - f.ext.bank.reserve * bk.owed();
+        let lendable = f.cash - reserve_of(w, *b) * bk.owed();
         if lendable < amount { continue; }
         consider(Owner::Firm(*b), judge(w, Owner::Firm(*b), bk.charges, borrower, amount, secured_on));
     }
@@ -197,14 +204,15 @@ pub fn week(w: &mut World) {
             w.firms[b.ix()].today.interest += paid;
             if paid + 1e-4 < due { credit_claim(w, b, o, due - paid); }
         }
-        // Rates and reserve, by what the week showed.
+        // Rates and reserve, by what the week showed; never below what the law requires.
+        let floor = crate::law::reserve_floor(w, b);
         let manager_risk = w.firms[b.ix()].manager.map(|m| w.persons[m.ix()].prefs[Pref::Risk]).unwrap_or(0.5);
         let f = &mut w.firms[b.ix()];
         let owed = f.bank.as_ref().map(|x| x.owed()).unwrap_or(0.0);
         let bb = &mut f.ext.bank;
         // The reserve it keeps: more the warier its manager and the more it has lately lost.
         let fear = (bb.written_off / owed.max(1.0)).min(0.5);
-        bb.reserve = (0.12 + 0.25 * (1.0 - manager_risk) + fear).clamp(0.05, 0.9);
+        bb.reserve = (0.12 + 0.25 * (1.0 - manager_risk) + fear).clamp(0.05, 0.9).max(floor);
         let idle = f.cash - bb.reserve * owed;
         let bank = f.bank.as_mut().expect("listed as a bank");
         if bb.short > 0.0 { bank.charges *= 1.05; bank.pays *= 1.05; } else if idle > 0.3 * owed.max(1.0) { bank.charges *= 0.97; bank.pays *= 0.95; }

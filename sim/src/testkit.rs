@@ -508,7 +508,13 @@ pub fn check(w: &World) -> Vec<String> {
         if f.stock.len() != n_goods { bad.push(format!("{}'s stock is {} long, not {n_goods}", f.name, f.stock.len())); }
         if f.cash < -1e-3 { bad.push(format!("{}'s till is below nothing", f.name)); }
         for p in &f.staff { if !w.persons.get(p.ix()).is_some_and(|x| x.present && x.works_for(f.id)) { bad.push(format!("{} lists staff who are not engaged by it", f.name)); } }
-        if let Some(m) = f.manager { if f.open && !f.staff.contains(&m) { bad.push(format!("{}'s manager is not on its staff", f.name)); } }
+        // An agency may be directed from outside its staff by the holder of its head office (`economy`'s morning
+        // puts the head in charge; one who has lost the office since is replaced the next morning). Anyone else
+        // who manages a firm works there.
+        if let Some(m) = f.manager {
+            let head_outside = f.is_agency() && w.persons.get(m.ix()).is_some_and(|x| x.present);
+            if f.open && !f.staff.contains(&m) && !head_outside { bad.push(format!("{}'s manager is not on its staff", f.name)); }
+        }
         for b in &f.sites { if !w.buildings.get(b.ix()).is_some_and(|x| x.firms.contains(&f.id)) { bad.push(format!("{} has a site that does not list it", f.name)); } }
         for l in &f.lines {
             if !f.sites.contains(&l.site) { bad.push(format!("{} runs a line where it has no premises", f.name)); }

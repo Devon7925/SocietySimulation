@@ -37,6 +37,11 @@ const REMEMBERED: i32 = 28;
 const TRIED: i32 = 168;
 /// How far what weighs on a drafter's people steers which drafts they look at, in wellbeing per unit of burden.
 const PRIOR: f32 = 0.05;
+/// How far a draft that would pay those a drafter cares for most stands out in the screen, in wellbeing per unit of
+/// care (the drafter themself counting 1).
+const NEAR: f32 = 0.01;
+/// Levies the screen passed over that a drafter reckons, at most, when looking for one to pay for a spending.
+const SPARE_LEVIES: usize = 4;
 /// Drafts reckoned first-order (the rest are screened on what they aim at and on principle only).
 const SCREEN: usize = 40;
 /// Of those, drafts taken at a venture whatever the screen says (a person does not only look where they look first).
@@ -296,7 +301,7 @@ impl<'a> Gen<'a> {
                 let k = if per_week { 1.0 / DAYS_PER_WEEK as f32 } else if l.base == LevyBase::Inheritance { 1.0 / (40.0 * DAYS_PER_YEAR as f32) } else { 1.0 };
                 sum * self.s.scale * k
             }
-            LevyBase::Sale | LevyBase::Import | LevyBase::Export | LevyBase::Payroll | LevyBase::Nuisance => {
+            LevyBase::Sale | LevyBase::Import | LevyBase::Export | LevyBase::Payroll | LevyBase::Nuisance | LevyBase::FirmProfit => {
                 let m = self.firm_members(&l.who);
                 let mut sum = 0.0;
                 for (i, f) in self.s.firms.clone().into_iter().enumerate() {
@@ -307,6 +312,7 @@ impl<'a> Gen<'a> {
                         LevyBase::Sale => rate_of(sales, None) * sales,
                         LevyBase::Import | LevyBase::Export => rate_of(sales, None) * 0.1 * sales,
                         LevyBase::Payroll => { let pay = scope::firm_num(w, "payroll", f, 0.0); rate_of(pay, None) * pay }
+                        LevyBase::FirmProfit => { let p = firm.avg_profit.max(0.0); rate_of(p, None) * p }
                         _ => rate_of(0.0, None) * firm.lines.iter().map(|ln| w.codex.nuisance_of(ln.recipe)).sum::<f32>() / DAYS_PER_WEEK as f32,
                     };
                 }
@@ -360,6 +366,7 @@ impl<'a> Gen<'a> {
                 LevyBase::Sale => ([0.05, 0.1], true, true),
                 LevyBase::Import | LevyBase::Export => ([0.1, 0.25], true, true),
                 LevyBase::Payroll => ([0.05, 0.1], true, false),
+                LevyBase::FirmProfit => ([0.1, 0.3], true, false),
                 LevyBase::Nuisance => ([0.5 * col, 2.0 * col], true, false),
                 LevyBase::Toll => ([0.05 * col, 0.2 * col], false, false),
                 LevyBase::Vacancy => ([1.0 * col, 3.0 * col], false, false),
@@ -399,7 +406,7 @@ impl<'a> Gen<'a> {
         for (who, noun) in self.groups() {
             let n = self.count(&who);
             if n == 0.0 || who.starts_with("convictions") { continue; }
-            for share in [0.2, 0.5] {
+            for share in [0.2, 0.5, 1.0] {
                 let amount = round2(col * share);
                 self.add(&format!("A stipend for {noun}"), vec![Clause::Transfer(Transfer { label: format!("stipend for {noun}"), amount: fmt(amount), period: Period::Day, who: who.clone() })], FAIR, n * amount, 0.0);
             }
@@ -841,14 +848,38 @@ fn search(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bo
     let need = if short { 0.01 + 0.03 * w.person(p).prefs[Pref::Community] } else { 0.0 };
     // The screen: what each draft aims to relieve of what weighs on their people, and principle.
     let load = burden(w, p, care);
+    // And what would pay those they care for most catches their eye before what pays strangers (many drafts aim at the
+    // same thing, and the screen would otherwise rank them by the order they were thought of). Each condition is read
+    // once for those few.
+    let few = heaviest(care, SCREEN_CARE);
+    let mut touched: Vec<(String, f32)> = Vec::new();
+    let mut nears: Vec<f32> = Vec::with_capacity(cands.len());
     for c in cands.iter_mut() {
         let prior: f32 = c.aims.iter().map(|(k, x)| load[*k as usize % N_PARTS] * x).sum::<f32>() * PRIOR;
         let repeal = c.pr.kind == BillKind::Repeal;
         let s = if repeal { c.pr.target.and_then(|t| w.statute(t)).unwrap_or(&c.pr.statute) } else { &c.pr.statute };
+        let mut near = 0.0;
+        if !repeal {
+            for cl in &s.clauses {
+                let who = match cl { Clause::Transfer(t) => &t.who, Clause::Subsidy(x) => &x.who, _ => continue };
+                let hit = match touched.iter().find(|(e, _)| e == who) {
+                    Some((_, h)) => *h,
+                    None => { let h = few.iter().filter(|(q, _)| scope::person_bool(w, who, *q, false)).map(|(_, wt)| *wt).sum::<f32>(); touched.push((who.clone(), h)); h }
+                };
+                near += hit;
+            }
+        }
         c.score = prior + principle(w, p, s, repeal) + c.extra + if c.cost < 0.0 { need } else { 0.0 };
+        // Only while screening: it says where they look, not what a draft is worth (that is reckoned below).
+        c.score += NEAR * near;
+        nears.push(NEAR * near);
     }
     // The most promising by the screen, and a few at a venture (different for each drafter and day), are reckoned.
-    cands.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal));
+    let mut order: Vec<usize> = (0..cands.len()).collect();
+    order.sort_by(|a, b| cands[*b].score.partial_cmp(&cands[*a].score).unwrap_or(Ordering::Equal));
+    let mut slots: Vec<Option<Cand>> = cands.into_iter().map(Some).collect();
+    let mut cands: Vec<Cand> = Vec::with_capacity(order.len());
+    for i in order { if let Some(mut c) = slots[i].take() { c.score -= nears[i]; cands.push(c); } }
     let salt = hash2(p.0 as u64 ^ 0x5EED, day as u64);
     let n = cands.len();
     let mut take: Vec<bool> = (0..n).map(|i| i < SCREEN).collect();
@@ -858,30 +889,47 @@ fn search(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bo
     }
     // Repeals are always looked at: what is lived under is what a person knows best.
     for (i, c) in cands.iter().enumerate() { if c.pr.kind == BillKind::Repeal { take[i] = true; } }
-    let few = heaviest(care, SCREEN_CARE);
-    let mut kept: Vec<Cand> = Vec::new();
-    for (i, mut c) in cands.into_iter().enumerate() {
-        if !take[i] { continue; }
+    let material_of = |c: &Cand| -> f32 {
         let repeal = c.pr.kind == BillKind::Repeal;
         let sign = if repeal { -1.0 } else { 1.0 };
         let s = if repeal { c.pr.target.and_then(|t| w.statute(t)).unwrap_or(&c.pr.statute) } else { &c.pr.statute };
-        let material: f32 = few.iter().map(|(q, wt)| wt * felt((flow(w, *q, s) + blind_flow(w, *q, s)) / decide::daily_scale(w, *q))).sum();
-        c.score += sign * material;
+        sign * few.iter().map(|(q, wt)| wt * felt((flow(w, *q, s) + blind_flow(w, *q, s)) / decide::daily_scale(w, *q))).sum::<f32>()
+    };
+    let is_levy = |c: &Cand| c.cost < 0.0 && c.amends.is_none() && c.pr.kind == BillKind::Enact && c.pr.statute.clauses.len() == 1 && matches!(c.pr.statute.clauses[0], Clause::Levy(_));
+    let mut kept: Vec<Cand> = Vec::new();
+    // Levies the screen passed over are kept aside: one may yet be wanted to pay for something.
+    let mut spare: Vec<Cand> = Vec::new();
+    for (i, mut c) in cands.into_iter().enumerate() {
+        if !take[i] { if is_levy(&c) { spare.push(c); } continue; }
+        c.score += material_of(&c);
         kept.push(c);
     }
-    // Pair spending the treasury cannot bear with a levy that covers it.
+    // Pair spending the treasury cannot bear with a levy that covers it: of those reckoned, or else of those passed
+    // over that would raise enough (the least that would do first, a few of them reckoned now).
+    spare.sort_by(|a, b| b.cost.partial_cmp(&a.cost).unwrap_or(Ordering::Equal));
+    let mut spare_score: Vec<Option<f32>> = vec![None; spare.len()];
     let rank = |a: &&Cand, b: &&Cand| b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal);
-    let mut levies: Vec<&Cand> = kept.iter().filter(|c| c.cost < 0.0 && c.amends.is_none() && c.pr.kind == BillKind::Enact && c.pr.statute.clauses.len() == 1 && matches!(c.pr.statute.clauses[0], Clause::Levy(_))).collect();
+    let mut levies: Vec<&Cand> = kept.iter().filter(|c| is_levy(c)).collect();
     levies.sort_by(rank);
     let mut unfunded: Vec<&Cand> = kept.iter().filter(|c| c.cost > 0.0 && c.pr.kind == BillKind::Enact && c.amends.is_none() && c.cost > room).collect();
     unfunded.sort_by(rank);
     let mut paired = Vec::new();
     for s in unfunded.iter().take(3) {
-        for l in levies.iter().filter(|l| -l.cost >= s.cost - room.max(0.0)).take(3) {
+        let need = s.cost - room.max(0.0);
+        let mut cover: Vec<(f32, &Cand)> = levies.iter().filter(|l| -l.cost >= need).take(3).map(|l| (l.score, *l)).collect();
+        if cover.len() < 3 {
+            for j in (0..spare.len()).filter(|j| -spare[*j].cost >= need).take(SPARE_LEVIES) {
+                let v = *spare_score[j].get_or_insert_with(|| spare[j].score + material_of(&spare[j]));
+                cover.push((v, &spare[j]));
+            }
+            cover.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
+            cover.truncate(3);
+        }
+        for (lscore, l) in cover {
             let mut st = s.pr.statute.clone();
             st.clauses.extend(l.pr.statute.clauses.iter().cloned());
-            st.title = format!("{}, paid for by {}", s.pr.statute.title, l.pr.statute.title.to_lowercase());
-            paired.push(Cand { pr: Proposal { kind: BillKind::Enact, statute: st, target: None }, aims: s.aims, cost: s.cost + l.cost, extra: s.extra + l.extra, score: s.score + l.score, amends: None });
+            st.title = paired_title(&s.pr.statute.title, &l.pr.statute);
+            paired.push(Cand { pr: Proposal { kind: BillKind::Enact, statute: st, target: None }, aims: s.aims, cost: s.cost + l.cost, extra: s.extra + l.extra, score: s.score + lscore, amends: None });
         }
     }
     for c in kept.iter_mut() {
@@ -891,6 +939,19 @@ fn search(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bo
     kept.retain(|c| c.score.is_finite());
     kept.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal));
     kept
+}
+
+/// The longest title a statute may bear (`law::validate`).
+const TITLE_MAX: usize = 80;
+
+/// The title of a spending paired with the levy that pays for it: in full if the law allows a title that long, else
+/// naming only the kind of levy, else the spending's own title (the clauses say the rest).
+fn paired_title(spend: &str, levy: &Statute) -> String {
+    let full = format!("{spend}, paid for by {}", levy.title.to_lowercase());
+    if full.len() <= TITLE_MAX { return full; }
+    let label = levy.clauses.iter().find_map(|c| match c { Clause::Levy(l) => Some(l.label.clone()), _ => None }).unwrap_or_default();
+    let short = format!("{spend}, paid for by a {label}");
+    if !label.is_empty() && short.len() <= TITLE_MAX { short } else { spend.to_string() }
 }
 
 /// Give a draft its final title and words.

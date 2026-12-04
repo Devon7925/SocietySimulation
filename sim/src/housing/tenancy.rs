@@ -2,7 +2,8 @@
 //!
 //! Each owner reckons what a unit ought to earn (its `anchor`: its share of what the building and land are worth,
 //! at the owner's own rate of return, plus upkeep) and asks a multiple of that (`Landlord::level`). A unit that
-//! stands empty is marked down day by day. Once a week each landlord looks at what it took in: if that rose after
+//! stands empty is marked down day by day. Once a week each landlord looks at what it took in (for each household
+//! renting in the town, so that a market growing or shrinking moves nobody): if that rose after
 //! its last change it goes on the same way, if it fell it turns back. Nothing here looks at how many units the
 //! owner holds or what anyone else charges: an owner with most of a district's units who finds that raising its
 //! rents raises its takings goes on raising them.
@@ -63,6 +64,17 @@ pub(super) fn ask_now(w: &World, unit: UnitId) -> f32 {
     anchor(w, unit) * level_of(w, w.unit_owner(unit)) * (1.0 - book(w, unit).cut)
 }
 
+/// What the owner asks of household `h` for a unit on offer: its asking rent, except that a household already
+/// renting from the same owner is not given the markdown meant to fill an empty unit (moving it would only empty
+/// the one it pays full rent for).
+pub(super) fn ask_of(w: &World, unit: UnitId, h: HouseholdId) -> f32 {
+    let ask = w.units[unit.ix()].ask;
+    let Housing::Unit { unit: cur } = w.households[h.ix()].housing else { return ask };
+    let (owner, tenant) = (w.unit_owner(cur), Owner::Household(h));
+    let renting = matches!(w.units[cur.ix()].tenure, Tenure::Lease { tenant: t, .. } if t == tenant);
+    if renting && owner == w.unit_owner(unit) && owner != tenant { ask.max(anchor(w, unit) * level_of(w, owner)) } else { ask }
+}
+
 /// Keep the book as long as the units, anchoring units never reckoned. Cheap when nothing is new.
 pub(super) fn sync_book(w: &mut World) {
     let day = w.day();
@@ -87,6 +99,9 @@ pub(super) fn anchor(w: &World, unit: UnitId) -> f32 {
     if a > 0.0 { a } else { anchor_of(w, w.units[unit.ix()].building) }
 }
 
+/// The furthest an owner marks down a unit for standing empty.
+const MAX_CUT: f32 = 0.3;
+
 /// Owners offer what stands empty: a dwelling held by an owner who does not live in it goes on the list to let,
 /// rooms of a lodging are let by the night; and every unit on offer is asked for afresh, marked down for each day
 /// it has stood empty. Walks the list of units on offer daily, and all buildings weekly (`refresh_offers`).
@@ -100,7 +115,9 @@ pub(super) fn offer_empty(w: &mut World) {
         if seen[u.ix()] || unit.tenure != Tenure::Vacant || !w.buildings[unit.building.ix()].standing { continue; }
         seen[u.ix()] = true;
         let days = (day - book(w, u).vacant_since).max(0) as f32;
-        book_mut(w, u).cut = (0.012 * days).min(0.6);
+        // At most by MAX_CUT: an empty unit costs its owner little more than its upkeep, and one let far below what
+        // the owner asks only drags its other rents down (the asking level is what the owner learns; see `weekly`).
+        book_mut(w, u).cut = (0.012 * days).min(MAX_CUT);
         let ask = ask_now(w, u);
         w.units[u.ix()].ask = ask;
         keep.push(u);
@@ -153,7 +170,12 @@ pub(super) fn refresh_offers(w: &mut World) {
 /// brought toward what is now asked (by a tenth at most), and the tenants weigh that at their next look round.
 pub(super) fn weekly(w: &mut World) {
     refresh_offers(w);
+    // What each took in is weighed against how many households rent in the town: a market that grows or shrinks
+    // (a town settling after its founding, renters buying homes of their own, leaving) moves everyone's takings
+    // alike and says nothing about one's own asking. Walks units once.
+    let renting = w.units.iter().filter(|u| matches!(u.tenure, Tenure::Lease { tenant: Owner::Household(_), .. })).count().max(1) as f32;
     for l in w.housing.landlords.iter_mut() {
+        l.earned /= renting;
         if matches!(l.owner, Owner::State(_)) { l.last = l.earned; l.earned = 0.0; continue; }
         if l.last > 0.0 || l.earned > 0.0 {
             if l.earned < l.last * 0.97 { l.step = -l.step * 0.8; } else if l.earned > l.last * 1.03 { l.step = (l.step * 1.1).clamp(-0.08, 0.08); }

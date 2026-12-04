@@ -176,10 +176,12 @@ pub struct Minds {
     pub follows: Option<fn(&World, PersonId, PersonId) -> bool>,
     /// What a seat is worth to a person (for bidding on it, or seizing it).
     pub office_worth: Option<fn(&World, PersonId, SeatRef) -> f32>,
+    /// Would this person go out to protest now (`politics::wants_to_protest`)?
+    pub protests: Option<fn(&mut World, PersonId) -> bool>,
 }
 impl std::fmt::Debug for Minds {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Minds").field("will_stand", &self.will_stand.is_some()).field("rate_candidate", &self.rate_candidate.is_some()).field("rate_list", &self.rate_list.is_some()).field("bill_lean", &self.bill_lean.is_some()).field("follows", &self.follows.is_some()).field("office_worth", &self.office_worth.is_some()).finish()
+        f.debug_struct("Minds").field("will_stand", &self.will_stand.is_some()).field("rate_candidate", &self.rate_candidate.is_some()).field("rate_list", &self.rate_list.is_some()).field("bill_lean", &self.bill_lean.is_some()).field("follows", &self.follows.is_some()).field("office_worth", &self.office_worth.is_some()).field("protests", &self.protests.is_some()).finish()
     }
 }
 
@@ -201,10 +203,9 @@ pub(crate) fn rates_list(w: &mut World, voter: PersonId, party: PartyId) -> f32 
 pub(crate) fn leans(w: &mut World, p: PersonId, bill: BillId) -> f32 {
     match w.gov.minds.bill_lean { Some(f) => f(w, p, bill), None => politics::bill_lean(w, p, bill) }
 }
-/// Would `follower` follow `commander` against the government? `politics` has no such function yet; until it
-/// does, a follower goes with a commander they think well of (`decide::regard`).
+/// Would `follower` take up arms behind `commander`? `politics::follows`.
 pub(crate) fn follows(w: &World, follower: PersonId, commander: PersonId) -> bool {
-    match w.gov.minds.follows { Some(f) => f(w, follower, commander), None => crate::decide::regard(w, follower, commander) > 0.0 }
+    match w.gov.minds.follows { Some(f) => f(w, follower, commander), None => politics::follows(w, follower, commander) }
 }
 /// What a seat is worth to a person: `politics::office_worth`.
 pub(crate) fn worth(w: &World, p: PersonId, seat: SeatRef) -> f32 {
@@ -598,8 +599,15 @@ pub fn bring_challenge(w: &mut World, challenger: PersonId, sid: StatuteId) -> b
 /// judge who sits decides whether to strike (`decide::would_strike`: their own view of the statute, how bound
 /// they feel by the constitution, what the power that appoints or may remove them might do; and they may be
 /// bought: `enforce::offer_bribe`); a clause is struck if most of them would (`law::strike`). None if `jur` has no
-/// court that may review. The challenger and the statute's sponsor may each try to buy judges. REAL.
+/// court that may review, or if the player is its judge (the challenge then waits on `player_rule`). The challenger and the statute's sponsor may each try to buy judges. REAL.
 pub fn hear_challenge(w: &mut World, jur: JurId, sid: StatuteId) -> Option<Ruling> { review::hear_challenge(w, jur, sid) }
+// integration:
+/// The player rules on a challenge before a court whose judge they are (a court of one judge, the player holding
+/// that judge's office; such a court does not rule by itself, and the challenge waits on the player): `strike`
+/// strikes every clause that offends (`law::strike`), or else the statute stands. Err if the player is not that
+/// court's judge, no challenge to `sid` is before it, the statute is no longer in force, or there is nothing to
+/// strike. REAL.
+pub fn player_rule(w: &mut World, jur: JurId, sid: StatuteId, strike: bool) -> Result<(), String> { review::player_rule(w, jur, sid, strike) }
 
 // ------------------------------------------------------------ what people make of their government
 // Lives in `politics.rs` (its own engineer): alignment, office_worth, grievance, grudges, wants_to_protest, and

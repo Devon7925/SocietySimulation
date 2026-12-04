@@ -599,18 +599,35 @@ fn may_stand(w: &World, e: &Election, p: PersonId) -> bool {
 }
 
 /// Those willing to stand, found by asking the eligible one by one from a point drawn by lot, until `cap` are found.
+/// They are asked across the town, not door to door: people are numbered household by household, so asking in
+/// number order would fill the field from two or three families. The step through the roll is near the golden
+/// share of it and shares no factor with its length, so every person is still asked once before anyone twice.
 fn volunteers(w: &mut World, seat: SeatRef, cap: usize, ok: &dyn Fn(&World, PersonId) -> bool) -> Vec<PersonId> {
     let n = w.persons.len();
     let mut out = Vec::new();
     if n == 0 || cap == 0 { return out; }
     let start = w.rng.index(n);
+    let step = across(n);
     // Bounded by the number of people: once, in the morning an election is called.
-    for k in 0..n {
-        let p = PersonId(((start + k) % n) as u32);
+    let mut at = start;
+    for _ in 0..n {
+        let p = PersonId(at as u32);
+        at = (at + step) % n;
         if !ok(w, p) { continue; }
         if super::stands(w, p, seat) { out.push(p); if out.len() >= cap { break; } }
     }
     out
+}
+
+/// A step through a roll of `n` that visits everyone once (it shares no factor with `n`) and lands far from where
+/// it last stood: the first such step at or above 0.618 of `n`.
+fn across(n: usize) -> usize {
+    fn gcd(a: usize, b: usize) -> usize { if b == 0 { a } else { gcd(b, a % b) } }
+    if n <= 2 { return 1; }
+    let mut s = ((n as f64 * 0.618) as usize).max(1);
+    // Bounded: among any n consecutive numbers one is coprime to n (n - 1 is, at worst).
+    while gcd(s, n) != 1 { s += 1; }
+    s
 }
 
 /// Gather those who stand: for a list vote, each party's willing members in its order (and a few alone); otherwise
@@ -760,6 +777,20 @@ fn ballot_of(w: &mut World, ix: usize, p: PersonId) -> Ballot {
     let (seat, method) = (e.seat, e.method);
     let field: Vec<(u16, PersonId)> = e.candidates.iter().enumerate().filter(|(c, _)| e.runoff.is_none_or(|(a, b)| *c as u16 == a || *c as u16 == b)).map(|(c, x)| (c as u16, x.person)).collect();
     let weight = weight_of(w, &e.weight.clone(), p);
+    // integration: the player marks the ballot of the person they live as, where they have said how.
+    if w.polity.player.possessing == Some(p) {
+        let name = match seat { SeatRef::Office(o) => w.polity.office(o).def.name.clone(), SeatRef::Body(b) => w.polity.body(b).def.name.clone() };
+        let chosen: Vec<u16> = w.polity.player.overrides.ballots.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name)).map(|(_, order)| order.iter().filter_map(|q| field.iter().find(|(_, x)| x == q).map(|(c, _)| *c)).collect()).unwrap_or_default();
+        if let Some(&first) = chosen.first() {
+            if method.is_list() {
+                let lists = &w.gov.elections[ix].lists;
+                let li = lists.iter().position(|l| l.members.contains(&first));
+                if let Some(li) = li { return Ballot { voter: p, ranking: vec![first], list: Some(li as u16), weight }; }
+            } else {
+                return Ballot { voter: p, ranking: chosen, list: None, weight };
+            }
+        }
+    }
     if method.is_list() {
         let lists = w.gov.elections[ix].lists.clone();
         let mut best: Option<(u16, f32)> = None;

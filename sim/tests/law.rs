@@ -183,6 +183,7 @@ fn every_kind(w: &World, t: &Town) -> Vec<Statute> {
         ("levy", r#"{"type":"levy","base":"land_value","rate":"0.01"}"#.into()),
         ("levy", format!(r#"{{"type":"levy","base":"sale","rate":"0.1","good":{good},"what":"share_of_market > 0.5"}}"#)),
         ("levy", r#"{"type":"levy","base":"toll","rate":"1","place":"gate"}"#.into()),
+        ("levy", r#"{"type":"levy","base":"firm_profit","rate":"staff >= 4 ? 0.2 : 0.1"}"#.into()),
         ("transfer", r#"{"type":"transfer","amount":"3","who":"is_elder"}"#.into()),
         ("subsidy", r#"{"type":"subsidy","target":"rent","fraction":"0.5","who":"children > 2"}"#.into()),
         ("price", format!(r#"{{"type":"price","target":"wage","skill":{craft},"min":"2"}}"#)),
@@ -210,6 +211,7 @@ fn every_kind(w: &World, t: &Town) -> Vec<Statute> {
         ("plan", format!(r#"{{"type":"plan","for":{},"good":{good},"quota":"stations * 10","price":"2","sanction":{{"fine":"50"}}}}"#, q(&format!("makes({good})")))),
         ("competence", format!(r#"{{"type":"competence","of":{},"matters":[{{"clause":"zone"}},{{"clause":"levy","about":"land_value"}},{{"clause":"conduct"}}]}}"#, q(&format!("districts of {town}")))),
         ("right", r#"{"type":"right","name":"assembly","protects":{"kind":"conduct","action":"protest"}}"#.into()),
+        ("reserve", r#"{"type":"reserve","ratio":"0.25","who":"is_bank"}"#.into()),
         ("repeal", "REPEAL".into()),
         ("abolish", r#"{"type":"abolish","name":"Reeve"}"#.into()),
     ];
@@ -244,6 +246,44 @@ fn every_kind_on(mut w: World, t: Town) {
     assert_eq!(seen, all, "every clause kind is exercised");
     society::engine::run_days(&mut w, 8);
     sound(&w);
+}
+
+/// `direct_impacts` (everyone at once, town-wide parts reckoned once) agrees with `direct_impact` asked person by
+/// person, for every clause kind and for the parts that walk the town: a ban on theft (what others want to take),
+/// selectors that pick the top few or by lot, land handed to the landless, an agency's jobs.
+fn impacts_agree(mut w: World, t: Town) {
+    society::engine::run_days(&mut w, 2);
+    // Some have lately wanted to steal, more or less.
+    let people: Vec<PersonId> = w.persons.iter().filter(|p| p.present).map(|p| p.id).collect();
+    let place = t.heart;
+    for (k, p) in people.iter().enumerate().filter(|(k, _)| k % 3 == 0) {
+        let wish = Wish::of(&w, &Act::new(Action::Steal, place, 1.0 + k as f32));
+        w.person_mut(*p).wishes.push(wish);
+    }
+    let mut all = every_kind(&w, &t);
+    all.push(testkit::ban(Action::Steal, "true", 2.0));
+    all.push(statute("Rewards", &[
+        r#"{"type":"event","trigger":{"on":"schedule","period":"week","weekday":2},"effects":[{"do":"pay","from":{"party":"treasury"},"to":{"party":"people","filter":"is_adult","pick":"top","by":"wealth","n":3},"amount":"9"},{"do":"pay","from":{"party":"treasury"},"to":{"party":"people","filter":"is_adult","pick":"random","n":2},"amount":"4"},{"do":"punish","whom":{"filter":"is_adult","pick":"bottom","by":"age","n":2},"sanction":{"fine":"3"}}]}"#,
+        r#"{"type":"property","select":"true","to":{"to":"landless"},"compensation":0.3}"#,
+        r#"{"type":"property","what":"firm","select":"true","to":{"to":"occupants"},"compensation":0.5}"#,
+    ]));
+    for (k, s) in all.iter().enumerate() {
+        let many = law::direct_impacts(&w, s);
+        assert_eq!(many.len(), w.persons.len());
+        if k + 2 >= all.len() { assert!(many.iter().any(|x| *x > 1e-4) && many.iter().any(|x| *x < -1e-4), "\"{}\" bears on some for good and some for ill: {many:?}", s.title); }
+        for p in &w.persons {
+            let one = law::direct_impact(&w, p.id, s);
+            assert!((one - many[p.id.ix()]).abs() <= 1e-3 * (1.0 + one.abs()), "\"{}\" for {}: one by one {one}, all at once {}", s.title, p.id.0, many[p.id.ix()]);
+        }
+    }
+}
+
+#[test]
+fn direct_impacts_for_everyone_agree_with_each_on_their_own() {
+    let (w, _, t) = tiny_town();
+    impacts_agree(w, t);
+    let (w, t) = gen_town(5);
+    impacts_agree(w, t);
 }
 
 #[test]
@@ -566,6 +606,34 @@ fn sales_tariffs_tolls_payrolls_and_estates_are_taxed() {
     assert!(near(law::inheritance_tax(&mut w, t.owner, 300.0), 90.0));
     assert!(near(had - w.household(h).money, 90.0));
     assert!(near(law::inheritance_tax(&mut w, t.owner, 100.0), 0.0));
+    sound(&w);
+}
+
+#[test]
+fn a_profits_tax_takes_its_share_of_a_days_profit_and_a_reserve_binds_the_banks() {
+    let (mut w, t, _) = tiny_town();
+    assert_eq!(law::profit_tax(&mut w, t.works, 50.0), 0.0, "no levy, no tax");
+    assert_eq!(law::reserve_floor(&w, t.bank), 0.0);
+    let id = enact_valid(&mut w, parse(r#"{"title":"Profits and Banks","clauses":[
+        {"type":"levy","base":"firm_profit","rate":"is_bank ? 0 : 0.2"},
+        {"type":"reserve","ratio":"0.4","who":"is_bank"}]}"#));
+    let (till, before) = (w.firm(t.works).cash, treasury(&w, TOWN));
+    assert!(near(law::profit_tax(&mut w, t.works, 50.0), 10.0));
+    assert!(near(till - w.firm(t.works).cash, 10.0) && near(treasury(&w, TOWN) - before, 10.0));
+    assert!(near(w.firm(t.works).today.tax, 10.0), "booked against the day's profit");
+    assert_eq!(law::profit_tax(&mut w, t.works, -5.0), 0.0, "a day at a loss pays nothing");
+    assert_eq!(law::profit_tax(&mut w, t.bank, 50.0), 0.0, "as `who` and the rate say");
+    // The reserve binds the bank and no other firm, and the bank lends nothing out of it.
+    assert!(near(law::reserve_floor(&w, t.bank), 0.4) && law::reserve_floor(&w, t.works) == 0.0);
+    let h = w.person(t.tenant).household;
+    let cash = w.firm(t.bank).cash;
+    let amount = w.household(h).money.min(100.0);
+    let put = economy::deposit(&mut w, Owner::Household(h), t.bank, amount);
+    assert!(put > 0.0);
+    let lendable = w.firm(t.bank).cash - 0.4 * w.firm(t.bank).bank.as_ref().unwrap().owed();
+    let asks_too_much = economy::loan_offer(&w, Owner::Firm(t.works), lendable + 1.0, None);
+    assert!(asks_too_much.is_none_or(|(o, _)| o != Owner::Firm(t.bank)), "nothing lent out of the reserve (till {cash:.1} + {put:.1})");
+    assert!(w.statute(id).is_some());
     sound(&w);
 }
 
@@ -1105,7 +1173,7 @@ fn enactment_founds_agencies_and_courts_and_repeal_undoes_them() {
     assert!(w.polity.squad_by_name("Night Watch").is_some());
     assert!(w.polity.agency_by_name("Night Watch").is_some() && w.polity.agency_by_name("Clerks of Testhold").is_some());
     assert_eq!(w.polity.jur(TOWN).court.mode.name(), "jury");
-    assert!(near(w.flows.minted, 50.0));
+    assert!(near(w.flows.minted as f32, 50.0));
     law::repeal(&mut w, id, "decree");
     assert!(w.polity.squad_by_name("Night Watch").is_none() && w.polity.agency_by_name("Night Watch").is_none());
     assert!(w.polity.agency_by_name("Clerks of Testhold").is_none());
