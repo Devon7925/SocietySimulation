@@ -152,7 +152,7 @@ fn roster(w: &World, c: &Value) -> Value {
         let h = &w.households[p.household.ix()];
         let job = p.main_job().map(|e| w.codex.role_of(e.skill)).unwrap_or(if p.age_on(day) < ADULT_AGE { "child" } else { "none" });
         json!({"id": p.id.0, "name": p.full_name(), "age": p.age_on(day).floor(), "sex": p.sex, "job": job, "engagements": p.jobs.len(), "household": h.id.0,
-            "district": w.home_jur_of(h.id).map(|j| jur_name(w, j)).unwrap_or_default(), "housing": h.housing.name(), "wellbeing": p.wellbeing.total, "trust": p.trust, "wealth": h.wealth,
+            "district": w.home_jur_of(h.id).map(|j| jur_name(w, j)).unwrap_or_default(), "housing": h.housing.name(), "tenure": tenure_label(w, h), "wellbeing": p.wellbeing.total, "trust": p.trust, "wealth": h.wealth,
             "office": w.polity.offices_of(Actor::Person(p.id)).first().map(|o| w.polity.office(*o).def.name.clone())})
     }).collect();
     json!({"people": rows, "offset": offset, "total": w.stats.population})
