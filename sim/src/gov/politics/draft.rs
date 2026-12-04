@@ -927,6 +927,23 @@ pub fn survey(w: &World, p: PersonId, jur: JurId) -> Vec<Proposal> {
     search(w, p, jur, true, true, &care).into_iter().map(|c| c.pr).collect()
 }
 
+/// Every draft the search would generate for this person in `jur` today, before any screening (ordinary and
+/// constitutional alike). For tests and tools: what the clause space looks like from where they stand.
+pub fn candidates(w: &World, p: PersonId, jur: JurId) -> Vec<Proposal> {
+    if jur.ix() >= w.polity.jurisdictions.len() || p.ix() >= w.persons.len() { return Vec::new(); }
+    let care = care_set(w, p);
+    let mut g = Gen::new(w, p, jur);
+    g.levies();
+    g.spends();
+    g.rules();
+    g.land();
+    g.plans();
+    g.amendments();
+    g.repeals();
+    g.constitution(&care);
+    g.out.into_iter().map(|c| c.pr).collect()
+}
+
 /// The search down to the few drafts worth weighing properly: promising past the bother, valid, not lately weighed.
 fn finalists(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bool, care: &[(PersonId, f32)]) -> Vec<Proposal> {
     let day = w.day();

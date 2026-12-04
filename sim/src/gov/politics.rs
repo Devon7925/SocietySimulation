@@ -51,7 +51,7 @@ mod parties;
 mod unrest;
 mod voters;
 
-pub use draft::{draft_for, platform, survey};
+pub use draft::{candidates, draft_for, platform, survey};
 pub use unrest::{opposed_statutes, protest_against};
 pub use voters::{care_set, reading};
 

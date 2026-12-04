@@ -79,8 +79,9 @@ pub fn office_worth(w: &World, p: PersonId, seat: SeatRef) -> f32 {
     let (ordinary, constitutional) = seat_legislates(w, &info);
     let mut worth = worth_base(w, p, &info);
     if ordinary || constitutional {
-        // What they would do with it: as last reckoned, or reckoned now.
-        let v = match kept(w, p, info.jur) { Some(pl) => pl.value, None => draft::platform(w, p, info.jur, ordinary, constitutional).map(|(_, v)| v).unwrap_or(0.0) };
+        // What they would do with it, as last reckoned (`will_stand` reckons it, within a daily budget; a full
+        // search here would make a walk over the eligible cost a search each).
+        let v = kept(w, p, info.jur).map(|pl| pl.value).unwrap_or(0.0);
         worth += (PLATFORM_WEIGHT * v).clamp(0.0, PLATFORM_CAP);
     }
     worth

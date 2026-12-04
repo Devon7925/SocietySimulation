@@ -265,6 +265,34 @@ fn will_stand_weighs_the_seat() {
     assert!(mean(&standing, Pref::Esteem) - mean(&standing, Pref::Leisure) > mean(&rest, Pref::Esteem) - mean(&rest, Pref::Leisure));
 }
 
+/// The search covers the clause space this world allows, and what it drafts is law that could be enacted.
+#[test]
+fn the_search_covers_the_clause_space_and_drafts_valid_law() {
+    let (w, members) = council_town(15);
+    let all = politics::survey(&w, members[1], TOWN);
+    let mut kinds: Vec<&str> = all.iter().flat_map(|p| p.statute.clauses.iter().map(|c| c.kind())).collect();
+    kinds.sort();
+    kinds.dedup();
+    println!("{} drafts kept of kinds {kinds:?}", all.len());
+    // Everything generated, before the screen: every kind of clause politics writes, and all of it valid.
+    let mut bad = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for pr in politics::candidates(&w, members[1], TOWN) {
+        for c in &pr.statute.clauses { let k = c.kind().to_string(); if !seen.contains(&k) { seen.push(k); } }
+        if pr.kind == BillKind::Enact {
+            let e = society::law::validate(&w, &pr.statute);
+            if !e.is_empty() { bad.push(format!("{}: {e:?}", pr.statute.title)); }
+        }
+    }
+    seen.sort();
+    println!("generated kinds {seen:?}; {} invalid", bad.len());
+    for b in bad.iter().take(20) { println!("  {b}"); }
+    for k in ["levy", "transfer", "subsidy", "price", "conduct", "status", "event", "research", "agency", "zone", "districts", "plan", "repeal", "office", "body", "procedure"] {
+        assert!(seen.iter().any(|s| s == k), "the search writes {k} clauses: {seen:?}");
+    }
+    assert!(bad.is_empty(), "drafts must be valid law: {bad:#?}");
+}
+
 /// Where the time goes (run with --ignored --nocapture).
 #[test]
 #[ignore]
