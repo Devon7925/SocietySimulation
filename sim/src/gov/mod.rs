@@ -50,6 +50,11 @@ use crate::types::*;
 use crate::{forecast, law};
 use serde::{Deserialize, Serialize};
 
+pub mod procedure;
+pub mod review;
+pub mod select;
+pub mod tally;
+
 /// An office or a body: something a person can be seated in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "id", rename_all = "snake_case")]
@@ -128,7 +133,80 @@ pub struct GovState {
     /// Who last held each office that now stands vacant (for inheritance and co-optation).
     pub last_holders: Vec<(OfficeId, Actor)>,
     pub unrest: Unrest,
+    /// Elections called and not yet counted.
+    pub elections: Vec<select::Election>,
+    pub next_election: u32,
+    /// Some poll (an election or a vote of the people) is open today.
+    pub polls_today: bool,
+    /// The earliest slot at which a poll, a sitting, a hearing or an awaited assent falls due (`on_slot` does
+    /// nothing before it).
+    pub next_due: u32,
+    /// Seats nobody would take, not looked at again until the day given (seat, group, day).
+    pub retry: Vec<(SeatRef, u8, i32)>,
+    /// Nominees a body refused its consent to lately (seat, nominee, day): not named again for a while.
+    pub rejected: Vec<(SeatRef, PersonId, i32)>,
+    /// Nominees waiting on a body's consent.
+    pub confirmations: Vec<select::Confirmation>,
+    /// Bills in progress: where they stand beyond `Bill::step`.
+    pub bills: Vec<procedure::BillMeta>,
+    /// Bodies sent to an early election, and the polling day until which they do not sit.
+    pub dissolved: Vec<(BodyId, i32)>,
+    /// Bodies sitting today, and the slot each rises.
+    pub sittings: Vec<(BodyId, u32)>,
+    /// Challenges to statutes waiting to be heard, and courts sitting today.
+    pub challenges: Vec<review::Challenge>,
+    pub hearings: Vec<review::Hearing>,
+    /// Stand-ins for the deciding functions of `politics` (tests, and any caller that wants to steer people's
+    /// minds). Not saved.
+    #[serde(skip)]
+    pub minds: Minds,
 }
+
+/// Stand-ins for the deciding functions of `politics`: where one is set it is asked instead. Institutions never
+/// decide a person's view themselves; they ask `politics` (or this).
+#[derive(Clone, Copy, Default)]
+pub struct Minds {
+    pub will_stand: Option<fn(&mut World, PersonId, SeatRef) -> bool>,
+    pub rate_candidate: Option<fn(&mut World, PersonId, PersonId, bool) -> f32>,
+    pub rate_list: Option<fn(&mut World, PersonId, PartyId) -> f32>,
+    pub bill_lean: Option<fn(&mut World, PersonId, BillId) -> f32>,
+    /// Would `follower` take up arms behind `commander`?
+    pub follows: Option<fn(&World, PersonId, PersonId) -> bool>,
+}
+impl std::fmt::Debug for Minds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Minds").field("will_stand", &self.will_stand.is_some()).field("rate_candidate", &self.rate_candidate.is_some()).field("rate_list", &self.rate_list.is_some()).field("bill_lean", &self.bill_lean.is_some()).field("follows", &self.follows.is_some()).finish()
+    }
+}
+
+/// Would `p` stand for this seat? The player decides for the person they live as (`Overrides::stand`, by the
+/// seat's name); everyone else, `politics::will_stand`.
+pub(crate) fn stands(w: &mut World, p: PersonId, seat: SeatRef) -> bool {
+    if w.polity.player.possessing == Some(p) {
+        let name = match seat { SeatRef::Office(o) => w.polity.office(o).def.name.clone(), SeatRef::Body(b) => w.polity.body(b).def.name.clone() };
+        return w.polity.player.overrides.stand.iter().any(|(n, v)| *v && n.eq_ignore_ascii_case(&name));
+    }
+    match w.gov.minds.will_stand { Some(f) => f(w, p, seat), None => politics::will_stand(w, p, seat) }
+}
+pub(crate) fn rates(w: &mut World, voter: PersonId, cand: PersonId, sitting: bool) -> f32 {
+    match w.gov.minds.rate_candidate { Some(f) => f(w, voter, cand, sitting), None => politics::rate_candidate(w, voter, cand, sitting) }
+}
+pub(crate) fn rates_list(w: &mut World, voter: PersonId, party: PartyId) -> f32 {
+    match w.gov.minds.rate_list { Some(f) => f(w, voter, party), None => politics::rate_list(w, voter, party) }
+}
+pub(crate) fn leans(w: &mut World, p: PersonId, bill: BillId) -> f32 {
+    match w.gov.minds.bill_lean { Some(f) => f(w, p, bill), None => politics::bill_lean(w, p, bill) }
+}
+/// Would `follower` follow `commander` against the government? `politics` has no such function yet; until it
+/// does, a follower goes with a commander they think well of (`decide::regard`).
+pub(crate) fn follows(w: &World, follower: PersonId, commander: PersonId) -> bool {
+    match w.gov.minds.follows { Some(f) => f(w, follower, commander), None => crate::decide::regard(w, follower, commander) > 0.0 }
+}
+/// A name for the chronicle.
+pub(crate) fn actor_name(w: &World, a: Actor) -> String {
+    match a { Actor::Player => "the player".to_string(), Actor::Person(p) => w.get_person(p).map(|x| x.full_name()).unwrap_or_else(|| "someone".to_string()) }
+}
+pub(crate) fn actor_persons(a: Actor) -> Vec<PersonId> { match a { Actor::Person(p) => vec![p], Actor::Player => Vec::new() } }
 
 /// Per-person civic state (party, candidacies, protest and revolt intentions). Extend freely.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -190,11 +268,26 @@ pub fn apply_office(w: &mut World, jur: JurId, def: &OfficeDef, source: Option<S
 /// members whose seats still exist. REAL (the record only).
 pub fn apply_body(w: &mut World, jur: JurId, def: &BodyDef, source: Option<StatuteId>) -> BodyId {
     if let Some(i) = w.polity.bodies.iter().position(|b| !b.abolished && b.jur == jur && b.def.name.eq_ignore_ascii_case(def.name.trim())) {
+        let id = BodyId(i as u32);
         w.polity.bodies[i].def = def.clone();
-        return BodyId(i as u32);
+        // Members of groups that no longer exist, or beyond a group's new size, lose their seats (the latest seated first).
+        let groups = def.seat_groups();
+        let mut gone: Vec<Actor> = Vec::new();
+        for (g, group) in groups.iter().enumerate() {
+            let mut mine: Vec<Seat> = w.polity.bodies[i].seats.iter().filter(|s| s.group as usize == g).copied().collect();
+            mine.sort_by_key(|s| std::cmp::Reverse(s.since_day));
+            let over = mine.len().saturating_sub(group.seats as usize);
+            gone.extend(mine.iter().take(over).map(|s| s.member));
+        }
+        gone.extend(w.polity.bodies[i].seats.iter().filter(|s| s.group as usize >= groups.len()).map(|s| s.member));
+        for m in gone { select::remove_seat(w, id, m, "the seat was done away with"); }
+        select::reapportion(w, id);
+        w.gov.elections.retain(|e| !(e.seat == SeatRef::Body(id) && e.phase == select::Phase::Nominations));
+        return id;
     }
     let id = BodyId(w.polity.bodies.len() as u32);
     w.polity.bodies.push(Body { id, jur, def: def.clone(), seats: Vec::new(), term_ends: None, abolished: false, created_by: source, apportion: Vec::new(), apportioned_day: w.day(), served: Vec::new() });
+    select::reapportion(w, id);
     id
 }
 
@@ -202,27 +295,39 @@ pub fn apply_body(w: &mut World, jur: JurId, def: &BodyDef, source: Option<Statu
 pub fn apply_procedure(w: &mut World, jur: JurId, def: &ProcedureDef) {
     let Some(j) = w.polity.jurisdictions.get_mut(jur.ix()) else { return };
     if def.constitutional { j.amend = def.clone(); } else { j.procedure = def.clone(); }
+    // Bills on their way under the old procedure begin again under the new.
+    procedure::restart_bills(w, jur, def.constitutional);
 }
 
 /// Abolish an office, body or party by name (searching `jur` and its ancestors). Holders lose their seats. True
 /// if one was found. (Units and agencies by that name are `enforce::disband` / `public::dissolve_agency`: `law`
 /// calls all three for an `Abolish` clause.) REAL.
 pub fn abolish(w: &mut World, jur: JurId, name: &str) -> bool {
-    if let Some(o) = w.polity.office_by_name(jur, name) {
-        if let Some(h) = w.polity.office(o).holder { w.gov.last_holders.push((o, h)); }
-        let off = w.polity.office_mut(o);
-        off.abolished = true;
-        off.holder = None;
-        return true;
-    }
-    if let Some(b) = w.polity.body_by_name(jur, name) {
-        let body = w.polity.body_mut(b);
-        body.abolished = true;
-        body.seats.clear();
-        return true;
-    }
+    if let Some(o) = w.polity.office_by_name(jur, name) { end_office(w, o); return true; }
+    if let Some(b) = w.polity.body_by_name(jur, name) { end_body(w, b); return true; }
     if let Some(p) = w.polity.party_by_name(name) { dissolve_party(w, p); return true; }
     false
+}
+
+fn end_office(w: &mut World, o: OfficeId) {
+    if w.polity.office(o).holder.is_some() { seat(w, o, None, "the office was abolished"); }
+    w.polity.office_mut(o).abolished = true;
+    select::cancel_elections(w, SeatRef::Office(o));
+    procedure::drop_removals(w, SeatRef::Office(o));
+}
+fn end_body(w: &mut World, b: BodyId) {
+    let members: Vec<Actor> = w.polity.body(b).members().collect();
+    for m in members { select::remove_seat(w, b, m, ""); }
+    let name = w.polity.body(b).def.name.clone();
+    let body = w.polity.body_mut(b);
+    body.abolished = true;
+    body.seats.clear();
+    body.term_ends = None;
+    select::cancel_elections(w, SeatRef::Body(b));
+    procedure::drop_removals(w, SeatRef::Body(b));
+    w.gov.dissolved.retain(|(x, _)| *x != b);
+    w.gov.sittings.retain(|(x, _)| *x != b);
+    w.chronicle("politics", format!("The {name} is no more."));
 }
 
 /// Put someone in an office (or vacate it with None). `how` is for the chronicle: "elected", "appointed",
@@ -249,8 +354,25 @@ pub fn seat(w: &mut World, office: OfficeId, holder: Option<Actor>, how: &str) {
 
 /// District lines under `under` have been redrawn (called by `law::redistrict`). Bodies with seats returned by
 /// those districts keep their sitting members until their next election, which is held on the new lines;
-/// apportionments are reckoned again. STUB.
-pub fn districts_redrawn(_w: &mut World, _under: JurId) {}
+/// apportionments are reckoned again. The offices and bodies of districts that are no more go with them. REAL.
+pub fn districts_redrawn(w: &mut World, under: JurId) {
+    let gone = |w: &World, j: JurId| w.polity.jurisdictions.get(j.ix()).is_none_or(|x| x.dissolved);
+    let offices: Vec<OfficeId> = w.polity.offices.iter().filter(|o| !o.abolished && gone(w, o.jur)).map(|o| o.id).collect();
+    for o in offices { end_office(w, o); }
+    let bodies: Vec<BodyId> = w.polity.bodies.iter().filter(|b| !b.abolished && gone(w, b.jur)).map(|b| b.id).collect();
+    for b in bodies { end_body(w, b); }
+    // Bodies returned by districts under the lines redrawn: seats are shared out again, and elections called but not
+    // yet polled are called again on the new lines (next morning).
+    let by_district = |b: &Body| b.def.seat_groups().iter().any(|g| !matches!(g.constituency, Constituency::AtLarge));
+    let live: Vec<BodyId> = w.polity.bodies.iter().filter(|b| !b.abolished && by_district(b) && (w.polity.within(b.jur, under) || w.polity.within(under, b.jur))).map(|b| b.id).collect();
+    for b in &live { select::reapportion(w, *b); }
+    // An office chosen by a college of districts counts its districts afresh when next it is called.
+    let drop: Vec<u32> = w.gov.elections.iter().filter(|e| match e.seat {
+        SeatRef::Body(b) => live.contains(&b) && (e.phase == select::Phase::Nominations || e.district.is_some_and(|d| gone(w, d))),
+        SeatRef::Office(_) => e.college.is_some() && e.phase == select::Phase::Nominations && e.areas.iter().any(|d| gone(w, *d)),
+    }).map(|e| e.id).collect();
+    w.gov.elections.retain(|e| !drop.contains(&e.id));
+}
 
 // ------------------------------------------------------------ parties
 
@@ -331,9 +453,10 @@ pub fn matter_covers(m: &Matter, c: &Clause) -> bool {
 /// any veto and its overrides. Gives the statute its id, commissions a forecast for it (`forecast::request`,
 /// kept with `forecast::store` when it arrives so that `life::form_opinions` can read it), and has `life`
 /// form first opinions. Err explains why it cannot be introduced.
-/// REAL for decrees; STUB otherwise (the bill is recorded and waits: no step is ever opened).
+/// REAL.
 pub fn introduce(w: &mut World, mut s: Statute, sponsor: Actor, kind: BillKind, target: Option<StatuteId>) -> Result<BillId, String> {
     if w.is_fork() { return Err("no bills are introduced inside a forecast".into()); }
+    if kind == BillKind::Remove { return Err("a removal is moved with move_removal, naming the seat".into()); }
     s.jur = w.polity.jur_by_name(&s.jurisdiction).ok_or_else(|| format!("there is no jurisdiction called \"{}\"", s.jurisdiction))?;
     let constitutional = s.is_constitutional();
     if !can_propose(w, sponsor, s.jur, constitutional) { return Err(format!("you have no right to propose {} in {}", if constitutional { "changes to the constitution" } else { "laws" }, w.polity.jur_name(s.jur))); }
@@ -344,28 +467,58 @@ pub fn introduce(w: &mut World, mut s: Statute, sponsor: Actor, kind: BillKind, 
     let id = BillId(w.polity.next_bill.max(1));
     w.polity.next_bill = id.0 + 1;
     let mut bill = Bill { id, kind, statute: s.clone(), target, sponsor, jur: s.jur, constitutional, step: 0, state: BillState::Queued, introduced_day: w.day(), history: Vec::new(), forecast: None };
-    if may_decree(w, sponsor, &s) && kind != BillKind::Remove {
+    if may_decree(w, sponsor, &s) {
         match kind {
             BillKind::Enact => { law::enact(w, s, "decree"); }
             _ => { if let Some(t) = target { law::repeal(w, t, "decree"); } }
         }
         bill.state = BillState::Passed;
         bill.history.push("Decreed.".to_string());
-    } else {
-        bill.history.push("Introduced.".to_string());
+        w.polity.bills.push(bill);
+        return Ok(id);
     }
+    if procedure::effective_procedure(w, s.jur, constitutional).is_none() { return Err(format!("there is no way to make laws in {}", w.polity.jur_name(s.jur))); }
+    bill.history.push("Introduced.".to_string());
     w.polity.bills.push(bill);
+    // One whose only right to propose is an initiative must first find enough who would sign it.
+    let (by_seat, initiative) = {
+        let j = w.polity.jur(s.jur);
+        let proc = if constitutional { &j.amend } else { &j.procedure };
+        let seat = proc.proposers.iter().any(|p| match p {
+            Proposer::Office { name } => w.polity.office_by_name(s.jur, name).is_some_and(|o| w.polity.office(o).holder == Some(sponsor)),
+            Proposer::Body { name } => w.polity.body_by_name(s.jur, name).is_some_and(|b| w.polity.body(b).has_member(sponsor)),
+            Proposer::Initiative { .. } => false,
+        });
+        let init = proc.proposers.iter().find_map(|p| match p { Proposer::Initiative { franchise, signatures } => Some((franchise.clone(), *signatures)), _ => None });
+        (seat, init)
+    };
+    if let (false, Some((franchise, share))) = (by_seat, initiative) {
+        if let Err(e) = procedure::signatures(w, id, &franchise, share) {
+            w.polity.bills.retain(|b| b.id != id);
+            return Err(e);
+        }
+        if let Some(b) = w.polity.bills.iter_mut().find(|b| b.id == id) { b.history.push("Enough signed it to put it forward.".to_string()); }
+    }
+    procedure::begin(w, id, None);
+    recompute_due(w);
     Ok(id)
 }
 
 /// The player (or the person they are playing) answers a pending assent / veto decision. STUB: nothing is pending.
-pub fn player_assent(_w: &mut World, _bill: BillId, _approve: bool) -> Result<(), String> { Err("no bill is waiting on you".into()) }
-/// Is `p` entitled to vote in the step this bill is at? STUB: no.
-pub fn may_vote(_w: &World, _p: PersonId, _bill: BillId) -> bool { false }
+pub fn player_assent(w: &mut World, bill: BillId, approve: bool) -> Result<(), String> {
+    procedure::player_assent(w, bill, approve)?;
+    recompute_due(w);
+    Ok(())
+}
+/// Is `p` entitled to vote in the step this bill is at? REAL.
+pub fn may_vote(w: &World, p: PersonId, bill: BillId) -> bool { procedure::may_vote(w, p, bill) }
 /// Is there anything open today that `p` may vote on (bills or elections) and has not yet? `life` asks when
 /// planning a person's day; if so it walks them to where the poll is held (`poll_place`) with `Activity::Vote`
-/// and calls `cast_ballots` on arrival. STUB: no.
-pub fn has_ballot(_w: &World, _p: PersonId) -> bool { false }
+/// and calls `cast_ballots` on arrival. REAL: cheap when no poll is open today.
+pub fn has_ballot(w: &World, p: PersonId) -> bool {
+    if !w.gov.polls_today { return false; }
+    select::has_ballot(w, p) || procedure::has_ballot(w, p)
+}
 /// Where ballots are cast in a jurisdiction: a hall of the landmark type that it (or the town) owns; failing
 /// one, the town's heart. REAL.
 pub fn poll_place(w: &World, jur: JurId) -> PlaceId {
@@ -374,20 +527,32 @@ pub fn poll_place(w: &World, jur: JurId) -> PlaceId {
 }
 /// Record the ballots `p` is entitled to cast, in person at the poll (called by `life` when someone arrives to
 /// vote): one for each open bill step they may vote in, one for each seat group of each open election whose roll
-/// they are on - by their own opinions and forecasts, or the player's overrides if the player is living as them. STUB.
-pub fn cast_ballots(_w: &mut World, _p: PersonId) {}
+/// they are on - by their own opinions and forecasts, or the player's overrides if the player is living as them. REAL.
+pub fn cast_ballots(w: &mut World, p: PersonId) {
+    if !w.gov.polls_today || p.ix() >= w.persons.len() { return; }
+    select::cast(w, p);
+    procedure::cast(w, p);
+}
 /// Where and until when a person's seat requires them now (a body sitting, a hearing): `life` sends them with
-/// `Activity::Attend`. STUB: nowhere.
-pub fn summons(_w: &World, _p: PersonId) -> Option<(PlaceId, u32)> { None }
+/// `Activity::Attend`. REAL: cheap when nothing sits today.
+pub fn summons(w: &World, p: PersonId) -> Option<(PlaceId, u32)> {
+    if w.gov.sittings.is_empty() && w.gov.hearings.is_empty() { return None; }
+    procedure::summons(w, p)
+}
 
 /// Move to remove whoever holds a seat (for a body, the named member), by the steps its definition gives
 /// (`OfficeDef::removal` / `BodyDef::removal`). The mover must be among `removal_by`. Runs as a bill of kind
 /// `Remove`; if every step passes, the seat is vacated (`seat(.., None, "removed")`) and its selection runs
-/// again. STUB: refuses.
-pub fn move_removal(_w: &mut World, _mover: Actor, _target: SeatRef, _member: Option<Actor>) -> Result<BillId, String> { Err("removals are not yet heard here".into()) }
+/// again. REAL.
+pub fn move_removal(w: &mut World, mover: Actor, target: SeatRef, member: Option<Actor>) -> Result<BillId, String> {
+    let id = procedure::move_removal(w, mover, target, member)?;
+    recompute_due(w);
+    Ok(id)
+}
 
-/// The holder of an office that `may_dissolve` a body sends it to an early election. STUB: refuses.
-pub fn dissolve(_w: &mut World, _by: Actor, _body: BodyId) -> Result<(), String> { Err("no body can yet be dissolved here".into()) }
+/// The holder of an office that `may_dissolve` a body sends it to an early election: every seat's term ends on a
+/// polling day a few days off, and the body does not sit meanwhile. REAL.
+pub fn dissolve(w: &mut World, by: Actor, body: BodyId) -> Result<(), String> { procedure::dissolve(w, by, body) }
 
 // ------------------------------------------------------------ judicial review
 
@@ -396,15 +561,15 @@ pub fn dissolve(_w: &mut World, _by: Actor, _body: BodyId) -> Result<(), String>
 /// thrown out at once) and it is worth it to them (`decide::would_challenge`: what the statute costs them,
 /// against the cost and bother of the suit). Called by this module's morning for a few of those a statute bears
 /// on hardest (`law::lived_impact`), never for everyone. True if a challenge was lodged; it is heard by
-/// `hear_challenge` at the court's next sitting. STUB: nobody sues.
-pub fn bring_challenge(_w: &mut World, _challenger: PersonId, _sid: StatuteId) -> bool { false }
+/// `hear_challenge` at the court's next sitting. A filing fee goes to the court's treasury. REAL.
+pub fn bring_challenge(w: &mut World, challenger: PersonId, sid: StatuteId) -> bool { review::bring_challenge(w, challenger, sid) }
 
 /// The reviewing court of `jur` hears a challenge to a statute. For each way it offends (`law::offends`), each
 /// judge who sits decides whether to strike (`decide::would_strike`: their own view of the statute, how bound
 /// they feel by the constitution, what the power that appoints or may remove them might do; and they may be
 /// bought: `enforce::offer_bribe`); a clause is struck if most of them would (`law::strike`). None if `jur` has no
-/// court that may review. STUB: none.
-pub fn hear_challenge(_w: &mut World, _jur: JurId, _sid: StatuteId) -> Option<Ruling> { None }
+/// court that may review. The challenger and the statute's sponsor may each try to buy judges. REAL.
+pub fn hear_challenge(w: &mut World, jur: JurId, sid: StatuteId) -> Option<Ruling> { review::hear_challenge(w, jur, sid) }
 
 // ------------------------------------------------------------ what people make of their government
 // Lives in `politics.rs` (its own engineer): alignment, office_worth, grievance, grudges, wants_to_protest, and
@@ -416,8 +581,8 @@ pub use politics::{alignment, grievance, grudges, office_worth, wants_to_protest
 
 /// Seats waiting on the player to fill. REAL.
 pub fn pending_appointments(w: &World) -> &[PendingAppointment] { &w.gov.appointments }
-/// The player names someone to a seat that is theirs to fill. STUB: refuses.
-pub fn player_appoint(_w: &mut World, _seat: SeatRef, _person: PersonId) -> Result<(), String> { Err("no seat is waiting on you".into()) }
+/// The player names someone to a seat that is theirs to fill (subject to any body's consent). REAL.
+pub fn player_appoint(w: &mut World, seat: SeatRef, person: PersonId) -> Result<(), String> { select::player_appoint(w, seat, person) }
 
 /// Start or stop living as a townsperson. Err if not allowed (the player holds office, the person is dead...). REAL (as v1).
 pub fn possess(w: &mut World, p: Option<PersonId>) -> Result<(), String> {
@@ -465,15 +630,40 @@ fn pay_salaries(w: &mut World) {
 /// Morning (not in forks): terms ending and selections due (elections called, lots drawn, appointments asked
 /// for, apportionments reckoned); salaries; sessions of bodies; bills advancing; forecasts commissioned
 /// yesterday read (`forecast::take`) and new ones commissioned; townspeople drafting; challenges lodged and
-/// heard. STUB: salaries only.
+/// heard. REAL.
 pub fn start_of_day(w: &mut World) {
     if w.is_fork() { return; }
     release_the_departed(w);
     pay_salaries(w);
+    select::morning(w);
+    procedure::morning(w);
+    review::morning(w);
     politics::morning(w);
+    procedure::prune(w);
+    recompute_due(w);
 }
-/// Every slot (not in forks): polls closing, assents falling due. Must cost nothing when nothing is due. STUB.
-pub fn on_slot(_w: &mut World) {}
+/// Every slot (not in forks): polls closing, sittings rising, hearings ending, assents falling due. Costs one
+/// comparison when nothing is due.
+pub fn on_slot(w: &mut World) {
+    if w.slot < w.gov.next_due || w.is_fork() { return; }
+    select::close_due(w);
+    procedure::close_due(w);
+    review::close_due(w);
+    recompute_due(w);
+}
+/// When `on_slot` next has anything to do, and whether any poll is still open today.
+fn recompute_due(w: &mut World) {
+    let now = w.slot;
+    let day = w.day();
+    let elections = w.gov.elections.iter().filter(|e| e.phase != select::Phase::Nominations && e.closes > 0).map(|e| e.closes);
+    let bills = w.polity.bills.iter().filter_map(|b| match b.state { BillState::Voting { closes, .. } => Some(closes), BillState::Assent { due, .. } => Some(due), _ => None });
+    let hearings = w.gov.hearings.iter().map(|h| h.closes);
+    let next = elections.chain(bills).chain(hearings).min().unwrap_or(u32::MAX);
+    let polls = w.gov.elections.iter().any(|e| e.phase != select::Phase::Nominations && e.poll_day == day && e.by_body.is_none() && e.closes > now)
+        || w.gov.bills.iter().any(|m| !m.roll.is_empty() && w.polity.bills.iter().any(|b| b.id == m.bill && matches!(b.state, BillState::Voting { closes, .. } if closes > now)));
+    w.gov.next_due = next;
+    w.gov.polls_today = polls;
+}
 /// Night (not in forks): protest and unrest tallies, uprisings and their outcome. STUB.
 pub fn end_of_day(w: &mut World) {
     if w.is_fork() { return; }
