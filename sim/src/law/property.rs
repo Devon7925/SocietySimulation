@@ -222,6 +222,8 @@ pub fn execute_transfer(w: &mut World, sid: StatuteId, what: Holding, select: &s
                     if got + 1e-3 < price { continue; }
                 }
                 economy::set_owners(w, firm, kind, shares.clone());
+                // Taken by the state, it carries on as an agency: its lines, its hands, its payroll funded.
+                if let FirmKind::Agency(j) = kind { let def = crate::public::mandate_of(w, firm); crate::public::adopt_firm(w, j, firm, &def, Some(sid)); }
                 let new = match (kind, shares.first()) { (FirmKind::Agency(j), _) => Owner::State(j), (_, Some((o, _))) => *o, _ => Owner::Firm(firm) };
                 out.firms_moved.push((firm, new));
                 if let Owner::Household(h) = new {
