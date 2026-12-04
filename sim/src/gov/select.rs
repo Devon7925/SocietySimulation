@@ -345,11 +345,17 @@ pub(super) fn group_size(w: &World, body: BodyId, g: u8) -> u32 { constituencies
 
 pub(super) fn morning(w: &mut World) {
     departures(w);
+    crate::engine::probe("gov: select departures");
     review_offices(w);
+    crate::engine::probe("gov: select review_offices");
     review_bodies(w);
+    crate::engine::probe("gov: select review_bodies");
     confirmations(w);
+    crate::engine::probe("gov: select confirmations");
     polls_morning(w);
+    crate::engine::probe("gov: select polls_morning");
     coups(w);
+    crate::engine::probe("gov: select coups");
     let day = w.day();
     w.gov.retry.retain(|(_, _, until)| *until > day);
     w.gov.rejected.retain(|(_, _, d)| *d + 28 > day);

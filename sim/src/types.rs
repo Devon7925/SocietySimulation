@@ -886,6 +886,11 @@ pub struct World {
     // reckoned afresh. Not saved.
     #[serde(skip)]
     pub place_road: Vec<f32>,
+    // law: for each person, how many of their remembered wishes, from the first, are known to be worth something
+    // (`law::conduct::remember` forgets the first worth nothing when the list is full, and need not look again
+    // where it has looked). Nought is always safe. Not saved.
+    #[serde(skip)]
+    pub wish_clean: Vec<u8>,
 }
 
 fn minus_one() -> i32 { -1 }
@@ -912,7 +917,7 @@ impl World {
             stats, history: Vec::new(), chronicle: Vec::new(), day_begun: -1,
             econ: Default::default(), housing: Default::default(), public: Default::default(), law: Default::default(), enforce: Default::default(), gov: Default::default(),
             life: Default::default(), demo: Default::default(), research: Default::default(), forecast: Default::default(),
-            politics: Default::default(), here_ix: Vec::new(), place_road: Vec::new(),
+            politics: Default::default(), here_ix: Vec::new(), place_road: Vec::new(), wish_clean: Vec::new(),
         }
     }
     /// As `new`, with an empty codex (for tests of things that need no codex).

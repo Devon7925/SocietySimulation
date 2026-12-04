@@ -71,7 +71,8 @@ fn main() {
         Some("profile") => return profile(&args[1..]),
         Some("digest") => return digest(&args[1..]),
         Some("fcast") => return fcast(&args[1..]),
-        Some("sizes") => { println!("Person {} Mind {} Household {} Firm {} Place {} Building {}", std::mem::size_of::<Person>(), std::mem::size_of::<society::life::Mind>(), std::mem::size_of::<Household>(), std::mem::size_of::<society::firm::Firm>(), std::mem::size_of::<society::space::Place>(), std::mem::size_of::<society::space::Building>()); return; }
+        Some("clonecost") => return clonecost(&args[1..]),
+        Some("platforms") => return platforms(&args[1..]),
         _ => {}
     }
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
@@ -601,7 +602,10 @@ fn digest(args: &[String]) {
     if args.get(3).is_some_and(|a| a == "council") { self_government(&mut w); }
     for day in 1..=days {
         engine::run_days(&mut w, 1);
-        let text = serde_json::to_string(&w).expect("a world saves");
+        // (Forecasts lately read, while there are none, are left out: digests stay comparable with those taken
+        // before they were kept.)
+        let mut text = serde_json::to_string(&w).expect("a world saves");
+        if let Some(at) = text.find("\"forks_run\":") { if let Some(k) = text[at..].find(",\"recent\":[]") { text.replace_range(at + k..at + k + 12, ""); } }
         println!("day {day}: {:016x} ({} people, {} bytes)", fnv(&text), w.present().len(), text.len());
     }
 }
@@ -674,4 +678,54 @@ fn pearson(a: &[f32], b: &[f32]) -> f32 {
     for (x, y) in a.iter().zip(b) { let (dx, dy) = (*x as f64 - ma, *y as f64 - mb); sab += dx * dy; saa += dx * dx; sbb += dy * dy; }
     if saa <= 0.0 || sbb <= 0.0 { return 0.0; }
     (sab / (saa * sbb).sqrt()) as f32
+}
+
+/// `run clonecost [seed] [population] [days]`: what copying the world costs, and which parts of it.
+fn clonecost(args: &[String]) {
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population, days) = (arg(0, 1), arg(1, 10000) as u32, arg(2, 3) as u32);
+    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    engine::run_days(&mut w, days);
+    fn time<T: Clone>(name: &str, x: &T) { let t = Instant::now(); let y = x.clone(); let ms = t.elapsed().as_secs_f64() * 1000.0; drop(y); println!("{name:<14} {ms:8.2} ms"); }
+    time("world", &w);
+    time("persons", &w.persons);
+    time("households", &w.households);
+    time("firms", &w.firms);
+    time("places", &w.places);
+    time("buildings", &w.buildings);
+    time("parcels", &w.parcels);
+    time("map", &w.map);
+    time("statutes", &w.statutes);
+    time("chronicle", &w.chronicle);
+    time("history", &w.history);
+    time("codex", &w.codex);
+    time("life", &w.life);
+    time("forecast", &w.forecast);
+    let wishes: usize = w.persons.iter().map(|p| p.wishes.len()).sum();
+    let diary: usize = w.persons.iter().map(|p| p.diary.len()).sum();
+    let menu: usize = w.persons.iter().map(|p| p.mind.menu.len()).sum();
+    println!("wishes {wishes}, diary entries {diary}, menu entries {menu}");
+    let ps: Vec<Vec<society::statute::Wish>> = w.persons.iter().map(|p| p.wishes.clone()).collect();
+    time("wishes", &ps);
+}
+
+/// `run platforms [seed] [population] [warm days] [n]`: a self-governing town lives `warm` days, then `n` adults'
+/// platforms (the draft search a would-be candidate makes) are reckoned, each timed.
+fn platforms(args: &[String]) {
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population, warm, n) = (arg(0, 1), arg(1, 10000) as u32, arg(2, 2) as u32, arg(3, 12) as usize);
+    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    self_government(&mut w);
+    engine::run_days(&mut w, warm);
+    let town = w.polity.town;
+    let day = w.day();
+    let adults: Vec<PersonId> = w.persons.iter().filter(|p| p.present && p.age_on(day) >= ADULT_AGE).map(|p| p.id).collect();
+    let t0 = Instant::now();
+    for k in 0..n.min(adults.len()) {
+        let p = adults[(k * 7919) % adults.len()];
+        let t = Instant::now();
+        let found = society::gov::politics::platform(&w, p, town, true, true);
+        println!("{:>6}: {:7.2} ms  {}", p.0, t.elapsed().as_secs_f64() * 1000.0, found.map(|(pr, v)| format!("{v:+.3} {}", pr.statute.title)).unwrap_or_default());
+    }
+    println!("{n} platforms in {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
 }
