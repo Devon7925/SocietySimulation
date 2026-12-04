@@ -1,0 +1,289 @@
+//! What happens as an activity begins (the service is bought, the goods come out of the larder, the law is asked,
+//! the stint is begun) and when it ends (the practice's yields and effects, the stint reported, the gig paid,
+//! company kept and friends made).
+use super::menu::hash01;
+use super::{errands, Intent};
+use crate::codex::{Company, Effect, GoodClass, Practice, Venue};
+use crate::law::Verdict;
+use crate::statute::{Act, Action};
+use crate::types::*;
+
+/// The longest a person works without looking up (a chance to break for a bite, or to see that the stint has
+/// been changed under them).
+const CHUNK: u32 = 16;
+
+/// The activity they have just begun came to nothing: they stand a moment and think again.
+fn fizzle(w: &mut World, p: PersonId, line: &str) {
+    let slot = w.slot;
+    let fork = w.is_fork();
+    let per = &mut w.persons[p.ix()];
+    per.activity = Activity::Idle;
+    per.mind.intent = Intent::None;
+    if !fork { per.doing = line.to_string(); }
+    w.wake_at(p, slot + 1);
+}
+
+/// They are about to do something the law may forbid: ask, and honour the verdict. True if it goes ahead.
+pub fn lawful(w: &mut World, p: PersonId, act: &Act) -> bool {
+    match crate::law::attempt(w, p, act) {
+        Verdict::Lawful | Verdict::Violated(_) => true,
+        Verdict::Refrained(sid) | Verdict::Stopped(sid) => {
+            let slot = w.slot;
+            w.persons[p.ix()].mind.barred = Some((sid, slot));
+            false
+        }
+    }
+}
+
+/// Called by `begin` for every activity begun: the part of it that happens at the outset.
+pub fn on_begin(w: &mut World, p: PersonId) {
+    let per = &w.persons[p.ix()];
+    let (activity, intent, loc) = (per.activity, per.mind.intent, per.loc);
+    match (activity, intent) {
+        (Activity::Practice(id), Intent::Practice { practice, firm, host, .. }) if id == practice => begin_practice(w, p, practice, firm, host, loc),
+        (Activity::Work(i), Intent::Work { firm }) => {
+            // Indices shift when an engagement ends: find this one by its firm.
+            let Some(j) = w.persons[p.ix()].jobs.iter().position(|e| e.firm == firm) else { return fizzle(w, p, "No longer engaged there") };
+            if j != i as usize { w.persons[p.ix()].activity = Activity::Work(j as u8); }
+            let e = w.persons[p.ix()].jobs[j];
+            let hours = w.persons[p.ix()].work.slots_today.iter().map(|(_, s)| *s as f32).sum::<f32>() / SLOTS_PER_HOUR as f32;
+            let act = Act::new(Action::Work, loc, e.wage * 8.0).work(e.skill, e.wage, hours).firm(firm);
+            if !lawful(w, p, &act) { return fizzle(w, p, "Turned back from work"); }
+            if w.persons[p.ix()].mind.flags & super::plan::flag::WORK_NOTED == 0 {
+                w.persons[p.ix()].mind.flags |= super::plan::flag::WORK_NOTED;
+                super::voice::work_note(w, p, firm);
+            }
+        }
+        (Activity::Shop, Intent::Shop { firm, good, qty }) => errands::shop_at(w, p, firm, good, qty),
+        (Activity::Crime, Intent::Steal { from, good, value }) => errands::steal_now(w, p, from, good, value),
+        (Activity::Seek, Intent::Ask) => errands::ask(w, p),
+        (Activity::Gig(g), _) => {
+            let skill = w.gig(g).map(|x| x.skill).unwrap_or(w.codex.common);
+            let pay = w.gig(g).map(|x| x.pay).unwrap_or(0.0);
+            if !lawful(w, p, &Act::new(Action::Work, loc, pay).work(skill, pay, 0.0)) { return fizzle(w, p, "Turned back from the work"); }
+        }
+        (Activity::Vote, _) => {
+            crate::gov::cast_ballots(w, p);
+            let per = &mut w.persons[p.ix()];
+            per.trust = (per.trust + 0.01).min(1.0);
+            per.mind.flags |= super::plan::flag::VOTED;
+        }
+        (Activity::Protest, _) => w.persons[p.ix()].civic.protesting = true,
+        _ => {}
+    }
+}
+
+/// A practice begins where it is done: the law is asked, its service bought, its goods taken from the larder.
+fn begin_practice(w: &mut World, p: PersonId, practice: PracticeId, firm: Option<FirmId>, host: Option<PersonId>, loc: PlaceId) {
+    let pr = w.codex.practice(practice).clone();
+    let value = w.day_wage() * 0.1;
+    if !lawful(w, p, &Act::new(Action::Practise, loc, value).practice(practice)) {
+        w.persons[p.ix()].mind.blocked.push(practice);
+        super::voice::barred(w, p);
+        return fizzle(w, p, "Thinking better of it");
+    }
+    if let Some(h) = host {
+        // Entering another's home: the law may say who may visit where.
+        let act = Act::new(Action::Visit, loc, value).other(h);
+        if !lawful(w, p, &act) { w.persons[p.ix()].mind.blocked.push(practice); return fizzle(w, p, "Turning back at the door"); }
+    }
+    let hh = w.persons[p.ix()].household;
+    for (g, q) in &pr.inputs {
+        let class = w.codex.good(*g).class;
+        let price = crate::economy::market_price(w, *g);
+        if class == GoodClass::Service {
+            let Some(f) = firm else { return fizzle(w, p, "Nobody to serve them") };
+            if !errands::buy_service(w, p, f, *g) {
+                super::voice::turned_away(w, p, &pr);
+                // Not to be tried there again until the shortlist is drawn afresh.
+                w.persons[p.ix()].mind.menu.retain(|e| e.practice != practice);
+                return fizzle(w, p, "Turned away");
+            }
+        } else {
+            if !lawful(w, p, &Act::new(Action::Consume, loc, price * q).good(*g, price, *q).practice(practice)) {
+                w.persons[p.ix()].mind.blocked.push(practice);
+                super::voice::barred(w, p);
+                return fizzle(w, p, "Putting it back");
+            }
+            let took = crate::economy::take_stock(w, hh, *g, *q);
+            if took + 1e-4 < *q { return fizzle(w, p, "Finding the larder short"); }
+        }
+        // What a good does beyond the practice that uses it (a draught, a balm).
+        let effects = w.codex.good(*g).effects.clone();
+        for e in effects { super::dose(w, p, e); }
+    }
+}
+
+/// Whatever was being done has ended (or is being cut short, `cut`): reckon it.
+pub fn finish(w: &mut World, p: PersonId, cut: bool) {
+    let slot = w.slot;
+    let per = &w.persons[p.ix()];
+    let (activity, intent, began) = (per.activity, per.mind.intent, per.mind.began);
+    let done = slot.saturating_sub(began);
+    match activity {
+        Activity::Work(i) => {
+            if done > 0 {
+                crate::economy::work_done(w, p, i, done);
+                if w.life.standin { super::standin::pay_stint(w, p, i, done); }
+            }
+            let m = &mut w.persons[p.ix()].mind;
+            m.toil = m.toil.saturating_add(done as u16);
+        }
+        Activity::Gig(g) => {
+            let paid = crate::economy::gig_done(w, p, g, done);
+            w.persons[p.ix()].mind.gig = None;
+            let m = &mut w.persons[p.ix()].mind;
+            m.toil = m.toil.saturating_add(done as u16);
+            if paid > 0.0 { super::voice::gig_note(w, p, paid); }
+        }
+        Activity::Jailed | Activity::Corvee | Activity::Patrol => { let m = &mut w.persons[p.ix()].mind; m.toil = m.toil.saturating_add(done as u16); }
+        Activity::Practice(id) => {
+            if let Intent::Practice { practice, host, slots, .. } = intent {
+                if practice == id && done > 0 { end_practice(w, p, practice, host, done, slots as u32, cut); }
+            }
+            add_free(w, p, done);
+        }
+        Activity::Sleep => {
+            if intent == Intent::Sleep && done > 0 {
+                let rough = w.home_of(p).is_none_or(|h| h != w.persons[p.ix()].loc);
+                let per_slot = super::plan::rest_rate(w) * if rough { 0.6 } else { 0.85 * home_factor(w, w.persons[p.ix()].household, w.persons[p.ix()].loc) };
+                super::add_want(w, p, Want::Rest, per_slot * done as f32);
+                // Sleeping out of doors leaves one exposed, and the cold gets in.
+                if rough && w.places.get(w.persons[p.ix()].loc.ix()).is_some_and(|x| x.outdoor) {
+                    super::add_want(w, p, Want::Safety, -6.0);
+                    super::add_want(w, p, Want::Health, -0.5);
+                }
+            }
+        }
+        Activity::Seek => { if !cut { errands::seek_done(w, p, intent); } add_free(w, p, done); }
+        Activity::Shop | Activity::Idle | Activity::Crime => add_free(w, p, done),
+        _ => {}
+    }
+    w.persons[p.ix()].mind.intent = Intent::None;
+}
+
+fn add_free(w: &mut World, p: PersonId, done: u32) { let m = &mut w.persons[p.ix()].mind; m.free = m.free.saturating_add(done as u16); }
+
+/// How a home's quality scales what resting and taking one's ease there gives: about 1 for an ordinary home,
+/// less for a poor or crowded one, more for a good one; and the neighbourhood's pleasantness.
+pub fn home_factor(w: &World, hh: HouseholdId, place: PlaceId) -> f32 {
+    let q = crate::housing::home_quality(w, hh);
+    let amenity = crate::public::effect_at(w, place, crate::public::PlaceEffect::Amenity);
+    ((0.55 + 0.9 * q) * amenity.sqrt()).clamp(0.3, 1.6)
+}
+
+/// How much company a practice will give, as a multiple, by who is there: the household at home, the friend
+/// visited, a crowd at the venue.
+pub fn company_factor(w: &World, p: PersonId, pr: &Practice, place: PlaceId, host: Option<PersonId>, hh: HouseholdId) -> f32 {
+    let here = w.people_at(place);
+    match pr.company {
+        Company::Alone => 1.0,
+        Company::Household => {
+            // Bounded by who is in the house (a household and its guests).
+            let n = here.iter().take(16).filter(|o| **o != p && w.persons[o.ix()].household == hh).count();
+            if n == 0 { 0.35 } else { (0.9 + 0.1 * n as f32).min(1.3) }
+        }
+        Company::Friends => match host {
+            Some(h) => if w.persons.get(h.ix()).is_some_and(|x| x.loc == place) { 1.0 } else { 0.35 },
+            None => {
+                let me = &w.persons[p.ix()];
+                let friend = here.iter().take(24).any(|o| me.affinity(*o) > 0.1);
+                if friend { 1.0 } else { (0.4 + 0.1 * here.len().min(5) as f32).min(0.9) }
+            }
+        },
+        Company::Crowd => (0.35 + 0.65 * (here.len() as f32 / 6.0).min(1.0)).min(1.0),
+    }
+}
+
+/// A practice is done (or a long one cut short): its yields, its effects, what it teaches, the company kept.
+fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<PersonId>, done: u32, planned: u32, cut: bool) {
+    let pr = w.codex.practice(practice).clone();
+    let long = pr.slots >= 12;
+    if cut && !long { return; }
+    let share = if long { (done as f32 / pr.slots.max(1) as f32).min(planned.max(1) as f32 / pr.slots.max(1) as f32).min(1.0) } else { 1.0 };
+    let (loc, hh) = (w.persons[p.ix()].loc, w.persons[p.ix()].household);
+    let q_home = if pr.venue == Venue::Home { home_factor(w, hh, loc) } else { 1.0 };
+    let q_company = company_factor(w, p, &pr, loc, host, hh);
+    let liked = 0.85 + 0.3 * super::menu::liking(&w.persons[p.ix()].taste, &pr.taste);
+    for (want, y) in &pr.yields {
+        let mut y = *y * share;
+        if matches!(want, Want::Rest | Want::Comfort) { y *= q_home; }
+        if *want == Want::Company { y *= q_company; }
+        if matches!(want, Want::Diversion | Want::Company | Want::Comfort) { y *= liked; }
+        super::add_want(w, p, *want, y);
+    }
+    if !cut {
+        for e in &pr.effects { apply_effect(w, p, *e); }
+        if let Some((skill, days)) = pr.teaches {
+            let teaching = 1.0 + 0.25 * w.codex.level(crate::codex::Capability::Teaching) as f32;
+            super::learn(w, p, skill, days * teaching);
+        }
+    }
+    // What they have done lately, the pull of a vice, the custom kept.
+    let vice = super::menu::vice_of(w, &pr);
+    let slot = w.slot;
+    {
+        let m = &mut w.persons[p.ix()].mind;
+        if m.recent.len() >= 8 { m.recent.remove(0); }
+        m.recent.push((practice, slot));
+        if vice > 0.0 { m.habit = (m.habit + 0.15 * vice).min(1.5); }
+        if pr.rite { m.custom = (m.custom + 0.5).min(3.0); }
+    }
+    // Company kept: the friend visited is glad of it; among others, acquaintance grows.
+    if pr.company != Company::Alone {
+        if let Some(h) = host.filter(|h| w.persons.get(h.ix()).is_some_and(|x| x.loc == loc)) {
+            let gift: f32 = pr.yields.iter().filter(|(x, _)| *x == Want::Company).map(|(_, y)| *y).sum::<f32>() * 0.6;
+            super::add_want(w, h, Want::Company, gift);
+            befriend(w, p, h, 0.06);
+        } else if matches!(pr.company, Company::Friends | Company::Crowd) {
+            meet(w, p, loc);
+        }
+    }
+    if !w.is_fork() && !cut { super::voice::practice_note(w, p, &pr, host); }
+}
+
+/// An effect of a practice lands on the person who did it. `Heal` and the lasting effects go through `dose`;
+/// effects that work only on places do nothing to a person and are left to `public`.
+fn apply_effect(w: &mut World, p: PersonId, e: Effect) { super::dose(w, p, e); }
+
+fn befriend(w: &mut World, a: PersonId, b: PersonId, by: f32) {
+    if a == b { return; }
+    let (sa, sb) = (w.persons[a.ix()].prefs[Pref::Sociability], w.persons[b.ix()].prefs[Pref::Sociability]);
+    w.persons[a.ix()].befriend(b, by * (0.5 + sa));
+    w.persons[b.ix()].befriend(a, by * (0.5 + sb));
+}
+
+/// Among whoever is at a place, they fall in with one or two (chosen without walking the crowd).
+fn meet(w: &mut World, p: PersonId, place: PlaceId) {
+    let n = w.people_at(place).len();
+    if n < 2 { return; }
+    let hh = w.persons[p.ix()].household;
+    for k in 0..2u32 {
+        let i = (hash01(p.0, w.slot, k) * n as f32) as usize % n;
+        let o = w.people_at(place)[i];
+        if o == p || w.persons[o.ix()].household == hh { continue; }
+        let same_age = (w.age(o) - w.age(p)).abs() < 12.0;
+        befriend(w, p, o, if same_age { 0.03 } else { 0.015 });
+    }
+    // Friendships are a short list: the faintest are forgotten when it is long (tended weekly).
+}
+
+/// Set out for (or carry on at) a stint of engagement `job` that runs until `ends`. False if there is nowhere to
+/// go (the firm has no premises). Long stints are worked in chunks, so that there is a moment to eat.
+pub fn go_to_work(w: &mut World, p: PersonId, job: usize, ends: u32) -> bool {
+    let Some(e) = w.persons[p.ix()].jobs.get(job).copied() else { return false };
+    let Some(site) = w.firms.get(e.firm.ix()).and_then(|f| f.sites.first().copied()) else { return false };
+    let place = w.buildings[site.ix()].place;
+    let slot = w.slot;
+    let here = w.persons[p.ix()].loc == place;
+    // At the bench already, hungry, with something in the pocket: a bite first.
+    if here && errands::snack(w, p) { return true; }
+    let walk = w.travel_slots_for(p, w.persons[p.ix()].loc, place);
+    let left = ends.saturating_sub(slot + walk);
+    if left == 0 { return false; }
+    let slots = left.min(CHUNK);
+    w.persons[p.ix()].mind.intent = Intent::Work { firm: e.firm };
+    let doing = if w.is_fork() { String::new() } else { super::voice::work_line(w, p, &e) };
+    super::set_out(w, p, place, Plan { activity: Activity::Work(job as u8), slots, doing, arg: e.firm.0 as i64 });
+    true
+}
