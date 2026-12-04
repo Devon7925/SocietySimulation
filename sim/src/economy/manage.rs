@@ -253,6 +253,29 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
     f.set_price(g, posted);
 }
 
+// integration:
+/// An agency's places in crafts its mandate asks for and no line of its own works (`public` and `research` put
+/// them in `wanted`) are posted as openings like any other: on the customary working day, at the wage set for
+/// them (else the going wage in the craft); and a place that has stood empty two days running is open to a
+/// learner (`labour::qualifies`), as at any firm. Bounded by its crafts.
+fn mandate_openings(w: &mut World, firm: FirmId, lined: &[SkillId]) {
+    let crafts: Vec<SkillId> = w.firms[firm.ix()].wanted.iter().filter(|(s, n)| *n > 0 && !lined.contains(s)).map(|(s, _)| *s).collect();
+    if crafts.is_empty() { return; }
+    let (from, slots) = work_slots(w);
+    let mut days = Terms::ALL_DAYS;
+    for d in &w.codex.culture.rest_days { days &= !(1u8 << (*d as u32 % DAYS_PER_WEEK)); }
+    if days == 0 { days = Terms::ALL_DAYS; }
+    let tm = Terms::Standing { days, from, slots };
+    for s in crafts {
+        let wage = wage_for(w, &w.firms[firm.ix()], s);
+        let f = &mut w.firms[firm.ix()];
+        if f.wage_of(s).is_none() { f.set_wage(s, wage); }
+        if !f.ext.terms.iter().any(|(k, _)| *k == s) { f.ext.terms.push((s, tm)); }
+        let sb = f.ext.skill(s);
+        if sb.applied_yesterday == 0 { sb.unfilled = sb.unfilled.saturating_add(1); }
+    }
+}
+
 /// Taking on and letting go, craft by craft, and the wage offered. One more hand is wanted while what they would
 /// add to the takings (at the margin, as above) beats what they would cost - their wage, the payroll levy, and
 /// for a firm whose hands are hard to come by, what raising the wage to draw one more would add to the wages of
@@ -263,7 +286,10 @@ fn hire(w: &mut World, firm: FirmId) {
     let f = &w.firms[firm.ix()];
     let agency = f.is_agency();
     let coop = matches!(f.kind, FirmKind::Coop);
-    if f.lines.is_empty() || f.ext.suspended { if !agency { w.firms[firm.ix()].wanted.clear(); } return; }
+    if f.lines.is_empty() || f.ext.suspended {
+        if !agency { w.firms[firm.ix()].wanted.clear(); } else if !f.ext.suspended { mandate_openings(w, firm, &[]); }
+        return;
+    }
     // Crafts the lines need, with their stations and the best line in each.
     let lines = f.lines.clone();
     let mut crafts: Vec<(SkillId, u16, Line)> = Vec::new();
@@ -348,10 +374,12 @@ fn hire(w: &mut World, firm: FirmId) {
         f.set_wage(s, posted);
     }
     // Agencies keep the hands their mandate gives them (`public` sets `wanted` for crafts without lines).
+    let lined: Vec<SkillId> = lines.iter().map(|l| w.codex.recipe(l.recipe).labour[0].0).collect();
     let f = &mut w.firms[firm.ix()];
     if agency { for (s, n) in f.wanted.clone() { if !wanted.iter().any(|(k, _)| *k == s) && !terms.iter().any(|(k, _)| *k == s) { wanted.push((s, n)); } } }
     f.wanted = wanted;
     for (s, t) in terms { match f.ext.terms.iter_mut().find(|(k, _)| *k == s) { Some(e) => e.1 = t, None => f.ext.terms.push((s, t)) } }
+    if agency { mandate_openings(w, firm, &lined); }
     // A hand is let go when for a week they have not earned half their wage at the margin, and the firm is not
     // making money (a firm in profit keeps its people through a slack spell rather than lose them).
     let (losing, cash_short) = { let f = &w.firms[firm.ix()]; (f.avg_profit < 0.0, f.cash < f.ext.costs * 3.0) };

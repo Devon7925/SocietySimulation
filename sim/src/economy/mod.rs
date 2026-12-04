@@ -914,6 +914,28 @@ mod tests {
     use crate::testkit::*;
 
     #[test]
+    fn an_agency_posts_openings_for_its_mandates_crafts_and_takes_a_learner() {
+        use crate::statute::{AgencyDef, Task};
+        let (mut w, t) = tiny_world();
+        // Scholars of rootlore: a craft no line of the agency works.
+        let craft = w.codex.fields[0].scholars;
+        let def = AgencyDef { name: "Academy".into(), tasks: vec![Task::Research { subject: "rootlore".into() }], budget: 30.0, staff: 1, wage: 2.0, head: String::new(), eligibility: "is_adult".into() };
+        let firm = crate::public::found_agency(&mut w, TOWN, &def, None);
+        assert!(w.firm(firm).lines.is_empty() && w.firm(firm).wants(craft) > 0);
+        w.persons[t.idle.ix()].skills.retain(|(s, _)| *s != craft);
+        assert!(w.skill_of(t.idle, craft) < 0.25);
+        manage::plan(&mut w, firm);
+        let o = labour::opening_at(&w, firm, craft).expect("the place is posted like any other");
+        assert!(!labour::qualifies(&w, firm, t.idle, craft), "not yet open to a learner");
+        // Two days with nobody applying, and a learner may have it.
+        for _ in 0..2 { w.slot += SLOTS_PER_DAY; manage::plan(&mut w, firm); }
+        assert!(labour::qualifies(&w, firm, t.idle, craft));
+        assert!(labour::apply_for(&mut w, t.idle, &o) && w.person(t.idle).works_for(firm));
+        assert_eq!(w.firm(firm).wants(craft), 0);
+        assert!(check(&w).is_empty(), "{:?}", check(&w));
+    }
+
+    #[test]
     fn engagements_are_kept_on_both_sides() {
         let (mut w, t) = tiny_world();
         let common = w.codex.common;
