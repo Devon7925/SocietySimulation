@@ -29,13 +29,21 @@ pub struct Harm {
     pub walls_lost: f32,
     pub buildings_ruined: u32,
     pub deaths: u32,
+    /// What the dead would have earned over the next `LIFE_YEARS` years (a child at the going wage).
+    pub lives_lost: f32,
     pub fell_sick: u32,
     /// People dosed by a derangement.
     pub touched: u32,
 }
 impl Harm {
     /// All of it in coins, an hour of lost work at `wage`.
-    pub fn coins(&self, wage: f32) -> f32 { self.yield_lost + self.work_lost * wage + self.stock_lost + self.coin_lost + self.walls_lost }
+    pub fn coins(&self, wage: f32) -> f32 { self.yield_lost + self.work_lost * wage + self.stock_lost + self.coin_lost + self.walls_lost + self.lives_lost }
+    /// Add another tally to this one.
+    pub fn add(&mut self, o: &Harm) {
+        self.strikes += o.strikes; self.days += o.days; self.yield_lost += o.yield_lost; self.work_lost += o.work_lost; self.stock_lost += o.stock_lost;
+        self.coin_lost += o.coin_lost; self.walls_lost += o.walls_lost; self.buildings_ruined += o.buildings_ruined; self.deaths += o.deaths;
+        self.lives_lost += o.lives_lost; self.fell_sick += o.fell_sick; self.touched += o.touched;
+    }
 }
 
 /// How many days of the codex's reputation of a hazard a household's belief about how often it comes is worth, set
@@ -47,6 +55,19 @@ const RAIDERS_PER_ADULT: f32 = 0.5;
 const UNARMED: f32 = 0.05;
 const ARMED: f32 = 1.0;
 const WATCHMAN: f32 = 8.0;
+/// Of those a sickness lays low, the share it kills at full severity, before frailty and the town's healing.
+const FATALITY: f32 = 0.06;
+/// Years of what someone earned that a death is reckoned to lose (`Harm::lives_lost`).
+pub const LIFE_YEARS: f32 = 10.0;
+
+/// Someone dies of a hazard: through `demography::die`, tallied with what their life was worth in earnings.
+fn kill(w: &mut World, p: PersonId, hz: HazardId, def: &HazardDef) {
+    let scale = if w.is_adult(p) { crate::decide::daily_scale(w, p) } else { w.day_wage() * 0.5 };
+    crate::demography::die(w, p, &format!("the {}", def.name));
+    let x = harm_mut(w, hz);
+    x.deaths += 1;
+    x.lives_lost += scale * DAYS_PER_YEAR as f32 * LIFE_YEARS;
+}
 
 fn harm_mut(w: &mut World, h: HazardId) -> &mut Harm {
     if w.public.harm.len() < w.codex.hazards.len() { w.public.harm.resize(w.codex.hazards.len(), Harm::default()); }
@@ -178,7 +199,7 @@ pub fn begin(w: &mut World, hz: HazardId) {
     if def.kind == HazardKind::Ruin {
         let standing: Vec<BuildingId> = w.buildings.iter().filter(|b| b.standing).map(|b| b.id).collect();
         if let Some(b) = w.rng.pick(&standing).copied() { centre = w.places[w.buildings[b.ix()].place.ix()].pos; }
-        reach = w.rng.int(6, 20) as u16;
+        reach = w.rng.int(10, 30) as u16;
     }
     if def.kind == HazardKind::Incursion { if let Some(g) = w.rng.pick(&w.map.gates.clone()).copied() { centre = w.places[g.ix()].pos; } }
     w.public.strikes.push(Strike { hazard: hz, began: day, until: day + def.days.max(1) as i32 - 1, centre, reach, severity: def.severity });
@@ -230,6 +251,27 @@ fn blight_day(w: &mut World, s: &Strike, def: &HazardDef) {
         for (o, sh) in shares { if let Owner::Household(h) = o { feel(w, h, firm_lost * sh * 0.3); } }
     }
     harm_mut(w, s.hazard).yield_lost += lost;
+    // What is stored of what the struck land yields spoils too, as far as it is blunted where it is kept.
+    let days = def.days.max(1) as f32;
+    let struck: Vec<GoodId> = w.codex.recipes.iter().filter(|r| r.site.is_some_and(|(res, _)| def.strikes.contains(&res))).flat_map(|r| r.outputs.iter().map(|(g, _)| *g)).collect();
+    if struck.is_empty() { return; }
+    let mut spoiled = 0.0;
+    for h in 0..w.households.len() {
+        let hid = HouseholdId(h as u32);
+        if w.households[h].members.is_empty() { continue; }
+        let k = s.severity / days * shield_at(w, exposed_at(w, hid), s.hazard) * own_shield(w, hid, s.hazard);
+        let mut lost = 0.0;
+        for g in &struck { let q = w.households[h].has(*g) * k; lost += crate::economy::take_stock(w, hid, *g, q) * crate::economy::market_price(w, *g); }
+        feel(w, hid, lost);
+        spoiled += lost;
+    }
+    for f in 0..w.firms.len() {
+        if !w.firms[f].open { continue; }
+        let place = w.firms[f].sites.first().map(|b| w.buildings[b.ix()].place).unwrap_or(w.map.heart);
+        let k = s.severity / days * shield_at(w, place, s.hazard);
+        for g in &struck { let q = w.firms[f].has(*g) * k; spoiled += crate::economy::take_firm_stock(w, FirmId(f as u32), *g, q) * crate::economy::market_price(w, *g); }
+    }
+    harm_mut(w, s.hazard).stock_lost += spoiled;
 }
 
 /// Where a household is exposed, and how far that is blunted there: its home (or, sleeping rough, the town's heart).
@@ -265,7 +307,6 @@ fn fall_sick(w: &mut World, p: PersonId, s: &Strike, def: &HazardDef, day: i32) 
     let days = def.days.max(1) as f32;
     w.public.sick.push(Sick { person: p, hazard: s.hazard, until: day + def.days.max(1) as i32 - 1 });
     crate::life::dose(w, p, Effect::Vigour { factor: 0.4, days });
-    crate::life::dose(w, p, Effect::Mortality { factor: 1.0 + 6.0 * s.severity, days });
     crate::life::dose(w, p, Effect::Heal { points: -(8.0 + 30.0 * s.severity) });
     let hours = w.persons[p.ix()].hours_per_week() / DAYS_PER_WEEK as f32;
     let scale = crate::decide::daily_scale(w, p);
@@ -274,10 +315,13 @@ fn fall_sick(w: &mut World, p: PersonId, s: &Strike, def: &HazardDef, day: i32) 
     x.fell_sick += 1;
     x.work_lost += hours * days * 0.6;
     w.note(p, "health", format!("I have the {}.", def.name));
-    if crate::life::want_now(w, p, Want::Health) <= 0.5 {
-        crate::demography::die(w, p, &format!("the {}", def.name));
-        harm_mut(w, s.hazard).deaths += 1;
-    }
+    // Some it kills: the old and the very young the more, the town's healing the less; and any it leaves with no
+    // health at all. (The deaths are dealt here rather than as a heavier `Mortality` dose, so that they do not wait
+    // on, or double, `demography`'s own reckoning of who dies of age and ill health.)
+    let age = w.persons[p.ix()].age_on(day);
+    let frail = if age >= ELDER_AGE { 4.0 } else if age < 5.0 { 2.0 } else { 1.0 };
+    let healing = 1.0 / (1.0 + 0.5 * w.codex.level(crate::codex::Capability::Healing) as f32);
+    if crate::life::want_now(w, p, Want::Health) <= 0.5 || w.rng.chance(FATALITY * s.severity * frail * healing) { kill(w, p, s.hazard, def); }
 }
 
 /// Take a share of a household's stock (spoiled, burnt or carried off). Returns its worth.
@@ -417,10 +461,7 @@ fn raid_day(w: &mut World, s: &Strike, def: &HazardDef) {
         coin += c;
         goods += g;
         for m in w.adults_of(hid) {
-            if w.rng.chance(k * 0.02) {
-                crate::demography::die(w, m, &format!("the {}", def.name));
-                dead += 1;
-            }
+            if w.rng.chance(k * 0.02) { kill(w, m, s.hazard, def); dead += 1; }
         }
     }
     for f in 0..w.firms.len() {
@@ -434,7 +475,7 @@ fn raid_day(w: &mut World, s: &Strike, def: &HazardDef) {
     let x = harm_mut(w, s.hazard);
     x.coin_lost += coin;
     x.stock_lost += goods;
-    x.deaths += dead;
+    let _ = dead;
 }
 
 /// The first day of a derangement: everyone it touches (as far as where they live blunts it) is dosed with what it

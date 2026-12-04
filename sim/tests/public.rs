@@ -12,7 +12,19 @@ fn a_synthetic_town_is_sound() {
     let (w, t) = harness::town(codex, &spec);
     let bad = check(&w);
     assert!(bad.is_empty(), "{:?}", &bad[..bad.len().min(8)]);
-    assert!(w.persons.len() >= 590 && !t.works.is_empty());
+    assert!(w.persons.len() >= 590 && !t.works.is_empty(), "{} people, {} works, {} parcels", w.persons.len(), t.works.len(), w.parcels.len());
+}
+
+#[test]
+#[ignore]
+fn shield_works_cost_print() {
+    for seed in 1..=4u64 {
+        let codex = generate(seed, GenOptions::default());
+        for b in codex.buildings.iter().filter(|b| b.class == society::codex::BuildingClass::Infra) {
+            let mats: f32 = b.materials.iter().map(|(g, q)| codex.goods[g.ix()].base_price * q).sum();
+            println!("seed {seed} {} reach {} per 10 tiles: {:.0} coins ({:.0} h labour = {:.0} coins, materials {:.0}), upkeep {:.1}%/yr, serves {:?}", b.name, b.reach, codex.build_cost(b.id), b.build_hours, b.build_hours * codex.base_wage, mats, b.upkeep * 100.0, b.serves);
+        }
+    }
 }
 
 #[test]

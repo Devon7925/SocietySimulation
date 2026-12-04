@@ -77,7 +77,7 @@ pub fn town(codex: Codex, spec: &Spec) -> (World, Town) {
     let mut rng = Rng::new(spec.seed ^ 0x5eed_7041);
     w.town_name = "Proving".into();
     w.settings.population = spec.people;
-    let side = ((130.0 * (spec.people as f32 / 1000.0).sqrt()).round() as i32).max(60) / ROAD * ROAD;
+    let side = ((150.0 * (spec.people as f32 / 1000.0).sqrt()).round() as i32 + ROAD).max(80) / ROAD * ROAD + 1;
     // ---- the polity
     let town = w.polity.add_jurisdiction("Proving", None);
     let quarters: Vec<JurId> = ["Northwest", "Northeast", "Southwest", "Southeast"].iter().map(|n| w.polity.add_jurisdiction(n, Some(town))).collect();
@@ -168,6 +168,8 @@ pub fn town(codex: Codex, spec: &Spec) -> (World, Town) {
     let (wf, wt) = w.work_hours();
     let shift = Terms::Standing { days: Terms::ALL_DAYS & !(1 << 6), from: (wf * SLOTS_PER_HOUR as f32).round() as u8, slots: ((wt - wf - 1.0).max(4.0) * SLOTS_PER_HOUR as f32).round() as u8 };
     let founding = w.codex.founding.clone();
+    // Fields of one resource lie together, about where it was first found.
+    let mut anchors: Vec<(ResourceId, (i32, i32))> = Vec::new();
     for (r, per_1000) in founding {
         if !w.codex.recipe_known(r) { continue; }
         let recipe = w.codex.recipe(r).clone();
@@ -181,7 +183,13 @@ pub fn town(codex: Codex, spec: &Spec) -> (World, Town) {
         w.mint(Owner::Firm(firm), 20.0 * w.day_wage(), Door::Mint);
         while stations > 0 {
             let ground = w.codex.building(kind).class == BuildingClass::Ground;
-            let rect = if ground { match ground_blocks.pop() { Some(r) => r, None => break } } else { match lots.pop() { Some(r) => r, None => break } };
+            let rect = if ground {
+                if ground_blocks.is_empty() { break; }
+                let res = recipe.site.map(|(r, _)| r).unwrap_or_default();
+                let at = match anchors.iter().find(|(x, _)| *x == res) { Some((_, a)) => *a, None => { let b = ground_blocks[rng.index(ground_blocks.len())]; anchors.push((res, (b.x, b.y))); (b.x, b.y) } };
+                let i = (0..ground_blocks.len()).min_by_key(|i| (ground_blocks[*i].x - at.0).pow(2) + (ground_blocks[*i].y - at.1).pow(2)).unwrap_or(0);
+                ground_blocks.remove(i)
+            } else { match lots.pop() { Some(r) => r, None => break } };
             let p = add_lot(&mut w, rect, Owner::Household(owner_h));
             if let Some((res, _)) = recipe.site { w.parcels[p.ix()].resources.push(Deposit { res, amount: 1e6, cap: 1e6 }); }
             let Some(b) = w.add_building(kind, p, &format!("the {} {}", w.households[owner_h.ix()].name, w.codex.building(kind).name), 1) else { break };
@@ -223,7 +231,7 @@ pub fn town(codex: Codex, spec: &Spec) -> (World, Town) {
         let u = w.buildings[b.ix()].units[0];
         if i >= n_let && !housed.contains(&owner) && crate::housing::move_in(&mut w, owner, u, None) { housed.push(owner); } else { w.units[u.ix()].tenure = Tenure::Vacant; let_units.push(u); }
     }
-    crate::housing::start_of_day(&mut w); // the owners reckon their units and offer them
+    crate::housing::reckon_offers(&mut w); // the owners reckon their units and offer them
     for u in let_units {
         let Some(h) = hhs.iter().copied().find(|h| !housed.contains(h) && Some(*h) != big) else { break };
         let ask = w.units[u.ix()].ask.max(0.1);
@@ -235,36 +243,51 @@ pub fn town(codex: Codex, spec: &Spec) -> (World, Town) {
         if host != h && crate::housing::take_in(&mut w, host, h) { housed.push(h); }
     }
     for h in &hhs { let home = w.home_place_of(*h).unwrap_or(heart); for m in w.households[h.ix()].members.clone() { w.set_loc(m, home); } }
-    // ---- the rest of the land is the town's, to sell to whoever would build.
-    while let Some(r) = lots.pop() { add_lot(&mut w, r, state); }
-    while let Some(r) = ground_blocks.pop() { add_lot(&mut w, r, state); }
-    // ---- shielding works and those who keep them; a watch.
+    // ---- shielding works where what they shield lies, and those who keep them; stocks held against hazards.
     let mut t = Town { big_landlord: big, ..Default::default() };
     let mut upkeep = 0.0;
-    let min_x = w.parcels.iter().filter(|p| p.building.is_some()).map(|p| p.rect.x).min().unwrap_or(0);
-    let max_x = w.parcels.iter().filter(|p| p.building.is_some()).map(|p| p.rect.x).max().unwrap_or(side);
-    let min_y = w.parcels.iter().filter(|p| p.building.is_some()).map(|p| p.rect.y).min().unwrap_or(0);
-    let max_y = w.parcels.iter().filter(|p| p.building.is_some()).map(|p| p.rect.y).max().unwrap_or(side);
     if spec.shields != Shields::None {
         let types: Vec<(HazardId, BuildingTypeId, u16)> = w.codex.buildings.iter().filter(|b| b.class == BuildingClass::Infra && (spec.shields == Shields::All || w.codex.building_known(b.id)))
             .flat_map(|b| b.serves.iter().filter_map(move |e| match e { Effect::Shield { hazard, .. } => Some((*hazard, b.id, b.reach)), _ => None })).collect();
         for (hz, kind, reach) in types {
-            let mut spots: Vec<(i32, i32)> = Vec::new();
-            if reach == 0 { spots.push((c, c)); } else {
-                let step = ((reach as f32 * 1.3) as i32).max(4);
-                let mut y = min_y + step / 2;
-                while y <= max_y + step / 2 { let mut x = min_x + step / 2; while x <= max_x + step / 2 { spots.push((x, y)); x += step; } y += step; }
+            let def = w.codex.hazards[hz.ix()].clone();
+            // What lies exposed to it, by weight.
+            let mut points: Vec<((i32, i32), f32)> = Vec::new();
+            match def.kind {
+                HazardKind::Blight => for p in &w.parcels { if p.building.is_some() && p.resources.iter().any(|d| def.strikes.contains(&d.res)) { points.push((p.door, 1.0)); } },
+                HazardKind::Inundation => for b in w.buildings.iter().filter(|b| b.standing) { let pos = w.places[b.place.ix()].pos; if w.map.height_at(pos.0, pos.1) < def.below { points.push((pos, 1.0)); } },
+                _ => for h in &hhs { if let Some(pl) = w.home_place_of(*h) { points.push((w.places[pl.ix()].pos, w.households[h.ix()].members.len() as f32)); } },
             }
-            for at in spots {
-                // The town's empty lot nearest the spot.
-                let Some(p) = w.parcels.iter().filter(|p| p.owner == state && p.building.is_none() && p.rect.w <= LOT).min_by_key(|p| (p.rect.x - at.0).pow(2) + (p.rect.y - at.1).pow(2)).map(|p| p.id) else { break };
+            let total: f32 = points.iter().map(|(_, x)| x).sum();
+            if total <= 0.0 { continue; }
+            for _ in 0..8 {
+                // The town's empty lot that would cover the most of what is still uncovered.
+                let r2 = (reach as i32).pow(2);
+                let gain = |l: &Rect| -> f32 { if reach == 0 { return points.iter().map(|(_, x)| x).sum(); } let (cx, cy) = (l.x + 1, l.y + 1); points.iter().filter(|((x, y), _)| (x - cx).pow(2) + (y - cy).pow(2) <= r2).map(|(_, x)| x).sum() };
+                let best = (0..lots.len()).map(|i| (gain(&lots[i]), i)).max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
+                let Some((g, i)) = best else { break };
+                if g < 0.08 * total { break; }
+                let l = lots.remove(i);
+                let p = add_lot(&mut w, Rect::new(l.x, l.y, 3, 3), state);
                 let name = format!("the {}", w.codex.building(kind).name);
                 if let Some(b) = w.add_building(kind, p, &name, 1) { t.works.push((hz, b)); upkeep += crate::housing::upkeep_cost(&w, b).coins; }
+                let (cx, cy) = (l.x + 1, l.y + 1);
+                if reach == 0 { points.clear(); } else { points.retain(|((x, y), _)| (x - cx).pow(2) + (y - cy).pow(2) > r2); }
+                if points.is_empty() { break; }
             }
         }
         let def = AgencyDef { name: "The Keepers of the Works".into(), tasks: vec![Task::Upkeep { works: Vec::new() }], budget: upkeep * 1.5, staff: 4, wage: 0.0, head: String::new(), eligibility: "is_adult".into() };
-        t.keepers = Some(found_agency(&mut w, town, &def, None));
+        let keepers = found_agency(&mut w, town, &def, None);
+        t.keepers = Some(keepers);
+        // A stock of each thing that blunts a hazard, enough for everyone.
+        let people = w.persons.len() as f32;
+        for g in 0..w.codex.goods.len() {
+            if w.codex.goods[g].effects.iter().any(|e| matches!(e, Effect::Shield { .. })) { crate::economy::give_firm_stock(&mut w, keepers, GoodId(g as u16), people); }
+        }
     }
+    // ---- the rest of the land is the town's, to sell to whoever would build.
+    while let Some(r) = lots.pop() { add_lot(&mut w, r, state); }
+    while let Some(r) = ground_blocks.pop() { add_lot(&mut w, r, state); }
     let watch_n = (spec.people as f32 / 1000.0 * spec.watch_per_1000).round() as u32;
     if watch_n > 0 {
         let def = AgencyDef { name: "The Watch".into(), tasks: vec![Task::Enforce { fine_share: 0.0, bounty: 0.0, quota_per_week: 0.0, quota_penalty: 0.0, posts: "true".into(), shift: Shift::Day, mandate: Vec::new(), armed: true }], budget: 0.0, staff: watch_n, wage: 0.0, head: String::new(), eligibility: "is_adult".into() };
@@ -305,7 +328,8 @@ pub fn stand_in(w: &mut World, income: f32) {
             w.mint(Owner::Firm(e.firm), pay, Door::Trade);
             crate::law::pay_income(w, Owner::Firm(e.firm), PersonId(p as u32), pay, IncomeKind::Wage);
         }
-        if w.persons[p].wants[Want::Health as usize] < 70.0 { crate::life::add_want(w, PersonId(p as u32), Want::Health, 10.0); }
+        let health = crate::life::want_now(w, PersonId(p as u32), Want::Health);
+        if health < 75.0 { crate::life::add_want(w, PersonId(p as u32), Want::Health, 80.0 - health); }
     }
     // A day's living, bought from outside.
     let living = 0.25 * w.day_wage();
@@ -405,21 +429,27 @@ pub fn hazard_costs(codex: &Codex, seed: u64, people: u32, years: u32, shields: 
         w.day_begun = w.day() - 1;
         for _ in 0..DAYS_PER_YEAR {
             w.rng = Rng::for_slot(w.luck, w.slot);
-            for p in 0..w.persons.len() { if w.persons[p].present && w.persons[p].wants[Want::Health as usize] < 70.0 { crate::life::add_want(&mut w, PersonId(p as u32), Want::Health, 10.0); } }
+            for p in 0..w.persons.len() {
+                if !w.persons[p].present { continue; }
+                let health = crate::life::want_now(&w, PersonId(p as u32), Want::Health);
+                if health < 75.0 { crate::life::add_want(&mut w, PersonId(p as u32), Want::Health, 80.0 - health); }
+            }
             start_of_day(&mut w);
             end_of_day(&mut w);
             for p in w.persons.iter_mut().filter(|p| p.present) { felt += p.felt.stricken; p.felt.stricken = 0.0; income += p.income.avg; }
             w.slot += SLOTS_PER_DAY;
         }
-        for (i, h) in w.public.harm.iter().enumerate() {
-            let x = &mut total[i];
-            x.strikes += h.strikes; x.days += h.days; x.yield_lost += h.yield_lost; x.work_lost += h.work_lost; x.stock_lost += h.stock_lost; x.coin_lost += h.coin_lost;
-            x.walls_lost += h.walls_lost; x.buildings_ruined += h.buildings_ruined; x.deaths += h.deaths; x.fell_sick += h.fell_sick; x.touched += h.touched;
-        }
+        for (i, h) in w.public.harm.iter().enumerate() { total[i].add(h); }
     }
     let hazards = (0..nh).map(|i| {
         let hz = HazardId(i as u16);
-        let cost: f32 = t.works.iter().filter(|(h, _)| *h == hz).map(|(_, b)| { let c = crate::housing::upkeep_cost(&base, *b).coins * DAYS_PER_YEAR as f32; c + base.buildings[b.ix()].value / 20.0 }).sum();
+        let mut cost: f32 = t.works.iter().filter(|(h, _)| *h == hz).map(|(_, b)| { let c = crate::housing::upkeep_cost(&base, *b).coins * DAYS_PER_YEAR as f32; c + base.buildings[b.ix()].value / 20.0 }).sum();
+        // Stocks held against it: what perishes of them in a year, and the coin they tie up.
+        if let Some(k) = t.keepers {
+            for (g, d) in base.codex.goods.iter().enumerate() {
+                if d.effects.iter().any(|e| matches!(e, Effect::Shield { hazard, .. } if *hazard == hz)) { cost += base.firms[k.ix()].stock[g] * d.base_price * (d.perish * DAYS_PER_YEAR as f32 + 0.1).min(1.0); }
+            }
+        }
         (hz, base.codex.hazards[i].kind, total[i], cost)
     }).collect();
     Costs { years, product: yearly_product(&base), hazards, felt, income }

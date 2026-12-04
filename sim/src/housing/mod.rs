@@ -515,6 +515,15 @@ pub fn start_of_day(w: &mut World) {
     works::develop(w);
 }
 
+/// Owners reckon what their units ought to earn and offer what they do not use: dwellings to let, lodgings' rooms
+/// by the night, each at its asking rent. Done weekly by the morning routine; for a town just founded, call it once
+/// before anyone leases. Walks buildings once.
+pub fn reckon_offers(w: &mut World) {
+    tenancy::sync_book(w);
+    tenancy::refresh_offers(w);
+    tenancy::offer_empty(w);
+}
+
 /// The day's close: rents and board fall due and are paid or go to arrears (see the module comment for the
 /// doors); every building wears a little, and what reaches nothing falls.
 pub fn end_of_day(w: &mut World) {
