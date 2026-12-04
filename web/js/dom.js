@@ -27,6 +27,8 @@ function append(el, kids) {
     else el.append(k instanceof Node ? k : document.createTextNode(String(k)));
   }
 }
+/** Append children to an element, flattening arrays and skipping null and false, as h() does. */
+export function put(el, ...kids) { append(el, kids); return el; }
 export const clear = (el) => { while (el.firstChild) el.removeChild(el.firstChild); return el; };
 
 // ------------------------------------------------------------ numbers and time

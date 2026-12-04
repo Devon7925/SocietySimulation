@@ -2,7 +2,7 @@
 // wires the town view, the top bar, the inspector and the workspaces.
 import { SimClient } from './rpc.js';
 import { TownMap } from './map.js';
-import { h, clear, fmt, pct, clock, when, toast } from './dom.js';
+import { h, put, clear, fmt, pct, clock, when, toast } from './dom.js';
 import { ACTIVITY_COLOURS, ACTIVITY_WORDS } from './look.js';
 import * as person from './panels/person.js';
 import * as place from './panels/place.js';
@@ -82,7 +82,7 @@ class App {
     this.setSpeed(0);
     const box = $('newgame');
     box.hidden = false;
-    clear(box).append(h('div.ng-card.working', h('span.spinner'), h('div', h('b', 'Founding the town…'), h('p', `Generating seed ${opt.seed}'s world, laying out a town of ${opt.population.toLocaleString()} and settling them in. A large town takes a little while.`))));
+    put(clear(box), h('div.ng-card.working', h('span.spinner'), h('div', h('b', 'Founding the town…'), h('p', `Generating seed ${opt.seed}'s world, laying out a town of ${opt.population.toLocaleString()} and settling them in. A large town takes a little while.`))));
     try {
       const t0 = performance.now();
       const st = await this.client.call({ cmd: 'new', seed: opt.seed, population: opt.population, gen: { goods: opt.goods || 100, strangeness: opt.strangeness }, settle: opt.settle || 0 });
@@ -96,7 +96,7 @@ class App {
       box.hidden = true;
       this.setSpeed(opt.speed ?? 0.25);
     } catch (err) {
-      clear(box).append(h('div.ng-card', h('b', 'The town could not be founded'), h('p', String(err.message || err)), h('button.btn', { on: { click: () => this.newGame() } }, 'Back')));
+      put(clear(box), h('div.ng-card', h('b', 'The town could not be founded'), h('p', String(err.message || err)), h('button.btn', { on: { click: () => this.newGame() } }, 'Back')));
     }
   }
 
@@ -116,11 +116,11 @@ class App {
   // ------------------------------------------------------------ chrome
   buildChrome() {
     const sp = $('speeds');
-    for (const s of SPEEDS) sp.append(h('button.speed' + (s.v === 0 ? '.pause' : ''), { type: 'button', title: s.title, 'data-v': String(s.v), on: { click: () => this.setSpeed(s.v) } }, s.label));
+    for (const s of SPEEDS) put(sp, h('button.speed' + (s.v === 0 ? '.pause' : ''), { type: 'button', title: s.title, 'data-v': String(s.v), on: { click: () => this.setSpeed(s.v) } }, s.label));
     const rail = $('rail');
     const items = [['town', '▦', 'Town'], ['people', '☺', 'People'], ['codex', '❖', 'Codex'], ['economy', '⚖', 'Economy'], ['government', '⌂', 'Govern'], ['law', '✎', 'Laws'], ['new', '✦', 'New']];
     for (const [key, icon, label] of items) {
-      rail.append(h('button.rail-btn', { type: 'button', 'data-k': key, on: { click: () => (key === 'town' ? this.closePanel() : key === 'new' ? this.newGame() : this.openPanel(key)) } }, h('span.rail-ico', icon), label));
+      put(rail, h('button.rail-btn', { type: 'button', 'data-k': key, on: { click: () => (key === 'town' ? this.closePanel() : key === 'new' ? this.newGame() : this.openPanel(key)) } }, h('span.rail-ico', icon), label));
     }
     $('sheet-close').addEventListener('click', () => this.closePanel());
     $('insp-close').addEventListener('click', () => this.closeInspector());
@@ -135,7 +135,7 @@ class App {
     const ov = h('select#overlay', { title: 'Overlay', on: { change: () => this.setOverlay() } },
       [['none', 'No overlay'], ['districts', 'Districts'], ['zoning', 'Zoning'], ['value', 'Land value'], ['disorder', 'Disorder'], ['hazard', 'Hazard reach'], ['ownership', 'Ownership'], ['vacancy', 'Vacancy and sales']].map(([v, l]) => h('option', { value: v }, l)));
     const hz = h('select#hazard', { hidden: true, title: 'Which hazard', on: { change: () => this.setOverlay() } });
-    tools.append(ov, hz,
+    put(tools, ov, hz,
       h('button.tool', { type: 'button', title: 'Zoom in', on: { click: () => this.map.zoomTo(this.map.cx, this.map.cy, Math.min(48, this.map.scale * 1.6)) } }, '+'),
       h('button.tool', { type: 'button', title: 'Zoom out', on: { click: () => this.map.zoomTo(this.map.cx, this.map.cy, Math.max(0.4, this.map.scale / 1.6)) } }, '−'),
       h('button.tool', { type: 'button', title: 'The whole town', on: { click: () => { this.map.following = null; this.map.fit(); } } }, '⤢'));
@@ -146,7 +146,7 @@ class App {
     const hz = $('hazard');
     hz.hidden = name !== 'hazard';
     if (name === 'hazard' && !hz.options.length) {
-      hz.append(h('option', { value: '' }, 'every hazard'), ...this.codex.hazards.map((x) => h('option', { value: String(x.id) }, x.name)));
+      put(hz, h('option', { value: '' }, 'every hazard'), ...this.codex.hazards.map((x) => h('option', { value: String(x.id) }, x.name)));
     }
     this.map.setOverlay(name, { hazard: hz.value === '' ? null : Number(hz.value) });
     this.drawLegend();
@@ -162,8 +162,8 @@ class App {
       type: 'button', title: `${ACTIVITY_WORDS[a] || a}: click to hide or show`,
       on: { click: () => { if (this.map.hidden.has(a)) this.map.hidden.delete(a); else this.map.hidden.add(a); this.drawLegend(); } },
     }, h('i', { style: { background: ACTIVITY_COLOURS[a] } }), `${a} ${counts[a]}`)));
-    el.append(list);
-    if (this.map.legend) el.append(h('div.legend-ov', this.map.legend.map((x) => h('div', h('i', { style: { background: x.colour, border: x.colour === 'transparent' ? '1px solid #666' : '' } }), x.label))));
+    put(el, list);
+    if (this.map.legend) put(el, h('div.legend-ov', this.map.legend.map((x) => h('div', h('i', { style: { background: x.colour, border: x.colour === 'transparent' ? '1px solid #666' : '' } }), x.label))));
   }
 
   setSpeed(v) {
@@ -203,7 +203,7 @@ class App {
       ['People', fmt(s.population, 0)], ['Wellbeing', fmt(s.wellbeing, 0)], ['Wage', fmt(s.median_wage, 2), `median, ${coin} an hour`], ['Out of work', pct(s.unemployment)],
       ['Treasury', fmt(s.treasury, 0)], ['Rough', fmt(s.rough, 0), 'households sleeping rough'], ['Protest', fmt(f.unrest || s.protesters, 0)], ['Bills', fmt(f.bills_open, 0)],
     ];
-    clear($('stats')).append(stats.map(([l, v, t], i) => h('div.stat', { 'data-pri': i > 5 ? '3' : i > 3 ? '2' : '1', title: t || null, class: l === 'Protest' && Number(v) > 0 ? 'stat alarm' : null }, h('span.stat-label', l), h('span.stat-value', v))));
+    put(clear($('stats')), stats.map(([l, v, t], i) => h('div.stat', { 'data-pri': i > 5 ? '3' : i > 3 ? '2' : '1', title: t || null, class: l === 'Protest' && Number(v) > 0 ? 'stat alarm' : null }, h('span.stat-label', l), h('span.stat-value', v))));
     const p = this.perf || {};
     const d = this.map.drawStats();
     const rate = p.slotsPerSec ? `${(p.slotsPerSec / 96).toFixed(2)} d/s` : 'paused';
@@ -224,7 +224,7 @@ class App {
     if (this.observerShown) return;
     this.observerShown = true;
     box.hidden = false;
-    clear(box).append(
+    put(clear(box), 
       h('b', 'You hold no office.'),
       h('span', ' You can still watch, follow anyone, and write laws for others to take up. Or live among them: as a townsperson you vote, stand, protest and propose by the town’s own rules.'),
       h('button.btn.primary', { type: 'button', on: { click: () => this.possessRandom() } }, 'Live as a random townsperson'),

@@ -1,5 +1,5 @@
 // Markets, firms, banks and loans, land and housing.
-import { h, clear, fmt, pct, section, kv, tabs, goodChip, table, bar, sparkline } from '../dom.js';
+import { h, put, clear, fmt, pct, section, kv, tabs, goodChip, table, bar, sparkline } from '../dom.js';
 import { ownerText } from './place.js';
 
 let tab = 'markets';
@@ -10,9 +10,9 @@ let el0 = null;
 export function render(app, el) {
   el0 = el;
   const body = h('div.tab-body');
-  clear(el).append(tabs([['markets', 'Markets'], ['firms', 'Firms'], ['finance', 'Banks and loans'], ['land', 'Land and housing'], ['trends', 'Trends']], tab, (k) => { tab = k; render(app, el); }), body);
-  body.append(h('p.empty', 'Asking…'));
-  ({ markets, firms, finance, land, trends })[tab](app, body).catch((e) => clear(body).append(h('p.empty', String(e.message || e))));
+  put(clear(el), tabs([['markets', 'Markets'], ['firms', 'Firms'], ['finance', 'Banks and loans'], ['land', 'Land and housing'], ['trends', 'Trends']], tab, (k) => { tab = k; render(app, el); }), body);
+  put(body, h('p.empty', 'Asking…'));
+  ({ markets, firms, finance, land, trends })[tab](app, body).catch((e) => put(clear(body), h('p.empty', String(e.message || e))));
 }
 export function onDay(app) { if (el0 && app.panel === 'economy' && tab !== 'firms') render(app, el0); }
 
@@ -28,7 +28,7 @@ async function markets(app, el) {
   const sorters = { sold: (a, b) => b.sold * b.price - a.sold * a.price, conc: (a, b) => b.concentration - a.concentration, name: (a, b) => a.name.localeCompare(b.name), markup: (a, b) => b.price / (b.base || 1) - a.price / (a.base || 1) };
   rows.sort(sorters[sortKey] || sorters.sold);
   const power = rows.filter((r) => r.concentration > 0.5 && r.sold > 0).length;
-  clear(el).append(
+  put(clear(el), 
     h('p.sub', `${rows.length} goods are on sale; ${power} are sold mostly by one seller (concentration above 0.5: the sum of squared shares of yesterday's sales). Wages are per hour by craft. ${m.traders_in ? 'The traders are in town.' : 'The traders are away.'} ${m.gigs} gigs posted.`),
     h('div.row', 'Sort by ', ['sold', 'conc', 'markup', 'name'].map((k) => h('button.btn.small' + (k === sortKey ? '.on' : ''), { type: 'button', on: { click: () => { sortKey = k; markets(app, el); } } }, { sold: 'turnover', conc: 'market power', markup: 'price over founding', name: 'name' }[k]))),
     table(rows, [
@@ -55,7 +55,7 @@ async function firms(app, el) {
   const banks = r.firms.filter((f) => f.bank).length, agencies = r.firms.filter((f) => f.agency).length;
   const losing = r.firms.filter((f) => f.avg_profit < 0).length;
   const shown = list.slice(0, 300);
-  clear(el).append(
+  put(clear(el), 
     h('p.sub', `${r.firms.length} firms open: ${agencies} agencies of the state, ${banks} banks, ${losing} losing money on average. A firm is whoever runs some lines at some sites with some staff.`),
     h('input.search', { type: 'search', value: firmFilter, placeholder: 'Find a firm, or what it makes…', on: { change: (e) => { firmFilter = e.target.value; firms(app, el); } } }),
     table(shown, [
@@ -75,7 +75,7 @@ async function firms(app, el) {
 
 async function finance(app, el) {
   const r = await app.client.call({ cmd: 'finance' });
-  clear(el).append(
+  put(clear(el), 
     kv([['Coin in the town', fmt(r.money_supply)], ['Deposits', fmt(r.deposits)], ['Lent out', fmt(r.lent)], ['Loans open', `${r.open_loans} (${r.missed} behind on payments)`]]),
     section('Banks', table(r.banks, [
       { label: 'Bank', get: (b) => h('b', b.name) }, { label: 'Owes depositors', num: true, get: (b) => fmt(b.owed) }, { label: 'Depositors', num: true, get: (b) => String(b.depositors) },
@@ -95,7 +95,7 @@ async function land(app, el) {
   const hc = r.housing || {};
   const total = (hc.owned || 0) + (hc.leased || 0) + (hc.guest || 0) + (hc.nightly || 0) + (hc.rough || 0);
   const share = (n) => h('span', bar(total ? n / total : 0, { width: 90 }), ` ${n} (${pct(total ? n / total : 0)})`);
-  clear(el).append(
+  put(clear(el), 
     h('div.cols',
       section('How households are housed', kv([['Own their home', share(hc.owned || 0)], ['Rent', share(hc.leased || 0)], ['Guests of others', share(hc.guest || 0)], ['Lodge by the night', share(hc.nightly || 0)], ['Sleep rough', share(hc.rough || 0)]])),
       section('The market for homes', kv([['Median rent', `${fmt(r.median_rent, 2)} a day`], ['Empty dwellings', String(r.vacant_dwellings)], ['Plots for sale', String(r.for_sale.length)]])),
@@ -117,7 +117,7 @@ async function land(app, el) {
 async function trends(app, el) {
   const hst = await app.client.call({ cmd: 'history' });
   const rows = [['population', 'People'], ['wellbeing', 'Mean wellbeing'], ['trust', 'Trust in government'], ['median_wage', 'Median wage'], ['median_wealth', 'Median wealth'], ['median_rent', 'Median rent'], ['cost_of_living', 'Cost of living'], ['unemployment', 'Out of work'], ['gini', 'Gini of wealth'], ['treasury', 'Treasury'], ['revenue', 'Revenue'], ['spending', 'Spending'], ['firms', 'Firms'], ['rough', 'Sleeping rough'], ['offences', 'Offences'], ['protesters', 'Protesters'], ['money_supply', 'Coin'], ['lent', 'Lent']];
-  clear(el).append(
+  put(clear(el), 
     h('p.sub', `Day by day since the founding (${hst.day.length} days).`),
     h('div.trends', rows.map(([k, label]) => { const v = hst[k] || []; return h('div.trend', h('span', label), sparkline(v, { width: 160 }), h('b', fmt(v[v.length - 1], 2))); })),
     section('Prices of the most traded goods', h('div.trends', hst.goods.map((g) => ({ ...g, last: g.price[g.price.length - 1] || 0 })).filter((g) => g.last > 0).slice(0, 24).map((g) => h('div.trend', goodChip(app, g.good), sparkline(g.price, { width: 160, colour: '#7f9cf5' }), h('b', fmt(g.last, 2)))))),

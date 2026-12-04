@@ -2,7 +2,7 @@
 // the town guesses at them), its practices and buildings, its calendar and
 // dangers. Everything here is read from the codex the simulation sends; the
 // tech graph shows guesses and only the grants that are plain.
-import { h, clear, fmt, pct, section, kv, tabs, glyph, goodChip, table, cap, bar } from '../dom.js';
+import { h, put, clear, fmt, pct, section, kv, tabs, glyph, goodChip, table, cap, bar } from '../dom.js';
 import { recipeLine, swatch } from './place.js';
 import { glyphColour, hsl, indexColour } from '../look.js';
 
@@ -13,7 +13,7 @@ let selTech = null;
 export function render(app, el) {
   const body = h('div.tab-body');
   const draw = () => {
-    clear(el).append(tabs([['goods', 'Goods and making'], ['techs', 'Discoveries'], ['practices', 'Practices'], ['buildings', 'Buildings'], ['world', 'Calendar, culture and dangers']], tab, (k) => { tab = k; draw(); }), body);
+    put(clear(el), tabs([['goods', 'Goods and making'], ['techs', 'Discoveries'], ['practices', 'Practices'], ['buildings', 'Buildings'], ['world', 'Calendar, culture and dangers']], tab, (k) => { tab = k; draw(); }), body);
     clear(body);
     ({ goods, techs, practices, buildings, world })[tab](app, body);
   };
@@ -49,7 +49,7 @@ function goods(app, el) {
   const graph = goodsGraph(app, web, (g) => { selGood = g; showGood(app, web, detail); redraw(); });
   const redraw = graph.redraw;
   const filter = h('input.search', { type: 'search', placeholder: 'Find a good…', on: { input: (e) => { const q = e.target.value.toLowerCase(); const g = c.goods.find((x) => x.name.toLowerCase().startsWith(q)); if (q && g) { selGood = g.id; showGood(app, web, detail); redraw(); } } } });
-  el.append(h('p.sub', `${c.goods.length} goods, ${visible(c.recipes).length} known or guessed-at ways of making them. Columns are steps from the land; lines run from what goes in to what comes out. Pick a good to see how it is made and what it is for, what can stand in for it and what goes with it.`),
+  put(el, h('p.sub', `${c.goods.length} goods, ${visible(c.recipes).length} known or guessed-at ways of making them. Columns are steps from the land; lines run from what goes in to what comes out. Pick a good to see how it is made and what it is for, what can stand in for it and what goes with it.`),
     h('div.split', h('div.graph-wrap', filter, graph.canvas), detail));
   if (selGood == null) selGood = c.goods.find((g) => g.class === 'consumable')?.id ?? 0;
   showGood(app, web, detail);
@@ -135,7 +135,7 @@ function showGood(app, web, el) {
   for (const r of used) for (const [o] of r.inputs) if (o !== g.id) comp.set(o, (comp.get(o) || 0) + 1);
   const comps = [...comp.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([id]) => id);
   const effects = (g.effects || []).map(effectWords).join('; ');
-  clear(el).append(
+  put(clear(el), 
     h('div.good-head', glyph(g.glyph, 34), h('div', h('h3', cap(g.name)), h('div.sub', `${g.gloss} · ${g.class}, by the ${g.unit}`))),
     kv([
       ['Price now', m ? `${fmt(m.price, 2)} (${m.sellers.length} seller${m.sellers.length === 1 ? '' : 's'}, ${fmt(m.sold, 1)} sold yesterday)` : '…'],
@@ -275,7 +275,7 @@ function techs(app, el) {
     for (const [id, [px, py]] of pos) if (x >= px && x <= px + colW - 18 && yy >= py && yy <= py + 17) { selTech = id; draw(); showTech(app, detail); return; }
   });
   const known = c.techs.filter((t) => t.known).length, avail = c.techs.filter((t) => t.available).length;
-  el.append(
+  put(el, 
     h('p.sub', `${known} of ${c.techs.length} found; ${avail} could be studied now. What a discovery will take is the scholars' guess, and only what is plain of it is shown: the rest is learned by finding it. Gold outline: may be studied now; green: found; the bar is work done against the guess.`),
     h('div.split', h('div.graph-wrap', canvas), detail),
   );
@@ -289,7 +289,7 @@ function showTech(app, el) {
   const t = c.techs[selTech];
   if (!t) return;
   const field = c.fields[t.field];
-  clear(el).append(
+  put(clear(el), 
     h('h3', cap(t.name)), h('div.sub', `${field?.name || ''}: ${field?.gloss || ''}`),
     h('p.gloss', cap(t.gloss)),
     kv([
@@ -311,12 +311,12 @@ function practices(app, el) {
   for (const p of visible(c.practices)) { const w = p.yields.length ? p.yields.slice().sort((a, b) => b[1] - a[1])[0][0] : 'other'; if (!byWant.has(w)) byWant.set(w, []); byWant.get(w).push(p); }
   const fall = c.want_fall || [];
   const wants = ['sustenance', 'rest', 'company', 'diversion', 'health', 'comfort', 'standing', 'safety'];
-  el.append(h('p.sub', 'What people here do with their own time, by the want each mostly answers. Two practices for the same want are substitutes; the goods one practice needs together are complements.'));
+  put(el, h('p.sub', 'What people here do with their own time, by the want each mostly answers. Two practices for the same want are substitutes; the goods one practice needs together are complements.'));
   for (const w of [...wants, 'other']) {
     const list = byWant.get(w);
     if (!list) continue;
     const i = wants.indexOf(w);
-    el.append(section(`${cap(w)}${i >= 0 && fall[i] ? ` · falls ${fmt(fall[i], 0)} a day` : ''}`, table(list, [
+    put(el, section(`${cap(w)}${i >= 0 && fall[i] ? ` · falls ${fmt(fall[i], 0)} a day` : ''}`, table(list, [
       { label: 'Practice', get: (p) => h('span', h('b', p.name), p.rite ? h('span.badge', 'rite') : null, p.tech != null && !c.techs[p.tech]?.known ? h('span.badge', 'undiscovered') : null) },
       { label: 'Where', get: (p) => `${venueWords(app, p.venue)}, ${p.company}` },
       { label: 'Takes', get: (p) => h('span', p.inputs.map(([g, q], k) => [k ? ' + ' : '', `${fmt(q, 2)} `, goodChip(app, g)]), (p.kit || []).length ? h('span.sub', ' kit: ', p.kit.map((g) => c.goods[g]?.name).join(', ')) : null) },
@@ -335,7 +335,7 @@ function buildings(app, el) {
   for (const b of app.st.buildings) counts.set(b.type, (counts.get(b.type) || 0) + 1);
   const order = ['dwelling', 'lodging', 'works', 'ground', 'venue', 'store', 'hall', 'infra'];
   const list = visible(c.buildings).slice().sort((a, b) => order.indexOf(a.class) - order.indexOf(b.class) || a.name.localeCompare(b.name));
-  el.append(h('p.sub', 'Kinds of building on this world. Each is drawn from its own seeds: no two worlds look alike.'), table(list, [
+  put(el, h('p.sub', 'Kinds of building on this world. Each is drawn from its own seeds: no two worlds look alike.'), table(list, [
     { label: '', get: (t) => swatch(t, 40, 26) },
     { label: 'Kind', get: (t) => h('span', h('b', cap(t.name)), h('div.sub', t.gloss)) },
     { label: 'Class', get: (t) => t.class },
@@ -353,7 +353,7 @@ async function world(app, el) {
   const cu = c.culture;
   const coin = cu.coin || 'coins';
   const gov = await app.client.try({ cmd: 'government' });
-  el.append(
+  put(el, 
     h('div.cols',
       section('Calendar', kv([
         ['Week', h('span', (cu.weekdays || []).map((d, i) => h('span.chip' + ((cu.rest_days || []).includes(i) ? '.rest' : ''), d)))],

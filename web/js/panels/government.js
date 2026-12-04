@@ -1,6 +1,6 @@
 // The constitution as written, parties and elections, bills and their stages,
 // statutes in force in plain English, the chronicle, and unrest.
-import { h, clear, fmt, pct, section, kv, tabs, table, bar, personLink, sparkline, toast } from '../dom.js';
+import { h, put, clear, fmt, pct, section, kv, tabs, table, bar, personLink, sparkline, toast } from '../dom.js';
 
 let tab = 'constitution';
 let el0 = null;
@@ -9,9 +9,9 @@ let chronicleKind = '';
 export function render(app, el) {
   el0 = el;
   const body = h('div.tab-body');
-  clear(el).append(tabs([['constitution', 'Constitution'], ['elections', 'Parties and elections'], ['bills', 'Bills'], ['statutes', 'Laws in force'], ['chronicle', 'Chronicle'], ['unrest', 'Unrest']], tab, (k) => { tab = k; render(app, el); }), body);
-  body.append(h('p.empty', 'Asking…'));
-  ({ constitution, elections, bills, statutes, chronicle, unrest })[tab](app, body).catch((e) => clear(body).append(h('p.empty', String(e.message || e))));
+  put(clear(el), tabs([['constitution', 'Constitution'], ['elections', 'Parties and elections'], ['bills', 'Bills'], ['statutes', 'Laws in force'], ['chronicle', 'Chronicle'], ['unrest', 'Unrest']], tab, (k) => { tab = k; render(app, el); }), body);
+  put(body, h('p.empty', 'Asking…'));
+  ({ constitution, elections, bills, statutes, chronicle, unrest })[tab](app, body).catch((e) => put(clear(body), h('p.empty', String(e.message || e))));
 }
 export function onDay(app) { if (el0 && app.panel === 'government') render(app, el0); }
 
@@ -24,7 +24,7 @@ async function constitution(app, el) {
   const jurs = g.jurisdictions;
   const town = jurs.find((j) => j.parent == null) || jurs[0];
   const districts = jurs.filter((j) => j.parent != null);
-  clear(el).append(
+  put(clear(el), 
     h('div.you-box' + (youOut ? '.out' : ''),
       h('b', pl.offices.length ? `You hold: ${pl.offices.join(', ')}.` : pl.possessing ? `You live as ${pl.possessing.name}.` : 'You hold no office: you are an observer.'),
       pl.deposed ? h('span', ' You were deposed.') : null,
@@ -104,7 +104,7 @@ function seatChart(b) {
 
 async function elections(app, el) {
   const g = await app.client.call({ cmd: 'government' });
-  clear(el).append(
+  put(clear(el), 
     section('Elections under way', g.elections.length ? g.elections.map((e) => h('div.body-card',
       h('div.row', h('b', `${e.seat}${e.district ? ' for ' + e.district : ''}`), h('span.sub', ` ${e.seats} seat${e.seats > 1 ? 's' : ''} · ${methodWords(e.method)} · ${e.phase === 'nominations' ? 'nominations open' : e.phase === 'polling' ? 'polling' : 'second round'}, poll on day ${e.poll_day + 1}`)),
       h('div.sub', `${e.electorate ? `${e.voted} of ${e.electorate} have voted (${pct(e.voted / Math.max(1, e.electorate))})` : 'the roll is drawn when the polls open'}`),
@@ -155,7 +155,7 @@ async function bills(app, el) {
   const g = await app.client.call({ cmd: 'government' });
   const open = g.bills.filter((b) => !['passed', 'failed'].includes(b.state?.state));
   const done = g.bills.filter((b) => !open.includes(b));
-  clear(el).append(
+  put(clear(el), 
     section(`Before the town (${open.length})`, open.length ? open.map((b) => billCard(app, b)) : h('p.empty', 'No bill is in progress.')),
     section('Lately decided', done.slice(0, 20).map((b) => billCard(app, b))),
   );
@@ -164,7 +164,7 @@ async function bills(app, el) {
 async function statutes(app, el) {
   const r = await app.client.call({ cmd: 'statutes' });
   const active = r.statutes.filter((s) => s.status === 'active');
-  clear(el).append(
+  put(clear(el), 
     h('p.sub', `${active.length} statutes in force. Each is described from its clauses by the simulation itself.`),
     active.map((s) => h('div.bill-card',
       h('div.row', h('b', s.title), h('span.sub', ` ${s.jurisdiction} · enacted day ${s.enacted_day + 1} by ${s.passed_by || '?'}`),
@@ -182,7 +182,7 @@ async function chronicle(app, el) {
   const r = await app.client.call({ cmd: 'chronicle', since: Math.max(0, (app.frame?.slot || 0) - 96 * 28) });
   const kinds = [...new Set(r.entries.map((e) => e.kind))];
   const list = r.entries.filter((e) => !chronicleKind || e.kind === chronicleKind).slice().reverse();
-  clear(el).append(
+  put(clear(el), 
     h('div.row', h('button.btn.small' + (!chronicleKind ? '.on' : ''), { type: 'button', on: { click: () => { chronicleKind = ''; chronicle(app, el); } } }, 'all'), kinds.map((k) => h('button.btn.small' + (k === chronicleKind ? '.on' : ''), { type: 'button', on: { click: () => { chronicleKind = k; chronicle(app, el); } } }, k))),
     h('ol.chron', list.slice(0, 400).map((e) => h('li', h('span.when', app.when(e.slot)), h('span.kind.k-' + e.kind, e.kind), e.text))),
   );
@@ -192,7 +192,7 @@ async function unrest(app, el) {
   const g = await app.client.call({ cmd: 'government' });
   const hst = await app.client.call({ cmd: 'history' });
   const u = g.unrest;
-  clear(el).append(
+  put(clear(el), 
     kv([['Out now', String(u.out_now)], ['Yesterday', pct(u.share_yesterday, 1) + ' of adults'], ['Days running', String(u.streak)], ['A rising', u.uprising != null ? `under way since day ${u.uprising + 1}` : 'none'], ['Risings so far', `${u.risings}, ${u.toppled} of which toppled the government`]]),
     section('What they stand against', table(u.causes, [{ label: 'Statute', get: (c) => c.title || `#${c.statute}` }, { label: 'Share out against it', get: (c) => h('span', bar(c.share * 5, { colour: 'var(--neg)', width: 80 }), ` ${pct(c.share, 1)}`) }], { compact: true, empty: 'Nobody is out against anything.' })),
     section('Trust and protest, day by day', h('div.trends', [['trust', 'Trust in government'], ['protesters', 'Protesters'], ['offences', 'Offences'], ['punished', 'Punished'], ['bribes', 'Bribes']].map(([k, label]) => h('div.trend', h('span', label), sparkLine(hst[k]), h('b', fmt((hst[k] || []).slice(-1)[0], 2)))))),

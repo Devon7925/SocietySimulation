@@ -1,5 +1,5 @@
 // Everyone in the town, searchable and sortable; a row opens the person.
-import { h, clear, fmt, table } from '../dom.js';
+import { h, put, clear, fmt, table } from '../dom.js';
 
 const S = { q: '', sort: 'wellbeing', dir: 1, page: 0, rows: null, day: -1 };
 const PAGE = 150;
@@ -29,7 +29,7 @@ export async function render(app, el) {
   const search = h('input.search', { type: 'search', placeholder: 'Search by name, work, district or office', value: S.q });
   search.addEventListener('input', () => { S.q = search.value; S.page = 0; clearTimeout(S.t); S.t = setTimeout(() => render(app, el).then(() => { const s = el.querySelector('.search'); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }), 200); });
   const head = (k, label) => h('button.btn.small' + (S.sort === k ? '.on' : ''), { type: 'button', on: { click: () => { S.dir = S.sort === k ? -S.dir : -1; S.sort = k; render(app, el); } } }, label + (S.sort === k ? (S.dir > 0 ? ' ↑' : ' ↓') : ''));
-  clear(el).append(
+  put(clear(el), 
     h('div.row', search, h('span.sub', ` ${list.length} of ${rows.length}`)),
     h('div.row', h('span.sub', 'Sort: '), head('name', 'name'), head('age', 'age'), head('wellbeing', 'wellbeing'), head('wealth', 'wealth'), head('trust', 'trust'), head('engagements', 'engagements')),
     table(list.slice(S.page * PAGE, (S.page + 1) * PAGE), [

@@ -1,5 +1,5 @@
 // The new-game screen: seed, size, strangeness and how the town starts out governed.
-import { h, clear } from '../dom.js';
+import { h, put, clear } from '../dom.js';
 
 const SIZES = [[300, 'A hamlet', '300 people: quick to run, easy to know'], [2000, 'A town', '2,000 people: the size the simulation is tuned for'], [10000, 'A city', '10,000 people: a few seconds a simulated day']];
 
@@ -74,5 +74,5 @@ export function show(app, box) {
       app.st ? h('button.btn', { type: 'button', on: { click: () => { box.hidden = true; } } }, 'Cancel') : null,
       h('button.btn.primary#ng-go', { type: 'button', on: { click: () => app.found({ ...opt }) } }, 'Found the town')),
   );
-  clear(box).append(card);
+  put(clear(box), card);
 }

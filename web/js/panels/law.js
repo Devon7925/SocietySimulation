@@ -1,7 +1,7 @@
 // Writing a law: in English through the clerk, or by hand in the statute's own
 // JSON. Either way the simulation checks the draft, describes it clause by
 // clause, forecasts it on the pool, and only then is it put to the town.
-import { h, clear, fmt, pct, section, personLink, toast } from '../dom.js';
+import { h, put, clear, fmt, pct, section, personLink, toast } from '../dom.js';
 import { forecastWords } from './government.js';
 
 const TEMPLATE = {
@@ -17,9 +17,9 @@ const S = { history: [], text: JSON.stringify(TEMPLATE, null, 2), check: null, f
 export function render(app, el) {
   const clerk = app.clerk && app.clerk.clerk;
   const body = h('div.law');
-  clear(el).append(body);
+  put(clear(el), body);
   standing(app).then((x) => { if (x) body.prepend(x); });
-  body.append(
+  put(body, 
     h('div.law-cols',
       h('div.law-col', section('Ask the clerk', clerk ? conversation(app, el) : h('p.empty', app.clerk && app.clerk.model ? 'The clerk needs an API key: start the server with ANTHROPIC_API_KEY set. You can still write the statute by hand.' : 'No clerk is running here. Write the statute by hand on the right.'))),
       h('div.law-col', section('The statute', editor(app, el)), results(app, el)),
@@ -47,7 +47,7 @@ function conversation(app, el) {
   const send = h('button.btn.primary', { type: 'button', disabled: !!S.busy, on: { click: () => ask(app, el, input.value.trim()) } }, S.busy === 'clerk' ? 'The clerk is writing…' : 'Send');
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send.click(); });
   return h('div', log, input, h('div.row', send,
-    S.history.length ? h('button.btn', { type: 'button', on: { click: () => { S.history = []; render(app, el); } } }, 'Start over') : null,
+    S.history.length ? h('button.btn', { type: 'button', on: { click: () => { S.history = []; S.snapshot = S.manual = null; render(app, el); } } }, 'Start over') : null,
     h('span.sub', ` ${app.clerk.model}`)));
 }
 
@@ -60,8 +60,13 @@ async function ask(app, el, text) {
   S.busy = 'clerk';
   render(app, el);
   try {
-    const brief = S.history.length <= 1 ? (await app.client.call({ cmd: 'brief' })).brief : '';
-    const r = await fetch('/api/draft', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ history: S.history.map(({ role, text: t, raw, verdict }) => ({ role, text: t, raw, verdict })), snapshot: brief }) });
+    // The snapshot and manual are taken once per conversation and sent unchanged with every turn, so the
+    // request's prefix stays the same and the server's prompt cache holds.
+    if (S.history.length <= 1 || !S.snapshot) {
+      S.snapshot = (await app.client.call({ cmd: 'brief' })).brief;
+      S.manual = (await app.client.call({ cmd: 'manual' })).manual;
+    }
+    const r = await fetch('/api/draft', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ history: S.history.map(({ role, text: t, raw, verdict }) => ({ role, text: t, raw, verdict })), snapshot: S.snapshot, manual: S.manual }) });
     const out = await r.json();
     if (!r.ok) throw new Error(out.error || `the server said ${r.status}`);
     const turn = { role: 'assistant', raw: out.raw || undefined, text: out.reply, reply: out.reply };

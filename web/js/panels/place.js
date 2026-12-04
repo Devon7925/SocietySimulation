@@ -1,5 +1,5 @@
 // Places, parcels, buildings and firms in the inspector.
-import { h, clear, fmt, section, kv, personLink, table, goodChip, cap } from '../dom.js';
+import { h, put, clear, fmt, section, kv, personLink, table, goodChip, cap } from '../dom.js';
 import { buildingLook, drawBuilding, ACTIVITY_COLOURS } from '../look.js';
 
 export function ownerText(app, o) {
@@ -46,9 +46,9 @@ function buildingSection(app, b) {
 
 export async function renderPlace(app, el, id) {
   const p = await app.client.try({ cmd: 'place', id });
-  if (!p) { clear(el).append(h('p.empty', 'Nothing there.')); return; }
+  if (!p) { put(clear(el), h('p.empty', 'Nothing there.')); return; }
   const parcel = p.building ? await app.client.try({ cmd: 'parcel', id: p.building.parcel }) : null;
-  clear(el).append(
+  put(clear(el), 
     h('header.insp-head', h('div.insp-title', h('h2', p.name), h('div.sub', `${p.kind}${p.public ? ' · open to all' : ''} · ${p.district}`))),
     section(`Here now: ${p.count}`, h('ul.present', p.present.slice(0, 60).map((x) => h('li', h('span.dot', { style: { background: ACTIVITY_COLOURS[app.st.activities[x.activity]] || '#aaa' } }), personLink(app, x), h('span.sub', ` ${x.doing || ''}`)))), p.count > 60 ? h('p.sub', `and ${p.count - 60} more`) : null),
     p.building ? buildingSection(app, p.building) : null,
@@ -72,18 +72,18 @@ function parcelSection(app, p) {
 
 export async function renderParcel(app, el, id) {
   const p = await app.client.try({ cmd: 'parcel', id });
-  if (!p) { clear(el).append(h('p.empty', 'No plot there.')); return; }
-  clear(el).append(h('header.insp-head', h('div.insp-title', h('h2', `Plot ${p.id}`), h('div.sub', p.district))), p.building ? buildingSection(app, p.building) : h('p.sub', 'Empty ground.'), parcelSection(app, p));
+  if (!p) { put(clear(el), h('p.empty', 'No plot there.')); return; }
+  put(clear(el), h('header.insp-head', h('div.insp-title', h('h2', `Plot ${p.id}`), h('div.sub', p.district))), p.building ? buildingSection(app, p.building) : h('p.sub', 'Empty ground.'), parcelSection(app, p));
 }
 
 export async function renderFirm(app, el, id) {
   const f = await app.client.try({ cmd: 'firm', id });
-  if (!f) { clear(el).append(h('p.empty', 'No such firm.')); return; }
+  if (!f) { put(clear(el), h('p.empty', 'No such firm.')); return; }
   const c = app.codex;
   const coin = app.coin();
   const y = f.yesterday || {};
   const profit = (y.revenue || 0) + (y.subsidy || 0) - (y.wages || 0) - (y.input_cost || 0) - (y.rent || 0) - (y.interest || 0) - (y.upkeep || 0) - (y.tax || 0);
-  clear(el).append(
+  put(clear(el), 
     h('header.insp-head', h('div.insp-title', h('h2', f.name), h('div.sub', `${f.kind}${f.jurisdiction ? ' of ' + f.jurisdiction : ''} · since day ${f.founded_day + 1}${f.open ? '' : ' · closed'}`))),
     section('Who', kv([
       ['Owners', h('span', f.owners.map((o, i) => [i ? ', ' : '', ownerText(app, o.owner), ` ${Math.round(o.share * 100)}%`]))],

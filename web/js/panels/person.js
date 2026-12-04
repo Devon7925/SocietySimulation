@@ -1,21 +1,21 @@
 // Following one person: their day, wants, wellbeing, thoughts and diary,
 // household, home and tenure, engagements, friends and kin.
-import { h, clear, fmt, bar, section, kv, personLink, hourOf, cap, toast } from '../dom.js';
+import { h, put, clear, fmt, bar, section, kv, personLink, hourOf, cap, toast } from '../dom.js';
 import { ACTIVITY_COLOURS, ACTIVITY_WORDS } from '../look.js';
 
 const TENURE = { owner: 'owns their home', renter: 'rents their home', guest: 'staying as guests', lodger: 'lodging by the night', rough: 'sleeping rough' };
 
 export async function render(app, el, id) {
-  clear(el).append(h('p.empty', 'Looking…'));
+  put(clear(el), h('p.empty', 'Looking…'));
   await update(app, el, id, null, true);
 }
 
 export async function update(app, el, id, frame, first = false) {
   const p = await app.client.try({ cmd: 'person', id });
   if (!app.inspecting || app.inspecting.kind !== 'person' || app.inspecting.id !== id) return;
-  if (!p) { clear(el).append(h('p.empty', 'Nobody by that number.')); return; }
+  if (!p) { put(clear(el), h('p.empty', 'Nobody by that number.')); return; }
   const scroll = el.scrollTop;
-  clear(el).append(view(app, p));
+  put(clear(el), view(app, p));
   if (!first) el.scrollTop = scroll;
 }
 
@@ -113,7 +113,7 @@ function work(app, p, coin) {
   const gigs = p.gigs.map((g) => h('li.job', h('div', `Gig: ${g.craft} at ${g.place_name}`), h('div.sub', `day ${g.day + 1}, ${hourOf(g.from)}, ${g.slots / 4} h, pays ${fmt(g.pay)}`)));
   const skills = p.skills.filter((s) => s.mastery > 0.05).sort((a, b) => b.mastery - a.mastery).slice(0, 6);
   return h('div', h('ul.jobs', rows, gigs), skills.length ? h('div.sub', 'Skills: ', skills.map((s) => `${s.craft} ${Math.round(s.mastery * 100)}%`).join(', ')) : null,
-    h('div.sub', `Income ${fmt(p.income)} a day · education ${pct0(p.education)}`));
+    h('div.sub', `Income about ${fmt(p.income.avg, 1)} ${coin} a day${p.income.unearned_avg > 0.05 ? ` (${fmt(p.income.unearned_avg, 1)} unearned)` : ''}; today so far: wages ${fmt(p.income.wage, 1)}, other ${fmt(p.income.profit + p.income.rent + p.income.interest + p.income.transfer + p.income.other, 1)}, tax ${fmt(p.income.tax, 1)} · schooling ${pct0(p.education)}`));
 }
 const pct0 = (x) => `${Math.round((x || 0) * 100)}%`;
 
