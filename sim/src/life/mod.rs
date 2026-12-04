@@ -276,6 +276,24 @@ fn level_at(per: &Person, want: Want, slot: u32, fall: &[f32; N_WANT]) -> f32 {
     let days = slot.saturating_sub(per.wants_at) as f32 / SLOTS_PER_DAY as f32;
     (per.wants[i] - fall[i] * per.want_rate(want, slot) * days).clamp(0.0, 100.0)
 }
+/// Every want's rate at once (`Person::want_rate` for each, in one pass over the doses: the same products).
+#[inline]
+fn rates_at(per: &Person, slot: u32) -> [f32; N_WANT] {
+    let mut r = [1.0f32; N_WANT];
+    for d in per.doses.iter().filter(|d| d.until > slot) {
+        if let crate::codex::Effect::WantRate { want, factor, .. } = d.effect { r[want as usize] *= factor; }
+    }
+    r
+}
+/// Every want's level at a slot (`level_at` for each, the rates read once).
+#[inline]
+fn levels_at(per: &Person, slot: u32, fall: &[f32; N_WANT]) -> [f32; N_WANT] {
+    let rate = rates_at(per, slot);
+    let days = slot.saturating_sub(per.wants_at) as f32 / SLOTS_PER_DAY as f32;
+    let mut l = [0.0f32; N_WANT];
+    for i in 0..N_WANT { l[i] = (per.wants[i] - fall[i] * rate[i] * days).clamp(0.0, 100.0); }
+    l
+}
 
 /// Add to the day's sums the stretch since they were last written, reading each want where it stands (it falls in
 /// a straight line from `wants_at`) without bringing the person up to date. The night's tally calls this for
@@ -283,12 +301,8 @@ fn level_at(per: &Person, want: Want, slot: u32, fall: &[f32; N_WANT]) -> f32 {
 pub(crate) fn tally(per: &mut Person, slot: u32, fall: &[f32; N_WANT]) {
     let from = per.wants_at.max(per.mind.summed_to);
     if slot <= from { return; }
-    let mut add = [0.0f32; N_WANT];
-    for want in ALL_WANTS {
-        let i = want as usize;
-        add[i] = 0.5 * (level_at(per, want, from, fall) + level_at(per, want, slot, fall)) * (slot - from) as f32;
-    }
-    for i in 0..N_WANT { per.mind.sums[i] += add[i]; }
+    let (a, b) = (levels_at(per, from, fall), levels_at(per, slot, fall));
+    for i in 0..N_WANT { per.mind.sums[i] += 0.5 * (a[i] + b[i]) * (slot - from) as f32; }
     per.mind.ticks += slot - from;
     per.mind.summed_to = slot;
 }
@@ -302,10 +316,7 @@ pub fn catch_up(w: &mut World, p: PersonId) {
     if per.wants_at >= slot && per.doses.iter().all(|d| d.until > slot) { return; }
     // The day as lived: each want's mean over the interval (it falls in a straight line) goes into the day's sums.
     tally(per, slot, &fall);
-    for want in ALL_WANTS {
-        let i = want as usize;
-        per.wants[i] = level_at(per, want, slot, &fall);
-    }
+    per.wants = levels_at(per, slot, &fall);
     per.wants_at = slot;
     per.doses.retain(|d| d.until > slot);
 }

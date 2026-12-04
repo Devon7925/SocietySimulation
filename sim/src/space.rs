@@ -93,6 +93,14 @@ impl Map {
     pub fn height_at(&self, x: i32, y: i32) -> f32 { self.ix(x, y).and_then(|i| self.height.get(i)).map(|h| *h as f32 / 127.0).unwrap_or(0.0) }
     /// The best road on a tile or any of the eight around it, 0..=1 (a door stands beside its road, not on it).
     pub fn road_near(&self, x: i32, y: i32) -> f32 {
+        // (Asked for every walk weighed, three times: well inside the map, the three rows are read as slices.)
+        if x >= 1 && y >= 1 && x + 1 < self.w && y + 1 < self.h && ((y + 2) * self.w) as usize <= self.road.len() {
+            let w = self.w as usize;
+            let i = (y as usize - 1) * w + x as usize - 1;
+            let r = &self.road[i..i + 2 * w + 3];
+            let best = r[0].max(r[1]).max(r[2]).max(r[w]).max(r[w + 1]).max(r[w + 2]).max(r[2 * w]).max(r[2 * w + 1]).max(r[2 * w + 2]);
+            return best as f32 / 255.0;
+        }
         let mut best = 0u8;
         for dy in -1..=1 { for dx in -1..=1 { if let Some(i) = self.ix(x + dx, y + dy) { best = best.max(self.road.get(i).copied().unwrap_or(0)); } } }
         best as f32 / 255.0
