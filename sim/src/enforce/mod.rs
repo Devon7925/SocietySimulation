@@ -4,11 +4,16 @@
 //! lights (see `crate::decide`), so a law is only as strong as the
 //! willingness of the people asked to uphold it.
 //!
-//! STATUS: contract and skeleton. Bodies marked REAL already work; bodies
-//! marked STUB do the least that is safe (nothing is detected, nobody is
-//! punished). v1's implementation is in `sim/legacy/enforce/` and carries
-//! over nearly whole: `units` (now squads, backed by agency firms),
-//! `instruments`, `detect`, `chain`, `court`, `punish`, `money`.
+//! STATUS: written. v1's module (`sim/legacy/enforce/`) is ported and generalised to the new space, the
+//! world's magic and buying any official. Layout:
+//!  * `units`       - squads: who serves, who is on duty where, postings, pay by results, oversight, force;
+//!  * `instruments` - informer rewards, checkpoints, registers, searches, watch-posts, inspectors; the cache;
+//!  * `detect`      - who could see an act and how likely they are to notice; what an offender expects;
+//!                    the paper trail; how disorderly a district is;
+//!  * `chain`       - the real chain: witnesses, reports, the enforcer's choice, false charges;
+//!  * `court`       - summary judgment, judges, juries drawn from the district, benches; process rights;
+//!  * `punish`      - carrying out sanctions against persons, households and firms; jail; pardons;
+//!  * `bribe`       - the one door through which any official discretion is bought.
 //!
 //! What this module owns
 //! ---------------------
@@ -18,31 +23,56 @@
 //! How the pieces meet
 //! -------------------
 //!  * **A watch is an agency.** Its people are the staff of an agency firm (`public::found_agency` made it;
-//!    `economy` hires and pays them their hourly wage like anyone). What is particular to a watch is here:
-//!    where each is posted and when (`post_for`, which `life` obeys with `Activity::Patrol`), and the extras of
-//!    their pay scheme - fine shares, bounties, quota penalties - settled each morning through
-//!    `law::pay_income` from the jurisdiction's treasury.
-//!  * **Seeing.** Who can see an act: those at the same place in the same slot (`World::people_at`; out of doors
-//!    everyone there, in a home only the household and its guests), and the chance is scaled by
-//!    `public::effect_at(.., Watch)` and `Capability::Watching`. Paper offences surface through clerks and
-//!    registers, scaled by `Capability::Records`.
+//!    `economy` hires and pays them their hourly wage like anyone, on the terms `shift_terms` gives). What is
+//!    particular to a watch is here: where each is posted and when (`post_for`, which `life` obeys with
+//!    `Activity::Patrol` while `World::shift_at` has them at the squad's engagement), and the extras of their pay
+//!    scheme - fine shares, bounties, quota penalties - settled each morning through `law::pay_income` from the
+//!    jurisdiction's treasury. Off shift they are townspeople like any other and may hold other engagements.
+//!  * **Seeing.** Who can see an act: those at the same place (`World::people_at`), and for an act out of doors
+//!    those passing in the district's street; in a home, those inside and the household. Each notices with a
+//!    chance that falls in a crowd and at night out of doors, rises for a watchman on duty, for a known offender,
+//!    for a victim who keeps up their safety practices and owns what guards a house, and is multiplied by
+//!    `public::effect_at(.., Watch)` and by any `Effect::Watch` the offender's or the victim's household holds (a
+//!    charm that hides its wearer). `Capability::Watching` sharpens watchmen, watch-posts, checks and searches.
+//!    Paper offences surface through clerks and registers, scaled by `Capability::Records`; `Capability::Word`
+//!    speeds a report to the watch. Witnesses are bounded by constants (`detect::MAX_SEEN`, `MAX_PASSING`).
 //!  * **Offences come from `law`** (`law::attempt`, `law::duty_outcome`, `law::price_breach`, audits) and from
-//!    `economy` for a firm's conduct. They call `detection_chance` to learn what the offender expects, and
-//!    `report_offence` when the thing is done.
+//!    `economy` for a firm's conduct (`report_firm_offence`). They call `detection_chance` to learn what the
+//!    offender expects, and `report_offence` when the thing is done. `chance_seen` is the plainer question
+//!    ("would anyone see me here, now?") for acts no statute forbids, and `disorder_at` / `disorder_of` is the
+//!    measure of local crime that `life`'s security part and `housing`'s choice of district read.
 //!  * **Punishment** moves coin only through `law::treasury_collect` (fines) and `law::pay_income` (shares,
 //!    rewards); jail is `jail` here plus `life::hold`; exile and execution are `demography::depart` / `die`;
-//!    confiscation of goods is `economy::take_stock`, of land `housing::convey`. `law::emit(Conviction)`.
+//!    confiscation of goods is `economy::take_stock` / `take_firm_stock`, of land `housing::convey`; a firm whose
+//!    sentence is exile loses its premises in that jurisdiction, one whose sentence is death is wound up
+//!    (`economy::close_firm`). `law::emit(Conviction)`. A `Right` with `Protection::Process` caps what a court
+//!    of the wrong kind may give at a fine.
 //!  * **Any official discretion can be bought.** `offer_bribe` is the one door: wherever a person in an office or
 //!    an agency decides something another stands to gain or lose by - an arrest, a verdict, a permit, a licence,
 //!    an assessment, an inspection, a contract, a vote - the module where that decision is made calls it before
 //!    the official decides. Anti-corruption law is ordinary law: a ban on `Action::Bribe` (which `offer_bribe`
-//!    puts to `law::attempt` for the payer), and instruments (inspectors) that raise the chance of being found out.
+//!    puts to `law::attempt` for the payer), and inspectors (agencies with an `inspect` task) who raise the chance
+//!    of being found out (`supervision`).
 //!
-//! Cost: `on_slot` must be bounded by cases pending and posts changing, never by population.
+//! Cost: `on_slot` is bounded by cases pending, prisoners due, checkpoints manned and (once an hour) the
+//! number of enforcers - never by population. See `tests` and `sim/tests/enforce.rs` for the measurements.
 use crate::polity::{Instrument, Squad};
 use crate::statute::*;
 use crate::types::*;
 use serde::{Deserialize, Serialize};
+
+mod bribe;
+mod chain;
+mod court;
+mod detect;
+mod instruments;
+mod punish;
+#[cfg(test)]
+mod tests;
+mod units;
+
+pub use chain::Case;
+pub use instruments::Cache;
 
 /// What enforcement did in one day.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
@@ -66,6 +96,16 @@ pub struct Tally {
     pub fines: f32,
     /// Things taken without paying, whether or not any rule forbade it (told to us through `note_theft`).
     pub thefts: u32,
+    // enforce (v2):
+    /// Offences someone (a townsperson, a watchman, a post) noticed.
+    pub noticed: u32,
+    /// Offenders stopped in the act.
+    pub stopped: u32,
+    /// Bribes offered, and offered and refused.
+    pub offered: u32,
+    pub refused: u32,
+    /// Officials found out in taking a bribe, a false charge or looking away.
+    pub exposed: u32,
 }
 
 /// A commander's order to a squad: stand here until further notice.
@@ -77,6 +117,23 @@ pub struct Directive {
     pub until: u32,
 }
 
+/// What is known of order in one district (indexed by `JurId`). Counted as things happen; smoothed nightly.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Local {
+    /// Today: offences done here, those noticed by anyone, thefts (forbidden or not), punishments.
+    pub offences: u32,
+    pub noticed: u32,
+    pub thefts: u32,
+    pub punished: u32,
+    /// Households living here, as of this morning.
+    pub residents: u32,
+    /// Noticed offences and thefts per resident household per day, smoothed over about a week.
+    pub rate: f32,
+    /// Watchmen on duty here at the last hourly count.
+    pub watch: u16,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EnforceState {
@@ -86,6 +143,28 @@ pub struct EnforceState {
     pub prisoners: Vec<PersonId>,
     pub today: Tally,
     pub yesterday: Tally,
+    // enforce (v2):
+    /// Reports waiting for an enforcer to act on them (each carries the slot it reaches the watch).
+    pub pending: Vec<Case>,
+    /// Offences nobody acted on that may still come to light: what was done behind closed doors lately (searches)
+    /// and goods carried today (checkpoints). Capped.
+    pub latent: Vec<Case>,
+    /// Look-up tables over the statute book, the instruments and the places (see `instruments::Cache`).
+    pub cache: Cache,
+    /// By district (`JurId`): see `Local`.
+    pub local: Vec<Local>,
+    /// Watchmen standing at each place at the last hourly count (by `PlaceId`): what postings spread over.
+    pub cover: Vec<u8>,
+    /// The earliest slot at which a prisoner is due out (0 = none held).
+    pub next_release: u32,
+    /// Whose turn it is to sit on a bench, by body.
+    pub bench_turn: Vec<(BodyId, u32)>,
+    /// A bribe is being negotiated: no other is opened inside it. Never true between calls.
+    #[serde(skip)]
+    pub bribing: bool,
+    /// How deep the chain has called itself (a bribe reported, a duty to inform): bounded.
+    #[serde(skip)]
+    pub depth: u8,
 }
 
 /// Per-person state: for enforcers, their tally toward quotas and so on. Extend freely.
@@ -108,6 +187,14 @@ pub struct LegalState {
     pub jailed_since: Option<u32>,
     /// The statute they were last charged under, and the day.
     pub last_charge: Option<(StatuteId, i32)>,
+    // enforce (v2):
+    /// The checkpoint they were last checked at, and the day.
+    pub checked: Option<(PlaceId, i32)>,
+    /// The last day on which being stopped by the watch went in their diary.
+    pub stopped_day: Option<i32>,
+    /// Bribes they have offered, and times they were found out in office.
+    pub bribes_offered: u32,
+    pub exposed: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,29 +251,42 @@ impl Bribe {
 // ------------------------------------------------------------ the chain
 
 /// The chance, as the would-be offender sees it, that doing this here and now leads to punishment: built from the
-/// same parts as the real chain (enforcers on duty where the act happens, people around who would report it,
-/// watchposts, checkpoints, registers and clerks for paper offences, what the place is served by, the court's
-/// readiness to convict), with the dice replaced by their odds (`decide::*_propensity`). STUB: 0.
-pub fn detection_chance(_w: &World, _offender: PersonId, _sid: StatuteId, _place: PlaceId, _trail: Trail) -> f32 { 0.0 }
+/// same parts as the real chain (enforcers on duty where the act happens, people around who would notice and report
+/// it, watch-posts, checkpoints, searches, registers and clerks for paper offences, what the place is served by,
+/// the court's readiness to convict), with the dice replaced by their odds (`decide::*_propensity`). Bounded:
+/// at most `detect::MAX_SEEN + detect::MAX_PASSING` witnesses and a handful of enforcers are asked. REAL.
+pub fn detection_chance(w: &World, offender: PersonId, sid: StatuteId, place: PlaceId, trail: Trail) -> f32 { detect::detection_chance(w, offender, sid, place, trail) }
 
-/// An offence has happened. Run the chain: who was present and saw it; whether any of them reports
-/// (`decide::would_report`, with informer rewards); whether an enforcer whose writ runs there acts
-/// (`decide::would_enforce`, with the squad's incentives and supervision); whether a bribe changes hands
-/// (`offer_bribe`); then the court of the jurisdiction (summary, judge, jury or bench: `decide::would_convict`);
-/// then `punish`. Returns true if the offender was stopped in the act (so the act itself did not go ahead).
-/// STUB: counts it; nobody sees.
-pub fn report_offence(w: &mut World, off: Offence) -> bool {
-    w.enforce.today.offences += 1;
-    if let Some(s) = w.statute_mut(off.statute) { s.stats.offences += 1; s.stats.today_offences += 1; }
-    false
-}
+/// The chance that anyone at all notices an act here and now, whatever they would then do about it: the plain
+/// question for an act no statute forbids (a theft where theft is no crime, a quiet word in a corner). `victim`
+/// is whoever it is done to, if anyone (their precautions count). Bounded like `detection_chance`. REAL.
+pub fn chance_seen(w: &World, offender: PersonId, place: PlaceId, trail: Trail, victim: Option<PersonId>) -> f32 { detect::chance_seen(w, offender, place, trail, victim) }
+
+/// An offence has happened. Run the chain: who was present and noticed it; whether a watchman on duty there acts
+/// (`decide::would_enforce`, with the squad's incentives and supervision) and so stops it; otherwise whether any
+/// who noticed report it (`decide::would_report`, with informer rewards; the victim first), the report reaching
+/// the watch as fast as word travels; whether a bribe changes hands (`offer_bribe`); then the court of the
+/// jurisdiction (summary, judge, jury or bench: `decide::would_convict`); then `punish`. Returns true if the
+/// offender was stopped in the act (so the act itself did not go ahead). REAL.
+pub fn report_offence(w: &mut World, off: Offence) -> bool { chain::report_offence(w, off, None) }
+
+/// As `report_offence`, for something a firm did (a plan's quota missed, a price rule or a zone broken, a
+/// nuisance): `off.offender` is whoever the statute's `who` makes answer for it (the manager, an owner), and the
+/// sanction falls on the firm where it can - the fine on its till first, confiscation on its stock and premises,
+/// exile as the loss of its premises in the jurisdiction, death as its winding up - and on the person for the rest
+/// (jail, marks of status). REAL.
+pub fn report_firm_offence(w: &mut World, firm: FirmId, off: Offence) -> bool { chain::report_offence(w, off, Some(firm)) }
 
 /// Carry out a sanction on a person under a statute: fine (to the jurisdiction's treasury, less shares and
 /// rewards; on the whole household if `collective`), jail, confiscation, exile, execution, status changes,
 /// sterilisation. Writes diaries, adds to `Felt::punished`, touches the kin and friends of the punished, counts
 /// it, `law::emit(Conviction)`. `by` is the enforcer who brought the case, if any. Also the door for
-/// `statute::Effect::Punish`. STUB: nothing is done.
-pub fn punish(_w: &mut World, _p: PersonId, _sid: StatuteId, _sanction: &Sanction, _fine: f32, _reason: &str, _by: Option<PersonId>) {}
+/// `statute::Effect::Punish`: punishment with no court, so a `Process` right caps it at a fine. REAL.
+pub fn punish(w: &mut World, p: PersonId, sid: StatuteId, sanction: &Sanction, fine: f32, reason: &str, by: Option<PersonId>) {
+    let jur = w.statute(sid).map(|s| s.jur).unwrap_or(w.polity.town);
+    let (sanction, fine) = court::within_rights(w, jur, &CourtMode::Summary, sanction, fine);
+    punish::carry_out(w, p, sid, &sanction, fine, reason, by, 0.0, false, None);
+}
 
 /// Lock a person up for so many days: they are marched to the lock-up of the jurisdiction (a hall of the landmark
 /// watch-house type that it owns; failing one, they are held where they stand) and kept there (`life::hold`,
@@ -200,8 +300,10 @@ pub fn jail(w: &mut World, p: PersonId, days: f32, jur: JurId) {
     let per = &mut w.persons[p.ix()];
     per.jailed_until = Some(per.jailed_until.map_or(until, |u| u.max(until)));
     if per.legal.jailed_since.is_none() { per.legal.jailed_since = Some(slot); }
+    per.legal.post = None;
     let until = per.jailed_until.unwrap_or(until);
     if !w.enforce.prisoners.contains(&p) { w.enforce.prisoners.push(p); }
+    if w.enforce.next_release == 0 || until < w.enforce.next_release { w.enforce.next_release = until; }
     let doing = lockup.map(|pl| format!("Locked in {}", w.place(pl).name)).unwrap_or_else(|| "Held under guard".to_string());
     crate::life::hold(w, p, Activity::Jailed, until, &doing);
 }
@@ -223,8 +325,26 @@ pub fn release(w: &mut World, p: PersonId, why: &str) {
     crate::life::interrupt(w, p);
 }
 
+/// Someone holding the power of pardon in the jurisdiction (`Power::Pardon`) frees a prisoner and cancels the rest
+/// of the sentence. False if they hold no such power there or the person is not held. REAL.
+pub fn pardon(w: &mut World, by: crate::polity::Actor, p: PersonId, jur: JurId) -> bool { punish::pardon(w, by, p, jur) }
+
 /// Something was taken without being paid for. Counted whether or not a statute forbids it. REAL.
 pub fn note_theft(w: &mut World) { w.enforce.today.thefts += 1; }
+
+/// As `note_theft`, saying where and from whom: the district's disorder counts it, and the victim feels it
+/// (`Felt::victimized`). For thefts no statute forbids (a forbidden one comes through `report_offence`, which
+/// counts it itself). REAL.
+pub fn note_theft_at(w: &mut World, place: PlaceId, victim: Option<PersonId>, value: f32) { detect::note_theft_at(w, place, victim, value) }
+
+/// How disorderly the district around a place is, 0 (calm) .. 1 (lawless): offences noticed and thefts per
+/// household living there, smoothed over about a week. What `life`'s security part and `housing`'s choice of
+/// where to live read. O(1). REAL.
+pub fn disorder_at(w: &World, place: PlaceId) -> f32 { detect::disorder_of(w, w.jur_of_place(place)) }
+/// As `disorder_at`, for a district. REAL.
+pub fn disorder_of(w: &World, jur: JurId) -> f32 { detect::disorder_of(w, jur) }
+/// Watchmen on duty in a district at the last hourly count: what someone deciding where to live or walk can see. O(1). REAL.
+pub fn watch_in(w: &World, jur: JurId) -> u32 { w.enforce.local.get(jur.ix()).map(|l| l.watch as u32).unwrap_or(0) }
 
 // ------------------------------------------------------------ buying officials
 
@@ -236,18 +356,21 @@ pub fn note_theft(w: &mut World) { w.enforce.today.thefts += 1; }
 /// them, how bound they feel by the rule `sid` they would be bending). If taken, the coin moves from the payer's
 /// household to the official's (`World::transfer`: it is not income anyone declares), the day's tally and the
 /// statute's `bribes` count it, and both remember. The caller then decides the matter the payer's way.
-/// STUB: nobody offers.
-pub fn offer_bribe(_w: &mut World, _payer: PersonId, _official: PersonId, _stake: f32, _sid: Option<StatuteId>, _what: &str) -> Bribe { Bribe::NotOffered }
+/// Afterwards the exchange may be found out like any other act: inspectors (an official found out is dismissed
+/// from the state's service and forfeits the sum) and, where a statute bans bribery, the payer's offence goes
+/// through the chain. REAL.
+pub fn offer_bribe(w: &mut World, payer: PersonId, official: PersonId, stake: f32, sid: Option<StatuteId>, what: &str) -> Bribe { bribe::offer(w, payer, official, stake, sid, what) }
 
 /// The chance that an official who bends a rule in `jur` is found out by inspectors or by whoever commands
-/// them: what `offer_bribe` and the enforcers' own choices reckon with. STUB: 0.
-pub fn supervision(_w: &World, _official: PersonId, _jur: JurId) -> f32 { 0.0 }
+/// them: what `offer_bribe` and the enforcers' own choices reckon with. REAL.
+pub fn supervision(w: &World, official: PersonId, jur: JurId) -> f32 { units::supervision(w, official, jur) }
 
 // ------------------------------------------------------------ institutions
 
 /// Create or replace (by name) an enforcement unit of `jur`, backed by the agency firm `firm` (from
 /// `public::found_agency` with `AgencyDef::from_unit`). Called by `law::enact`. REAL (the record).
 pub fn apply_unit(w: &mut World, jur: JurId, def: &UnitDef, firm: FirmId, source: Option<StatuteId>) -> SquadId {
+    w.enforce.cache.sig = 0;
     if let Some(s) = w.polity.squads.iter_mut().find(|s| !s.disbanded && s.jur == jur && s.def.name.eq_ignore_ascii_case(def.name.trim())) {
         s.def = def.clone();
         s.firm = firm;
@@ -264,6 +387,7 @@ pub fn apply_instrument(w: &mut World, jur: JurId, def: &InstrumentDef, source: 
     let same = |a: &InstrumentDef| std::mem::discriminant(&a.kind) == std::mem::discriminant(&def.kind) && a.label == def.label;
     w.polity.instruments.retain(|i| !(i.jur == jur && same(&i.def)));
     if def.on { w.polity.instruments.push(Instrument { jur, def: def.clone(), created_by: source }); }
+    w.enforce.cache.sig = 0;
 }
 
 /// Disband a squad by name (its agency is dissolved by `public::dissolve_agency`, which the caller also calls).
@@ -272,6 +396,7 @@ pub fn disband(w: &mut World, name: &str) -> bool {
     let Some(id) = w.polity.squad_by_name(name) else { return false };
     w.polity.squads[id.ix()].disbanded = true;
     w.enforce.directed.retain(|d| d.squad != id);
+    w.enforce.cache.sig = 0;
     true
 }
 
@@ -280,9 +405,13 @@ pub fn disband(w: &mut World, name: &str) -> bool {
 pub fn direct(w: &mut World, squad: &str, place: PlaceId, days: f32) -> bool {
     let Some(id) = w.polity.squad_by_name(squad) else { return false };
     if place.ix() >= w.places.len() { return false; }
-    let until = w.slot + (days.max(0.0) * SLOTS_PER_DAY as f32) as u32;
+    let until = w.slot + (days.clamp(0.0, 365.0) * SLOTS_PER_DAY as f32) as u32;
     w.enforce.directed.retain(|d| d.squad != id);
     w.enforce.directed.push(Directive { squad: id, place, until });
+    // Those on shift take up the new post at their next posting.
+    if let Some(f) = w.firms.get(w.polity.squads[id.ix()].firm.ix()) {
+        for e in f.staff.clone() { if let Some(p) = w.persons.get_mut(e.ix()) { p.legal.post_until = 0; } }
+    }
     true
 }
 
@@ -292,8 +421,17 @@ pub fn direct(w: &mut World, squad: &str, place: PlaceId, days: f32) -> bool {
 pub fn squad_of(w: &World, p: PersonId) -> Option<SquadId> {
     w.get_person(p)?.jobs.iter().find_map(|e| w.polity.squad_of_firm(e.firm).map(|s| s.id))
 }
-/// May this person be taken on by this watch? (`UnitDef::eligibility`; `economy::qualifies` asks.) STUB: yes.
-pub fn eligible_for(_w: &World, _firm: FirmId, _p: PersonId) -> bool { true }
+/// May this person be taken on by this watch? (`UnitDef::eligibility`, person scope; `economy::qualifies` asks.)
+/// True for a firm that is no watch. REAL.
+pub fn eligible_for(w: &World, firm: FirmId, p: PersonId) -> bool {
+    if p.ix() >= w.persons.len() { return false; }
+    match w.polity.squad_of_firm(firm) { Some(s) => crate::scope::person_bool(w, &s.def.eligibility, p, true), None => true }
+}
+/// The terms a watch offers the next hand it takes on, by its shift rule (`UnitDef::shift`): day, evening or night
+/// stints of eight hours, a split watch alternating day and evening between its people, each resting one day in
+/// seven in turn so the squad is never all at home. `economy` engages a watch's hands on these. None for a firm
+/// that is no watch. REAL.
+pub fn shift_terms(w: &World, firm: FirmId) -> Option<Terms> { units::shift_terms(w, firm) }
 /// All enforcers on the payroll of `jur` and its descendants. Bounded by squads and their staff. REAL.
 pub fn enforcers_of(w: &World, jur: JurId) -> Vec<PersonId> {
     let mut out: Vec<PersonId> = w.polity.squads.iter().filter(|s| !s.disbanded && w.polity.within(s.jur, jur)).filter_map(|s| w.firms.get(s.firm.ix())).flat_map(|f| f.staff.iter().copied()).collect();
@@ -307,79 +445,54 @@ pub fn clerks_of(w: &World, jur: JurId) -> Vec<PersonId> { staff_with(w, jur, |t
 /// Those who watch the enforcers and officials of `jur`. REAL.
 pub fn inspectors_of(w: &World, jur: JurId) -> Vec<PersonId> { staff_with(w, jur, |t| matches!(t, Task::Inspect)) }
 fn staff_with(w: &World, jur: JurId, f: impl Fn(&Task) -> bool + Copy) -> Vec<PersonId> {
-    let mut out: Vec<PersonId> = w.polity.agencies.iter().filter(|a| !a.dissolved && w.polity.within(jur, a.jur) && a.def.has_task(f)).filter_map(|a| w.firms.get(a.firm.ix())).flat_map(|x| x.staff.iter().copied()).collect();
+    let mut out: Vec<PersonId> = w.polity.agencies.iter().filter(|a| !a.dissolved && w.polity.within(jur, a.jur) && a.def.has_task(f)).filter_map(|a| w.firms.get(a.firm.ix())).flat_map(|x| x.staff.iter().copied()).filter(|p| w.persons.get(p.ix()).is_some_and(|q| q.present && q.jailed_until.is_none())).collect();
     out.sort_unstable();
     out.dedup();
     out
 }
-/// Enforcers of squads whose writ runs at `place` and who are standing there on duty now. STUB: none.
-pub fn on_duty_at(_w: &World, _place: PlaceId) -> Vec<PersonId> { Vec::new() }
-/// Where an enforcer on shift should be standing now (their squad's posting for this hour), if on shift.
-/// `life` walks them there with `Activity::Patrol`. STUB: nowhere.
-pub fn post_for(_w: &mut World, _enforcer: PersonId) -> Option<PlaceId> { None }
-/// The armed force an enforcer brings to a confrontation: arms (`UnitDef::armed`, `Capability::Arms`), and
-/// whatever is on them (`Person::might`). What risings are weighed against. REAL in outline.
-pub fn force_of(w: &World, enforcer: PersonId) -> f32 {
-    let Some(per) = w.get_person(enforcer) else { return 0.0 };
-    let armed = squad_of(w, enforcer).map(|s| w.polity.squads[s.ix()].def.armed).unwrap_or(false);
-    (if armed { 2.0 + 0.5 * w.codex.level(crate::codex::Capability::Arms) as f32 } else { 1.0 }) * per.might(w.slot)
-}
-/// The register (if one is kept) in which an offence against this clause would show. STUB: none.
-pub fn register_of(_w: &World, _sid: StatuteId, _clause: usize) -> Option<Register> { None }
-/// The chance a hole in the books of `jur` is noticed in a week: clerks, the register, `Capability::Records`. STUB: 0.
-pub fn paper_chance(_w: &World, _jur: JurId, _register: Option<Register>) -> f32 { 0.0 }
+/// Enforcers of squads whose writ runs at `place` and who are standing there on duty now. Bounded by those at the place. REAL.
+pub fn on_duty_at(w: &World, place: PlaceId) -> Vec<PersonId> { units::on_duty_at(w, place) }
+/// Where an enforcer on shift should be standing now (their squad's posting for this stretch), if on shift: the
+/// squad's posts (`UnitDef::posts`, place scope; the public places of its jurisdiction if none are named), weighed
+/// by the crowd there, offences lately reported there, the district's disorder, checkpoints to man and a
+/// commander's orders, and spread so that the squad does not bunch. `life` walks them there with
+/// `Activity::Patrol` until `Person::legal.post_until` or the shift's end. REAL.
+pub fn post_for(w: &mut World, enforcer: PersonId) -> Option<PlaceId> { units::post_for(w, enforcer) }
+/// The armed force an enforcer brings to a confrontation: arms (`UnitDef::armed`, `Capability::Arms`), what their
+/// household or their squad's armoury holds that counts in a fight (goods with `Effect::Might`), and whatever is
+/// on them (`Person::might`). What risings are weighed against; anyone else counts at their bare might. REAL.
+pub fn force_of(w: &World, enforcer: PersonId) -> f32 { units::force_of(w, enforcer) }
+/// The register (if one is kept) in which an offence against this clause would show. REAL.
+pub fn register_of(w: &World, sid: StatuteId, clause: usize) -> Option<Register> { detect::register_of(w, sid, clause) }
+/// The chance a hole in the books of `jur` is noticed in a week: clerks for the people they have to cover, the
+/// register if one of that kind is kept, `Capability::Records`. REAL.
+pub fn paper_chance(w: &World, jur: JurId, register: Option<Register>) -> f32 { detect::paper_chance(w, jur, register) }
 
 // ------------------------------------------------------------ time
 
-/// Morning: yesterday's tally is set aside; squads' pay extras are settled; quotas; home searches; releases due
-/// are left to the wheel (a prisoner's `until` is their release). STUB: turns the tally over.
+/// Morning: yesterday's tally is set aside; the look-up tables are refreshed; prisoners are fed and those due go
+/// free; squads' pay extras are settled (quotas weekly); those no longer eligible are let go; homes are searched;
+/// what can no longer be found is forgotten; districts' disorder is reckoned. May walk households once.
 pub fn start_of_day(w: &mut World) {
     w.enforce.yesterday = std::mem::take(&mut w.enforce.today);
     let slot = w.slot;
     w.enforce.directed.retain(|d| d.until > slot);
+    instruments::refresh(w, true);
+    detect::morning(w);
+    punish::morning(w);
+    units::morning(w);
+    chain::forget(w);
+    instruments::run_searches(w);
 }
-/// Every slot: reports waiting to be acted on; checkpoints and watchposts as people pass (driven by arrivals, not
-/// by scanning). STUB.
-pub fn on_slot(_w: &mut World) {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::testkit::*;
-
-    #[test]
-    fn squads_and_instruments_are_kept_by_name() {
-        let (mut w, t) = tiny_world();
-        let def: UnitDef = serde_json::from_str(r#"{"name": "Night Watch", "staff": 2, "commander": "Sovereign"}"#).unwrap();
-        let id = apply_unit(&mut w, TOWN, &def, t.agency, None);
-        assert_eq!(apply_unit(&mut w, TOWN, &UnitDef { staff: 5, ..def.clone() }, t.agency, None), id);
-        assert_eq!(w.polity.squads[id.ix()].def.staff, 5);
-        assert_eq!(squad_of(&w, t.official), Some(id));
-        assert_eq!(enforcers_of(&w, TOWN), w.firm(t.agency).staff.clone());
-        assert!(force_of(&w, t.official) > force_of(&w, t.idle));
-        assert!(direct(&mut w, "night watch", t.hall_place, 2.0) && !direct(&mut w, "no such", t.hall_place, 2.0));
-        assert!(disband(&mut w, "Night Watch") && !disband(&mut w, "Night Watch"));
-        assert!(enforcers_of(&w, TOWN).is_empty());
-        let inst: InstrumentDef = serde_json::from_str(r#"{"kind": "registry", "of": "trade"}"#).unwrap();
-        apply_instrument(&mut w, TOWN, &inst, None);
-        apply_instrument(&mut w, TOWN, &inst, None);
-        assert_eq!(w.polity.instruments.len(), 1);
-        apply_instrument(&mut w, TOWN, &InstrumentDef { on: false, ..inst }, None);
-        assert!(w.polity.instruments.is_empty());
-    }
-
-    #[test]
-    fn jail_holds_and_release_frees() {
-        let (mut w, t) = tiny_world();
-        jail(&mut w, t.idle, 2.0, TOWN);
-        let until = w.person(t.idle).jailed_until.unwrap();
-        assert_eq!(until, w.slot + 2 * SLOTS_PER_DAY);
-        assert_eq!(w.person(t.idle).activity, Activity::Jailed);
-        assert_eq!(w.person(t.idle).until, until);
-        assert_eq!(w.person(t.idle).loc, t.watch_place);
-        release(&mut w, t.idle, "pardoned");
-        assert!(w.person(t.idle).jailed_until.is_none() && w.enforce.prisoners.is_empty());
-        assert_eq!(w.person(t.idle).until, w.slot + 1);
-        assert!(check(&w).is_empty(), "{:?}", check(&w));
-    }
+/// Every slot: prisoners due out; reports waiting to be acted on; checkpoints manned (people at those places,
+/// bounded); once an hour where the watch stands and what that does for those around them; every two hours,
+/// in squads paid by results, whether anyone is charged for nothing. Bounded by events and enforcers.
+pub fn on_slot(w: &mut World) {
+    instruments::refresh(w, false);
+    if w.enforce.next_release != 0 && w.slot >= w.enforce.next_release { punish::releases(w); }
+    if !w.enforce.pending.is_empty() { chain::resolve_pending(w); }
+    if w.polity.squads.iter().all(|s| s.disbanded) { return; }
+    if w.enforce.cache.any_checkpoint { instruments::man_checkpoints(w); }
+    if w.slot.is_multiple_of(SLOTS_PER_HOUR) { units::hourly(w); }
+    if w.enforce.cache.by_results && w.slot % 8 == 5 { chain::consider_charges(w); }
 }
