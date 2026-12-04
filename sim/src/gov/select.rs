@@ -139,6 +139,11 @@ pub(super) fn holds(w: &World, expr: &str, p: PersonId) -> bool {
     let e = expr.trim();
     e.is_empty() || e == "true" || scope::person_bool(w, e, p, false)
 }
+/// What a person's ballot counts for (a plain "1" without asking).
+pub(super) fn weight_of(w: &World, expr: &str, p: PersonId) -> f32 {
+    let e = expr.trim();
+    if e.is_empty() || e == "1" { 1.0 } else { scope::person_num(w, e, p, 1.0).max(0.0) }
+}
 /// The lowest-level district a person lives in (where they are, for those with no roof).
 pub(super) fn home_jur(w: &World, p: PersonId) -> JurId {
     match w.home_of(p) { Some(h) => w.jur_of_place(h), None => w.jur_of_place(w.person(p).loc) }
@@ -754,7 +759,7 @@ fn ballot_of(w: &mut World, ix: usize, p: PersonId) -> Ballot {
     let e = &w.gov.elections[ix];
     let (seat, method) = (e.seat, e.method);
     let field: Vec<(u16, PersonId)> = e.candidates.iter().enumerate().filter(|(c, _)| e.runoff.is_none_or(|(a, b)| *c as u16 == a || *c as u16 == b)).map(|(c, x)| (c as u16, x.person)).collect();
-    let weight = scope::person_num(w, &e.weight.clone(), p, 1.0).max(0.0);
+    let weight = weight_of(w, &e.weight.clone(), p);
     if method.is_list() {
         let lists = w.gov.elections[ix].lists.clone();
         let mut best: Option<(u16, f32)> = None;

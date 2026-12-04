@@ -429,3 +429,66 @@ fn a_split_field_goes_to_a_second_round() {
     assert!(chronicle_has(&w, "second round"), "{}", dump(&w));
     healthy(&w);
 }
+
+// ------------------------------------------------------------ what it costs
+
+/// Government's own cost per person-day, on a polling day and on other days, in a town with a mixed-member house,
+/// a president, a senate and a reviewing court. Run with `--ignored --nocapture` on a release build.
+#[test]
+#[ignore]
+fn what_government_costs() {
+    let pop: u32 = std::env::var("GOV_POP").ok().and_then(|s| s.parse().ok()).unwrap_or(1000);
+    let mut w = town(41, pop);
+    let districts = w.polity.children(w.polity.town).len() as u32;
+    decree(&mut w, "The Frame", vec![
+        office(json!({"name": "President", "powers": ["appoint"], "selection": {"by": "election", "method": "runoff"}, "term_days": 60, "holder": ""})),
+        body(json!({"name": "House", "term_days": 40, "groups": [
+            {"name": "electorates", "seats": districts, "selection": {"by": "election", "method": "plurality"}, "constituency": {"kind": "each_district"}},
+            {"name": "list", "seats": districts + 4, "compensatory": true, "selection": {"by": "election", "method": {"proportional": {"formula": "sainte_lague", "threshold": 0.05}}}}]})),
+        body(json!({"name": "Senate", "seats": 6, "selection": {"by": "election", "method": "ranked"}, "term_days": 60})),
+        office(json!({"name": "Judge", "powers": ["judge"], "selection": {"by": "appointment", "appointer": "President", "consent": ["Senate", 0.5]}, "holder": ""})),
+        Clause::Court(CourtDef { mode: CourtMode::Judge { office: "Judge".into() }, review: true, seats: 0 }),
+        procedure(json!({"proposers": [{"who": "body", "name": "House"}], "steps": [{"step": "body", "name": "House"}, {"step": "body", "name": "Senate"}], "veto": {"office": "President", "overrides": [["House", 0.667]]}})),
+    ]);
+    // Government's work through one day, as the engine and `life` would ask for it: the morning, every slot, the
+    // night; ballots cast by all who have one; and everyone asking hourly whether their seat summons them.
+    let gov_day = |w: &World| -> (f64, u32) {
+        let mut x = w.clone();
+        let adults = x.present_adults().len() as u32;
+        let ids: Vec<PersonId> = x.persons.iter().filter(|p| p.present).map(|p| p.id).collect();
+        let mut parts = [0.0f64; 4];
+        let mut lap = |i: usize, t: std::time::Instant| parts[i] += t.elapsed().as_secs_f64() * 1e6;
+        for _ in 0..SLOTS_PER_DAY {
+            let t = std::time::Instant::now();
+            if x.slot_of_day() == 0 { x.day_begun = x.day(); gov::start_of_day(&mut x); }
+            lap(0, t);
+            let t = std::time::Instant::now();
+            vote_all(&mut x);
+            lap(1, t);
+            let t = std::time::Instant::now();
+            if x.slot_of_day() % SLOTS_PER_HOUR == 0 { for p in &ids { std::hint::black_box(gov::summons(&x, *p)); } }
+            lap(2, t);
+            let t = std::time::Instant::now();
+            gov::on_slot(&mut x);
+            if x.slot_of_day() == SLOTS_PER_DAY - 1 { gov::end_of_day(&mut x); }
+            lap(3, t);
+            x.slot += 1;
+        }
+        eprintln!("  (morning {:.0} us, ballots {:.0} us, summons {:.0} us, slots and night {:.0} us)", parts[0], parts[1], parts[2], parts[3]);
+        (parts.iter().sum::<f64>(), adults)
+    };
+    let whole_day = |w: &World| -> f64 { let mut x = w.clone(); let t = std::time::Instant::now(); engine::run_days(&mut x, 1); t.elapsed().as_secs_f64() * 1e6 };
+    let to_day = |w: &mut World, d: i32| { while w.day() < d || w.slot_of_day() != 0 { engine::step(w); vote_all(w); } };
+    let people = |w: &World| w.persons.iter().filter(|p| p.present).count() as f64;
+    to_day(&mut w, 3);
+    assert!(w.gov.elections.iter().any(|e| e.poll_day == 3), "day 3 is polling day");
+    let (poll, adults) = gov_day(&w);
+    let n = people(&w);
+    eprintln!("polling day: government {:.2} us/person-day ({} people, {adults} adults, {} elections)", poll / n, n, w.gov.elections.len());
+    to_day(&mut w, 10);
+    let mut ordinary = Vec::new();
+    for d in 10..17 { to_day(&mut w, d); ordinary.push(gov_day(&w).0 / people(&w)); }
+    let whole = whole_day(&w) / people(&w);
+    eprintln!("other days: government {:.3} us/person-day (each of a week: {:?}); the whole engine {:.1} us/person-day", ordinary.iter().sum::<f64>() / 7.0, ordinary.iter().map(|x| (x * 1000.0).round() / 1000.0).collect::<Vec<_>>(), whole);
+    healthy(&w);
+}

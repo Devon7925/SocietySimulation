@@ -597,8 +597,8 @@ fn close_vote(w: &mut World, id: BillId) {
     match current_step(w, &b, &m) {
         Some(Step::Referendum { threshold, turnout, weight, .. }) => {
             let BillState::Voting { yes, no, voted, .. } = b.state.clone() else { return };
-            let total: f32 = m.roll.iter().map(|p| scope::person_num(w, &weight, *p, 1.0).max(0.0)).sum();
-            let came: f32 = voted.iter().map(|p| scope::person_num(w, &weight, *p, 1.0).max(0.0)).sum();
+            let total: f32 = m.roll.iter().map(|p| select::weight_of(w, &weight, *p)).sum();
+            let came: f32 = voted.iter().map(|p| select::weight_of(w, &weight, *p)).sum();
             let tally = format!("{} to {}", num(yes), num(no));
             if total > 0.0 && came / total < turnout {
                 fail(w, id, format!("too few voted for the result to stand ({} of {})", voted.len(), m.roll.len()));
@@ -711,7 +711,7 @@ pub(super) fn cast(w: &mut World, p: PersonId) {
         let id = w.polity.bills[ix].id;
         let b = w.polity.bills[ix].clone();
         let m = meta(w, id);
-        let weight = match current_step(w, &b, &m) { Some(Step::Referendum { weight, .. }) => scope::person_num(w, &weight, p, 1.0).max(0.0), _ => 1.0 };
+        let weight = match current_step(w, &b, &m) { Some(Step::Referendum { weight, .. }) => select::weight_of(w, &weight, p), _ => 1.0 };
         let said = says(w, p, id);
         let area = m.roll.binary_search(&p).ok().and_then(|i| m.roll_area.get(i).copied());
         if let BillState::Voting { yes, no, voted, .. } = &mut w.polity.bills[ix].state {
