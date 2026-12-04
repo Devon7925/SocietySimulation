@@ -71,12 +71,12 @@ fn good_name(w: &World, g: GoodId) -> &str { w.codex.goods.get(g.ix()).map(|g| g
 fn static_view(w: &World) -> Value {
     json!({
         "town": w.town_name, "seed": w.seed,
-        "codex": w.codex,
+        "codex": codex_view(w),
         "map": {"w": w.map.w, "h": w.map.h, "height": w.map.height, "ground": w.map.ground, "road": w.map.road, "centre": [w.map.centre.0, w.map.centre.1], "heart": w.map.heart.0,
             "gates": w.map.gates.iter().map(|g| g.0).collect::<Vec<_>>()},
         "parcels": w.parcels.iter().map(|p| json!({"id": p.id.0, "rect": rect_json(p.rect), "district": p.jur.0, "door": [p.door.0, p.door.1], "building": p.building.map(|b| b.0)})).collect::<Vec<_>>(),
         "buildings": w.buildings.iter().filter(|b| b.standing).map(|b| json!({"id": b.id.0, "type": b.kind.0, "parcel": b.parcel.0, "place": b.place.0, "name": b.name, "rect": rect_json(b.rect), "storeys": b.storeys,
-            "style": w.codex.buildings.get(b.kind.ix()).map(|t| t.style)})).collect::<Vec<_>>(),
+            "style": w.codex.buildings.get(b.kind.ix()).map(|t| t.style), "class": w.codex.buildings.get(b.kind.ix()).map(|t| t.class.name())})).collect::<Vec<_>>(),
         "places": w.places.iter().map(|p| json!({"id": p.id.0, "kind": p.kind.name(), "name": p.name, "pos": [p.pos.0, p.pos.1], "rect": rect_json(p.rect), "district": p.jur.0, "public": p.public, "outdoor": p.outdoor})).collect::<Vec<_>>(),
         "districts": w.polity.jurisdictions.iter().filter(|j| !j.dissolved).map(|j| json!({"id": j.id.0, "name": j.name, "parent": j.parent.map(|p| p.0), "lowest": w.polity.is_leaf(j.id)})).collect::<Vec<_>>(),
         "activities": ACTIVITY_NAMES, "prefs": ALL_PREFS.iter().map(|p| p.name()).collect::<Vec<_>>(), "wants": ALL_WANTS.iter().map(|x| x.name()).collect::<Vec<_>>(),
@@ -117,9 +117,12 @@ fn people_in(w: &World, view: Rect) -> Vec<i64> {
 fn frame(w: &World, c: &Value) -> Value {
     let s = &w.stats;
     let view = c.get("view").and_then(|v| v.as_array()).filter(|a| a.len() == 4).map(|a| { let n = |i: usize| a[i].as_i64().unwrap_or(0) as i32; Rect::new(n(0), n(1), n(2), n(3)) });
+    // `bin`: the people go into the flat buffer of 32-bit numbers (`bin_ptr` / `bin_len`) instead of the JSON.
+    let bin = c.get("bin").and_then(|x| x.as_bool()).unwrap_or(false);
+    if bin { BIN.with(|b| { let mut b = b.borrow_mut(); b.clear(); if let Some(v) = view { b.extend(people_in(w, v).into_iter().map(|x| x as i32)); } }); }
     let mut out = json!({
         "slot": w.slot, "day": w.day(), "hour": w.hour(), "weekday": w.weekday(), "weekday_name": w.weekday_name(), "season": w.season().0, "rest_day": w.is_rest_day(), "town": w.town_name,
-        "people": view.map(|v| people_in(w, v)).unwrap_or_default(),
+        "people": if bin { Vec::new() } else { view.map(|v| people_in(w, v)).unwrap_or_default() },
         "stats": {"population": s.population, "wellbeing": s.mean_wellbeing, "trust": s.trust, "treasury": w.purse(Owner::State(w.polity.town)), "median_wage": s.median_wage, "unemployment": s.unemployment,
             "cost_of_living": s.cost_of_living, "rough": s.housing.rough, "protesters": s.protesters},
         "bills_open": w.polity.bills.iter().filter(|b| !matches!(b.state, BillState::Passed | BillState::Failed { .. })).count(),
@@ -129,11 +132,14 @@ fn frame(w: &World, c: &Value) -> Value {
         "chronicle_len": w.chronicle.len(),
         "last_chronicle_slot": w.chronicle.last().map(|c| c.slot).unwrap_or(0),
         "techs_known": s.techs_known,
+        "player_out": !w.polity.holds_any(Actor::Player) && w.polity.player.possessing.is_none(),
+        "unrest": w.gov.unrest.out_now, "uprising": w.gov.unrest.uprising.is_some(), "elections": w.gov.elections.len(),
     });
     if let Some(p) = pid(c, "follow").and_then(|f| w.persons.get(f.ix())) {
         let wants: Vec<f32> = ALL_WANTS.iter().map(|x| life::want_now(w, p.id, *x)).collect();
         out["follow"] = json!({"id": p.id.0, "present": p.present, "alive": p.alive, "doing": p.doing, "thought": p.thought, "activity": p.activity, "wants": wants, "wellbeing": p.wellbeing.total,
-            "place": p.loc.0, "place_name": place_name(w, p.loc), "travel": p.travel, "money": w.households[p.household.ix()].money});
+            "place": p.loc.0, "place_name": place_name(w, p.loc), "travel": p.travel, "money": w.households[p.household.ix()].money,
+            "name": p.full_name(), "activity_code": p.activity.code(), "until": p.until});
     }
     out
 }
@@ -156,7 +162,7 @@ fn household_json(w: &World, h: &Household) -> Value {
     let stock: Vec<Value> = h.stock.iter().enumerate().filter(|(_, q)| **q > 0.0).map(|(g, q)| json!({"good": g, "name": good_name(w, GoodId(g as u16)), "quantity": q})).collect();
     let home = w.home_unit_of(h.id).map(|u| { let unit = &w.units[u.ix()]; json!({"unit": u.0, "building": unit.building.0, "place": w.unit_place(u).0, "name": place_name(w, w.unit_place(u)), "tenure": unit.tenure, "quality": unit.quality,
         "district": jur_name(w, w.jur_of_place(w.unit_place(u)))}) });
-    json!({"id": h.id.0, "name": h.name, "money": h.money, "deposits": h.deposited(), "wealth": h.wealth, "rank": h.wealth_rank, "housing": h.housing, "home": home, "stock": stock,
+    json!({"id": h.id.0, "name": h.name, "tenure": tenure_label(w, h), "money": h.money, "deposits": h.deposited(), "wealth": h.wealth, "rank": h.wealth_rank, "housing": h.housing, "home": home, "stock": stock,
         "parcels": h.holdings.parcels.iter().map(|p| p.0).collect::<Vec<_>>(), "buildings": h.holdings.buildings.iter().map(|b| b.0).collect::<Vec<_>>(), "firms": h.firms.iter().map(|f| f.0).collect::<Vec<_>>(),
         "guests": h.home.guests.iter().map(|g| g.0).collect::<Vec<_>>(),
         "members": w.members(h.id).iter().map(|m| json!({"id": m.0, "name": person_name(w, *m), "age": w.age(*m).floor()})).collect::<Vec<_>>()})
@@ -194,6 +200,12 @@ fn person_view(w: &World, id: PersonId) -> Result<Value, String> {
         "party": p.civic.party.and_then(|x| w.polity.party(x)).map(|x| x.name.clone()),
         "opinions": opinions, "protesting": p.civic.protesting, "rebelling": p.civic.rebelling,
         "diary": p.diary.iter().rev().take(80).collect::<Vec<_>>(),
+        "tenure": tenure_label(w, h), "until_slot": p.until, "slot": w.slot, "weekday": w.weekday(),
+        "today": p.diary.iter().filter(|e| e.slot / SLOTS_PER_DAY == w.slot / SLOTS_PER_DAY).collect::<Vec<_>>(),
+        "schedule": p.jobs.iter().map(|e| { let (from, slots) = e.terms.hours(); json!({"firm": e.firm.0, "from": from, "slots": slots, "today": e.terms.works_on(day),
+            "kind": match e.terms { crate::firm::Terms::Standing { .. } => "standing", crate::firm::Terms::Seasonal { .. } => "seasonal", crate::firm::Terms::Casual { .. } => "casual" }}) }).collect::<Vec<_>>(),
+        "gigs": w.gigs.iter().filter(|g| g.taker == Some(id)).map(|g| json!({"id": g.id, "place": g.place.0, "place_name": place_name(w, g.place), "day": g.day, "from": g.from, "slots": g.slots, "pay": g.pay,
+            "craft": w.codex.skills.get(g.skill.ix()).map(|s| s.name.as_str())})).collect::<Vec<_>>(),
     }))
 }
 
@@ -329,6 +341,9 @@ fn government_view(w: &World) -> Value {
         "research": {"projects": w.research.projects, "available": crate::research::available(w).iter().map(|t| { let d = w.codex.tech(*t); json!({"tech": t.0, "name": d.name, "field": d.field.0, "guess": d.guess, "progress": d.progress, "shown": crate::research::shown_grants(w, *t)}) }).collect::<Vec<_>>()},
         "hazards": crate::public::strikes(w),
         "settings": w.settings,
+        "elections": elections_view(w),
+        "unrest": unrest_view(w),
+        "politics": w.chronicle.iter().rev().filter(|e| e.kind == "politics").take(40).collect::<Vec<_>>(),
     })
 }
 
@@ -402,6 +417,230 @@ fn brief(w: &World) -> String {
     o
 }
 
+// ------------------------------------------------------------ the client's views (v2)
+
+/// The codex as the town knows it. The true cost of a tech is nobody's to know (`research`), so it is left out;
+/// of an undiscovered tech only the grants `research::shown_grants` makes plain are sent, its gloss is rewritten
+/// from those alone, and the recipes, practices and building types that only its hidden grants would bring are
+/// sent as bare placeholders (`{"id", "hidden": true}`) so that ids still index the lists.
+pub fn codex_view(w: &World) -> Value {
+    use crate::codex::TechGrant;
+    let c = &w.codex;
+    let mut v = serde_json::to_value(c).unwrap_or(Value::Null);
+    let known = |t: TechId| c.known.get(t.ix()).copied().unwrap_or(false);
+    let mut hidden_recipe = vec![false; c.recipes.len()];
+    let mut hidden_practice = vec![false; c.practices.len()];
+    let mut hidden_building = vec![false; c.buildings.len()];
+    let mark = |g: &TechGrant, to: bool, r: &mut Vec<bool>, p: &mut Vec<bool>, b: &mut Vec<bool>| match g {
+        TechGrant::Recipe { recipe } => { if let Some(x) = r.get_mut(recipe.ix()) { *x = to; } }
+        TechGrant::Practice { practice } => { if let Some(x) = p.get_mut(practice.ix()) { *x = to; } }
+        TechGrant::Building { building } => { if let Some(x) = b.get_mut(building.ix()) { *x = to; } }
+        _ => {}
+    };
+    let shown: Vec<Vec<TechGrant>> = c.techs.iter().map(|t| crate::research::shown_grants(w, t.id)).collect();
+    let mut techs: Vec<Value> = Vec::with_capacity(c.techs.len());
+    for (t, shown) in c.techs.iter().zip(&shown) {
+        if !known(t.id) { for g in t.grants.iter().filter(|g| !shown.contains(g)) { mark(g, true, &mut hidden_recipe, &mut hidden_practice, &mut hidden_building); } }
+        let gloss = if known(t.id) { t.gloss.clone() } else { shown_gloss(w, t.field, shown) };
+        techs.push(json!({"id": t.id.0, "name": t.name, "gloss": gloss, "field": t.field.0, "requires": t.requires, "guess": t.guess, "progress": t.progress,
+            "grants": shown, "materials": t.materials, "known": known(t.id), "available": !known(t.id) && t.requires.iter().all(|r| known(*r))}));
+    }
+    // A thing a shown grant brings is plain even if another, hidden, grant would bring it too.
+    for (t, shown) in c.techs.iter().zip(&shown) { if !known(t.id) { for g in shown { mark(g, false, &mut hidden_recipe, &mut hidden_practice, &mut hidden_building); } } }
+    let blank = |list: &mut Value, hide: &[bool]| {
+        if let Some(a) = list.as_array_mut() {
+            for (i, x) in a.iter_mut().enumerate() { if hide.get(i).copied().unwrap_or(false) { *x = json!({"id": i, "hidden": true, "name": "", "gloss": ""}); } }
+        }
+    };
+    if let Some(o) = v.as_object_mut() {
+        o.insert("techs".into(), Value::Array(techs));
+        if let Some(x) = o.get_mut("recipes") { blank(x, &hidden_recipe); }
+        if let Some(x) = o.get_mut("practices") { blank(x, &hidden_practice); }
+        if let Some(x) = o.get_mut("buildings") { blank(x, &hidden_building); }
+        o.insert("redacted".into(), Value::Bool(true));
+    }
+    v
+}
+
+/// What the town can say of an undiscovered tech: its plain grants in a few words, and that there may be more.
+fn shown_gloss(w: &World, field: crate::codex::FieldId, shown: &[crate::codex::TechGrant]) -> String {
+    use crate::codex::TechGrant;
+    let c = &w.codex;
+    let rn = |r: crate::codex::RecipeId| c.recipes.get(r.ix()).map(|x| x.name.clone()).unwrap_or_default();
+    let mut parts: Vec<String> = shown.iter().map(|g| match g {
+        TechGrant::Recipe { recipe } => format!("the making of {}", c.recipes.get(recipe.ix()).map(|r| r.outputs.iter().filter_map(|(g, _)| c.goods.get(g.ix()).map(|d| d.name.clone())).collect::<Vec<_>>().join(" and ")).unwrap_or_default()),
+        TechGrant::Practice { practice } => format!("a new way to spend one's time: {}", c.practices.get(practice.ix()).map(|p| p.name.as_str()).unwrap_or("?")),
+        TechGrant::Building { building } => format!("how to raise a {}", c.buildings.get(building.ix()).map(|b| b.name.as_str()).unwrap_or("?")),
+        TechGrant::Yield { recipe, factor } => format!("about {:.0}% more from {}", (factor - 1.0) * 100.0, rn(*recipe)),
+        TechGrant::Thrift { recipe, good, factor } => format!("{} with about {:.0}% less {}", rn(*recipe), (1.0 - factor) * 100.0, c.goods.get(good.ix()).map(|g| g.name.as_str()).unwrap_or("?")),
+        TechGrant::Capability { capability, levels } => format!("the town's {} raised by {levels}", capability.name()),
+        TechGrant::Shield { hazard, .. } => format!("a lasting defence against the {}", c.hazards.get(hazard.ix()).map(|h| h.name.as_str()).unwrap_or("?")),
+        TechGrant::Standing { .. } => "a lasting change to the whole town".to_string(),
+    }).collect();
+    let field = c.fields.get(field.ix()).map(|f| f.name.as_str()).unwrap_or("its field");
+    parts.push(format!("perhaps more besides, in the way of {field}"));
+    parts.join("; ")
+}
+
+/// How a household is housed, in the words the client shows: owner, renter, guest, lodger or rough.
+fn tenure_label(w: &World, h: &Household) -> &'static str {
+    match h.housing {
+        Housing::Unit { unit } => match w.units.get(unit.ix()).map(|u| u.tenure) { Some(Tenure::Lease { .. }) => "renter", _ => "owner" },
+        Housing::Guest { .. } => "guest",
+        Housing::Nightly { .. } => "lodger",
+        Housing::Rough => "rough",
+    }
+}
+
+/// The map's slowly changing layers, per parcel and per district, for the overlays (districts, zoning, land value,
+/// disorder, hazard reach, ownership). Columnar arrays indexed by parcel id.
+fn layers_view(w: &World) -> Value {
+    let n = w.parcels.len();
+    let mut zones: Vec<String> = vec![String::new()];
+    let mut district = Vec::with_capacity(n);
+    let mut okind = Vec::with_capacity(n);
+    let mut oid = Vec::with_capacity(n);
+    let mut value = Vec::with_capacity(n);
+    let mut zone = Vec::with_capacity(n);
+    let mut sale = Vec::with_capacity(n);
+    let mut units = Vec::with_capacity(n);
+    let mut vacant = Vec::with_capacity(n);
+    for p in &w.parcels {
+        district.push(p.jur.0);
+        let (k, id) = match p.owner { Owner::None => (0, 0), Owner::Household(h) => (1, h.0), Owner::Firm(f) => (2, f.0), Owner::State(j) => (3, j.0) };
+        okind.push(k);
+        oid.push(id);
+        let area = p.rect.area().max(1) as f32;
+        value.push((p.land_value / area * 100.0).round() / 100.0);
+        let z = if p.zone.zone.is_empty() && p.zone.is_free() { 0 } else {
+            let name = if p.zone.zone.is_empty() { "(unnamed)".to_string() } else { p.zone.zone.clone() };
+            match zones.iter().position(|x| *x == name) { Some(i) => i, None => { zones.push(name); zones.len() - 1 } }
+        };
+        zone.push(z);
+        sale.push(u8::from(p.ext.ask.is_some()));
+        let (mut u, mut v) = (0u32, 0u32);
+        if let Some(b) = p.building.and_then(|b| w.buildings.get(b.ix())).filter(|b| b.standing) {
+            for x in b.units.iter().filter_map(|x| w.units.get(x.ix())) { u += 1; if x.tenure == Tenure::Vacant { v += 1; } }
+        }
+        units.push(u);
+        vacant.push(v);
+    }
+    let works: Vec<Value> = w.buildings.iter().filter(|b| b.standing).filter_map(|b| {
+        let t = w.codex.buildings.get(b.kind.ix())?;
+        if t.serves.is_empty() { return None; }
+        Some(json!({"building": b.id.0, "name": b.name, "type": b.kind.0, "rect": rect_json(b.rect), "reach": t.reach, "condition": b.condition, "serves": t.serves}))
+    }).collect();
+    json!({
+        "parcels": {"district": district, "owner_kind": okind, "owner": oid, "land_value": value, "zone": zone, "for_sale": sale, "units": units, "vacant": vacant},
+        "zones": zones,
+        "districts": w.polity.jurisdictions.iter().filter(|j| !j.dissolved).map(|j| json!({"id": j.id.0, "name": j.name, "parent": j.parent.map(|p| p.0), "lowest": w.polity.is_leaf(j.id),
+            "disorder": crate::enforce::disorder_of(w, j.id)})).collect::<Vec<_>>(),
+        "works": works,
+        "strikes": crate::public::strikes(w),
+        "flooded": w.places.iter().filter(|p| crate::public::overrun(w, p.id)).map(|p| p.id.0).collect::<Vec<_>>(),
+    })
+}
+
+/// Every firm in a line or two: what it makes, where, with how many, and how its books stand.
+fn firms_view(w: &World, c: &Value) -> Value {
+    let all = c.get("closed").and_then(|x| x.as_bool()).unwrap_or(false);
+    let rows: Vec<Value> = w.firms.iter().filter(|f| all || f.open).map(|f| {
+        let mut outs: Vec<u16> = Vec::new();
+        for l in &f.lines { if let Some(r) = w.codex.recipes.get(l.recipe.ix()) { for (g, _) in &r.outputs { if !outs.contains(&g.0) { outs.push(g.0); } } } }
+        json!({"id": f.id.0, "name": f.name, "kind": f.kind.name(), "open": f.open, "staff": f.staff.len(), "manager": f.manager.map(|m| person_ref(w, m)),
+            "lines": f.lines.iter().map(|l| json!({"recipe": l.recipe.0, "stations": l.stations, "site": l.site.0})).collect::<Vec<_>>(), "makes": outs,
+            "sites": f.sites.iter().map(|b| b.0).collect::<Vec<_>>(), "cash": f.cash, "profit": f.yesterday.profit(), "avg_profit": f.avg_profit, "revenue": f.yesterday.revenue, "wages": f.yesterday.wages,
+            "bank": f.bank.is_some(), "agency": w.polity.agency_of(f.id).is_some(), "wanted": f.wanted.iter().map(|(_, n)| *n as u32).sum::<u32>(), "founded_day": f.founded_day})
+    }).collect();
+    json!({"firms": rows})
+}
+
+/// Banks, lenders and what is owed to whom.
+fn finance_view(w: &World) -> Value {
+    let open: Vec<&crate::firm::Loan> = w.loans.iter().filter(|l| !l.closed).collect();
+    let banks: Vec<Value> = w.firms.iter().filter(|f| f.open).filter_map(|f| {
+        let b = f.bank.as_ref()?;
+        let mine = || open.iter().filter(|l| l.lender == Owner::Firm(f.id));
+        Some(json!({"firm": f.id.0, "name": f.name, "owed": b.owed(), "depositors": b.deposits.len(), "pays": b.pays, "charges": b.charges, "cash": f.cash,
+            "lent": mine().map(|l| l.principal).sum::<f32>(), "loans": mine().count()}))
+    }).collect();
+    let mut loans = open.clone();
+    loans.sort_by(|a, b| b.principal.partial_cmp(&a.principal).unwrap_or(std::cmp::Ordering::Equal));
+    let s = &w.stats;
+    json!({"banks": banks, "open_loans": open.len(), "missed": open.iter().filter(|l| l.missed > 0).count(),
+        "loans": loans.iter().take(150).map(|l| json!({"id": l.id.0, "lender": owner_json(w, l.lender), "borrower": owner_json(w, l.borrower), "principal": l.principal, "rate": l.rate,
+            "weekly_due": l.weekly_due, "missed": l.missed, "since": l.since, "secured": l.secured_on.map(|b| b.0)})).collect::<Vec<_>>(),
+        "money_supply": s.money_supply, "deposits": s.deposits, "lent": s.lent})
+}
+
+/// Land and housing by district: values, rents, what stands empty and what is for sale or to let.
+fn land_view(w: &World) -> Value {
+    use crate::space::UnitKind;
+    #[derive(Default)]
+    struct Acc { parcels: u32, built: u32, value: f32, tiles: f32, dwellings: u32, vacant: u32, leased: u32, held: u32, for_sale: u32, rents: Vec<f32>, rooms: u32, rooms_free: u32 }
+    let leaves = w.polity.districts();
+    let mut acc: Vec<Acc> = leaves.iter().map(|_| Acc::default()).collect();
+    for p in &w.parcels {
+        let Some(i) = leaves.iter().position(|x| *x == p.jur) else { continue };
+        let a = &mut acc[i];
+        a.parcels += 1;
+        a.value += p.land_value;
+        a.tiles += p.rect.area() as f32;
+        if p.ext.ask.is_some() { a.for_sale += 1; }
+        let Some(b) = p.building.and_then(|b| w.buildings.get(b.ix())).filter(|b| b.standing) else { continue };
+        a.built += 1;
+        for u in b.units.iter().filter_map(|u| w.units.get(u.ix())) {
+            match u.kind {
+                UnitKind::Dwelling => match u.tenure {
+                    Tenure::Vacant => { a.dwellings += 1; a.vacant += 1; }
+                    Tenure::Held => { a.dwellings += 1; a.held += 1; }
+                    Tenure::Lease { rent, .. } => { a.dwellings += 1; a.leased += 1; a.rents.push(rent); }
+                    Tenure::Nightly => a.dwellings += 1,
+                },
+                UnitKind::Room => { a.rooms += 1; if crate::housing::occupant(w, u.id).is_none() { a.rooms_free += 1; } }
+                _ => {}
+            }
+        }
+    }
+    let districts: Vec<Value> = leaves.iter().zip(acc.iter_mut()).map(|(j, a)| {
+        a.rents.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+        let median = a.rents.get(a.rents.len() / 2).copied().unwrap_or(0.0);
+        json!({"id": j.0, "name": jur_name(w, *j), "parcels": a.parcels, "built": a.built, "value_per_tile": if a.tiles > 0.0 { a.value / a.tiles } else { 0.0 },
+            "dwellings": a.dwellings, "vacant": a.vacant, "leased": a.leased, "held": a.held, "median_rent": median, "for_sale": a.for_sale, "rooms": a.rooms, "rooms_free": a.rooms_free,
+            "disorder": crate::enforce::disorder_of(w, *j)})
+    }).collect();
+    let mut sale: Vec<&crate::space::Parcel> = w.parcels.iter().filter(|p| p.ext.ask.is_some()).collect();
+    sale.sort_by(|a, b| a.ext.ask.partial_cmp(&b.ext.ask).unwrap_or(std::cmp::Ordering::Equal));
+    let mut to_let: Vec<&crate::space::Unit> = w.units.iter().filter(|u| u.kind == UnitKind::Dwelling && u.tenure == Tenure::Vacant && w.buildings.get(u.building.ix()).is_some_and(|b| b.standing)).collect();
+    to_let.sort_by(|a, b| a.ask.partial_cmp(&b.ask).unwrap_or(std::cmp::Ordering::Equal));
+    let s = &w.stats;
+    json!({"districts": districts, "housing": s.housing, "vacant_dwellings": s.vacant_dwellings, "median_rent": s.median_rent,
+        "for_sale": sale.iter().take(60).map(|p| json!({"parcel": p.id.0, "ask": p.ext.ask, "district": jur_name(w, p.jur), "owner": owner_json(w, p.owner), "idle_days": p.ext.idle_days,
+            "building": p.building.and_then(|b| w.buildings.get(b.ix())).filter(|b| b.standing).map(|b| b.name.clone())})).collect::<Vec<_>>(),
+        "to_let": to_let.iter().take(60).map(|u| { let pl = w.unit_place(u.id); json!({"unit": u.id.0, "ask": u.ask, "quality": u.quality, "building": u.building.0, "place": pl.0, "name": place_name(w, pl),
+            "district": jur_name(w, w.jur_of_place(pl))}) }).collect::<Vec<_>>()})
+}
+
+/// Elections called and not yet counted.
+fn elections_view(w: &World) -> Vec<Value> {
+    w.gov.elections.iter().map(|e| {
+        let (kind, name) = match e.seat {
+            gov::SeatRef::Office(o) => ("office", w.polity.offices.get(o.ix()).map(|x| x.def.name.clone()).unwrap_or_default()),
+            gov::SeatRef::Body(b) => ("body", w.polity.bodies.get(b.ix()).map(|x| x.def.name.clone()).unwrap_or_default()),
+        };
+        json!({"id": e.id, "kind": kind, "seat": name, "district": e.district.map(|d| jur_name(w, d)), "seats": e.seats, "method": e.method, "phase": e.phase, "called_day": e.called_day,
+            "poll_day": e.poll_day, "electorate": e.electorate.len(), "voted": e.voted.len(), "compensatory": e.compensatory,
+            "candidates": e.candidates.iter().map(|c| json!({"id": c.person.0, "name": person_name(w, c.person), "party": c.party.and_then(|p| w.polity.party(p)).map(|p| p.name.clone())})).collect::<Vec<_>>()})
+    }).collect()
+}
+
+/// Unrest as it stands: who is out, against what, and the risings so far.
+fn unrest_view(w: &World) -> Value {
+    let u = &w.gov.unrest;
+    json!({"out_now": u.out_now, "share_yesterday": u.share_yesterday, "streak": u.streak, "uprising": u.uprising.as_ref().map(|x| x.began_day), "risings": u.risings, "toppled": u.toppled,
+        "causes": u.causes.iter().map(|(s, share)| json!({"statute": s.0, "title": w.statute(*s).map(|x| x.title.clone()), "share": share})).collect::<Vec<_>>()})
+}
+
 fn need(w: &mut Option<World>) -> Result<&mut World, String> { w.as_mut().ok_or_else(|| "no world yet: send {\"cmd\":\"new\"} first".to_string()) }
 fn pid(v: &Value, key: &str) -> Option<PersonId> { v.get(key).and_then(|x| x.as_u64()).map(|x| PersonId(x as u32)) }
 fn num(v: &Value, key: &str) -> Result<u32, String> { v.get(key).and_then(|x| x.as_u64()).map(|x| x as u32).ok_or_else(|| format!("missing \"{key}\"")) }
@@ -465,7 +704,7 @@ fn dispatch(slot: &mut Option<World>, c: &Value) -> Result<Value, String> {
             let w = need(slot)?;
             match cmd {
                 "static" => Ok(static_view(w)),
-                "codex" => Ok(json!({"codex": w.codex})),
+                "codex" => Ok(json!({"codex": codex_view(w)})),
                 "manual" => Ok(json!({"manual": law::manual(w)})),
                 "step" => {
                     let n = c.get("slots").and_then(|x| x.as_u64()).unwrap_or(1).min(96 * 400);
@@ -491,6 +730,10 @@ fn dispatch(slot: &mut Option<World>, c: &Value) -> Result<Value, String> {
                     Ok(json!({"entries": w.chronicle.iter().filter(|e| e.slot >= since).collect::<Vec<_>>()}))
                 }
                 "brief" => Ok(json!({"brief": brief(w)})),
+                "layers" => Ok(layers_view(w)),
+                "firms" => Ok(firms_view(w, c)),
+                "finance" => Ok(finance_view(w)),
+                "land" => Ok(land_view(w)),
                 "validate" => {
                     let s = match parse_statute(w, c.get("statute").ok_or("missing \"statute\"")?) { Ok(s) => s, Err(e) => return Ok(json!({"errors": [e], "lines": []})) };
                     let errors = law::validate(w, &s);
@@ -665,6 +908,16 @@ pub unsafe extern "C" fn call(ptr: *const u8, len: usize) {
     let reply = call_json(input);
     OUT.with(|o| *o.borrow_mut() = reply.into_bytes());
 }
+
+thread_local! {
+    /// The people of the last `frame {bin: true}`, eight 32-bit numbers each (as `frame`'s `people`).
+    static BIN: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
+}
+#[no_mangle]
+pub extern "C" fn bin_ptr() -> *const i32 { BIN.with(|b| b.borrow().as_ptr()) }
+/// In 32-bit numbers, not bytes.
+#[no_mangle]
+pub extern "C" fn bin_len() -> usize { BIN.with(|b| b.borrow().len()) }
 
 #[no_mangle]
 pub extern "C" fn out_ptr() -> *const u8 { OUT.with(|o| o.borrow().as_ptr()) }
