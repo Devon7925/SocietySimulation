@@ -197,6 +197,30 @@ fn repairs(w: &mut World) {
     }
 }
 
+/// See `housing::commission_upkeep`.
+pub(super) fn commission(w: &mut World, payer: Owner, building: BuildingId, max_coins: f32) -> f32 {
+    let Some(b) = w.get_building(building) else { return 0.0 };
+    if !b.standing || b.condition >= 0.999 || max_coins <= 0.0 { return 0.0; }
+    let day = w.day();
+    if w.housing.jobs.iter().any(|j| j.building == Some(building) && j.day == day) { return 0.0; }
+    let wear = daily_wear(w, building);
+    if wear <= 0.0 { return 0.0; }
+    let up = upkeep_cost(w, building);
+    let days = ((1.0 - w.buildings[building.ix()].condition) / wear).min(max_coins / up.coins.max(1e-3));
+    if days <= 0.0 { return 0.0; }
+    let before = w.purse(payer);
+    let mut mats: Vec<(GoodId, f32)> = up.materials.iter().map(|(g, q)| (*g, q * days)).collect();
+    let had = get_materials(w, payer, &mut mats);
+    let spent = (before - w.purse(payer)).max(0.0);
+    let hours = up.hours * days * if up.materials.is_empty() { 1.0 } else { had };
+    let (place, parcel) = (w.buildings[building.ix()].place, w.buildings[building.ix()].parcel);
+    let new = post_hours(w, payer, place, parcel, Some(building), up.skill, hours);
+    let wage = builder_wage(w, up.skill);
+    let posted: f32 = new.iter().map(|j| j.hours * wage).sum();
+    w.housing.jobs.extend(new);
+    spent + posted
+}
+
 /// Night: every standing building wears; its value follows its condition; what has worn to nothing falls.
 pub(super) fn wear(w: &mut World) {
     for b in 0..w.buildings.len() {

@@ -434,6 +434,14 @@ pub fn build_for(w: &mut World, owner: Owner, payer: Owner, parcel: ParcelId, ki
     works::build(w, owner, payer, parcel, kind, storeys, name)
 }
 
+/// Spend up to `max_coins` of `payer`'s on putting a standing building back in condition: materials from the
+/// payer's own stock or bought (`economy::procure`), builder-hours posted as gigs at the building; what is worked is
+/// read back the next morning and repaired (`repair`), a day's `upkeep_cost` restoring a day's `daily_wear`.
+/// Returns the coins committed (materials bought now, gigs to be paid as they are worked). Nothing is posted if
+/// the building wants nothing or work for it is already posted today. Called by `public` for works kept by
+/// agencies and subscription funds.
+pub fn commission_upkeep(w: &mut World, payer: Owner, building: BuildingId, max_coins: f32) -> f32 { works::commission(w, payer, building, max_coins) }
+
 /// Work and materials have been put into a standing building's upkeep: its condition rises by `amount` (to at
 /// most 1). Called by this module for private owners and by `public` for works kept up by agencies and
 /// subscriptions, after they have spent what `upkeep_cost` says. REAL.
