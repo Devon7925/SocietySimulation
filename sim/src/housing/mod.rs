@@ -143,7 +143,8 @@ pub struct Landlord {
     pub level: f32,
     /// What it tried last (+ up, - down), as a share.
     pub step: f32,
-    /// Rent taken in so far this week, and last week.
+    /// Rent taken in so far this week; and last week's, as so much for each household renting in the town (see
+    /// `tenancy::weekly`).
     pub earned: f32,
     pub last: f32,
 }

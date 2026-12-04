@@ -123,8 +123,8 @@ fn options(w: &mut World, h: HouseholdId) -> Vec<(HomeOption, f32)> {
     for u in seen {
         let Some(unit) = w.units.get(u.ix()) else { continue };
         if unit.tenure != Tenure::Vacant || unit.kind != UnitKind::Dwelling || Some(u) == current || !w.buildings[unit.building.ix()].standing { continue; }
-        let o = if w.unit_owner(u) == Owner::Household(h) { HomeOption::Own { unit: u } } else { HomeOption::Lease { unit: u, rent: unit.ask } };
-        let cost = match o { HomeOption::Own { unit } => own_cost(w, unit), _ => unit.ask };
+        let o = if w.unit_owner(u) == Owner::Household(h) { HomeOption::Own { unit: u } } else { HomeOption::Lease { unit: u, rent: tenancy::ask_of(w, u, h) } };
+        let cost = match o { HomeOption::Own { unit } => own_cost(w, unit), HomeOption::Lease { rent, .. } => rent, _ => unit.ask };
         let worth = option_worth(w, h, Some(u), members, cost);
         if let HomeOption::Lease { .. } = o { if worth > out[0].1 { tenancy::note_looker(w, u); } }
         remembered.push((worth, u));
