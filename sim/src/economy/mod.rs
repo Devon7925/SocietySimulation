@@ -96,13 +96,13 @@ pub struct EconState {
     pub founded: u32,
     /// Who sells each good (indexed by `GoodId`), rebuilt each morning: where a shopper trying somewhere new
     /// draws a stranger from. Never searched whole.
-    #[serde(skip)]
+    /// (These three are rebuilt each morning but saved all the same: draws are made from them by position, and a
+    /// town reloaded in the middle of a day must draw from the lists as they stood that morning, not as they
+    /// would be rebuilt now, or it would not carry on as the town it was saved from.)
     pub sellers: Vec<Vec<FirmId>>,
     /// Places open this morning, (firm, craft): what a seeker hears of by word of mouth (a few drawn at random).
-    #[serde(skip)]
     pub hiring: Vec<(FirmId, SkillId)>,
     /// Banks in town (rebuilt each morning).
-    #[serde(skip)]
     pub banks: Vec<FirmId>,
     /// Parcels whose deposits have been drawn on and are coming back.
     pub drawn: Vec<ParcelId>,
@@ -197,7 +197,8 @@ pub struct HouseholdExt {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkState {
-    /// Slots worked today at each engagement, by index into `Person::jobs` (cleared at the day's close, when they are paid for).
+    /// Slots worked today at each engagement, by index into `Person::jobs` (paid for at the day's close, read by
+    /// `life` that night, cleared the next morning).
     pub slots_today: Vec<(u8, u16)>,
     /// Days running on which they were owed wages and not paid in full.
     pub unpaid_days: u32,
@@ -233,6 +234,8 @@ pub struct Opening {
 /// households once).
 pub fn start_of_day(w: &mut World) {
     let day = w.day();
+    // Yesterday's hours were paid for at its close and read by `life` that night: today's tally begins.
+    for p in w.persons.iter_mut() { p.work.slots_today.clear(); }
     trade::morning(w);
     market::rebuild_sellers(w);
     bank::rebuild_banks(w);
@@ -374,7 +377,8 @@ pub fn end_of_day(w: &mut World) {
         f.avg_profit += (f.yesterday.profit() - f.avg_profit) / DAYS_PER_WEEK as f32;
         f.ext.labour_yesterday = std::mem::take(&mut f.ext.labour);
     }
-    for p in w.persons.iter_mut() { p.work.slots_today.clear(); }
+    // (`WorkState::slots_today` is not cleared here but in the morning: `life`'s night, after this, reads the
+    // hours each person put in today.)
     w.gigs.retain(|g| g.day > day);
     w.econ.gigs_done.retain(|(_, d, _)| *d >= day);
 }

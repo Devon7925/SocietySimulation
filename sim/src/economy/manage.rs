@@ -60,8 +60,10 @@ fn turn_over_day(w: &mut World, firm: FirmId) {
 /// the longest-serving hand; for an agency, its head where the office is filled.
 fn ensure_manager(w: &mut World, firm: FirmId) {
     let f = &w.firms[firm.ix()];
-    if let Some(m) = f.manager { if f.staff.contains(&m) || (f.is_agency() && w.persons[m.ix()].present) { return; } }
-    let head = if f.is_agency() { crate::public::head_of(w, firm) } else { None };
+    // An agency is directed by its head where the office is filled, from inside its staff or out of it.
+    let head = if f.is_agency() { crate::public::head_of(w, firm).filter(|h| w.persons.get(h.ix()).is_some_and(|x| x.present)) } else { None };
+    if head.is_some() && f.manager == head { return; }
+    if let Some(m) = f.manager { if head.is_none() && f.staff.contains(&m) { return; } }
     let pick = head.or_else(|| f.staff.iter().copied().find(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == firm && e.owner)))
         .or_else(|| f.staff.iter().copied().min_by_key(|p| w.persons[p.ix()].jobs.iter().find(|e| e.firm == firm).map(|e| e.since).unwrap_or(i32::MAX)));
     w.firms[firm.ix()].manager = pick;

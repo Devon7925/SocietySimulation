@@ -768,18 +768,27 @@ pub enum Door {
 
 /// Running totals of coin that has entered and left the town since the founding. With these,
 /// `World::coin()` at any moment equals the founding coin plus `Flows::net()`: the conservation test.
+/// The totals are kept in f64 (a run of a year moves millions of coins through each door, far past what an f32
+/// total can count to the coin).
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Flows {
-    pub trade_in: f32,
-    pub trade_out: f32,
-    pub gate_in: f32,
-    pub gate_out: f32,
-    pub minted: f32,
-    pub lost: f32,
+    pub trade_in: f64,
+    pub trade_out: f64,
+    pub gate_in: f64,
+    pub gate_out: f64,
+    pub minted: f64,
+    pub lost: f64,
+    // integration:
+    /// What purses gained (+) or lost (-) to rounding: they are kept in f32, so a coin moved from a large purse
+    /// to a small one does not always come to exactly the same amount on both sides. Every door tallies it here
+    /// to the last bit (two f32 purses sum exactly in f64), so that the books balance to f64 precision and the
+    /// rounding is seen for what it is - not hidden in the doors' totals.
+    #[serde(default)]
+    pub rounding: f64,
 }
 impl Flows {
-    pub fn net(&self) -> f64 { self.trade_in as f64 - self.trade_out as f64 + self.gate_in as f64 - self.gate_out as f64 + self.minted as f64 - self.lost as f64 }
+    pub fn net(&self) -> f64 { self.trade_in - self.trade_out + self.gate_in - self.gate_out + self.minted - self.lost + self.rounding }
 }
 
 // ------------------------------------------------------------------- world
@@ -1166,16 +1175,26 @@ impl World {
         let Some(src) = self.purse_mut(from) else { return 0.0 };
         let moved = amount.min(src.max(0.0));
         if moved <= 0.0 { return 0.0; }
+        let was = *src as f64;
         *src -= moved;
-        if let Some(dst) = self.purse_mut(to) { *dst += moved; }
+        let lost = was - *src as f64 - moved as f64;
+        let Some(dst) = self.purse_mut(to) else { return moved };
+        let had = *dst as f64;
+        *dst += moved;
+        let gained = *dst as f64 - had - moved as f64;
+        self.flows.rounding += gained - lost;
         moved
     }
     /// Coin comes into the town from outside, or is struck: `amount` appears in `to`'s purse and is tallied in `flows`.
     pub fn mint(&mut self, to: Owner, amount: f32, door: Door) -> f32 {
         if amount.is_nan() || amount <= 0.0 { return 0.0; }
         let Some(dst) = self.purse_mut(to) else { return 0.0 };
+        let had = *dst as f64;
         *dst += amount;
-        match door { Door::Trade => self.flows.trade_in += amount, Door::Gate => self.flows.gate_in += amount, Door::Mint => self.flows.minted += amount, Door::Loss => self.flows.lost -= amount }
+        let off = *dst as f64 - had - amount as f64;
+        let a = amount as f64;
+        match door { Door::Trade => self.flows.trade_in += a, Door::Gate => self.flows.gate_in += a, Door::Mint => self.flows.minted += a, Door::Loss => self.flows.lost -= a }
+        self.flows.rounding += off;
         amount
     }
     /// Coin leaves the town: as much of `amount` as `from` has goes out through `door` and is tallied. Returns what left.
@@ -1184,8 +1203,13 @@ impl World {
         let Some(src) = self.purse_mut(from) else { return 0.0 };
         let gone = amount.min(src.max(0.0));
         if gone <= 0.0 { return 0.0; }
+        let had = *src as f64;
         *src -= gone;
-        match door { Door::Trade => self.flows.trade_out += gone, Door::Gate => self.flows.gate_out += gone, Door::Mint => self.flows.minted -= gone, Door::Loss => self.flows.lost += gone }
+        let off = (had - *src as f64) - gone as f64;
+        let g = gone as f64;
+        match door { Door::Trade => self.flows.trade_out += g, Door::Gate => self.flows.gate_out += g, Door::Mint => self.flows.minted -= g, Door::Loss => self.flows.lost += g }
+        // A purse that gave up a little more (or less) than `gone` to rounding.
+        self.flows.rounding -= off;
         gone
     }
     /// All the coin in town: purses, tills and treasuries. (Deposits and loans are claims, not coin.)

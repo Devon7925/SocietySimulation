@@ -415,12 +415,26 @@ fn shop(w: &mut World, s: &mut Synth) {
             let mut can = x * people;
             for (g, q) in &inputs { if *q > 0.0 { can = can.min(w.households[hi].has(*g) / q); } }
             for (g, q) in &inputs { super::take_stock(w, h, *g, q * can); }
+            feed(w, h, pi, can);
             if let Some(y) = w.codex.practices[pi].yields.iter().find(|y| y.0 == Want::Sustenance) {
                 s.ate += (can * y.1) as f64;
                 s.wanted += (s.sessions[pi] * people * y.1) as f64;
             }
         }
     }
+}
+
+/// What `sessions` of a practice done by a household give its members: its yields, shared among those present,
+/// written to their wants (`life::add_want`). The stand-in plays the households' eating and pastimes, so it must
+/// also feed the wants `life` reads - hunger, wellbeing and what those move (what work a person will take, who
+/// dies, who leaves) - or every one of them would read as starving while the larders empty on schedule.
+fn feed(w: &mut World, h: HouseholdId, practice: usize, sessions: f32) {
+    if sessions <= 0.0 { return; }
+    let members: Vec<PersonId> = w.households[h.ix()].members.iter().copied().filter(|m| w.persons[m.ix()].present).collect();
+    if members.is_empty() { return; }
+    let each = sessions / members.len() as f32;
+    let yields = w.codex.practices[practice].yields.clone();
+    for m in members { for (want, y) in &yields { if *y > 0.0 { crate::life::add_want(w, m, *want, y * each); } } }
 }
 
 /// Sessions at a venue: each household buys what its members' share of the practice comes to.
@@ -441,6 +455,7 @@ fn services(w: &mut World, s: &mut Synth, vi: usize) {
             s.owed[hi][vi] -= 1.0;
             let Some(o) = super::offer_at(w, buyer, good, at) else { break };
             if !super::buy_service(w, buyer, o.firm, good) { s.owed[hi][vi] = s.owed[hi][vi].min(1.0); break; }
+            feed(w, h, pi, 1.0);
         }
         spent += t.elapsed().as_nanos();
         s.owed[hi][vi] = s.owed[hi][vi].min(3.0);

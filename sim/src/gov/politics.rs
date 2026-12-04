@@ -93,13 +93,13 @@ pub struct Mood {
     pub stints: u8,
 }
 
-/// Each person's first-order impact of one bill (coins a day, NaN until reckoned): voters' leans read it, so that
+/// Each person's first-order impact of one bill (coins a day, None until reckoned): voters' leans read it, so that
 /// a referendum costs one reckoning a person and not one a person for every voter who cares for them.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ImpactCache {
     pub key: u64,
     pub day: i32,
-    pub vals: Vec<f32>,
+    pub vals: Vec<Option<f32>>,
 }
 
 /// Counts of what townspeople did about their government, for reports and tests.
@@ -131,7 +131,8 @@ pub struct PoliticsState {
     pub platforms: Vec<Platform>,
     /// Indexed by `PersonId` (grown as needed).
     pub moods: Vec<Mood>,
-    #[serde(skip)]
+    /// Saved with the world: a value is kept from the moment it was first reckoned that day, and reckoning it
+    /// again later (after a load) could give another, so a reloaded town would lean otherwise than the original.
     pub impacts: Vec<ImpactCache>,
     /// The statutes a rising in progress means to strike.
     pub programme: Vec<StatuteId>,
@@ -161,7 +162,9 @@ pub fn grudges(w: &World, p: PersonId) -> Vec<StatuteId> { unrest::grudges(w, p)
 /// `law::attempt(Protest)`, walks them to the town's heart (`Map::heart`) with `Activity::Protest` and keeps
 /// `Civic::protesting` true while they stand there. During an uprising `Civic::rebelling` is set by this module
 /// and `life` sends such people there with `Activity::Rebel`.
-pub fn wants_to_protest(w: &mut World, p: PersonId) -> bool { unrest::wants_to_protest(w, p) }
+pub fn wants_to_protest(w: &mut World, p: PersonId) -> bool {
+    match w.gov.minds.protests { Some(f) => f(w, p), None => unrest::wants_to_protest(w, p) }
+}
 
 /// Will this eligible person stand for this seat at the election now called? When the seat is worth more to them
 /// than the bother and the risk, weighed by how likely they are to win it.

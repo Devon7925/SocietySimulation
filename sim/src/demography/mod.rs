@@ -261,6 +261,9 @@ pub fn depart(w: &mut World, p: PersonId, why: &str) { death::depart(w, p, why) 
 /// What death and departure share: off the map, out of work, out of office, out of the household's roll.
 fn gone(w: &mut World, p: PersonId, why: &str) {
     crate::economy::leave_all(w, p, why);
+    // integration: an agency's head directs it from outside its staff; gone, they direct nothing (the economy's
+    // morning finds whoever comes next). Walks firms once, on a death or a departure.
+    for f in w.firms.iter_mut().filter(|f| f.manager == Some(p)) { f.manager = f.staff.first().copied(); }
     let actor = crate::polity::Actor::Person(p);
     for o in w.polity.offices_of(actor) { crate::gov::seat(w, o, None, why); }
     for b in w.polity.bodies_of(actor) { w.polity.body_mut(b).seats.retain(|s| s.member != actor); }
@@ -452,7 +455,7 @@ mod tests {
         for m in members { depart(&mut w, m, "sought their fortune elsewhere"); }
         assert_eq!(w.household(h).money, 0.0);
         assert!((before - w.coin() - purse as f64).abs() < 1e-3);
-        assert!((w.flows.gate_out - purse).abs() < 1e-3);
+        assert!((w.flows.gate_out - purse as f64).abs() < 1e-3);
         assert_eq!(w.household(h).housing, Housing::Rough);
         assert!(check(&w).is_empty(), "{:?}", check(&w));
     }

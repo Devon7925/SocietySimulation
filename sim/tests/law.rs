@@ -1105,7 +1105,7 @@ fn enactment_founds_agencies_and_courts_and_repeal_undoes_them() {
     assert!(w.polity.squad_by_name("Night Watch").is_some());
     assert!(w.polity.agency_by_name("Night Watch").is_some() && w.polity.agency_by_name("Clerks of Testhold").is_some());
     assert_eq!(w.polity.jur(TOWN).court.mode.name(), "jury");
-    assert!(near(w.flows.minted, 50.0));
+    assert!(near(w.flows.minted as f32, 50.0));
     law::repeal(&mut w, id, "decree");
     assert!(w.polity.squad_by_name("Night Watch").is_none() && w.polity.agency_by_name("Night Watch").is_none());
     assert!(w.polity.agency_by_name("Clerks of Testhold").is_none());

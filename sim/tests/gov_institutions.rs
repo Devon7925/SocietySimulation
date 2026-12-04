@@ -42,7 +42,12 @@ fn rate_list_by_side(w: &mut World, voter: PersonId, party: PartyId) -> f32 {
 }
 fn lean(_w: &mut World, p: PersonId, _bill: BillId) -> f32 { if CONTRARY.with(|c| c.get()) == Some(p) { -1.0 } else { LEAN.with(|l| l.get()) } }
 
-fn minds() -> Minds { Minds { will_stand: Some(stand_all), rate_candidate: Some(rate_by_side), rate_list: Some(rate_list_by_side), bill_lean: Some(lean), follows: None, office_worth: None } }
+/// Nobody takes to the square. (With `life` real, a town's view of the statutes it lives under - and so its
+/// protests and risings - follows how its first weeks go; a rising that repeals the frame under test is opinion,
+/// which these tests leave out. `a_month_with_real_minds` keeps it in.)
+fn stay_home(_w: &mut World, _p: PersonId) -> bool { false }
+
+fn minds() -> Minds { Minds { will_stand: Some(stand_all), rate_candidate: Some(rate_by_side), rate_list: Some(rate_list_by_side), bill_lean: Some(lean), follows: None, office_worth: None, protests: Some(stay_home) } }
 
 // ------------------------------------------------------------ the town and its days
 

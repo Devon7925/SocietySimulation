@@ -176,10 +176,12 @@ pub struct Minds {
     pub follows: Option<fn(&World, PersonId, PersonId) -> bool>,
     /// What a seat is worth to a person (for bidding on it, or seizing it).
     pub office_worth: Option<fn(&World, PersonId, SeatRef) -> f32>,
+    /// Would this person go out to protest now (`politics::wants_to_protest`)?
+    pub protests: Option<fn(&mut World, PersonId) -> bool>,
 }
 impl std::fmt::Debug for Minds {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Minds").field("will_stand", &self.will_stand.is_some()).field("rate_candidate", &self.rate_candidate.is_some()).field("rate_list", &self.rate_list.is_some()).field("bill_lean", &self.bill_lean.is_some()).field("follows", &self.follows.is_some()).field("office_worth", &self.office_worth.is_some()).finish()
+        f.debug_struct("Minds").field("will_stand", &self.will_stand.is_some()).field("rate_candidate", &self.rate_candidate.is_some()).field("rate_list", &self.rate_list.is_some()).field("bill_lean", &self.bill_lean.is_some()).field("follows", &self.follows.is_some()).field("office_worth", &self.office_worth.is_some()).field("protests", &self.protests.is_some()).finish()
     }
 }
 

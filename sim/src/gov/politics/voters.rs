@@ -388,15 +388,15 @@ pub(crate) fn cached_flow(w: &mut World, key: u64, q: PersonId, s: &Statute) -> 
         Some(i) => i,
         None => {
             if w.politics.impacts.len() >= 8 { w.politics.impacts.remove(0); }
-            w.politics.impacts.push(ImpactCache { key, day, vals: vec![f32::NAN; n] });
+            w.politics.impacts.push(ImpactCache { key, day, vals: vec![None; n] });
             w.politics.impacts.len() - 1
         }
     };
-    if let Some(x) = w.politics.impacts[ix].vals.get(q.ix()).copied().filter(|x| !x.is_nan()) { return x; }
+    if let Some(Some(x)) = w.politics.impacts[ix].vals.get(q.ix()).copied() { return x; }
     let v = flow(w, q, s) + blind_flow(w, q, s);
     let c = &mut w.politics.impacts[ix];
-    if c.vals.len() < n { c.vals.resize(n, f32::NAN); }
-    if let Some(x) = c.vals.get_mut(q.ix()) { *x = v; }
+    if c.vals.len() < n { c.vals.resize(n, None); }
+    if let Some(x) = c.vals.get_mut(q.ix()) { *x = Some(v); }
     v
 }
 

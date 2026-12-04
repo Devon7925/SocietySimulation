@@ -599,18 +599,35 @@ fn may_stand(w: &World, e: &Election, p: PersonId) -> bool {
 }
 
 /// Those willing to stand, found by asking the eligible one by one from a point drawn by lot, until `cap` are found.
+/// They are asked across the town, not door to door: people are numbered household by household, so asking in
+/// number order would fill the field from two or three families. The step through the roll is near the golden
+/// share of it and shares no factor with its length, so every person is still asked once before anyone twice.
 fn volunteers(w: &mut World, seat: SeatRef, cap: usize, ok: &dyn Fn(&World, PersonId) -> bool) -> Vec<PersonId> {
     let n = w.persons.len();
     let mut out = Vec::new();
     if n == 0 || cap == 0 { return out; }
     let start = w.rng.index(n);
+    let step = across(n);
     // Bounded by the number of people: once, in the morning an election is called.
-    for k in 0..n {
-        let p = PersonId(((start + k) % n) as u32);
+    let mut at = start;
+    for _ in 0..n {
+        let p = PersonId(at as u32);
+        at = (at + step) % n;
         if !ok(w, p) { continue; }
         if super::stands(w, p, seat) { out.push(p); if out.len() >= cap { break; } }
     }
     out
+}
+
+/// A step through a roll of `n` that visits everyone once (it shares no factor with `n`) and lands far from where
+/// it last stood: the first such step at or above 0.618 of `n`.
+fn across(n: usize) -> usize {
+    fn gcd(a: usize, b: usize) -> usize { if b == 0 { a } else { gcd(b, a % b) } }
+    if n <= 2 { return 1; }
+    let mut s = ((n as f64 * 0.618) as usize).max(1);
+    // Bounded: among any n consecutive numbers one is coprime to n (n - 1 is, at worst).
+    while gcd(s, n) != 1 { s += 1; }
+    s
 }
 
 /// Gather those who stand: for a list vote, each party's willing members in its order (and a few alone); otherwise

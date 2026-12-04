@@ -267,11 +267,11 @@ fn stability_over_seeds_and_shocks() {
     }
 }
 
-/// What the books may be out by from rounding alone: `Flows` keeps its running totals in f32, so each door's
-/// total carries an error of a few parts in ten million of its size per entry.
+/// What the books may be out by: `Flows` keeps its running totals in f64 and tallies what purses (kept in f32)
+/// gain or lose to rounding, so only f64 summing is left.
 fn slack(w: &World) -> f64 {
     let f = &w.flows;
-    1.0 + 2e-4 * (f.trade_in as f64 + f.trade_out as f64 + f.gate_in as f64 + f.gate_out as f64 + f.minted as f64 + f.lost as f64)
+    1e-3 + 1e-9 * (f.trade_in + f.trade_out + f.gate_in + f.gate_out + f.minted.abs() + f.lost.abs())
 }
 
 // ------------------------------------------------------------------ market structure
