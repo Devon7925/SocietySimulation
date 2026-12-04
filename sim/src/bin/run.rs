@@ -468,6 +468,17 @@ fn synth_trace(args: &[String]) {
             let larders: f32 = w.households.iter().map(|h| h.has(g)).sum();
             line += &format!(" | {} p{:.2}/{:.2} made {:.0} sold {:.0} makers {:.0} users {:.0} larders {:.0}", w.codex.good(g).name, w.stats.price[g.ix()], w.codex.good(g).base_price, made, w.stats.sold[g.ix()], at_makers, at_users, larders);
         }
+        if let Ok(names) = std::env::var("SYN_GOODS") {
+            for name in names.split(',') {
+                let Some(gi) = w.codex.goods.iter().position(|g| g.name == name) else { continue };
+                let g = GoodId(gi as u16);
+                for fm in w.firms.iter().filter(|f| f.open && f.lines.iter().any(|l| w.codex.recipe(l.recipe).outputs.first().is_some_and(|(x, _)| *x == g))) {
+                    let Some(b) = fm.ext.goods.iter().find(|b| b.good == g) else { continue };
+                    let ins: Vec<String> = fm.lines.iter().flat_map(|l| w.codex.recipe(l.recipe).inputs.iter()).map(|(x, _)| format!("{}:{:.0}", w.codex.good(*x).name, fm.has(*x))).collect();
+                    line += &format!("\n   {} f{} staff {} stock {:.0} made {:.0} sales {:.1} lost {:.1} posted {:.2} cost {:.2} cash {:.0} [{}]", name, fm.id.0, fm.staff.len(), fm.has(g), b.made, b.sales, b.lost, b.posted, b.cost, fm.cash, ins.join(" "));
+                }
+            }
+        }
         println!("{line}");
     }
 }

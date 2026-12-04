@@ -44,13 +44,6 @@ fn turn_over_day(w: &mut World, firm: FirmId) {
     let costs = y.wages + y.input_cost + y.rent + y.interest + y.upkeep + y.tax;
     f.ext.costs = if f.ext.costs <= 0.0 { costs } else { f.ext.costs + SLOW * (costs - f.ext.costs) };
     let sold: Vec<(GoodId, f32)> = f.sold_yesterday.clone();
-    let (start, len) = (w.rise_hour() * SLOTS_PER_HOUR as f32, 16.0 * SLOTS_PER_HOUR as f32);
-    let f = &mut w.firms[firm.ix()];
-    for b in f.ext.goods.iter_mut() {
-        b.lost_today += turned_away(b, start, len);
-        b.short_slot = 0;
-        b.sold_short = 0.0;
-    }
     for b in f.ext.goods.iter_mut() {
         let s = sold.iter().find(|(g, _)| *g == b.good).map(|(_, q)| *q).unwrap_or(0.0) + b.exported;
         b.sales += SLOW * (s - b.sales);
@@ -62,18 +55,6 @@ fn turn_over_day(w: &mut World, firm: FirmId) {
     for b in f.ext.skills.iter_mut() { b.applied_yesterday = b.applied_today; b.applied_today = 0; }
     f.ext.exported_today = 0.0;
     f.ext.stopped.clear();
-}
-
-/// Custom a seller turned away yesterday, as it reckons it: from when the shelf (or the room) first fell short in
-/// the day's shopping hours (`len` slots from `start`), what it had been selling at until then, over the hours
-/// left - never more than half as much again as it usually sells, nor than it sold before. A shopper who tries one
-/// seller after another counts once, at each, as the custom of the hours it was short, not for each basket.
-fn turned_away(b: &GoodBook, start: f32, len: f32) -> f32 {
-    if b.short_slot == 0 { return 0.0; }
-    let at = (b.short_slot as f32 - 1.0 - start).rem_euclid(SLOTS_PER_DAY as f32).min(len);
-    let gone = (at / len).clamp(0.05, 1.0);
-    let rate = if gone > 0.15 { b.sold_short / gone } else { b.sales.max(b.sold_short / gone) };
-    (rate * (1.0 - gone)).min(1.5 * b.sales.max(b.sold_short) + 1.0)
 }
 
 /// Whoever runs the firm day to day: the manager while still engaged there; else an owner engaged there; else

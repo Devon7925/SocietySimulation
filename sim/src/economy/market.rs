@@ -190,13 +190,11 @@ fn settle(w: &mut World, firm: FirmId, buyer: PersonId, good: GoodId, qty: f32, 
     paid
 }
 
-/// A buyer found the shelf (or the room) short: the first time today, the firm notes when, and what it had sold
-/// by then.
-fn note_short(w: &mut World, firm: FirmId, good: GoodId) {
-    let sod = (w.slot % SLOTS_PER_DAY) as u16 + 1;
-    let sold = w.firms[firm.ix()].sold_today.iter().find(|(g, _)| *g == good).map(|(_, q)| *q).unwrap_or(0.0);
-    let b = w.firms[firm.ix()].ext.good(good);
-    if b.short_slot == 0 { b.short_slot = sod; b.sold_short = sold; }
+/// A buyer (`who`: a household for a good, a person with the top bit set for a service) found the shelf (or the
+/// room) short by `short`: custom the seller lost - unless the same buyer was already turned away short of it today
+/// by another, when it is the same custom going round the sellers, not more of it.
+fn turned_away(w: &mut World, firm: FirmId, good: GoodId, who: u32, short: f32) {
+    if w.econ.turned.insert((who, good.0)) { w.firms[firm.ix()].ext.good(good).lost_today += short; }
 }
 
 /// See `economy::buy`.
@@ -215,7 +213,7 @@ pub fn buy(w: &mut World, buyer: PersonId, firm: FirmId, good: GoodId, qty: f32,
         let b = w.firms[firm.ix()].ext.good(good);
         b.asked_today += if posted <= max_price { qty } else { 0.0 };
     }
-    if posted <= max_price && short > 1e-4 { note_short(w, firm, good); }
+    if posted <= max_price && short > 1e-4 { turned_away(w, firm, good, h.0, short); }
     if posted > max_price || have <= 1e-4 { return 0.0; }
     let Some(price) = seller_terms(w, firm, buyer, good, posted, qty.min(have), place) else { return 0.0 };
     if price > max_price { return 0.0; }
@@ -277,15 +275,14 @@ pub fn buy_service(w: &mut World, buyer: PersonId, firm: FirmId, good: GoodId) -
     let at_counter = loc == place;
     let served_by = if at_counter { super::staff_present(w, firm, site) } else { w.firms[firm.ix()].staff.len() as u32 };
     if left < 1.0 - 1e-4 || served_by == 0 {
-        // Room run out for the day: custom is being turned away (reckoned at the day's turn). Nobody at the
-        // counter just now is not want of room.
-        if left < 1.0 - 1e-4 { note_short(w, firm, good); }
+        // Room run out for the day: custom is being turned away. Nobody at the counter just now is not want of room.
+        if left < 1.0 - 1e-4 { turned_away(w, firm, good, buyer.0 | 1 << 31, 1.0); }
         return false;
     }
     // Whatever a serving uses up (a meal served, a draught poured) must be in stock.
     let per_serving: Vec<(GoodId, f32)> = line.map(|r| { let rec = w.codex.recipe(r); let y = rec.outputs[0].1.max(1e-3); rec.inputs.iter().map(|(g, q)| (*g, q * w.codex.thrift(r, *g) / y)).collect() }).unwrap_or_default();
     if per_serving.iter().any(|(g, q)| w.firms[firm.ix()].has(*g) + 1e-4 < *q) {
-        note_short(w, firm, good);
+        turned_away(w, firm, good, buyer.0 | 1 << 31, 1.0);
         return false;
     }
     let Some(price) = seller_terms(w, firm, buyer, good, posted, 1.0, place) else { return false };

@@ -38,11 +38,6 @@ pub struct GoodBook {
     pub posted: f32,
     pub made_today: f32,
     pub exported: f32,
-    /// The slot of the day (plus one; nought for none) at which a buyer first found the shelf (or the room) short
-    /// today, and what had sold by then: what custom it turned away is reckoned from these at the day's turn
-    /// (`manage::turned_away`), so that a shopper who tries one seller after another is not counted short at each.
-    pub short_slot: u16,
-    pub sold_short: f32,
 }
 
 /// What a firm knows about one craft it engages.

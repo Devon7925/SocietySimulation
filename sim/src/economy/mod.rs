@@ -136,6 +136,10 @@ pub struct EconState {
     /// Goods bespoken of the traders for their next call by those who could not get them this time (whoever
     /// orders, the good, units): carried in first, before the hold is opened to the town (`trade::morning`).
     pub bespoken: Vec<(Owner, GoodId, f32)>,
+    /// Who has been turned away short of a good today (a household for a good, a person, with the top bit set, for
+    /// a service), so that a shopper who tries one seller after another is counted as custom lost at the first
+    /// only, not once a seller (`market::turned_away`). Cleared each morning.
+    pub turned: std::collections::BTreeSet<(u32, u16)>,
 }
 
 /// Per-firm state private to this module. Extend freely.
@@ -256,6 +260,7 @@ pub fn start_of_day(w: &mut World) {
     let day = w.day();
     // Yesterday's hours were paid for at its close and read by `life` that night: today's tally begins.
     for p in w.persons.iter_mut() { p.work.slots_today.clear(); }
+    w.econ.turned.clear();
     trade::morning(w);
     market::rebuild_sellers(w);
     bank::rebuild_banks(w);

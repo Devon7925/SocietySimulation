@@ -82,8 +82,8 @@ fn get_materials(w: &mut World, payer: Owner, want: &mut [(GoodId, f32)]) -> f32
                 *q -= got.max(0.0).min(*q);
                 had += got.max(0.0) * price;
             }
-            // What could not be had in town is bespoken of the traders for their next call (into the payer's stock).
-            if *q > 1e-3 && matches!(payer, Owner::Household(_) | Owner::Firm(_)) { crate::economy::trade::bespeak(w, payer, *g, *q); }
+            // What nobody in town sells is bespoken of the traders for their next call (into the payer's stock).
+            if *q > 1e-3 && matches!(payer, Owner::Household(_) | Owner::Firm(_)) && w.econ.sellers.get(g.ix()).is_none_or(|v| v.is_empty()) { crate::economy::trade::bespeak(w, payer, *g, *q); }
         }
     }
     if total <= 0.0 { 1.0 } else { (had / total).clamp(0.0, 1.0) }
