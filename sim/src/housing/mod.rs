@@ -191,6 +191,10 @@ pub struct ParcelExt {
     pub ask: Option<f32>,
     /// Days it has stood for sale, or vacant.
     pub idle_days: u32,
+    // integration:
+    /// The price its owner named in putting it up for sale (`offer_for_sale`), marked down from as it stands unsold;
+    /// None to ask what the market reckons it worth.
+    pub named_ask: Option<f32>,
 }
 
 /// Per-household state private to this module. Extend freely.
@@ -359,6 +363,23 @@ pub fn is_landlord(w: &World, o: Owner) -> bool {
 
 // ------------------------------------------------------------ land and buildings
 
+// integration:
+/// Put a parcel, with whatever stands on it, up for sale at `ask` coins (0 or less: at what the market reckons it
+/// worth, `land::asking_price`). It is marked down as it stands unsold, like anything else on offer, and whoever
+/// buys it pays its owner (`convey`). False if there is no such parcel, nobody owns it, or a building is going up
+/// on it. REAL.
+pub fn offer_for_sale(w: &mut World, parcel: ParcelId, ask: f32) -> bool {
+    let Some(pc) = w.get_parcel(parcel) else { return false };
+    if pc.owner == Owner::None || w.housing.sites.iter().any(|s| s.parcel == parcel) { return false; }
+    let x = &mut w.parcels[parcel.ix()].ext;
+    x.named_ask = (ask.is_finite() && ask > 0.0).then_some(ask);
+    x.idle_days = 0;
+    let a = land::asking_price(w, parcel);
+    w.parcels[parcel.ix()].ext.ask = Some(a);
+    if !w.housing.for_sale.contains(&parcel) { w.housing.for_sale.push(parcel); }
+    true
+}
+
 /// Sell a parcel, with whatever stands on it, to a new owner for `price` coins: the coin goes from buyer to
 /// seller (`World::transfer`; refused if the buyer has not got it), the parcel and building change hands, units
 /// the seller held pass to the buyer as held, leases run on with the new owner as landlord. A household that
@@ -393,6 +414,7 @@ pub fn convey(w: &mut World, parcel: ParcelId, to: Owner, price: f32) -> bool {
     }
     if price > 0.0 { land::record_sale(w, parcel, price); }
     w.parcels[parcel.ix()].ext.ask = None;
+    w.parcels[parcel.ix()].ext.named_ask = None;
     w.parcels[parcel.ix()].ext.idle_days = 0;
     w.housing.for_sale.retain(|x| *x != parcel);
     true
@@ -669,6 +691,34 @@ mod tests {
         vacate(&mut w, owners, "left");
         assert!(w.housing.to_let.contains(&unit));
         assert!(w.unit(unit).ask > 0.0, "asked {}", w.unit(unit).ask);
+    }
+
+    #[test]
+    fn a_shut_firms_premises_are_put_up_for_sale_and_an_owner_may_name_a_price() {
+        let (mut w, t) = tiny_world();
+        let owned: Vec<ParcelId> = w.firm(t.works).holdings.parcels.clone();
+        assert!(!owned.is_empty(), "the works own the ground of the reed-beds");
+        let heirs = Owner::Household(w.person(t.owner).household);
+        crate::economy::close_firm(&mut w, t.works, "a test shut it");
+        for &p in &owned {
+            assert_eq!(w.parcel(p).owner, heirs, "the owners hold it until it sells");
+            assert!(w.housing.for_sale.contains(&p) && w.parcel(p).ext.ask.is_some_and(|a| a > 0.0), "offered for sale");
+        }
+        // A named price, marked down from as it stands unsold; whoever buys it pays the owners.
+        let p = owned[0];
+        assert!(offer_for_sale(&mut w, p, 500.0));
+        assert_eq!(w.parcel(p).ext.ask, Some(500.0));
+        assert_eq!(w.housing.for_sale.iter().filter(|x| **x == p).count(), 1);
+        for _ in 0..14 { land::market(&mut w); }
+        let ask = w.parcel(p).ext.ask.unwrap();
+        assert!(ask < 500.0 && ask >= 250.0, "{ask}");
+        let buyer = Owner::Household(w.person(t.tenant).household);
+        w.mint(buyer, ask, Door::Gate);
+        let had = w.purse(heirs);
+        assert!(convey(&mut w, p, buyer, ask));
+        assert!((w.purse(heirs) - had - ask).abs() < 1e-3 && !w.housing.for_sale.contains(&p) && w.parcel(p).ext.named_ask.is_none());
+        assert!(!offer_for_sale(&mut w, ParcelId(u32::MAX), 1.0));
+        assert!(check(&w).is_empty(), "{:?}", check(&w));
     }
 
     #[test]

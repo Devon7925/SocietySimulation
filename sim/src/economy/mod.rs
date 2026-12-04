@@ -462,7 +462,16 @@ pub fn close_firm(w: &mut World, firm: FirmId, why: &str) {
     let cash = w.firms[firm.ix()].cash;
     for (o, s) in &to { if *o != Owner::None { w.transfer(Owner::Firm(firm), *o, cash * s); } }
     let land = w.firms[firm.ix()].holdings.parcels.clone();
-    if let Some((heir, _)) = to.iter().find(|(o, _)| *o != Owner::None).copied() { for p in land { crate::housing::convey(w, p, heir, 0.0); } }
+    if let Some((heir, _)) = to.iter().find(|(o, _)| *o != Owner::None).copied() {
+        // integration: the premises pass to the owners to be sold (at what the market reckons them worth), not
+        // kept: unless the owner lives there, or it is the state's (which offers its idle land itself).
+        let home = match heir { Owner::Household(h) => w.home_unit_of(h).map(|u| w.units[u.ix()].building), _ => None };
+        for p in land {
+            crate::housing::convey(w, p, heir, 0.0);
+            let lives_there = home.is_some() && w.parcels[p.ix()].building == home;
+            if !lives_there && !matches!(heir, Owner::State(_)) { crate::housing::offer_for_sale(w, p, 0.0); }
+        }
+    }
     let day = w.day();
     set_owners(w, firm, kind, Vec::new());
     let f = &mut w.firms[firm.ix()];
