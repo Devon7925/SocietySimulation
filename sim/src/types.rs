@@ -743,7 +743,9 @@ impl Wheel {
     /// Is `p` filed for exactly `slot`? (For tests and invariants; scans one bucket or the far list.)
     pub fn is_filed(&self, p: PersonId, slot: u32) -> bool {
         if slot < self.now { return false; }
-        if slot - self.now < Self::SPAN { self.ring[(slot % Self::SPAN) as usize].contains(&p) } else { self.far.contains(&(slot, p)) }
+        // integration: one filed far off stays on the far list until the ring next comes round, even once its slot is
+        // within the ring's reach.
+        (slot - self.now < Self::SPAN && self.ring[(slot % Self::SPAN) as usize].contains(&p)) || self.far.contains(&(slot, p))
     }
 }
 impl Default for Wheel {

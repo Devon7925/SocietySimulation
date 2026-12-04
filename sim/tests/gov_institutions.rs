@@ -290,6 +290,9 @@ fn redrawn_lines_change_who_is_returned() {
 }
 fn redraw_once(seed: u64) -> Option<(usize, usize)> {
     let mut w = town(seed, 300);
+    // A town just founded is still finding its homes (with `life` and `housing` real, a quarter of its adults move
+    // house in its first weeks): lines drawn on where people live mean something once it has settled.
+    run_until(&mut w, 21, |_| false);
     // The side: the oldest two in five adults.
     let mut ages: Vec<u32> = w.present_adults().iter().map(|p| w.person(*p).age_on(w.day()) as u32).collect();
     ages.sort_unstable();
