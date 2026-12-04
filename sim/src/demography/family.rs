@@ -15,18 +15,23 @@ pub const MOTHER_MAX_AGE: f32 = 44.0;
 const PRIME_END: f32 = 32.0;
 /// Chance a day that a woman who keenly wants a child (and is free to) conceives one. Calibrated so that a
 /// marriage of middling tastes, in a decent town, has two or three over its fertile years.
-const CONCEPTION: f32 = 0.012;
+const CONCEPTION: f32 = 0.02;
 /// How much a child must be worth (in wellbeing) for its parents to want one keenly; less, and they leave it more to chance.
-const KEEN: f32 = 0.02;
+const KEEN: f32 = 0.03;
 /// A mother with no husband at home has a child this much less readily.
 const LONE: f32 = 0.15;
 /// What a first child adds to the family part of wellbeing, and how fast that falls with each child they have.
-const FAMILY_JOY: f32 = 0.6;
-const CHILD_FADE: f32 = 0.75;
+const FAMILY_JOY: f32 = 1.0;
+const CHILD_FADE: f32 = 0.6;
 /// What minding a small child takes from the leisure part.
 const MINDING: f32 = 0.08;
 /// A child's keep as a share of an adult's day's living, over a childhood.
 const KEEP_SHARE: f32 = 0.5;
+/// How hard going short to keep a child bears on the comfort part, when nothing they hold can make it up.
+const HARDSHIP: f32 = 0.8;
+/// Share of a child's keep that, even when their spare income covers it, they count as coin they would otherwise
+/// have put by.
+const PUT_BY: f32 = 0.1;
 const CHILDHOOD_DAYS: f32 = ADULT_AGE * DAYS_PER_YEAR as f32;
 
 /// Friends court once each holds the other at least this dear ("friends or acquaintances").
@@ -36,6 +41,9 @@ const PROPOSAL_CHANCE: f32 = 0.05;
 /// What the company of a spouse adds to the family part, for one held entirely dear; and the freedom given up.
 const COMPANY: f32 = 0.6;
 const FREEDOM: f32 = 0.15;
+/// The least fondness a marriage holds whatever the friendship records: what a spouse is to someone until `life`
+/// says otherwise (it tends friendships, a marriage's among them).
+const MARRIED_BOND: f32 = 0.5;
 /// Chance a day that a married person weighs their marriage afresh, and how far below nothing it must have
 /// fallen for them to end it.
 const RECONSIDER: f32 = 0.02;
@@ -118,10 +126,15 @@ pub(super) fn child_worth(w: &World, mother: PersonId) -> f32 {
     // not cover comes out of what they hold, and even what it covers is coin they would otherwise have put by.
     let patience = 0.5 * (m.prefs[Pref::Patience] + father.map(|f| w.persons[f.ix()].prefs[Pref::Patience]).unwrap_or(m.prefs[Pref::Patience]));
     let days = CHILDHOOD_DAYS * (0.3 + 0.7 * patience);
-    let from_stock = (keep - spare.max(0.0)).max(0.0) * days + 0.25 * keep.min(spare.max(0.0)) * days;
+    let deficit = (keep - spare.max(0.0)).max(0.0);
+    let drawn = (deficit + PUT_BY * keep.min(spare.max(0.0))) * days;
     let law_coin = birth_rules(w, mother, father);
     let held = hh.wealth.max(hh.money).max(0.0);
-    let wealth = life::wealth_part((held - from_stock + law_coin) / adults, cost) - life::wealth_part(held / adults, cost);
+    let wealth = life::wealth_part((held - drawn + law_coin).max(0.0) / adults, cost) - life::wealth_part(held / adults, cost);
+    // What they hold cannot cover comes off everyone's table: hardship for the share of the childhood it cannot
+    // be met, as deep as the shortfall is against their whole keep.
+    let uncovered = if drawn > 0.0 { ((drawn - (held + law_coin).max(0.0)) / drawn).clamp(0.0, 1.0) } else { 0.0 };
+    let hardship = HARDSHIP * uncovered * (deficit / (cost * (adults + 0.5 * young))).min(1.0);
     // Room: a crowded home is worse for one more; a borrowed roof or none worse still.
     let room = match hh.housing {
         Housing::Rough => -0.4,
@@ -133,7 +146,7 @@ pub(super) fn child_worth(w: &World, mother: PersonId) -> f32 {
         }
     };
     let family = FAMILY_JOY / (1.0 + CHILD_FADE * n);
-    let delta = [(Pref::Family, family), (Pref::Wealth, wealth), (Pref::Leisure, -MINDING), (Pref::Comfort, room)];
+    let delta = [(Pref::Family, family), (Pref::Wealth, wealth), (Pref::Leisure, -MINDING), (Pref::Comfort, room - hardship)];
     let mine = worth_of(w, mother, &delta);
     match father { Some(f) => 0.5 * (mine + worth_of(w, f, &delta)), None => mine }
 }
@@ -189,7 +202,9 @@ pub(super) fn marriage_gain(w: &World, a: PersonId, b: PersonId) -> f32 {
     let (pa, pb) = (&w.persons[a.ix()], &w.persons[b.ix()]);
     let cost = w.stats.cost_of_living.max(0.1);
     let gap = ((pa.age_on(day) - pb.age_on(day)).abs() - 8.0).max(0.0);
-    let family = COMPANY * pa.affinity(b) - 0.02 * gap;
+    // Husband and wife are fond of each other at least as `MARRIED_BOND`, whatever their friendship says.
+    let fond = if pa.spouse == Some(b) { pa.affinity(b).max(MARRIED_BOND) } else { pa.affinity(b) };
+    let family = COMPANY * fond - 0.02 * gap;
     let (wealth, comfort) = if pa.household == pb.household { (0.0, 0.0) } else {
         let (mine, theirs) = (per_adult(w, pa.household), per_adult(w, pb.household));
         // The children the other brings, and keeps under the shared roof.
