@@ -75,6 +75,19 @@ pub fn remaining(w: &World, tech: TechId) -> f32 {
     (t.guess - t.progress).max(0.1 * t.guess).max(1.0)
 }
 
+/// How fast work on a tech can go for want of its materials, as anyone can see it: 1 where every material is sold in
+/// town or brought by the traders, else the pace of bare hands (`work::BARE_HANDS`).
+pub fn pace(w: &World, tech: TechId) -> f32 {
+    let had = |g: GoodId| w.stats.sellers.get(g.ix()).copied().unwrap_or(0) > 0 || w.econ.sellers.get(g.ix()).is_some_and(|s| !s.is_empty()) || crate::economy::import_price(w, g).is_some();
+    if w.codex.tech(tech).materials.iter().all(|(g, _)| had(*g)) { 1.0 } else { work::BARE_HANDS }
+}
+
+/// What a tech is reckoned to cost to get to from here, in coins at a scholar's day of `wage_day` coins: the
+/// scholar-days it still wants at the pace its materials allow, each with its materials.
+pub fn outlay(w: &World, tech: TechId, wage_day: f32) -> f32 {
+    remaining(w, tech) / pace(w, tech) * (wage_day + staff::materials_a_day(w, tech))
+}
+
 /// Who directs an agency's choices: the office holder at its head, else its manager.
 pub fn director(w: &World, firm: FirmId) -> Option<PersonId> {
     crate::public::head_of(w, firm).or_else(|| w.get_firm(firm).and_then(|f| f.manager)).filter(|p| w.get_person(*p).is_some_and(|x| x.present))
@@ -90,7 +103,7 @@ pub fn pick_in_field(w: &mut World, firm: FirmId, field: FieldId) -> Option<Tech
     for t in open {
         let worth = tech_worth(w, t, &lean);
         let hunch = (HUNCH * w.rng.gauss(0.0, 1.0)).exp();
-        let score = worth * hunch / remaining(w, t);
+        let score = worth * hunch / outlay(w, t, w.day_wage()).max(1e-3);
         if best.is_none_or(|(s, _)| score > s) { best = Some((score, t)); }
     }
     best.map(|(_, t)| t)

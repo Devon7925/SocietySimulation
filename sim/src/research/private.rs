@@ -54,6 +54,7 @@ pub fn consider(w: &mut World, firm: FirmId) -> bool {
         // As many scholars as it could keep for a fortnight from a third of its till, within reason.
         let n = ((cash / 3.0 / (one * 14.0).max(1e-3)).floor() as u16).clamp(0, MOST_SCHOLARS);
         if n == 0 { continue; }
+        let left = left / choose::pace(w, t);
         let cost = left / (n as f32 * n_days).max(1e-3) * one * n as f32;
         if cost > 0.8 * cash + gain { continue; }
         let ratio = gain / cost.max(1e-3);
@@ -63,7 +64,7 @@ pub fn consider(w: &mut World, firm: FirmId) -> bool {
     let t = w.codex.tech(tech);
     // How sure anyone can be of the guess: less the further the work has gone.
     let spread = 1.0 - (t.progress / t.guess.max(1.0)).clamp(0.0, 0.9);
-    let wait = choose::remaining(w, tech) / (n as f32 * n_days).max(1e-3);
+    let wait = choose::remaining(w, tech) / choose::pace(w, tech) / (n as f32 * n_days).max(1e-3);
     if !crate::decide::would_venture(w, manager, gain, spread, cost, wait) { return false; }
     if begin(w, firm, tech).is_err() { return false; }
     let day = w.day();
