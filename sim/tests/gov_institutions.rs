@@ -212,7 +212,8 @@ fn a_presidential_frame_works_through_its_steps() {
 
     // Impeachment by the house, conviction by the senate: the president is removed and an election called.
     let mover = persons(&w, house).into_iter().find(|p| *p != pres).unwrap();
-    assert!(gov::move_removal(&mut w, Actor::Person(pres), SeatRef::Office(president), None).is_err(), "only the House may impeach");
+    let outsider = w.present_adults().into_iter().find(|p| !persons(&w, house).contains(p)).unwrap();
+    assert!(gov::move_removal(&mut w, Actor::Person(outsider), SeatRef::Office(president), None).is_err(), "only the House may impeach");
     let rid = gov::move_removal(&mut w, Actor::Person(mover), SeatRef::Office(president), None).unwrap();
     assert!(run_until(&mut w, 20, |w| finished(w, rid)), "{}", dump(&w));
     assert_eq!(bill(&w, rid).state, BillState::Passed, "{:#?}", bill(&w, rid).history);
@@ -457,6 +458,60 @@ fn the_player_assents_and_appoints() {
     assert_eq!(bill(&w, id).state, BillState::Passed);
     assert_eq!(w.statute(bill(&w, id).statute.id).unwrap().passed_by, "assent of the Sovereign");
     healthy(&w);
+}
+
+// ------------------------------------------------------------ for politics
+
+/// What `politics` asks of the institutions: who a removal removes, unseating a member, filling a vacancy now,
+/// parties that empty dissolve, and the right to propose reaching down into districts.
+#[test]
+fn the_institutions_serve_politics() {
+    let mut w = town(43, 200);
+    let town = w.polity.town;
+    decree(&mut w, "The Board Act", vec![
+        body(json!({"name": "Board", "seats": 3, "selection": {"by": "election", "method": "plurality"}, "term_days": 60,
+            "removal": [{"step": "body", "name": "Board"}], "removal_by": [{"who": "body", "name": "Board"}]})),
+        office(json!({"name": "Warden", "selection": {"by": "lottery"}, "holder": ""})),
+        procedure(json!({"proposers": [{"who": "body", "name": "Board"}], "steps": [{"step": "body", "name": "Board"}]})),
+    ]);
+    let board = w.polity.body_by_name(town, "Board").unwrap();
+    let warden = w.polity.office_by_name(town, "Warden").unwrap();
+    assert!(run_until(&mut w, 8, |w| w.polity.body(board).seats.len() == 3 && w.gov.elections.is_empty()), "{}", dump(&w));
+    let members = persons(&w, board);
+    let rid = gov::move_removal(&mut w, Actor::Person(members[0]), SeatRef::Body(board), Some(Actor::Person(members[1]))).unwrap();
+    assert_eq!(gov::removal_of(&w, rid), Some((SeatRef::Body(board), Some(Actor::Person(members[1])))));
+    gov::unseat(&mut w, board, Actor::Person(members[2]), "overthrown");
+    assert!(!w.polity.body(board).has_member(Actor::Person(members[2])));
+    // A vacancy is filled at once when asked.
+    gov::seat(&mut w, warden, None, "resigned");
+    gov::fill_vacancy(&mut w, warden);
+    assert!(holder(&w, warden).is_some());
+    // The Board's right to propose reaches down into a district with no procedure of its own.
+    let district = w.polity.children(town)[0];
+    assert!(gov::can_propose(&w, Actor::Person(members[0]), district, false));
+    assert!(!gov::can_propose(&w, Actor::Person(members[2]), district, false));
+    // A party whose last member leaves is gone.
+    let party = gov::found_party(&mut w, members[0], "The Few");
+    gov::join_party(&mut w, members[0], None);
+    assert!(w.polity.parties[party.ix()].dissolved);
+    healthy(&w);
+}
+
+/// With nobody's mind scripted: the real `politics` decides who stands, how people vote and lean. The
+/// institutions run a month of a council and its elections without breaking the town's books.
+#[test]
+fn a_month_with_real_minds() {
+    let mut w = town(47, 250);
+    w.gov.minds = Minds::default();
+    w.settings.npc_legislation = true;
+    decree(&mut w, "The Council Act", vec![
+        body(json!({"name": "Council", "seats": 5, "selection": {"by": "election", "method": "ranked"}, "term_days": 14, "by_district": false})),
+        office(json!({"name": "Mayor", "selection": {"by": "election", "method": "runoff"}, "term_days": 21, "holder": ""})),
+        procedure(json!({"proposers": [{"who": "body", "name": "Council"}, {"who": "office", "name": "Mayor"}], "steps": [{"step": "body", "name": "Council"}, {"step": "assent", "office": "Mayor"}]})),
+    ]);
+    for _ in 0..4 { run_until(&mut w, 7, |_| false); healthy(&w); }
+    assert!(chronicle_has(&w, "An election for the Council") || chronicle_has(&w, "Nobody stood"), "{}", dump(&w));
+    if std::env::var("GOV_DUMP").is_ok() { eprintln!("bills: {:#?}", w.polity.bills.iter().map(|b| (b.statute.title.clone(), b.state.clone())).collect::<Vec<_>>()); }
 }
 
 // ------------------------------------------------------------ force

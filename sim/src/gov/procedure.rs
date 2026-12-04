@@ -773,14 +773,17 @@ pub(super) fn move_removal(w: &mut World, mover: Actor, target: SeatRef, member:
     s.jur = jur;
     s.sponsor = Some(mover);
     s.proposed_day = w.day();
+    // (Also written where readers of the statute alone can find it: `removal_of` is the way to ask.)
+    if let Actor::Person(p) = holder { s.notes = format!("remove:{}", p.0); }
     let id = BillId(w.polity.next_bill.max(1));
     w.polity.next_bill = id.0 + 1;
     w.polity.bills.push(Bill { id, kind: BillKind::Remove, statute: s, target: None, sponsor: mover, jur, constitutional: false, step: 0, state: BillState::Queued, introduced_day: w.day(), history: vec!["Moved.".to_string()], forecast: None });
+    w.gov.removals.push((id, target, Some(holder)));
     let initiative = by.iter().find_map(|p| match p { Proposer::Initiative { franchise, signatures } if !matches!(p, Proposer::Office { .. } | Proposer::Body { .. }) => Some((franchise.clone(), *signatures)), _ => None });
     let by_seat = by.iter().any(|p| !matches!(p, Proposer::Initiative { .. })) && allowed(w, &by.iter().filter(|p| !matches!(p, Proposer::Initiative { .. })).cloned().collect::<Vec<_>>(), mover, jur);
     if let (Some((f, share)), false) = (initiative, by_seat) {
         meta_mut(w, id).remove = Some((target, Some(holder)));
-        if let Err(e) = signatures(w, id, &f, share) { w.polity.bills.retain(|b| b.id != id); w.gov.bills.retain(|m| m.bill != id); return Err(e); }
+        if let Err(e) = signatures(w, id, &f, share) { w.polity.bills.retain(|b| b.id != id); w.gov.bills.retain(|m| m.bill != id); w.gov.removals.retain(|(b, _, _)| *b != id); return Err(e); }
     }
     begin(w, id, Some((target, Some(holder))));
     Ok(id)
@@ -837,6 +840,8 @@ pub(super) fn prune(w: &mut World) {
     if done <= KEEP_FINISHED { return; }
     let mut drop = done - KEEP_FINISHED;
     w.polity.bills.retain(|b| { if drop > 0 && finished(b) { drop -= 1; false } else { true } });
+    let kept: Vec<BillId> = w.polity.bills.iter().map(|b| b.id).collect();
+    w.gov.removals.retain(|(b, _, _)| kept.contains(b));
 }
 
 /// Where and until when a person's seat calls them today: a sitting of a body they sit on.

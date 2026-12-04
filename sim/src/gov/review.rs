@@ -6,10 +6,6 @@ use crate::{decide, enforce, scope};
 
 /// The fee for lodging a challenge, in days of the challenger's means.
 const FEE_DAYS: f32 = 0.5;
-/// How often (days) each reviewing court's jurisdiction is looked over for statutes someone might challenge.
-const SCAN_DAYS: i32 = 7;
-/// How many of those a statute bears on hardest consider challenging it, at each look.
-const CONSIDER: usize = 3;
 /// When a hearing sits, and when the court rises and its ruling is given.
 const HEARING_OPENS: f32 = 10.0;
 const HEARING_CLOSES: f32 = 13.0;
@@ -175,8 +171,7 @@ pub(super) fn hear_challenge(w: &mut World, jur: JurId, sid: StatuteId) -> Optio
     Some(if struck.is_empty() { Ruling::Upheld } else { Ruling::Struck(struck) })
 }
 
-/// Morning: courts sitting today take their seats; now and then, those hardest hit by an offending statute
-/// consider going to law.
+/// Morning: courts with a challenge due today sit (and rule when they rise, in `close_due`).
 pub(super) fn morning(w: &mut World) {
     let day = w.day();
     w.gov.hearings.clear();
@@ -191,19 +186,7 @@ pub(super) fn morning(w: &mut World) {
         w.gov.hearings.push(Hearing { court: c.court, statute: c.statute, judges: js, place, closes });
         w.gov.next_due = w.gov.next_due.min(closes);
     }
-    if day.rem_euclid(SCAN_DAYS) != 0 { return; }
-    let courts: Vec<JurId> = w.polity.jurisdictions.iter().filter(|j| !j.dissolved && j.court.review && !matches!(j.court.mode, CourtMode::Summary)).map(|j| j.id).collect();
-    if courts.is_empty() { return; }
-    // Bounded by the statutes in force (each examined once a week) and, for those that offend, the people.
-    let ids: Vec<StatuteId> = w.statutes.iter().filter(|s| s.is_active() && !s.is_constitutional()).map(|s| s.id).collect();
-    for sid in ids {
-        if w.gov.challenges.iter().any(|c| c.statute == sid) { continue; }
-        let Some(s) = w.statute(sid).cloned() else { continue };
-        if reviewing_court(w, s.jur).is_none() || crate::law::offends(w, &s).is_empty() { continue; }
-        let mut hit: Vec<(PersonId, f32)> = w.persons.iter().filter(|p| p.present && p.alive).map(|p| (p.id, -crate::law::lived_impact(w, p.id, sid))).filter(|(p, b)| *b > 0.0 && w.is_adult(*p)).collect();
-        hit.sort_by(|a, b| b.1.total_cmp(&a.1));
-        for (p, _) in hit.into_iter().take(CONSIDER) { if bring_challenge(w, p, sid) { break; } }
-    }
+    // Who goes to law, and when, is a person's decision: `politics` brings challenges through `bring_challenge`.
 }
 
 /// Courts that rise now give their rulings.

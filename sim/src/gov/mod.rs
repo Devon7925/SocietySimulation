@@ -149,6 +149,8 @@ pub struct GovState {
     pub confirmations: Vec<select::Confirmation>,
     /// Bills in progress: where they stand beyond `Bill::step`.
     pub bills: Vec<procedure::BillMeta>,
+    /// Who each removal bill on record would remove (bill, seat, member). See [`removal_of`].
+    pub removals: Vec<(BillId, SeatRef, Option<Actor>)>,
     /// Bodies sent to an early election, and the polling day until which they do not sit.
     pub dissolved: Vec<(BodyId, i32)>,
     /// Bodies sitting today, and the slot each rises.
@@ -393,12 +395,14 @@ pub fn found_party(w: &mut World, founder: PersonId, name: &str) -> PartyId {
 /// Join a party (leaving any other), or with None leave. Keeps `Civic::party`, `Party::members` and the list in
 /// step; a joiner goes to the foot of the list. The joiner's `law::attempt(JoinParty)` is the caller's. REAL.
 pub fn join_party(w: &mut World, p: PersonId, party: Option<PartyId>) {
-    if p.ix() >= w.persons.len() { return; }
+    if p.ix() >= w.persons.len() || (party.is_some() && w.persons[p.ix()].civic.party == party) { return; }
     if let Some(old) = w.persons[p.ix()].civic.party.take() {
         if let Some(x) = w.polity.parties.get_mut(old.ix()) {
             x.members.retain(|m| *m != p);
             x.order.retain(|m| *m != p);
             if x.leader == Some(p) { x.leader = x.order.first().or(x.members.first()).copied(); }
+            // A party its last member has left is no more.
+            if x.members.is_empty() && !x.dissolved { x.dissolved = true; x.leader = None; }
         }
     }
     let Some(id) = party else { return };
@@ -408,7 +412,8 @@ pub fn join_party(w: &mut World, p: PersonId, party: Option<PartyId>) {
     x.order.push(p);
     w.persons[p.ix()].civic.party = Some(id);
 }
-fn dissolve_party(w: &mut World, id: PartyId) {
+/// Dissolve a party: every member leaves it. REAL.
+pub fn dissolve_party(w: &mut World, id: PartyId) {
     let members = w.polity.parties.get(id.ix()).map(|p| p.members.clone()).unwrap_or_default();
     for m in members { join_party(w, m, None); }
     if let Some(p) = w.polity.parties.get_mut(id.ix()) { p.dissolved = true; p.leader = None; }
@@ -419,9 +424,10 @@ fn dissolve_party(w: &mut World, id: PartyId) {
 /// May this actor introduce a bill in `jur`? They hold a decree power there, hold a proposing office, sit in a
 /// proposing body, or an initiative is open to them (the signatures are gathered when they try). REAL.
 pub fn can_propose(w: &World, a: Actor, jur: JurId, constitutional: bool) -> bool {
-    let Some(j) = w.polity.jurisdictions.get(jur.ix()) else { return false };
+    if w.polity.jurisdictions.get(jur.ix()).is_none() { return false; }
     if w.polity.has_power(a, jur, Power::Decree) { return true; }
-    let proc = if constitutional { &j.amend } else { &j.procedure };
+    // A district with no proposers of its own is legislated for from above: the right to propose reaches down.
+    let Some((_, proc)) = procedure::effective_procedure(w, jur, constitutional) else { return false };
     proc.proposers.iter().any(|p| match p {
         Proposer::Office { name } => w.polity.office_by_name(jur, name).is_some_and(|o| w.polity.office(o).holder == Some(a)),
         Proposer::Body { name } => w.polity.body_by_name(jur, name).is_some_and(|b| w.polity.body(b).has_member(a)),
@@ -488,8 +494,7 @@ pub fn introduce(w: &mut World, mut s: Statute, sponsor: Actor, kind: BillKind, 
     w.polity.bills.push(bill);
     // One whose only right to propose is an initiative must first find enough who would sign it.
     let (by_seat, initiative) = {
-        let j = w.polity.jur(s.jur);
-        let proc = if constitutional { &j.amend } else { &j.procedure };
+        let proc = procedure::effective_procedure(w, s.jur, constitutional).map(|(_, p)| p).unwrap_or_default();
         let seat = proc.proposers.iter().any(|p| match p {
             Proposer::Office { name } => w.polity.office_by_name(s.jur, name).is_some_and(|o| w.polity.office(o).holder == Some(sponsor)),
             Proposer::Body { name } => w.polity.body_by_name(s.jur, name).is_some_and(|b| w.polity.body(b).has_member(sponsor)),
@@ -556,6 +561,25 @@ pub fn move_removal(w: &mut World, mover: Actor, target: SeatRef, member: Option
     Ok(id)
 }
 
+/// Who a removal bill would remove: the seat, and who holds it (for a body, the member). Kept while the bill is on
+/// record. REAL.
+pub fn removal_of(w: &World, bill: BillId) -> Option<(SeatRef, Option<Actor>)> {
+    w.gov.removals.iter().find(|(b, _, _)| *b == bill).map(|(_, s, m)| (*s, *m))
+}
+
+/// Take a member's seat on a body away now (an overthrow, say), with `how` for the chronicle. The seat is filled
+/// again by the body's own rules (a list seat by the next on the list at once; others at the next review). REAL.
+pub fn unseat(w: &mut World, body: BodyId, member: Actor, how: &str) {
+    if let Some(s) = select::remove_seat(w, body, member, how) { select::refill_seat(w, body, s, match member { Actor::Person(p) => Some(p), _ => None }); }
+}
+
+/// Run a vacant office's selection now: an election is called, a lot drawn, an appointment asked for. Nothing if
+/// it is held or chosen by no rule (fixed, or by force). REAL.
+pub fn fill_vacancy(w: &mut World, office: OfficeId) {
+    if w.is_fork() { return; }
+    select::fill_office_now(w, office);
+}
+
 /// The holder of an office that `may_dissolve` a body sends it to an early election: every seat's term ends on a
 /// polling day a few days off, and the body does not sit meanwhile. REAL.
 pub fn dissolve(w: &mut World, by: Actor, body: BodyId) -> Result<(), String> { procedure::dissolve(w, by, body) }
@@ -565,8 +589,8 @@ pub fn dissolve(w: &mut World, by: Actor, body: BodyId) -> Result<(), String> { 
 /// A person burdened by a statute considers challenging it in a court that may review (the court of the
 /// statute's jurisdiction or one above). They do so if `law::offends` finds a ground (a challenge with none is
 /// thrown out at once) and it is worth it to them (`decide::would_challenge`: what the statute costs them,
-/// against the cost and bother of the suit). Called by this module's morning for a few of those a statute bears
-/// on hardest (`law::lived_impact`), never for everyone. True if a challenge was lodged; it is heard by
+/// against the cost and bother of the suit). Called by `politics` (weekly) for a few of those a statute bears
+/// on hardest, never for everyone. True if a challenge was lodged; it is heard by
 /// `hear_challenge` at the court's next sitting. A filing fee goes to the court's treasury. REAL.
 pub fn bring_challenge(w: &mut World, challenger: PersonId, sid: StatuteId) -> bool { review::bring_challenge(w, challenger, sid) }
 
