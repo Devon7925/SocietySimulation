@@ -432,7 +432,6 @@ fn raise(w: &mut World, firm: FirmId, recipe: RecipeId, taken: &mut Vec<ParcelId
     let keep = sb.cost * (14.0 + 3.5 * sb.hands as f32);
     if cash < keep { return; }
     let g = ground(w, recipe, Owner::Firm(firm), taken);
-    if std::env::var("DBG_RAISE").is_ok() { eprintln!("raise? firm {} {} cash {cash:.0} keep {keep:.0} mrp {:.0} cost {:.0} ground {:?}", firm.0, w.codex.recipe(recipe).name, sb.mrp, sb.cost, g); }
     let Some((parcel, land, cost, units)) = g else { return };
     let clear = (sb.mrp - sb.cost).max(0.0) * 0.6 * units.min(3) as f32 * (HORIZON - RAISING_DAYS);
     if clear < land + cost || cash < land + cost + keep { return; }

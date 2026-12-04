@@ -118,10 +118,11 @@ pub fn draw(w: &World, p: PersonId) -> Vec<Entry> {
             let gain: f32 = pr.yields.iter().map(|(x, y)| y.max(0.0) * wt[*x as usize]).sum();
             let score = e.mult * gain / (pr.slots.max(1) as f32 + 2.0) - e.price / w.day_wage().max(0.1) * 30.0;
             let s = if e.kit_missing { score * 0.5 } else { score };
-            if matches!(pr.venue, Venue::Home | Venue::Anywhere) && e.firm.is_none() && s > own.0 { own = (s, Some(e)); }
+            // (Only what can be done as things stand: kit the house lacks is no way of meeting the want today.)
+            if matches!(pr.venue, Venue::Home | Venue::Anywhere) && e.firm.is_none() && !e.kit_missing && score > own.0 { own = (score, Some(e)); }
             if let Some(k) = (0..PER_WANT).min_by(|a, b| best[*a].0.total_cmp(&best[*b].0)) { if s > best[k].0 { best[k] = (s, Some(e)); } }
         }
-        let has_own = best.iter().any(|(_, e)| e.is_some_and(|e| e.firm.is_none() && matches!(c.practice(e.practice).venue, Venue::Home | Venue::Anywhere)));
+        let has_own = best.iter().any(|(_, e)| e.is_some_and(|e| e.firm.is_none() && !e.kit_missing && matches!(c.practice(e.practice).venue, Venue::Home | Venue::Anywhere)));
         let extra = if has_own { None } else { own.1.map(|e| (own.0, Some(e))) };
         for (s, e) in best.into_iter().chain(extra) { if let Some(e) = e { if !picked.iter().any(|(x, _)| x.practice == e.practice) { picked.push((e, s)); } } }
         // What there is in the larder is eaten, whatever one would rather: the ways of eating at home that its
