@@ -216,14 +216,18 @@ pub fn buy_service(w: &mut World, buyer: PersonId, firm: FirmId, good: GoodId) -
     let (Some(per), Some(f)) = (w.get_person(buyer), w.get_firm(firm)) else { return false };
     if !f.open || good.ix() >= w.codex.goods.len() { return false; }
     let Some(posted) = f.price_of(good) else { return false };
-    let h = per.household;
+    let (h, loc) = (per.household, per.loc);
     let Some(site) = counter(w, f, good) else { return false };
     let place = w.buildings[site.ix()].place;
     // Room: capacity left today and somebody there to serve.
     let left = f.ext.capacity.iter().find(|(g, _)| *g == good).map(|(_, c)| *c).unwrap_or(0.0) - f.ext.served.iter().find(|(g, _)| *g == good).map(|(_, c)| *c).unwrap_or(0.0);
     let line = f.lines.iter().find(|l| l.site == site && w.codex.recipe(l.recipe).outputs[0].0 == good).map(|l| l.recipe);
     w.firms[firm.ix()].ext.good(good).asked_today += 1.0;
-    if left < 1.0 - 1e-4 || super::staff_present(w, firm, site) == 0 {
+    // Someone at the counter is served by whoever is there; someone asking from elsewhere (a room booked for
+    // the night, a table for later) books against the day's room, from any firm that has hands at all.
+    let at_counter = loc == place;
+    let served_by = if at_counter { super::staff_present(w, firm, site) } else { w.firms[firm.ix()].staff.len() as u32 };
+    if left < 1.0 - 1e-4 || served_by == 0 {
         w.firms[firm.ix()].ext.good(good).lost_today += 1.0;
         return false;
     }
@@ -290,7 +294,8 @@ pub fn procure(w: &mut World, buyer: Owner, good: GoodId, qty: f32, max_price: f
             let act = Act::new(Action::Buy, place, q * price * 1.25).good(good, price, q).firm(seller);
             if !crate::law::attempt(w, p, &act).proceeds() { continue; }
         }
-        let paid = w.transfer(buyer, Owner::Firm(seller), q * price);
+        // The state pays out of its treasury, through the treasury's own door.
+        let paid = match buyer { Owner::State(j) => crate::law::treasury_pay(w, j, Owner::Firm(seller), q * price, None), _ => w.transfer(buyer, Owner::Firm(seller), q * price) };
         let q = if price > 0.0 { paid / price } else { q };
         if q <= 1e-5 { continue; }
         let tax = crate::law::sale_tax(w, seller, good, paid, place);

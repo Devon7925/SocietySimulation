@@ -131,6 +131,8 @@ pub struct FirmExt {
     pub illicit: Option<StatuteId>,
     /// Hours of each craft put in today and not yet turned into output or read by `research` (see `labour_today`).
     pub labour: Vec<(SkillId, f32)>,
+    /// The same, for the day before (kept through the day for `labour_yesterday`).
+    pub labour_yesterday: Vec<(SkillId, f32)>,
     /// Wages earned by staff and not paid for want of coin.
     pub wages_owed: f32,
     /// Days running at a loss (falls by one for each day without).
@@ -370,7 +372,7 @@ pub fn end_of_day(w: &mut World) {
         f.yesterday = std::mem::take(&mut f.today);
         f.sold_yesterday = std::mem::take(&mut f.sold_today);
         f.avg_profit += (f.yesterday.profit() - f.avg_profit) / DAYS_PER_WEEK as f32;
-        f.ext.labour.clear();
+        f.ext.labour_yesterday = std::mem::take(&mut f.ext.labour);
     }
     for p in w.persons.iter_mut() { p.work.slots_today.clear(); }
     w.gigs.retain(|g| g.day > day);
@@ -516,6 +518,20 @@ pub fn share_of_market(w: &World, firm: FirmId, good: GoodId) -> f32 {
     let total = w.stats.sold.get(good.ix()).copied().unwrap_or(0.0);
     if total <= 0.0 { return 0.0; }
     (w.get_firm(firm).map(|f| f.sold_yesterday_of(good)).unwrap_or(0.0) / total).clamp(0.0, 1.0)
+}
+
+/// Batches of a recipe a firm has finished over the last seven days (today's so far included), on all its
+/// lines doing it. REAL.
+pub fn batches_this_week(w: &World, firm: FirmId, recipe: RecipeId) -> f32 {
+    let day = w.day();
+    let Some(f) = w.get_firm(firm) else { return 0.0 };
+    f.ext.lines.iter().filter(|l| l.recipe == recipe).map(|l| (0..7).filter(|i| day - l.batch_day[*i] < 7 && l.batch_day[*i] <= day).map(|i| l.batches[i]).sum::<f32>()).sum()
+}
+
+/// Hours of a craft put in at a firm yesterday, on its staff's stints and on the gigs it posted (taken up and
+/// reported done). For those who read the day's work the next morning, after `end_of_day` has cleared today's.
+pub fn labour_yesterday(w: &World, firm: FirmId, skill: SkillId) -> f32 {
+    w.get_firm(firm).and_then(|f| f.ext.labour_yesterday.iter().find(|(s, _)| *s == skill)).map(|(_, h)| *h).unwrap_or(0.0)
 }
 
 /// Hours of a craft put in at a firm so far today (from `work_done`). `research` reads the scholars' hours with
@@ -673,7 +689,10 @@ pub fn gig_done(w: &mut World, p: PersonId, gig: GigId, slots: u32) -> f32 {
     // Work on a firm's line goes into its making like any stint.
     if let Owner::Firm(f) = g.poster {
         let hours = slots.min(g.slots as u32) as f32 / SLOTS_PER_HOUR as f32;
-        if let Some(fm) = w.firms.get_mut(f.ix()) { fm.today.wages += paid; }
+        if let Some(fm) = w.firms.get_mut(f.ix()) {
+            fm.today.wages += paid;
+            match fm.ext.labour.iter_mut().find(|(s, _)| *s == g.skill) { Some(x) => x.1 += hours, None => fm.ext.labour.push((g.skill, hours)) }
+        }
         let at = w.place_building(g.place);
         let eff = book::efficiency(w, g.skill, w.skill_of(p, g.skill));
         produce::credit(w, f, g.skill, hours * eff, at);
@@ -712,7 +731,8 @@ pub fn buy(w: &mut World, buyer: PersonId, firm: FirmId, good: GoodId, qty: f32,
 
 /// `buyer`, at the venue, buys one serving of a service from a firm (a seat, a night, a cure, a lesson). As `buy`,
 /// except nothing is stocked: the firm must have capacity left this slot (its service line's stations, staff
-/// present) and the buyer has had it when this returns true. `life` then applies the practice. (Capacity is the
+/// present) and the buyer has had it when this returns true. A buyer elsewhere books against the day's
+/// capacity (a room for the night): then the firm need only have hands, not have them at the counter now. `life` then applies the practice. (Capacity is the
 /// day's: hands engaged in the service's craft who work today, at the recipe's customers an hour; whatever a
 /// serving uses up must be in stock.)
 pub fn buy_service(w: &mut World, buyer: PersonId, firm: FirmId, good: GoodId) -> bool { market::buy_service(w, buyer, firm, good) }

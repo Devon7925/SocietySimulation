@@ -4,7 +4,7 @@
 //! fail take their coin out first. A deposit is a claim on its till, never coin.
 use super::book::*;
 use crate::codex::Capability;
-use crate::statute::{Act, Action, Priced, Task};
+use crate::statute::{Act, Action, Priced};
 use crate::types::*;
 
 /// Weeks over which a loan is to be paid off.
@@ -65,16 +65,11 @@ pub fn loan_offer(w: &World, borrower: Owner, amount: f32, secured_on: Option<Bu
         if lendable < amount { continue; }
         consider(Owner::Firm(*b), judge(w, Owner::Firm(*b), bk.charges, borrower, amount, secured_on));
     }
-    // Agencies that lend to such as this borrower.
-    for a in &w.polity.agencies {
-        for t in &a.def.tasks {
-            let Task::Lend { rate, who, limit } = t else { continue };
-            let Some(f) = w.get_firm(a.firm) else { continue };
-            if !f.open || f.cash < amount { continue; }
-            let head = w.answerable(borrower);
-            if let Some(p) = head { if !crate::scope::person_bool(w, who, p, true) { continue; } }
-            let cap = head.map(|p| crate::scope::person_num(w, limit, p, f32::INFINITY)).unwrap_or(f32::INFINITY);
-            if limit.trim().is_empty() || amount <= cap { consider(Owner::Firm(a.firm), judge(w, Owner::Firm(a.firm), *rate, borrower, amount, secured_on)); }
+    // A state lender for such as this borrower, on the terms its mandate sets (`public` reckons who qualifies
+    // and how much it will put out); it still judges the borrower as any lender would.
+    if let Some((firm, rate, max)) = crate::public::agency_loan_terms(w, borrower) {
+        if amount <= max && w.get_firm(firm).is_some_and(|f| f.open && f.cash >= amount) {
+            consider(Owner::Firm(firm), judge(w, Owner::Firm(firm), rate, borrower, amount, secured_on));
         }
     }
     // Kin with coin to spare, at a kindly rate.

@@ -81,6 +81,9 @@ pub struct LineBook {
     pub overhead_due: f32,
     pub hours: f32,
     pub craft_hours: f32,
+    /// Batches finished on each of the last seven days (by day of the week), and the day each belongs to.
+    pub batches: [f32; 7],
+    pub batch_day: [i32; 7],
 }
 
 /// A bank's own reckoning.

@@ -95,6 +95,13 @@ fn make(w: &mut World, firm: FirmId, ix: usize) -> f32 {
         lb.craft_hours = (lb.craft_hours - batches * craft).max(0.0);
     }
     let made_batches = batches * pace;
+    {
+        let day = w.day();
+        let lb = w.firms[firm.ix()].ext.line(line.recipe, line.site);
+        let i = day.rem_euclid(7) as usize;
+        if lb.batch_day[i] != day { lb.batch_day[i] = day; lb.batches[i] = 0.0; }
+        lb.batches[i] += made_batches;
+    }
     let mut principal = 0.0;
     for (i, (g, q)) in r.outputs.iter().enumerate() {
         let n = made_batches * q * out_mult;

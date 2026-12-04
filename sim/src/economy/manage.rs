@@ -452,7 +452,9 @@ pub fn till(w: &mut World, firm: FirmId) {
             if cash > 3.0 * reserve && !f.lines.is_empty() { crate::law::treasury_collect(w, j, Owner::Firm(firm), cash - 3.0 * reserve, None); }
         }
         FirmKind::Coop => {
-            if cash > 1.3 * reserve {
+            // A co-op that works shares its surplus among its members; a fund (a co-op with no lines, which the
+            // public uses to pool subscriptions) keeps what it holds, and is never shut for want of sales.
+            if cash > 1.3 * reserve && !f.lines.is_empty() {
                 let members: Vec<PersonId> = f.staff.clone();
                 if !members.is_empty() {
                     let each = 0.5 * (cash - 1.3 * reserve) / members.len() as f32;
