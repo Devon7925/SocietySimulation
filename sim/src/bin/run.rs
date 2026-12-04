@@ -34,6 +34,16 @@
 //! `council`, the Sovereign first decrees an elected council and mayor, a court, and a way to make law without
 //! the Sovereign, and steps aside: the town then governs itself.
 //!
+//! `cargo run --release --bin run -- profile [seed] [population] [days] [council]`
+//!
+//! A worldgen town lives a day, then `days` more timed part by part (`engine::set_probe`): the time each part of
+//! the step took in all, its worst single slot, and the worst slots of all with the hour they fell at.
+//!
+//! `cargo run --release --bin run -- digest [seed] [population] [days] [council]`
+//!
+//! A worldgen town lived so many days, then a hash of the whole world as saved, day by day: two builds that print
+//! the same digests ran the same history (for checking that a change meant only for speed changed nothing).
+//!
 //! The same stand-in town, timed: the cost of a simulated day per person (life is nearly all of it while the
 //! other modules are stubs), and how many times a day each person was woken.
 use society::types::*;
@@ -51,6 +61,8 @@ fn main() {
         Some("calib") => return calib(&args[1..]),
         Some("diag") => return diag(&args[1..]),
         Some("soak") => return soak(&args[1..]),
+        Some("profile") => return profile(&args[1..]),
+        Some("digest") => return digest(&args[1..]),
         _ => {}
     }
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
@@ -507,4 +519,71 @@ fn diag(args: &[String]) {
         let held: Vec<(String, f32)> = (0..food.len()).filter(|g| food[*g] && hh.has(GoodId(*g as u16)) > 0.05).map(|g| (w.codex.goods[g].name.clone(), hh.has(GoodId(g as u16)))).collect();
         println!("-- {} of a household of {} (money {:.1}); larder {:?}; blocked {:?}", p.0, hh.members.len(), hh.money, held, w.persons[p.ix()].mind.blocked);
         let (a, f) = (w.persons[p.ix()].activity, life::want_now(&w, p, Want::Sustenance)); println!("== {} {:?} food {:.0}\n{}", p.0, a, f, life::explain(&mut w, p)); }
+}
+
+thread_local! {
+    static PARTS: std::cell::RefCell<(Option<Instant>, Vec<(&'static str, f64, f64, f64)>)> = const { std::cell::RefCell::new((None, Vec::new())) };
+}
+
+/// The probe `profile` sets: the time since the last call is charged to `part` (in all, and in this step).
+fn charge(part: &'static str) {
+    let now = Instant::now();
+    PARTS.with(|c| {
+        let mut c = c.borrow_mut();
+        let dt = c.0.map(|t| (now - t).as_secs_f64() * 1000.0).unwrap_or(0.0);
+        c.0 = Some(now);
+        match c.1.iter_mut().find(|x| x.0 == part) { Some(x) => { x.1 += dt; x.3 += dt; } None => c.1.push((part, dt, 0.0, dt)) }
+    });
+}
+
+fn profile(args: &[String]) {
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population, days) = (arg(0, 1), arg(1, 2000) as u32, arg(2, 3) as u32);
+    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    if args.get(3).is_some_and(|a| a == "council") { self_government(&mut w); }
+    engine::run_days(&mut w, 1);
+    let n = w.present().len().max(1) as f64;
+    println!("{}: seed {seed}, {} people", w.town_name, w.present().len());
+    engine::set_probe(Some(charge));
+    let mut worst: Vec<(f64, u32)> = Vec::new();
+    let started = Instant::now();
+    for _ in 0..days * SLOTS_PER_DAY {
+        let slot = w.slot;
+        let t = Instant::now();
+        engine::step(&mut w);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        charge("(between steps)");
+        // Each part's worst single step.
+        PARTS.with(|c| for x in c.borrow_mut().1.iter_mut() { x.2 = x.2.max(x.3); x.3 = 0.0; });
+        worst.push((ms, slot));
+    }
+    engine::set_probe(None);
+    let total = started.elapsed().as_secs_f64() * 1000.0;
+    println!("{days} days in {total:.0} ms: {:.1} ms a day, {:.2} us per person-day", total / days as f64, total * 1000.0 / days as f64 / n);
+    PARTS.with(|c| {
+        let mut v = c.borrow().1.clone();
+        v.sort_by(|a, b| b.1.total_cmp(&a.1));
+        println!("{:<28} {:>10} {:>8} {:>10}", "part", "ms a day", "share", "worst slot");
+        for (p, t, m, _) in v { println!("{p:<28} {:>10.2} {:>7.1}% {:>10.2}", t / days as f64, t / total * 100.0, m); }
+    });
+    worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+    println!("worst slots: {}", worst.iter().take(8).map(|(ms, s)| format!("{ms:.1} ms at day {} {:02}:{:02}", s / SLOTS_PER_DAY, (s % SLOTS_PER_DAY) / 4, (s % 4) * 15)).collect::<Vec<_>>().join(", "));
+}
+
+fn fnv(text: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() { h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3); }
+    h
+}
+
+fn digest(args: &[String]) {
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population, days) = (arg(0, 1), arg(1, 600) as u32, arg(2, 3) as u32);
+    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    if args.get(3).is_some_and(|a| a == "council") { self_government(&mut w); }
+    for day in 1..=days {
+        engine::run_days(&mut w, 1);
+        let text = serde_json::to_string(&w).expect("a world saves");
+        println!("day {day}: {:016x} ({} people, {} bytes)", fnv(&text), w.present().len(), text.len());
+    }
 }
