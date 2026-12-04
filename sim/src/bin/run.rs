@@ -224,6 +224,17 @@ fn calib(args: &[String]) {
         let s = &w.stats;
         let n = s.population.max(1) as f32;
         let larder: f32 = w.households.iter().map(|h| h.stock.iter().enumerate().filter(|(g, _)| food[*g]).map(|(_, q)| *q).sum::<f32>()).sum::<f32>() / n;
+        // Days of eating in the larders of households with a roof (mean), and the share of them with under half a day.
+        let (mut ld, mut bare, mut nh) = (0.0f32, 0.0f32, 0.0f32);
+        for h in w.households.iter().filter(|h| !h.members.is_empty()) {
+            let home = w.home_place_of(h.id).is_some();
+            if !home { continue; }
+            let d = life::larder_days(&w, h.id, true);
+            ld += d.min(10.0);
+            if d < 0.5 { bare += 1.0; }
+            nh += 1.0;
+        }
+        let (ldays, bare) = (ld / nh.max(1.0), bare / nh.max(1.0));
         // Prices against the reference, weighted by what was sold (value at reference), and their median.
         let (mut pv, mut pr, mut ratios) = (0.0f32, 0.0f32, Vec::new());
         for g in 0..w.codex.goods.len() {
@@ -248,8 +259,8 @@ fn calib(args: &[String]) {
             if v.len() >= 3 && m > 0.0 { let var = v.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / v.len() as f32; cv += v.len() as f32 * var.sqrt() / m; cvn += v.len() as f32; }
         }
         let multi = w.persons.iter().filter(|p| p.present && p.jobs.len() >= 2).count();
-        println!("{:>4} {:>5} {:>6.3} {:>6.3} {:>5.1} {:>6.2} {:>6.2} {:>6.2} {:>6.2} {:>5.2} {:>5.3} {:>4} {:>6.1} {:>6.3} {:>6.1} {:>5} {:>6.1}",
-            day, s.population, fed13, fed22, sus, larder, if pr > 0.0 { pv / pr } else { 0.0 }, pmed, if wn > 0.0 { wr / wn } else { 0.0 }, if cvn > 0.0 { cv / cvn } else { 0.0 },
+        println!("{:>4} {:>5} {:>6.3} {:>6.3} {:>5.1} {:>6.2} {:>5.2} {:>5.2} {:>6.2} {:>6.2} {:>6.2} {:>5.2} {:>5.3} {:>4} {:>6.1} {:>6.3} {:>6.1} {:>5} {:>6.1}",
+            day, s.population, fed13, fed22, sus, larder, ldays, bare, if pr > 0.0 { pv / pr } else { 0.0 }, pmed, if wn > 0.0 { wr / wn } else { 0.0 }, if cvn > 0.0 { cv / cvn } else { 0.0 },
             s.unemployment, multi, s.want_mean[Want::Comfort as usize], s.mean_wellbeing, s.want_mean[Want::Health as usize], deaths, cpu * 1e6 / pdays.max(1.0));
     }
     let k = nacc.max(1) as f32;
@@ -285,7 +296,8 @@ fn calib(args: &[String]) {
     println!("market structure: mark-up over cost, price / reference (value-weighted), by sellers of the good:");
     for (g, name) in ["1 seller", "2-3", "4-9", "10+"].iter().enumerate() { let (m, p, v, c) = groups[g]; if v > 0.0 { println!("  {:>10}: mark-up {:+.3}, price {:.2} ({c} goods)", name, m / v, p / v); } }
     let problems = testkit::check(&w);
-    println!("books: {}", if problems.is_empty() { "sound".to_string() } else { format!("{} problems", problems.len()) });
+    println!("firms: {} open; founded {}, premises raised {} (going up {}), stations added {}, shut {}", w.firms.iter().filter(|f| f.open).count(), w.econ.founded, w.econ.raised, w.econ.raising.len(), w.econ.expanded, w.econ.closed);
+    println!("books: {}", if problems.is_empty() { "sound".to_string() } else { format!("{} problems: {:?}", problems.len(), problems.iter().take(3).collect::<Vec<_>>()) });
 }
 
 /// `run diag <seed> <population> <day> <hour> [person ...]`: live to that hour of that day and show the food trade
@@ -301,29 +313,58 @@ fn diag(args: &[String]) {
     let food = food_goods(&w);
     println!("day {} {:02}:00; want_fall {:?}; culture rise {} work {}-{} sup {} meals {}", w.day(), w.hour() as u32, w.codex.want_fall, w.codex.culture.rise, w.codex.culture.work_from, w.codex.culture.work_to, w.codex.culture.sup, w.codex.culture.meals);
     for g in 0..w.codex.goods.len() {
-        if !food[g] { continue; }
+        let kit = w.codex.practices.iter().any(|p| p.kit.iter().any(|k| k.ix() == g) && p.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 0.0));
+        if !food[g] && !kit { continue; }
         let gd = &w.codex.goods[g];
         let sellers = w.econ.sellers.get(g).cloned().unwrap_or_default();
         let mut line = String::new();
-        let (mut stock, mut staffed) = (0.0f32, 0);
+        let (mut stock, mut staffed, mut made) = (0.0f32, 0, 0.0f32);
         for f in &sellers {
             let fm = &w.firms[f.ix()];
             let site = fm.lines.iter().find(|l| w.codex.recipe(l.recipe).outputs.iter().any(|(x, _)| x.ix() == g)).map(|l| l.site).or(fm.sites.first().copied());
             let here = site.map(|b| society::economy::staff_present(&w, *f, b)).unwrap_or(0);
             if here > 0 { staffed += 1; }
             stock += fm.has(GoodId(g as u16));
-            if line.len() < 400 { line += &format!(" [{} st{:.0} p{:.2} hands{} here{}]", f.0, fm.has(GoodId(g as u16)), fm.price_of(GoodId(g as u16)).unwrap_or(-1.0), fm.staff.len(), here); }
+            if fm.lines.first().is_some_and(|l| w.codex.recipe(l.recipe).outputs.first().is_some_and(|(x, _)| x.ix() == g)) { made += fm.yesterday.produced; }
+            let sk: Vec<String> = fm.ext.skills.iter().map(|b| format!("{}/{} mrp{:.0} c{:.0}", b.hands, b.stations, b.mrp, b.cost)).collect();
+            if line.len() < 600 { line += &format!(" [{} st{:.0} p{:.2} hands{} here{} cash{:.0} {:?}]", f.0, fm.has(GoodId(g as u16)), fm.price_of(GoodId(g as u16)).unwrap_or(-1.0), fm.staff.len(), here, fm.cash, sk); }
         }
         let hh: f32 = w.households.iter().map(|h| h.has(GoodId(g as u16))).sum();
-        println!("{} ({:?}, base {:.2}, now {:.2}, perish {:.2}): sold {:.1}, {} sellers ({} staffed now), firm stock {:.0}, larders {:.0}\n   {}", gd.name, gd.class, gd.base_price, w.stats.price[g], gd.perish, w.stats.sold[g], sellers.len(), staffed, stock, hh, line);
+        println!("{} ({:?}, base {:.2}, now {:.2}, perish {:.2}): made {made:.0} sold {:.1}, {} sellers ({} staffed now), firm stock {:.0}, larders {:.0}\n   {}", gd.name, gd.class, gd.base_price, w.stats.price[g], gd.perish, w.stats.sold[g], sellers.len(), staffed, stock, hh, line);
     }
     for p in &w.codex.practices {
         if !p.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 0.0) || !w.codex.practice_known(p.id) { continue; }
-        println!("practice {}: {:?} {:?}-{:?} slots {} venue {:?} inputs {:?} yields {:?}", p.name, p.id, p.from_hour, p.to_hour, p.slots, p.venue, p.inputs.iter().map(|(g, q)| (w.codex.good(*g).name.clone(), *q)).collect::<Vec<_>>(), p.yields);
+        let kitted = w.households.iter().filter(|h| !h.members.is_empty() && p.kit.iter().all(|g| h.has(*g) >= 0.5)).count();
+        let menus = w.persons.iter().filter(|q| q.present && q.mind.menu.iter().any(|e| e.practice == p.id)).count();
+        println!("practice {}: {:?} {:?}-{:?} slots {} venue {:?} inputs {:?} yields {:?}; households with its kit {kitted}, on {menus} shortlists", p.name, p.id, p.from_hour, p.to_hour, p.slots, p.venue, p.inputs.iter().map(|(g, q)| (w.codex.good(*g).name.clone(), *q)).collect::<Vec<_>>(), p.yields);
     }
+    let mut vac: std::collections::BTreeMap<String, (u32, u32)> = Default::default();
+    for u in &w.units {
+        if matches!(u.kind, UnitKind::Dwelling | UnitKind::Room) { continue; }
+        let e = vac.entry(w.codex.building(w.buildings[u.building.ix()].kind).name.clone()).or_default();
+        e.0 += 1;
+        if u.tenure == Tenure::Vacant { e.1 += 1; }
+    }
+    println!("work units (all, vacant) by building: {:?}; sites going up {}", vac, w.housing.sites.len());
+    let mut land: std::collections::BTreeMap<String, (u32, u32, u32, u32)> = Default::default();
+    for pc in &w.parcels {
+        for d in &pc.resources {
+            if d.amount <= 0.0 { continue; }
+            let e = land.entry(w.codex.resource(d.res).name.clone()).or_default();
+            e.0 += 1;
+            if pc.building.is_none() { e.1 += 1; if pc.owner == Owner::None { e.2 += 1; } if w.housing.for_sale.contains(&pc.id) { e.3 += 1; } }
+        }
+    }
+    println!("parcels with a deposit (all, empty, unowned, for sale) {:?}", land);
+    let empty_sale: Vec<(u32, i32, i32, Option<f32>)> = w.housing.for_sale.iter().filter(|p| w.parcels[p.ix()].building.is_none()).map(|p| (p.0, w.parcels[p.ix()].rect.w, w.parcels[p.ix()].rect.h, w.parcels[p.ix()].ext.ask)).take(12).collect();
+    println!("parcels for sale {} (empty {}): {:?}; firms founded {} raised {} raising {:?}", w.housing.for_sale.len(), w.housing.for_sale.iter().filter(|p| w.parcels[p.ix()].building.is_none()).count(), empty_sale, w.econ.founded, w.econ.raised, w.econ.raising);
     let mut acts: std::collections::BTreeMap<String, u32> = Default::default();
     for p in w.persons.iter().filter(|p| p.present) { *acts.entry(format!("{:?}", p.activity).chars().take(14).collect()).or_default() += 1; }
     println!("activities: {:?}", acts);
+    let today = w.day();
+    let gf = w.gigs.iter().filter(|g| g.day == today && matches!(g.poster, Owner::Firm(_)));
+    let (np, nt) = gf.fold((0, 0), |(a, b), g| (a + 1, b + g.taker.is_some() as u32));
+    println!("firm gigs today: {np} open or taken, {nt} taken; done today {}", w.econ.gigs_done.iter().filter(|(_, d, _)| *d == today).count());
     let mut starts: std::collections::BTreeMap<u8, u32> = Default::default();
     for p in w.persons.iter().filter(|p| p.present) { for e in &p.jobs { *starts.entry(e.terms.hours().0).or_default() += 1; } }
     println!("engagements by first slot: {:?}; home goods {:?}", starts, w.econ.home_goods.iter().filter(|x| **x).count());
@@ -338,9 +379,24 @@ fn diag(args: &[String]) {
         let held: f32 = (0..food.len()).filter(|g| food[*g]).map(|g| w.households[per.household.ix()].has(GoodId(g as u16))).sum();
         let e = hungry.entry(format!("{:?}", per.activity).chars().take(14).collect()).or_default();
         e.0 += 1;
-        if held > 2.0 { e.1 += 1; if who.len() < 3 && args.len() <= 4 { who.push(p); } }
+        if held > 2.0 { e.1 += 1; if who.len() < 4 && args.len() <= 4 && !matches!(per.activity, Activity::Work(_)) && life::larder_days(&w, per.household, true) > 1.5 { who.push(p); } }
     }
     println!("hungry by activity (all, with food at home): {:?}", hungry);
+    // Sustenance by how well stocked the household's larder is, and by age.
+    let mut by_ld = [(0u32, 0.0f32); 4];
+    let mut by_age = [(0u32, 0.0f32); 3];
+    for per in w.persons.iter().filter(|p| p.present) {
+        let s = life::want_now(&w, per.id, Want::Sustenance);
+        let home = w.home_place_of(per.household).is_some();
+        let d = if home { life::larder_days(&w, per.household, true) } else { -1.0 };
+        let k = if d < 0.0 { 0 } else if d < 0.5 { 1 } else if d < 1.5 { 2 } else { 3 };
+        by_ld[k].0 += 1; by_ld[k].1 += s;
+        let a = per.age_on(w.day());
+        let j = if a < 12.0 { 0 } else if a < 60.0 { 1 } else { 2 };
+        by_age[j].0 += 1; by_age[j].1 += s;
+    }
+    let show = |v: &[(u32, f32)]| v.iter().map(|(n, s)| format!("{n}: {:.0}", s / (*n).max(1) as f32)).collect::<Vec<_>>().join(", ");
+    println!("sustenance by larder (no home, <0.5 d, <1.5 d, more): {}; by age (child, adult, old): {}", show(&by_ld), show(&by_age));
     for p in who {
         let hh = &w.households[w.persons[p.ix()].household.ix()];
         let held: Vec<(String, f32)> = (0..food.len()).filter(|g| food[*g] && hh.has(GoodId(*g as u16)) > 0.05).map(|g| (w.codex.goods[g].name.clone(), hh.has(GoodId(g as u16)))).collect();

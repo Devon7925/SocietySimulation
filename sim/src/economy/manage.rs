@@ -458,10 +458,17 @@ fn buy_inputs(w: &mut World, firm: FirmId) {
         let n_in = r.inputs.len().max(1) as f32;
         for (g, q) in &r.inputs {
             let need = batches * q * w.codex.thrift(r.id, *g);
+            // An input whose making is seasonal and which keeps is laid in while it is in season, enough to carry
+            // the work through the lean stretch ahead - as far as half the till beyond a week's costs will buy.
+            let lay = w.econ.lay_in.get(g.ix()).copied().unwrap_or(0.0);
+            let extra = if lay > 0.0 && !service {
+                let spare = ((f.cash - 7.0 * f.ext.costs.max(0.0)) * 0.5 / super::market_price(w, *g).max(1e-3)).max(0.0);
+                (need / 2.5 * lay).min(spare)
+            } else { 0.0 };
             let have = f.has(*g);
-            if have < need * 0.6 {
+            if have < need * 0.6 + extra {
                 let cap = (per_batch_v / n_in / (q * w.codex.thrift(r.id, *g)).max(1e-6)).max(super::market_price(w, *g) * 1.1);
-                want.push((*g, need - have, cap));
+                want.push((*g, need + extra - have, cap));
             }
         }
         for (g, q) in &r.tools {
@@ -574,9 +581,36 @@ pub fn pay_owners(w: &mut World, firm: FirmId, shares: &[(Owner, f32)], amount: 
 /// at most three, at a little over the wage for the hours. Bounded by firms with places open.
 pub fn post_firm_gigs(w: &mut World, firm: FirmId) {
     let day = w.day();
-    if w.is_rest_day() { return; }
     let f = &w.firms[firm.ix()];
     let mut posts = Vec::new();
+    if w.is_rest_day() {
+        // On a day of rest its stations stand idle. A firm whose goods sell out (custom turned away, or a shelf
+        // it cannot keep stocked) takes on day hands to work them, at enough over the wage to draw people from
+        // their rest, where such a hand would add more to the takings than they cost and the till can pay.
+        if f.is_agency() || f.ext.suspended { return; }
+        for l in &f.lines {
+            let r = w.codex.recipe(l.recipe);
+            if is_service(w, r) { continue; }
+            let g = r.outputs[0].0;
+            let Some(b) = f.ext.good_ref(g) else { continue };
+            let short = b.lost > 0.1 * b.sales.max(0.1) || f.has(g) < 0.3 * b.sales;
+            if !short { continue; }
+            let s = r.labour[0].0;
+            let Some(sb) = f.ext.skills.iter().find(|x| x.skill == s) else { continue };
+            let (from, slots) = work_slots(w);
+            let pay = f.wage_of(s).unwrap_or(w.codex.base_wage) * slots as f32 / SLOTS_PER_HOUR as f32 * 1.3;
+            if sb.mrp < pay * (1.0 + crate::law::payroll_tax_rate(w, firm, s).max(0.0)) { continue; }
+            let n = (l.stations.min(sb.hands.max(1)) as usize).min(3);
+            if f.cash < 3.0 * pay * n as f32 { continue; }
+            let place = w.buildings[l.site.ix()].place;
+            for _ in 0..n { posts.push((place, s, from, slots, pay)); }
+        }
+        for (place, s, from, slots, pay) in posts {
+            let g = super::post_gig(w, Owner::Firm(firm), place, s, day, from, slots, pay);
+            w.econ.firm_gigs.push((g, firm));
+        }
+        return;
+    }
     for (s, n) in &f.wanted {
         let unfilled = f.ext.skills.iter().find(|b| b.skill == *s).map(|b| b.unfilled).unwrap_or(0);
         if unfilled == 0 || *n == 0 { continue; }

@@ -64,6 +64,7 @@ mod wellbeing;
 
 pub use index::Index;
 pub use menu::Entry;
+pub use errands::larder_days;
 pub use plan::explain;
 pub use trace::trace;
 pub use wellbeing::{comfort_at, comfort_part, parts_now, shield, ward};

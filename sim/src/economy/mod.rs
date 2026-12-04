@@ -123,6 +123,16 @@ pub struct EconState {
     /// goods whose sellers keep a counter for people coming in off the street.
     #[serde(skip)]
     pub home_goods: Vec<bool>,
+    /// Days of extra stock a buyer of each good (indexed by `GoodId`) lays in while it is in season, to carry its
+    /// work through the lean stretch of the good's making ahead (0 for what is not seasonal, is out of season now, or
+    /// keeps poorly). Rebuilt each morning.
+    #[serde(skip)]
+    pub lay_in: Vec<f32>,
+    /// Premises going up for firms: (firm, the recipe it means to work there, the parcel, the founder who will
+    /// work it). When the building stands the firm takes it and opens the line (`enterprise::expand`).
+    pub raising: Vec<(FirmId, RecipeId, ParcelId, Option<PersonId>)>,
+    /// Premises firms have put up for themselves since the founding.
+    pub raised: u32,
 }
 
 /// Per-firm state private to this module. Extend freely.
@@ -243,6 +253,16 @@ pub fn start_of_day(w: &mut World) {
     let mut home = vec![false; w.codex.goods.len()];
     for p in w.codex.practices.iter().filter(|p| w.codex.practice_known(p.id)) { for (g, _) in &p.inputs { if let Some(x) = home.get_mut(g.ix()) { *x = w.codex.good(*g).class != crate::codex::GoodClass::Service; } } }
     w.econ.home_goods = home;
+    let mut lay = vec![0.0f32; w.codex.goods.len()];
+    for r in w.codex.recipes.iter().filter(|r| w.codex.recipe_known(r.id)) {
+        let Some(&(g, _)) = r.outputs.first() else { continue };
+        let perish = w.codex.good(g).perish;
+        if perish >= 0.1 || book::season_now(w, r) < book::season_mean(w, r) { continue; }
+        let lean = manage::lean_ahead(w, r);
+        let days = if perish > 0.0 { lean.min(0.35 / perish) } else { lean };
+        if let Some(x) = lay.get_mut(g.ix()) { *x = x.max(days); }
+    }
+    w.econ.lay_in = lay;
     lapse_seasons(w);
     read_gigs(w);
     let weekly = day.rem_euclid(DAYS_PER_WEEK as i32) == 0;
@@ -657,7 +677,15 @@ pub fn work_done(w: &mut World, p: PersonId, job: u8, slots: u32) {
 /// the people in the building. REAL.
 pub fn staff_present(w: &World, firm: FirmId, building: BuildingId) -> u32 {
     let Some(b) = w.get_building(building) else { return 0 };
-    w.people_at(b.place).iter().filter(|p| { let per = w.person(**p); matches!(per.activity, Activity::Work(i) if per.jobs.get(i as usize).is_some_and(|e| e.firm == firm)) }).count() as u32
+    // (A day hand working the firm's line keeps its counter too.)
+    w.people_at(b.place).iter().filter(|p| {
+        let per = w.person(**p);
+        match per.activity {
+            Activity::Work(i) => per.jobs.get(i as usize).is_some_and(|e| e.firm == firm),
+            Activity::Gig(g) => w.gig(g).is_some_and(|g| g.poster == Owner::Firm(firm)),
+            _ => false,
+        }
+    }).count() as u32
 }
 
 // ------------------------------------------------------------ gigs

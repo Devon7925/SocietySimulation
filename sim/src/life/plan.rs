@@ -143,12 +143,15 @@ pub fn own_night(w: &World, p: PersonId) -> (f32, f32) {
     (bed.rem_euclid(24.0), rise.rem_euclid(24.0))
 }
 
-/// The customary mealtimes: the first soon after rising, the last at supper, the rest spread between.
-pub fn near_meal(w: &World, hour: f32, rise: f32) -> bool {
+/// The customary mealtimes: the first soon after rising, the last at supper or, where supper comes early in their
+/// day, an hour and a half before bed (the day's eating spread over the hours they are up), the rest between.
+pub fn near_meal(w: &World, hour: f32, rise: f32, bed: f32) -> bool {
     let cu = &w.codex.culture;
     let meals = cu.meals.clamp(1, 6) as f32;
     let first = rise + 0.5;
     let sup = if cu.sup > first { cu.sup } else { first + 11.0 };
+    let last = rise + hours_until(rise, bed) - 1.5;
+    let sup = if last > sup { last } else { sup };
     if meals <= 1.0 { return (hour - sup).abs() < 1.25; }
     let step = (sup - first) / (meals - 1.0);
     (0..meals as usize).any(|k| { let t = first + step * k as f32; (hour - t).abs() < 1.0 || (hour + 24.0 - t).abs() < 1.0 })
@@ -169,7 +172,7 @@ fn context(w: &World, p: PersonId) -> Ctx {
     let levels = per.wants;
     let wt = menu::weights(&per.prefs, age < ADULT_AGE);
     let mut urgency = [0.0; N_WANT];
-    let meal = near_meal(w, hour, rise);
+    let meal = near_meal(w, hour, rise, bed);
     for want in ALL_WANTS {
         let i = want as usize;
         let d = ((100.0 - levels[i]) / 100.0).clamp(0.0, 1.0);

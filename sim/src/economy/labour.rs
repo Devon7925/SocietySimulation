@@ -87,6 +87,12 @@ pub fn best_opening(w: &World, p: PersonId) -> Option<Opening> {
     }
     let reserve = reservation_wage(w, p);
     let day = w.day();
+    // The walk there and back counts against an engagement's pay (an hour's pay for an hour on the road).
+    let home = w.home_of(p).unwrap_or(per.loc);
+    let commute = |f: FirmId, hours: f32| -> f32 {
+        let walk = w.firms.get(f.ix()).and_then(|x| x.sites.first()).and_then(|b| w.buildings.get(b.ix())).map(|b| w.travel_slots(home, b.place)).unwrap_or(0);
+        hours / (hours + 2.0 * walk as f32 / SLOTS_PER_HOUR as f32).max(0.1)
+    };
     let mut best: Option<(f32, Opening)> = None;
     for f in firms {
         let Some(fm) = w.get_firm(f) else { continue };
@@ -95,12 +101,12 @@ pub fn best_opening(w: &World, p: PersonId) -> Option<Opening> {
             let Some(o) = opening_at(w, f, *s) else { continue };
             if per.jobs.iter().any(|e| e.firm == f && e.skill == *s) || !qualifies(w, f, p, *s) { continue; }
             let hours = hours_a_day(&o.terms);
-            let pay = net(w, p, o.wage * efficiency(w, *s, w.skill_of(p, *s)).max(0.5), hours);
+            let pay = net(w, p, o.wage * efficiency(w, *s, w.skill_of(p, *s)).max(0.5), hours) * commute(f, hours);
             // An opening that clashes must beat what it would replace by a margin.
             let clash: Vec<&Engagement> = per.jobs.iter().filter(|e| e.terms.clashes(&o.terms, day) || o.terms.clashes(&e.terms, day)).collect();
             let bar = if clash.is_empty() { reserve } else {
                 if clash.iter().any(|e| e.owner) { continue; }
-                clash.iter().map(|e| net(w, p, e.wage, hours_a_day(&e.terms))).fold(0.0, f32::max) * 1.15
+                clash.iter().map(|e| { let h = hours_a_day(&e.terms); net(w, p, e.wage, h) * commute(e.firm, h) }).fold(0.0, f32::max) * 1.15
             };
             if pay < bar { continue; }
             if best.as_ref().is_none_or(|b| pay > b.0) { best = Some((pay, o)); }

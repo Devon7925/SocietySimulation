@@ -134,7 +134,10 @@ fn food_need(w: &World, c: &Ctx) -> Option<(GoodId, f32, f32, Offer)> {
     let home = c.home.is_some();
     let days = larder_days(w, c.hh, home);
     // Somewhat ahead: two days' eating, or three with nobody at home in the day to fetch more.
-    let low = if per.jobs.is_empty() { 2.0 } else { 2.5 };
+    // ... and a day more for each day just ahead when the shops will be shut.
+    let wd = w.weekday();
+    let shut = (1..=3u32).take_while(|k| w.is_rest_weekday((wd + k) % DAYS_PER_WEEK)).count() as f32;
+    let low = if per.jobs.is_empty() { 2.0 } else { 2.5 } + shut;
     if days >= low { return None; }
     let n = hh.members.iter().filter(|m| w.persons[m.ix()].present).count().max(1) as f32;
     let daily = n * w.codex.want_fall[Want::Sustenance as usize].max(1.0) * 0.85;
@@ -154,7 +157,9 @@ fn food_need(w: &World, c: &Ctx) -> Option<(GoodId, f32, f32, Offer)> {
         let mut ok = true;
         for (g, q) in &pr.inputs {
             let o = match asked[..na].iter().find(|(x, _)| *x == *g) { Some((_, o)) => *o, None => { let o = offer(w, c.p, *g); if na < asked.len() { asked[na] = (*g, o); na += 1; } o } };
-            match o { Some(o) => cost += o.price * q, None => { if hh.has(*g) < q * 2.0 { ok = false; break; } cost += economy::market_price(w, *g) * q; } }
+            // (What is in the larder already counts at half: it is had, though it would cost to replace.)
+            let held = if hh.has(*g) >= *q { 0.5 } else { 1.0 };
+            match o { Some(o) => cost += o.price * q * held, None => { if hh.has(*g) < q * 2.0 { ok = false; break; } cost += economy::market_price(w, *g) * q * held; } }
         }
         if !ok { continue; }
         // Kit the house lacks (a pot to boil in): to be bought first, its price spread over many sittings - if
@@ -291,19 +296,27 @@ fn work_option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
     let cushion = crate::decide::cushion(w, hh);
     let short = (1.0 - hh.money / cushion.max(1e-3)).clamp(0.0, 1.0);
     let idle = per.jobs.is_empty();
-    if !idle && short < 0.3 { return None; }
     if c.age >= ELDER_AGE && short < 0.6 { return None; }
     let keen = 0.4 + per.prefs[Pref::Diligence] + 0.5 * per.prefs[Pref::Wealth];
+    // Pressed for coin, or without work: finding some is worth a good deal.
     let worth = (60.0 * short + if idle { 20.0 } else { 0.0 }) * keen;
-    if worth <= 1.0 { return None; }
+    // A day's hire is worth what its pay is worth to them, whoever they are (the reservation wage in `best_gig`
+    // has already weighed the hours of rest or leisure it costs, and the work they hold besides).
     if let Some(g) = best_gig(w, c.p) {
         let gig = w.gig(g)?;
         let start = gig.day as u32 * SLOTS_PER_DAY + gig.from as u32;
         let walk = c.walk(w, gig.place);
         if start + gig.slots as u32 > c.slot + walk && start <= c.slot + avail.min(4 * SLOTS_PER_HOUR) {
-            return Some((Errand::TakeGig { gig: g }, worth * 1.3 / (gig.slots as f32 + walk as f32)));
+            let value = (worth * 1.3).max(gig.pay * c.coin * 0.5 * keen);
+            if value > 1.0 { return Some((Errand::TakeGig { gig: g }, value / (gig.slots as f32 + walk as f32))); }
         }
     }
+    // In work and not pressed: now and then (a day of the week of their own) they look about for better - better
+    // paid, or nearer home (`economy::best_opening` weighs both against what they hold).
+    let browse = !idle && short < 0.3 && (hash01(c.p.0, 0x5eec, (w.day() / DAYS_PER_WEEK as i32) as u32) * DAYS_PER_WEEK as f32) as u32 == w.weekday();
+    let worth = if browse { worth.max(10.0 * keen) } else { worth };
+    if !idle && short < 0.3 && !browse { return None; }
+    if worth <= 1.0 { return None; }
     let place = w.map.heart;
     let walk = c.walk(w, place);
     if walk + 4 > avail { return None; }
