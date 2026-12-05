@@ -66,6 +66,20 @@ fn owner_json(w: &World, o: Owner) -> Value {
 }
 fn rect_json(r: Rect) -> Value { json!([r.x, r.y, r.w, r.h]) }
 fn person_ref(w: &World, p: PersonId) -> Value { json!({"id": p.0, "name": person_name(w, p)}) }
+fn party_name(w: &World, p: PersonId) -> Option<String> { w.persons.get(p.ix()).and_then(|x| x.civic.party).and_then(|x| w.polity.party(x)).map(|x| x.name.clone()) }
+/// The parties: who leads them, who is in them, what the law makes of them, the seats they hold, the platform they run on.
+fn parties_view(w: &World) -> Vec<Value> {
+    let pl = &w.polity;
+    let law = gov::party_law(w);
+    pl.parties.iter().filter(|p| !p.dissolved).map(|p| {
+        let seats: Vec<Value> = pl.bodies.iter().filter(|b| !b.abolished).filter_map(|b| { let n = b.seats.iter().filter(|s| s.party == Some(p.id)).count(); (n > 0).then(|| json!({"body": b.def.name, "seats": n, "of": b.seats.len()})) }).collect();
+        let author = p.order.iter().copied().find(|m| w.politics.platforms.iter().any(|x| x.person == *m && x.proposal.is_some()));
+        let platform = author.and_then(|a| w.politics.platforms.iter().rev().find(|x| x.person == a).and_then(|x| x.proposal.as_ref()).map(|pr| json!({"by": person_ref(w, a), "title": pr.statute.title})));
+        json!({"id": p.id.0, "name": p.name, "leader": p.leader.map(|x| person_ref(w, x)), "members": p.members.len(), "founded_day": p.founded_day,
+            "list": p.order.iter().take(12).map(|m| person_ref(w, *m)).collect::<Vec<_>>(), "member_ids": p.members.iter().map(|m| m.0).collect::<Vec<_>>(),
+            "registered": gov::party_registered(w, &law, p.id), "by_law": p.created_by.is_some(), "charter": p.charter, "seats": seats, "platform": platform})
+    }).collect()
+}
 fn good_name(w: &World, g: GoodId) -> &str { w.codex.goods.get(g.ix()).map(|g| g.name.as_str()).unwrap_or("?") }
 
 fn static_view(w: &World) -> Value {
@@ -155,7 +169,7 @@ fn roster(w: &World, c: &Value) -> Value {
         let job = p.main_job().map(|e| w.codex.role_of(e.skill)).unwrap_or(if p.age_on(day) < ADULT_AGE { "child" } else { "none" });
         json!({"id": p.id.0, "name": p.full_name(), "age": p.age_on(day).floor(), "sex": p.sex, "job": job, "engagements": p.jobs.len(), "household": h.id.0,
             "district": w.home_jur_of(h.id).map(|j| jur_name(w, j)).unwrap_or_default(), "housing": h.housing.name(), "tenure": tenure_label(w, h), "wellbeing": p.wellbeing.total, "trust": p.trust, "wealth": h.wealth,
-            "office": w.polity.offices_of(Actor::Person(p.id)).first().map(|o| w.polity.office(*o).def.name.clone())})
+            "office": w.polity.offices_of(Actor::Person(p.id)).first().map(|o| w.polity.office(*o).def.name.clone()), "party": party_name(w, p.id)})
     }).collect();
     json!({"people": rows, "offset": offset, "total": w.stats.population})
 }
@@ -281,6 +295,7 @@ fn describe_selection(s: &Selection) -> String {
         Selection::Auction => "sold to the highest bidder".into(),
         Selection::Force => "held by whoever commands the most force".into(),
         Selection::Indirect { college: College::Body { name } } => format!("chosen by the members of the {name}"),
+        Selection::Investiture { body, majority, fallback, .. } => format!("invested by the {body} after the parties form a coalition ({} majority; failing that, {})", match majority { Majority::Absolute => "absolute", Majority::Simple => "simple", Majority::Negative => "negative" }, match fallback { Fallback::Caretaker => "a caretaker", Fallback::Dissolve => "a fresh election", Fallback::Plurality => "the most ayes" }),
         Selection::Indirect { college: College::Districts { electors, winner_take_all, .. } } => format!("chosen by electors of the districts (`{electors}` each{})", if *winner_take_all { ", all to each district's winner" } else { "" }),
     }
 }
@@ -343,11 +358,20 @@ fn government_view(w: &World) -> Value {
             "groups": b.def.seat_groups().iter().map(|g| json!({"name": g.name, "seats": g.seats, "selection": describe_selection(&g.selection), "constituency": g.constituency, "compensatory": g.compensatory, "classes": g.classes})).collect::<Vec<_>>(),
             "members": b.seats.iter().map(|s| json!({"member": actor_json(w, Some(s.member)), "group": s.group, "district": s.district.map(|d| jur_name(w, d)), "party": s.party.and_then(|p| pl.party(p)).map(|p| p.name.clone()), "term_ends": s.term_ends})).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
-        "parties": pl.parties.iter().filter(|p| !p.dissolved).map(|p| json!({"id": p.id.0, "name": p.name, "leader": p.leader.map(|x| person_ref(w, x)), "members": p.members.len(), "founded_day": p.founded_day})).collect::<Vec<_>>(),
+        "parties": parties_view(w),
+        "party_law": gov::party_law(w),
+        "coalitions": w.gov.coalitions.iter().map(|c| json!({"office": pl.office(c.office).def.name, "body": pl.body(c.body).def.name, "head": person_ref(w, c.head), "caretaker": c.caretaker,
+            "blocs": c.blocs.iter().map(|b| gov::coalition::bloc_name(w, *b)).collect::<Vec<_>>(), "seats": c.seats, "of": c.of, "formed_day": c.formed_day,
+            "posts": c.posts.iter().map(|(o, b)| json!({"office": pl.office(*o).def.name, "bloc": gov::coalition::bloc_name(w, *b), "holder": actor_json(w, pl.office(*o).holder)})).collect::<Vec<_>>(),
+            "programme": c.programme.iter().map(|(s, v)| json!({"statute": s.0, "title": w.statute(*s).map(|x| x.title.clone()).unwrap_or_default(), "view": v})).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+        "formations": w.gov.formations.iter().map(|f| json!({"office": pl.office(f.office).def.name, "body": pl.body(f.body).def.name, "attempt": f.attempt, "next_day": f.next_day,
+            "tried": f.tried.iter().map(|b| gov::coalition::bloc_name(w, *b)).collect::<Vec<_>>()})).collect::<Vec<_>>(),
         "units": pl.squads.iter().filter(|u| !u.disbanded).map(|u| json!({"id": u.id.0, "name": u.def.name, "jurisdiction": jur_name(w, u.jur), "def": u.def, "firm": u.firm.0,
             "staff": w.firms.get(u.firm.ix()).map(|f| f.staff.iter().map(|m| person_ref(w, *m)).collect::<Vec<_>>()).unwrap_or_default()})).collect::<Vec<_>>(),
         "agencies": pl.agencies.iter().filter(|a| !a.dissolved).map(|a| json!({"name": a.def.name, "jurisdiction": jur_name(w, a.jur), "firm": a.firm.0, "def": a.def,
-            "staff": w.firms.get(a.firm.ix()).map(|f| f.staff.len()).unwrap_or(0), "till": w.purse(Owner::Firm(a.firm))})).collect::<Vec<_>>(),
+            "staff": w.firms.get(a.firm.ix()).map(|f| f.staff.len()).unwrap_or(0), "till": w.purse(Owner::Firm(a.firm)),
+            "policy": w.public.policies.iter().find(|p| p.firm == a.firm).map(|p| json!({"rate": p.rate, "issued": p.issued, "withdrawn": p.withdrawn, "levels": p.levels,
+                "decisions": p.decisions.iter().map(|(d, seen, gap, rate, moved)| json!({"day": d, "seen": seen, "gap": gap, "rate": rate, "coin": moved})).collect::<Vec<_>>()}))})).collect::<Vec<_>>(),
         "instruments": pl.instruments.iter().map(|i| json!({"jurisdiction": jur_name(w, i.jur), "def": i.def})).collect::<Vec<_>>(),
         "bills": pl.bills.iter().rev().take(40).map(|b| bill_json(w, b)).collect::<Vec<_>>(),
         "player": {"possessing": pl.player.possessing.map(|p| person_ref(w, p)), "deposed": pl.player.deposed, "offices": pl.offices_of(Actor::Player).iter().map(|o| pl.office(*o).def.name.clone()).collect::<Vec<_>>(), "overrides": pl.player.overrides},

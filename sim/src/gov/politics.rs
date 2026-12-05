@@ -56,6 +56,8 @@ pub use unrest::{expected_crowd, opposed_statutes, protest_against, rising_terms
 /// The statutes a person holds against the government, with how strongly, worst first (`unrest::grudges`).
 pub fn grudges_weighed(w: &World, p: PersonId) -> Vec<(StatuteId, f32)> { unrest::grudges(w, p) }
 pub use voters::{care_set, reading};
+pub use parties::{admits as party_admits, judges as party_judges, lawful as party_lawful, party_law, platform_author, registered as party_registered, vetted};
+pub(crate) use parties::{charter as charter_party, enforce as enforce_party_law, unchartered as unchartered_party};
 
 /// A draft a townsperson has sat down to and is waiting on forecasts for (commissioned in the morning, read the
 /// next morning).

@@ -187,6 +187,13 @@ pub struct Party {
     /// Its list, in the order they take seats.
     pub order: Vec<PersonId>,
     pub dissolved: bool,
+    // law:
+    /// The charter the law gives it (`Clause::Party`): whom it admits, the office that leads it, its organ.
+    #[serde(default)]
+    pub charter: Option<PartyDef>,
+    /// The statute that made it, if the law did (it stands, members or none, while that statute does).
+    #[serde(default)]
+    pub created_by: Option<StatuteId>,
 }
 
 /// An enforcement unit: a watch. (v1 called this `Unit`; a `Unit` is now a

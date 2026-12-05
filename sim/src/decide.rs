@@ -431,6 +431,33 @@ pub fn perceive(w: &mut World, pid: PersonId, delta: f32) -> f32 {
     delta * patience * (1.0 + n)
 }
 
+// ------------------------------------------------------------ governing together
+
+/// What going into a coalition is worth to a member of a party asked to join it: its share of the posts, by how much
+/// they want standing, and how near the coalition's mind lies to theirs (`nearness`, -1..=1), by how much they care
+/// for anything else. Above 0, they would have their party go in.
+pub fn coalition_worth(w: &World, pid: PersonId, posts_share: f32, nearness: f32) -> f32 {
+    let esteem = w.person(pid).prefs[Pref::Esteem];
+    esteem * 2.0 * posts_share + (1.0 - esteem) * nearness
+}
+
+/// How a member of a body votes to invest a formateur: for, if their party is in the coalition; otherwise for one
+/// they think much like (`kin`, their alignment) or hold in high regard, against one they think unlike, and
+/// abstaining between.
+pub fn investiture_vote(w: &World, member: PersonId, formateur: PersonId, kin: f32, in_coalition: bool) -> Option<bool> {
+    if member == formateur || in_coalition { return Some(true); }
+    if kin > 0.4 || regard(w, member, formateur) > 0.7 { Some(true) } else if kin < 0.0 { Some(false) } else { None }
+}
+
+/// How hard a central bank's governor leans against what they see: the gap from the mandate (positive: too loose,
+/// prices or the peg running up; negative: too tight), as they read it - with anyone's error of reading - and by
+/// their caution. -1..=1: positive tightens.
+pub fn monetary_stance(w: &mut World, governor: PersonId, gap: f32) -> f32 {
+    let caution = w.person(governor).prefs[Pref::Security];
+    let seen = perceive(w, governor, gap);
+    (seen * (0.6 + 0.8 * caution)).clamp(-1.0, 1.0)
+}
+
 // ------------------------------------------------------------ taking what is not theirs
 // (added by `life`)
 

@@ -207,7 +207,7 @@ fn every_kind(w: &World, t: &Town) -> Vec<Statute> {
         ("declaration", r#"{"type":"declaration","text":"Be it known."}"#.into()),
         ("zone", format!(r#"{{"type":"zone","name":"Quiet","where":"district == \"North\"","allow":["dwelling", {house}],"max_storeys":2,"nuisance_max":0.1}}"#)),
         ("districts", r#"{"type":"districts","scheme":{"kind":"equal","count":3,"by":"adults"}}"#.into()),
-        ("agency", format!(r#"{{"type":"agency","name":"Granary","staff":3,"budget":20.0,"head":"Sovereign","tasks":[{{"task":"stock","good":{good},"target":200.0}},{{"task":"distribute","good":{good},"who":"housing == \"rough\""}},{{"task":"operate","recipes":[{recipe}],"pricing":{{"at":"set","price":"1"}}}},{{"task":"upkeep"}},{{"task":"build","count":2,"where":"is_vacant"}},{{"task":"lend","rate":0.002}},{{"task":"bank"}},{{"task":"enforce","bounty":2.0}},{{"task":"clerk"}},{{"task":"inspect"}},{{"task":"research","subject":{field}}}]}}"#)),
+        ("agency", format!(r#"{{"type":"agency","name":"Granary","staff":3,"budget":20.0,"head":"Sovereign","tasks":[{{"task":"stock","good":{good},"target":200.0}},{{"task":"distribute","good":{good},"who":"housing == \"rough\""}},{{"task":"operate","recipes":[{recipe}],"pricing":{{"at":"set","price":"1"}}}},{{"task":"upkeep"}},{{"task":"build","count":2,"where":"is_vacant"}},{{"task":"lend","rate":0.002}},{{"task":"bank"}},{{"task":"policy","mandate":{{"keep":"prices","target":0.02}},"rate_max":0.005,"issue":20}},{{"task":"enforce","bounty":2.0}},{{"task":"clerk"}},{{"task":"inspect"}},{{"task":"research","subject":{field}}}]}}"#)),
         ("plan", format!(r#"{{"type":"plan","for":{},"good":{good},"quota":"stations * 10","price":"2","sanction":{{"fine":"50"}}}}"#, q(&format!("makes({good})")))),
         ("competence", format!(r#"{{"type":"competence","of":{},"matters":[{{"clause":"zone"}},{{"clause":"levy","about":"land_value"}},{{"clause":"conduct"}}]}}"#, q(&format!("districts of {town}")))),
         ("right", r#"{"type":"right","name":"assembly","protects":{"kind":"conduct","action":"protest"}}"#.into()),
@@ -215,6 +215,8 @@ fn every_kind(w: &World, t: &Town) -> Vec<Statute> {
         ("borrow", r#"{"type":"borrow","limit":300,"rate":0.01,"amount":50,"period":"once"}"#.into()),
         ("suspend", "SUSPEND".into()),
         ("lapse", r#"{"type":"lapse","days":4}"#.into()),
+        ("party", r#"{"type":"party","name":"Commons Party","admits":"is_adult"}"#.into()),
+        ("parties", r#"{"type":"parties","min_members":2,"min_days":0,"stand":"open","vet":"Commons Party"}"#.into()),
         ("repeal", "REPEAL".into()),
         ("abolish", r#"{"type":"abolish","name":"Reeve"}"#.into()),
     ];

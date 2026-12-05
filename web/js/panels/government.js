@@ -122,9 +122,31 @@ async function elections(app, el) {
       h('div.sub', `${e.electorate ? `${e.voted} of ${e.electorate} have voted (${pct(e.voted / Math.max(1, e.electorate))})` : 'the roll is drawn when the polls open'}`),
       h('ul.cands', e.candidates.map((c) => h('li', personLink(app, c), c.party ? h('span.sub', ` (${c.party})`) : h('span.sub', ' (alone)')))),
     )) : h('p.empty', 'No election is under way.')),
-    section('Parties', table(g.parties, [{ label: 'Party', get: (p) => h('b', p.name) }, { label: 'Leader', get: (p) => personLink(app, p.leader) }, { label: 'Members', num: true, get: (p) => String(p.members) }, { label: 'Founded', num: true, get: (p) => `day ${p.founded_day + 1}` }], { compact: true, empty: 'No parties: everyone stands alone.' })),
+    section('Parties', table(g.parties, [
+      { label: 'Party', get: (p) => h('span', h('b', p.name), p.by_law ? h('span.sub', ' (by law)') : null, p.registered === false ? h('span.sub', ' (not registered)') : null) },
+      { label: 'Leader', get: (p) => personLink(app, p.leader) }, { label: 'Members', num: true, get: (p) => String(p.members) },
+      { label: 'Seats', get: (p) => (p.seats || []).map((s) => `${s.body} ${s.seats}/${s.of}`).join(', ') },
+      { label: 'Platform', get: (p) => (p.platform ? p.platform.title : '') },
+      { label: 'Founded', num: true, get: (p) => `day ${p.founded_day + 1}` }], { compact: true, empty: 'No parties: everyone stands alone.' })),
+    partyLaw(g.party_law),
+    (g.coalitions && g.coalitions.length) || (g.formations && g.formations.length) ? section('Governments by investiture', h('div',
+      (g.coalitions || []).map((c) => h('div.body-card',
+        h('div.row', h('b', `${c.office}: `), personLink(app, c.head), h('span.sub', c.caretaker ? ' (caretaker)' : ` · ${c.blocs.join(', ')} · ${c.seats} of ${c.of} seats in the ${c.body}`)),
+        c.posts.length ? h('div.sub', c.posts.map((p) => `${p.office}: ${p.holder && p.holder.name ? p.holder.name : 'vacant'} (${p.bloc})`).join(' · ')) : null,
+        c.programme.length ? h('div.sub', 'Programme: ' + c.programme.map((x) => `${x.view > 0 ? 'keep' : 'undo'} "${x.title}"`).join(', ')) : null)),
+      (g.formations || []).map((f) => h('div.sub', `Forming a government for ${f.office}: attempt ${f.attempt + 1}, next on day ${f.next_day + 1}${f.tried.length ? `; tried: ${f.tried.join(', ')}` : ''}`)))) : null,
     section('Results and doings', h('ol.chron', g.politics.map((c) => h('li', h('span.when', app.when(c.slot)), c.text)))),
   );
+}
+function partyLaw(l) {
+  if (!l) return null;
+  const bits = [];
+  if (l.min_members || l.min_days) bits.push(`registration: ${l.min_members || 0} members, ${l.min_days || 0} days`);
+  if (l.ban && l.ban.length) bits.push(`banned: ${l.ban.join(', ')}`);
+  if (l.only && l.only.length) bits.push(`only lawful: ${l.only.join(', ')}`);
+  if (l.stand === 'parties') bits.push("only parties' nominees may stand");
+  if (l.vet) bits.push(`candidates vetted by the ${l.vet}`);
+  return bits.length ? h('p.sub', `The law of parties: ${bits.join('; ')}.`) : null;
 }
 function methodWords(m) {
   if (!m) return '';

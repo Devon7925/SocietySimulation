@@ -51,10 +51,12 @@ use serde::{Deserialize, Serialize};
 mod agencies;
 pub mod harness;
 mod hazards;
+mod monetary;
 mod reach;
 mod subscribe;
 
 pub use agencies::{agency_loan_terms, allotment};
+pub use monetary::{policy_rate, Policy};
 pub use hazards::{exposure, strike_rate, Harm};
 pub use reach::NUISANCE_REACH;
 pub use subscribe::{own_worth, works_reaching};
@@ -151,6 +153,9 @@ pub struct PublicState {
     pub worth: Vec<(BuildingId, f32, i32)>,
     /// Coins the state's stocks of what blunts a hazard cover, by jurisdiction: (jur, hazard, factor). Rebuilt daily.
     pub stocks: Vec<(JurId, HazardId, f32)>,
+    /// Central banks' policies (`Task::Policy`).
+    #[serde(default)]
+    pub policies: Vec<Policy>,
 }
 
 // ------------------------------------------------------------ agencies
@@ -320,6 +325,7 @@ pub fn start_of_day(w: &mut World) {
     rebuild_reach(w);
     hazards::morning(w);
     agencies::morning(w);
+    monetary::morning(w);
     subscribe::morning(w);
 }
 

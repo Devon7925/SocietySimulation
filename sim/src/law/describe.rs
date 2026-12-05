@@ -286,6 +286,11 @@ fn selection(s: &Selection) -> String {
         Selection::Cooptation => "by co-optation (the sitting members, or the outgoing holder, choose)".to_string(),
         Selection::Auction => "by sale to the highest bidder, the proceeds going to the treasury".to_string(),
         Selection::Force => "by force (whoever commands the strongest armed following holds it)".to_string(),
+        Selection::Investiture { body, majority, attempts, fallback, posts } => format!("by investiture: whenever the {body} is returned (or the office falls vacant) the parties in it form a coalition - the largest party's leader trying first, inviting the parties nearest in mind and sharing the posts by seats - and the {body} invests the formateur {}; {} attempt{} are allowed, after which {}{}",
+            match majority { Majority::Absolute => "by an absolute majority (more ayes than half its seats)", Majority::Simple => "by a simple majority (more ayes than noes)", Majority::Negative => "unless a majority of its seats votes against" },
+            attempts, if *attempts == 1 { "" } else { "s" },
+            match fallback { Fallback::Caretaker => "the outgoing holder (or whoever came nearest) governs as caretaker and formation begins again a week later".to_string(), Fallback::Dissolve => format!("the {body} is dissolved and a fresh election held"), Fallback::Plurality => "whoever had the most ayes is invested".to_string() },
+            if posts.is_empty() { String::new() } else { format!("; the coalition shares out the posts of {}", posts.join(", ")) }),
         Selection::Indirect { college } => match college {
             College::Body { name } => format!("by the members of the {name}"),
             College::Districts { under, electors, winner_take_all, method: m } => format!("through a college of electors returned by the districts{} - [{}] each - chosen by their people ({}), {}", if under.trim().is_empty() { String::new() } else { format!(" of {}", under.trim()) }, electors.trim(), method(m), if *winner_take_all { "each district's electors all going to its winner" } else { "each district's electors shared by its vote" }),
@@ -384,6 +389,9 @@ fn agency(d: &Words, a: &AgencyDef) -> String {
         Task::Clerk => "keeping the registers, auditing the taxes and conducting the assessments".to_string(),
         Task::Inspect => "watching the enforcers and officials themselves".to_string(),
         Task::Research { subject } => format!("study in {}", subject.trim()),
+        Task::Policy { mandate, rate_min, rate_max, issue } => format!("monetary policy: each week its head reads {} and sets the rate it lends at between {}% and {}% a day (paying half of it on deposits){}",
+            match mandate { Mandate::Prices { target } => format!("the yearly rise of prices against a mandate of {}%", coins(target * 100.0)), Mandate::Employment { target } => format!("the share out of work against a mandate of {}%", coins(target * 100.0)), Mandate::Peg { good, price } => format!("the price of {} against a peg of {} coins", d.good(good), coins(*price)) },
+            coins(rate_min * 100.0), coins(rate_max * 100.0), if *issue > 0.0 { format!(", issuing coin into its till or withdrawing it, up to {} coins a week", coins(*issue)) } else { String::new() }),
     }).collect();
     let wage = if a.wage > 0.0 { format!("{} coins an hour", coins(a.wage)) } else { "the going wage".to_string() };
     let budget = if a.budget > 0.0 { format!("up to {} coins a day from the treasury of {}", coins(a.budget), d.jur) } else { "no grant: it lives on what it earns".to_string() };
@@ -525,6 +533,19 @@ fn clause(d: &Words, c: &Clause) -> String {
             let names: Vec<String> = statutes.iter().map(|id| match w.statute(*id) { Some(t) => format!("\"{}\" (statute {})", t.title, id.0), None => format!("statute {} (which does not exist)", id.0) }).collect();
             let span = if *days > 0 { format!("for {} days", days) } else { "while this statute stands".to_string() };
             format!("Suspends {} {span}: what they require, forbid, levy, pay and protect binds nobody meanwhile, while the offices, bodies and agencies they set up stand. They bind again when the suspension ends.", if names.is_empty() { "nothing".to_string() } else { names.join(", ") })
+        }
+        Clause::Party(p) => format!("Makes the party \"{}\" (or, if it exists, gives it this charter){}{}{}. A party the law makes stands while this statute does, though nobody has joined it.", p.name.trim(),
+            if p.admits.trim().is_empty() { String::new() } else { format!("; it admits only {}", those(&p.admits)) },
+            if p.leader.trim().is_empty() { String::new() } else { format!("; the {} leads it", p.leader.trim()) },
+            if p.organ.trim().is_empty() { String::new() } else { format!("; its organ, the {}, orders its list and chooses its nominees", p.organ.trim()) }),
+        Clause::Parties(l) => {
+            let mut bits: Vec<String> = Vec::new();
+            if l.min_members > 0 || l.min_days > 0 { bits.push(format!("a party must have at least {} member{} and be {} day{} old to put up candidates or lists (parties chartered by law excepted)", l.min_members, if l.min_members == 1 { "" } else { "s" }, l.min_days, if l.min_days == 1 { "" } else { "s" })); }
+            if !l.ban.is_empty() { bits.push(format!("the {} {} dissolved and forbidden", l.ban.join(", "), if l.ban.len() == 1 { "is" } else { "are" })); }
+            if !l.only.is_empty() { bits.push(format!("only the {} may exist: every other party is dissolved and none may be founded", l.only.join(", "))); }
+            if l.stand == PartyStanding::Parties { bits.push("only the nominees of registered parties may stand for elected seats, each party putting up as many as there are seats".to_string()); }
+            if !l.vet.trim().is_empty() { bits.push(format!("every candidate must be approved by the {} (its organ, or its leading members): its own nominees pass, others only if they think as it does", l.vet.trim())); }
+            if bits.is_empty() { "Lays down the law of parties: nothing beyond what stands.".to_string() } else { format!("The law of parties: {}.", bits.join("; ")) }
         }
         Clause::Lapse { days } => format!("This statute lapses {days} days after it comes into force: it is struck from the book, and the offices and bodies it created are abolished."),
         Clause::Declaration { text, rename_town } => {

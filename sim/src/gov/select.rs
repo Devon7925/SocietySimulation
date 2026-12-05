@@ -348,6 +348,7 @@ pub(super) fn morning(w: &mut World) {
     crate::engine::probe("gov: select departures");
     regencies(w);
     review_offices(w);
+    super::coalition::morning(w);
     crate::engine::probe("gov: select review_offices");
     review_bodies(w);
     crate::engine::probe("gov: select review_bodies");
@@ -430,11 +431,12 @@ fn review_offices(w: &mut World) {
             }
             _ => {
                 let due = vacant || ends.is_some_and(|t| t <= day);
-                if !due || retry_blocked(w, seat, 0) || w.gov.appointments.iter().any(|a| a.seat == seat) || w.gov.confirmations.iter().any(|c| c.seat == seat) { continue; }
+                if !due || retry_blocked(w, seat, 0) || w.gov.appointments.iter().any(|a| a.seat == seat) || w.gov.confirmations.iter().any(|c| c.seat == seat) || w.gov.formations.iter().any(|f| f.office == id) { continue; }
                 // An office whose term ran with a body just returned: the seat is given up, so that whoever held it
                 // may be chosen again with the rest.
                 let with = w.polity.office(id).def.serves_with.trim().to_string();
-                if !vacant && !with.is_empty() { super::seat(w, id, None, &format!("the {with} was returned anew")); }
+                let invested = matches!(w.polity.office(id).def.selection, Selection::Investiture { .. });
+                if !vacant && !with.is_empty() && !invested { super::seat(w, id, None, &format!("the {with} was returned anew")); }
                 if fill_office(w, id) == Fill::Nobody { set_retry(w, seat, 0); }
                 // Whoever holds it now (confirmed in place, or because nobody else could be found) begins a new term.
                 let o = w.polity.office_mut(id);
@@ -641,46 +643,80 @@ fn across(n: usize) -> usize {
     s
 }
 
-/// Gather those who stand: for a list vote, each party's willing members in its order (and a few alone); otherwise
-/// whoever is willing, up to the field's size. Each must be allowed to stand by the law (`law::attempt`).
+/// Gather those who stand: for a list vote, each registered party's willing members in its order (and, unless the
+/// law admits only parties' nominees, a few alone); otherwise whoever is willing, up to the field's size - each
+/// party putting up no more of its members than there are seats, those highest on its list - or, where the law
+/// admits only parties' nominees, each registered party's willing members in its order, as many as there are seats.
+/// Each must be allowed to stand by the law (`law::attempt`) and pass the vetting party, if the law names one.
 fn nominate(w: &mut World, e: &mut Election) {
     // Those already standing in another contest for the same body (other than for its compensatory list) do not stand twice.
     let elsewhere: Vec<PersonId> = w.gov.elections.iter().filter(|x| x.seat == e.seat && !x.compensatory && !e.compensatory).flat_map(|x| x.candidates.iter().map(|c| c.person)).collect();
     let place = poll_place(w, seat_jur(w, e.seat).unwrap_or(w.polity.town));
     let lawful = |w: &mut World, p: PersonId| law::attempt(w, p, &Act::new(Action::StandForOffice, place, decide::daily_scale(w, p))).proceeds();
     let snapshot = e.clone();
-    if e.method.is_list() {
-        let cap = if e.compensatory { e.seat_body().map(|b| w.polity.body(b).def.total_seats()).unwrap_or(e.seats) } else { e.seats } as usize;
-        let parties: Vec<PartyId> = w.polity.parties.iter().filter(|p| !p.dissolved).map(|p| p.id).collect();
+    let rules = super::party_law(w);
+    let parties: Vec<PartyId> = w.polity.parties.iter().filter(|p| !p.dissolved).map(|p| p.id).filter(|p| super::party_registered(w, &rules, *p)).collect();
+    let mut struck: Vec<PersonId> = Vec::new();
+    if e.method.is_list() || rules.stand == PartyStanding::Parties {
+        let cap = if !e.method.is_list() { e.seats } else if e.compensatory { e.seat_body().map(|b| w.polity.body(b).def.total_seats()).unwrap_or(e.seats) } else { e.seats } as usize;
         for party in parties {
             let order = w.polity.party(party).map(|x| x.order.clone()).unwrap_or_default();
             let mut members = Vec::new();
             for c in order {
                 if members.len() >= cap { break; }
                 if is_played(w, c) && !played_stands(w, e.seat) { continue; }
+                if elsewhere.contains(&c) && !e.method.is_list() { continue; }
                 if !may_stand(w, &snapshot, c) || !super::stands(w, c, e.seat) || !lawful(w, c) { continue; }
+                if !super::vetted(w, &rules, c) { struck.push(c); continue; }
                 members.push(e.candidates.len() as u16);
                 e.candidates.push(Candidate { person: c, party: Some(party) });
             }
-            if !members.is_empty() { e.lists.push(List { party: Some(party), members }); }
+            if !members.is_empty() && e.method.is_list() { e.lists.push(List { party: Some(party), members }); }
         }
-        let lone = volunteers(w, e.seat, LONE_LISTS, &|w, p| w.person(p).civic.party.is_none() && may_stand(w, &snapshot, p));
-        for p in lone {
-            if !lawful(w, p) { continue; }
-            e.lists.push(List { party: None, members: vec![e.candidates.len() as u16] });
-            e.candidates.push(Candidate { person: p, party: None });
+        if e.method.is_list() && rules.stand == PartyStanding::Open {
+            let lone = volunteers(w, e.seat, LONE_LISTS, &|w, p| w.person(p).civic.party.is_none() && may_stand(w, &snapshot, p));
+            for p in lone {
+                if !lawful(w, p) { continue; }
+                if !super::vetted(w, &rules, p) { struck.push(p); continue; }
+                e.lists.push(List { party: None, members: vec![e.candidates.len() as u16] });
+                e.candidates.push(Candidate { person: p, party: None });
+            }
         }
     } else {
         let cap = e.seats as usize + FIELD_BEYOND_SEATS;
         let pool = volunteers(w, e.seat, cap, &|w, p| !elsewhere.contains(&p) && may_stand(w, &snapshot, p) && (!is_played(w, p) || played_stands(w, snapshot.seat)));
+        // A party puts up no more of its members than there are seats: those of its willing members highest on its list.
+        let rank = |w: &World, p: PersonId| w.person(p).civic.party.and_then(|x| w.polity.party(x)).and_then(|x| x.order.iter().position(|m| *m == p)).unwrap_or(usize::MAX);
+        let mut put_up: Vec<(PartyId, usize)> = Vec::new();
+        let mut ordered = pool.clone();
+        ordered.sort_by_key(|p| (rank(w, *p), p.0));
+        let mut chosen: Vec<PersonId> = Vec::new();
+        for p in ordered {
+            let party = w.person(p).civic.party.filter(|x| parties.contains(x));
+            if let Some(x) = party {
+                let n = match put_up.iter_mut().find(|(y, _)| *y == x) { Some(e) => { e.1 += 1; e.1 } None => { put_up.push((x, 1)); 1 } };
+                if n > e.seats as usize { continue; }
+            }
+            chosen.push(p);
+        }
         for p in pool {
-            if !lawful(w, p) { continue; }
-            let party = w.person(p).civic.party;
+            if !chosen.contains(&p) || !lawful(w, p) { continue; }
+            if !super::vetted(w, &rules, p) { struck.push(p); continue; }
+            // A member of a party the law does not register stands alone.
+            let party = w.person(p).civic.party.filter(|x| parties.contains(x));
             e.candidates.push(Candidate { person: p, party });
         }
     }
+    if !struck.is_empty() {
+        let t = seat_title(w, e.seat, e.district);
+        let by = w.polity.party_by_name(&rules.vet).and_then(|v| w.polity.party(v)).map(|v| match v.charter.as_ref().map(|c| c.organ.trim()).filter(|o| !o.is_empty()) { Some(o) => format!("the {o} of the {}", v.name), None => format!("the {}", v.name) }).unwrap_or_default();
+        let names: Vec<String> = struck.iter().map(|p| w.person(*p).full_name()).collect();
+        w.chronicle_about("politics", format!("{} struck {} from the field for {t}.", capitalise(&by), names.join(", ")), struck.clone(), None);
+        for p in struck { w.note(p, "politics", format!("I was not allowed to stand for {t}.")); }
+    }
     for c in e.candidates.clone() { let t = seat_title(w, e.seat, e.district); w.note(c.person, "politics", format!("I put my name forward for {t}.")); }
 }
+fn capitalise(s: &str) -> String { let mut c = s.chars(); match c.next() { Some(f) => f.to_uppercase().collect::<String>() + c.as_str(), None => String::new() } }
 /// Whether the person the player lives as stands, when the player has said (otherwise they judge for themselves).
 fn played_stands(w: &World, seat: SeatRef) -> bool {
     let name = match seat { SeatRef::Office(o) => w.polity.office(o).def.name.clone(), SeatRef::Body(b) => w.polity.body(b).def.name.clone() };
@@ -1119,7 +1155,17 @@ fn appoint(w: &mut World, seat: SeatRef, g: u8, district: Option<JurId>, appoint
                 Fill::Wait
             }
             Some(Actor::Person(ch)) => {
-                let pool = willing(w, seat, g, district);
+                // A post a coalition has shared out is filled from the bloc it fell to.
+                let pool = match super::coalition::post_pool(w, seat) {
+                    Some(p) => {
+                        // (Not the one who has just given it up; and only those willing to serve.)
+                        let last = w.gov.last_holders.iter().rev().find(|(s, _)| SeatRef::Office(*s) == seat).map(|(_, a)| *a);
+                        let mut out = Vec::new();
+                        for c in p { if Some(Actor::Person(c)) != last && super::stands(w, c, seat) { out.push(c); if out.len() >= SHORTLIST { break; } } }
+                        out
+                    }
+                    None => willing(w, seat, g, district),
+                };
                 match choose(w, ch, &pool, seat) { Some(pick) => nominate_for(w, seat, g, district, pick, &o.def.name, consent), None => Fill::Nobody }
             }
             Some(Actor::Player) => Fill::Wait,
@@ -1226,6 +1272,8 @@ fn fill_one(w: &mut World, seat: SeatRef, g: u8, district: Option<JurId>, sel: &
             }
         }
         Selection::Auction => auction(w, seat, g, district),
+        // A government is formed: the holder (if any) governs on meanwhile.
+        Selection::Investiture { .. } => match seat { SeatRef::Office(o) => { super::coalition::begin(w, o); Fill::Wait } SeatRef::Body(_) => Fill::Nobody },
         Selection::Fixed | Selection::Force | Selection::Election { .. } | Selection::Indirect { .. } => Fill::Wait,
     }
 }
@@ -1311,8 +1359,10 @@ fn renew_with(w: &mut World, b: BodyId) {
     let day = w.day();
     for i in 0..w.polity.offices.len() {
         let o = &w.polity.offices[i];
-        if o.abolished || o.def.serves_with.trim().is_empty() || !o.def.serves_with.trim().eq_ignore_ascii_case(name.trim()) { continue; }
-        if w.polity.body_by_name(o.jur, &o.def.serves_with) != Some(b) { continue; }
+        // (An office filled by investiture serves with the body that invests it.)
+        let with = match &o.def.selection { Selection::Investiture { body, .. } => body.trim().to_string(), _ => o.def.serves_with.trim().to_string() };
+        if o.abolished || with.is_empty() || !with.eq_ignore_ascii_case(name.trim()) { continue; }
+        if w.polity.body_by_name(o.jur, &with) != Some(b) { continue; }
         w.polity.offices[i].term_ends = Some(day);
     }
 }

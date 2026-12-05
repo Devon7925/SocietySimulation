@@ -138,6 +138,8 @@ fn apply(w: &mut World, r: &Ref, clause: &Clause, title: &str) {
             for t in statutes { if *t != sid { suspend(w, *t, sid, until, title); } }
         }
         Clause::Lapse { .. } => {}
+        Clause::Party(def) => gov::charter_party(w, sid, def),
+        Clause::Parties(_) => gov::enforce_party_law(w),
         Clause::Borrow(b) => {
             if b.amount > 0.0 && b.period == Period::Once {
                 super::debt::issue(w, jur, sid, r.clause, &b.clone(), b.amount);
@@ -198,6 +200,7 @@ fn undo(w: &mut World, sid: StatuteId, jur: JurId, ci: usize, c: &Clause) {
             if let Some(court) = standing.or(prior) { w.polity.jur_mut(jur).court = court; }
         }
         Clause::Suspend { .. } => release(w, sid),
+        Clause::Party(def) => gov::unchartered_party(w, sid, def),
         Clause::Status(rule) => {
             let still = w.statutes.iter().any(|s| s.is_active() && s.id != sid && s.clauses.iter().any(|c| matches!(c, Clause::Status(r) if r.name.eq_ignore_ascii_case(&rule.name))));
             if !still {

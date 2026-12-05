@@ -146,6 +146,7 @@ pub(crate) fn exprs_of(c: &Clause) -> Vec<&str> {
             }
         }
         Clause::Plan(p) => { v.push(&p.for_); v.push(&p.quota); v.push(&p.price); sanction(&mut v, &p.sanction); }
+        Clause::Party(p) => v.push(&p.admits),
         _ => {}
     }
     v.retain(|e| !e.trim().is_empty());

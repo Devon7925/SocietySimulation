@@ -188,22 +188,36 @@ fn expected_wins(t: &[Tally], doubt: f64) -> f64 {
 }
 
 /// The widths of doubt the drawing works through, widest first (see `expected_wins`): none so narrow that it
-/// would chase majorities of a voter or two, which the next households to move house would undo.
-const DOUBTS: [f64; 2] = [0.2, 0.1];
+/// would chase majorities of a voter or two, which the next households to move house would undo - a twentieth still
+/// counts a district carried by one voter in twenty-five as little more than half carried. It ends there because at a
+/// tenth the count is nearly the favoured's mean margin, which no lines change, and so pays little for packing their
+/// opponents or spreading their own strength.
+const DOUBTS: [f64; 3] = [0.2, 0.1, 0.05];
 
-/// Would a group still be in one piece without lot `x`?
+/// Would taking lot `x` out of group `g` leave the piece of `g` it belongs to in one piece? (Its neighbours in `g`
+/// must all still reach one another without it.) Only the piece `x` is in is asked about: a district may already lie
+/// in more than one piece - a lot with no neighbour at all is a piece of its own - and that must not bar every move
+/// out of it. The group must keep some lot.
 fn whole_without(group: &[usize], adj: &[Vec<usize>], g: usize, x: usize) -> bool {
-    let members: Vec<usize> = (0..group.len()).filter(|i| group[*i] == g && *i != x).collect();
-    let Some(&start) = members.first() else { return false };
+    if !group.iter().enumerate().any(|(i, h)| *h == g && i != x) { return false; }
+    let near: Vec<usize> = adj[x].iter().copied().filter(|y| group[*y] == g).collect();
+    let Some(&start) = near.first() else { return true };
     let mut seen = vec![false; group.len()];
     seen[start] = true;
     seen[x] = true;
     let mut stack = vec![start];
-    let mut count = 1;
+    let mut found = 1;
     while let Some(a) = stack.pop() {
-        for &b in &adj[a] { if !seen[b] && group[b] == g { seen[b] = true; count += 1; stack.push(b); } }
+        if found == near.len() { break; }
+        for &b in &adj[a] {
+            if !seen[b] && group[b] == g {
+                seen[b] = true;
+                if near.contains(&b) { found += 1; }
+                stack.push(b);
+            }
+        }
     }
-    count == members.len()
+    found == near.len()
 }
 
 /// Districts drawn to favour those matching `favour`: equal districts, then boundary moves that raise the
@@ -249,6 +263,17 @@ fn drawn_groups(w: &World, ps: &[ParcelId], adj: &[Vec<usize>], k: usize, favour
     best.map(|(_, g)| g).unwrap_or(first)
 }
 
+/// Whether a district of `pop` people may gain `by` (lose, if negative): it ends within `lo..=hi`, or no further
+/// outside them than it was. (The equal districts the drawing starts from are equal by bisection, not exactly: one
+/// may start below `lo` or above `hi`. It may be brought toward the bounds; barring every move that leaves it out of
+/// them would leave the drawing stuck where it starts.)
+fn may_shift(pop: f64, by: f64, lo: f64, hi: f64) -> bool {
+    if by == 0.0 { return true; }
+    let out = |x: f64| (lo - x).max(x - hi).max(0.0);
+    let after = pop + by;
+    out(after) == 0.0 || out(after) < out(pop)
+}
+
 /// Boundary moves of one lot at a time that raise the favoured's expected count of majorities, keeping each
 /// district within `lo..=hi` people and in one piece; through the widths of doubt in turn. Returns the score at
 /// the last width, and the drawing. Bounded: at most 60 passes over the lots at each width.
@@ -266,8 +291,7 @@ fn climb(lot: &[Tally], adj: &[Vec<usize>], mut group: Vec<usize>, mut dist: Vec
                 if targets.is_empty() { continue; }
                 let t = lot[x];
                 for g2 in targets {
-                    if dist[g1].pop - t.pop < lo && t.pop > 0.0 { continue; }
-                    if dist[g2].pop + t.pop > hi && t.pop > 0.0 { continue; }
+                    if !may_shift(dist[g1].pop, -t.pop, lo, hi) || !may_shift(dist[g2].pop, t.pop, lo, hi) { continue; }
                     let mut trial = dist.clone();
                     trial[g1].fav -= t.fav; trial[g1].other -= t.other; trial[g1].pop -= t.pop;
                     trial[g2].fav += t.fav; trial[g2].other += t.other; trial[g2].pop += t.pop;
@@ -309,7 +333,7 @@ fn anneal(lot: &[Tally], adj: &[Vec<usize>], mut group: Vec<usize>, mut dist: Ve
         let (g1, g2) = (group[x], group[y]);
         if g1 == g2 { continue; }
         let t = lot[x];
-        if t.pop > 0.0 && (dist[g1].pop - t.pop < lo || dist[g2].pop + t.pop > hi) { continue; }
+        if !may_shift(dist[g1].pop, -t.pop, lo, hi) || !may_shift(dist[g2].pop, t.pop, lo, hi) { continue; }
         let mut trial = dist.clone();
         trial[g1].fav -= t.fav; trial[g1].other -= t.other; trial[g1].pop -= t.pop;
         trial[g2].fav += t.fav; trial[g2].other += t.other; trial[g2].pop += t.pop;
