@@ -98,7 +98,9 @@ pub(super) fn report_offence(w: &mut World, off: Offence, firm: Option<FirmId>) 
     let mut noticed: Vec<detect::Eye> = Vec::new();
     for e in eyes { if w.rng.chance(e.p) { noticed.push(e); } }
     let post_saw = trail == Trail::Seen && instruments::marked(w, place, instruments::WATCHPOST) && w.rng.chance(instruments::post_notices(w) * detect::scene(w, offender, place, victim).min(1.0));
-    for e in &noticed { if Some(e.who) != wronged { crate::life::saw(w, e.who, sid); } }
+    // Townspeople who saw it know it was done (a watchman on duty sees offences because his post takes him to them:
+    // what he sees there is the job's, not the town's).
+    for e in &noticed { if Some(e.who) != wronged && e.duty.is_none() { crate::life::saw(w, e.who, sid); } }
     if !noticed.is_empty() || post_saw {
         w.enforce.today.noticed += 1;
         if let Some(l) = detect::local_mut(w, jur_here) { l.noticed += 1; }

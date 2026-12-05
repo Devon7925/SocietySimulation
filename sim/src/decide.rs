@@ -117,13 +117,17 @@ pub fn perceived_approval(w: &World, pid: PersonId, sid: StatuteId) -> f32 {
 /// whether they have broken it lately themselves (the prior, weighted as their own view is in
 /// `perceived_approval`), which of the adults they deal with have (`circle`, as last heard: `life::Mind::sense`),
 /// the breaches those people tell of (at half weight), and the breaches they have seen or suffered themselves -
-/// each a person seen breaking it. Nothing seen or heard: nobody they know breaks it.
+/// each a person seen breaking it, against the many they see about them who give no sign of it (`SEEN_KEEPING`).
+/// Nothing seen or heard: nobody they know breaks it.
 pub fn perceived_flout(w: &World, pid: PersonId, sid: StatuteId) -> f32 {
     let Some(p) = w.persons.get(pid.ix()) else { return 0.0 };
     let (broke, seen) = p.mind.witnessed.iter().find(|e| e.sid == sid).map(|e| (e.broke.min(1.0), e.seen)).unwrap_or((0.0, 0.0));
     let (ring_broke, ring) = p.mind.sense.iter().find(|s| s.sid == sid).map(|s| (s.ring_broke, s.ring)).unwrap_or((0.0, 0.0));
-    ((OWN_VIEW * broke + ring_broke + seen) / (OWN_VIEW + ring + seen)).clamp(0.0, 1.0)
+    ((OWN_VIEW * broke + ring_broke + seen) / (OWN_VIEW + ring + SEEN_KEEPING + seen)).clamp(0.0, 1.0)
 }
+/// The people seen about the streets and at work giving no sign of breaking a rule, counted as so many of those
+/// one deals with: a breach or two seen is not taken to mean that everyone is at it.
+const SEEN_KEEPING: f32 = 3.0;
 
 /// How strongly a person feels bound to keep a rule for its own sake (0..~1.7).
 /// Stronger in conformists, under a government they trust, for rules they
