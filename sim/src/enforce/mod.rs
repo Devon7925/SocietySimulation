@@ -41,6 +41,15 @@
 //!    offender expects, and `report_offence` when the thing is done. `chance_seen` is the plainer question
 //!    ("would anyone see me here, now?") for acts no statute forbids, and `disorder_at` / `disorder_of` is the
 //!    measure of local crime that `life`'s security part and `housing`'s choice of district read.
+//!  * **A wrong found out later.** A theft nobody told of at the time waits to be found by the one wronged (or
+//!    their household) when they next come to where it was done (`chain::discover`). They go to the watch or not as
+//!    any witness decides (`decide::would_report_unknown`: their loss counted, the unknown thief cared for as a
+//!    stranger); the watch then asks those who saw it and those who may have marked the offender about
+//!    (`detect::seen_near`). Nobody names them: the inquiry comes to nothing. A thief reckons with this route too
+//!    (`detection_chance_wronging`).
+//!  * **A court that cannot sit** (its judge's office unfilled, its bench empty) acquits nobody: the charge waits on
+//!    the docket (`chain::sit`, hourly), the accused held meanwhile only where more than a fine could follow and no
+//!    right forbids it, and then for a week at most; days held count against the sentence.
 //!  * **Punishment** moves coin only through `law::treasury_collect` (fines) and `law::pay_income` (shares,
 //!    rewards); jail is `jail` here plus `life::hold`; exile and execution are `demography::depart` / `die`;
 //!    confiscation of goods is `economy::take_stock` / `take_firm_stock`, of land `housing::convey`; a firm whose

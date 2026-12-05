@@ -562,7 +562,11 @@ pub fn shop_at(w: &mut World, p: PersonId, firm: FirmId, good: GoodId, qty: f32)
 pub fn steal_now(w: &mut World, p: PersonId, from: Mark, good: Option<GoodId>, value: f32) {
     let loc = w.persons[p.ix()].loc;
     let mut act = Act::new(Action::Steal, loc, value);
-    if let Some(g) = good { act = act.good(g, economy::market_price(w, g), 2.0); }
+    if let Some(g) = good { act = act.good(g, economy::market_price(w, g), 2.0); } else {
+        // Coin: its worth is its face (what a law that fines by the worth taken - `amount` - reads).
+        act.price = 1.0;
+        act.quantity = value.max(0.0);
+    }
     if let Mark::Person(o) = from { act = act.other(o); }
     // A house robbed is robbed of its people: the law knows whom it wronged (whoever heads it).
     if let Mark::Household(h) = from { if let Some(o) = w.head_of(h) { act = act.other(o); } }
