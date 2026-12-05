@@ -653,13 +653,19 @@ pub fn end_of_day(w: &mut World) {
     let (slot, fall) = (w.slot, w.codex.want_fall);
     for per in w.persons.iter_mut().filter(|p| p.present) { tally(per, slot, &fall); }
     voice::evening_notes(w);
+    crate::engine::probe("life night: tally, notes");
     // What people did toward the statutes struck lately, while their views of them are still held.
     efficacy::settle(w, true);
+    crate::engine::probe("life night: efficacy");
     wellbeing::nightly(w);
+    crate::engine::probe("life night: wellbeing");
     opinion::nightly(w);
+    crate::engine::probe("life night: opinion");
     // ...and toward those enacted, now that everyone has a first view of them.
     efficacy::settle(w, false);
+    crate::engine::probe("life night: efficacy");
     sense::nightly(w);
+    crate::engine::probe("life night: sense");
     if w.weekday() == wellbeing::friendship_day(w) { wellbeing::tend_friendships(w); }
 }
 
