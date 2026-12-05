@@ -957,6 +957,14 @@ impl Check<'_> {
                 if c.matters.is_empty() { self.bad("matters is empty; list the kinds of clause it may legislate on"); }
                 for (i, m) in c.matters.iter().enumerate() { self.matter(&format!("matters[{i}]"), m); }
             }
+            Clause::Borrow(b) => {
+                if !(b.limit > 0.0 && b.limit <= 10_000_000.0) { self.bad(format!("limit must be more than 0 and at most 10000000 coins (got {})", b.limit)); }
+                if !(b.rate > 0.0 && b.rate <= 0.05) { self.bad(format!("rate is interest a day on what is owed, more than 0 and at most 0.05 (got {})", b.rate)); }
+                if !(b.term_weeks >= 1.0 && b.term_weeks <= 520.0) { self.bad(format!("term_weeks must be from 1 to 520 (got {})", b.term_weeks)); }
+                if b.lenders.is_empty() { self.bad("lenders is empty; name who may lend: residents, firms, banks, jurisdictions"); }
+                if !(b.amount >= 0.0 && b.amount <= b.limit.max(0.0)) { self.bad(format!("amount must be from 0 to the limit (got {})", b.amount)); }
+                if !b.on_shortfall && b.amount <= 0.0 { self.bad("nothing says when it borrows: set on_shortfall, or an amount to raise every period"); }
+            }
             Clause::Reserve(r) => {
                 self.expr("ratio", &r.ratio, Sc::Firm, true);
                 self.const_range("ratio", &r.ratio, 0.0, 1.0, "; the ratio is a share of deposits: write 0.2 (or 20%) for a fifth");

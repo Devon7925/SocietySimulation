@@ -461,6 +461,42 @@ pub fn venture_value(w: &World, pid: PersonId, gain: f32, spread: f32, wait_days
     gain.max(0.0) * later * (1.0 - caution).max(0.05)
 }
 
+// lending: coin now against coin and interest later, from a borrower who may not pay.
+/// What a coin lent is worth to this person now, in coins: lent at `rate` a day and repaid in equal parts with its
+/// interest over `term_days` (so on average back after about half the term), by a borrower they reckon fails to pay
+/// with chance `p_default`, losing then about `loss` of what is owed. A `venture_value` like any other: their
+/// patience discounts the wait, their taste for risk the doubt.
+pub fn lending_value(w: &World, pid: PersonId, rate: f32, p_default: f32, loss: f32, term_days: f32) -> f32 {
+    let half = 0.5 * term_days.max(1.0);
+    let lost = (p_default * loss).clamp(0.0, 1.0);
+    let spread = (0.1 + 2.0 * lost).min(1.5);
+    venture_value(w, pid, (1.0 + rate.max(0.0) * half) * (1.0 - lost), spread, half + 3.5)
+}
+
+/// The least interest a day at which this person would lend on those terms (`lending_value` worth the coin it
+/// costs them now); infinite if no rate would do (a borrower they are sure will not pay).
+pub fn lending_rate(w: &World, pid: PersonId, p_default: f32, loss: f32, term_days: f32) -> f32 {
+    let half = 0.5 * term_days.max(1.0);
+    let k = lending_value(w, pid, 0.0, p_default, loss, term_days);
+    if !(k > 1e-4) { return f32::INFINITY; }
+    ((1.0 / k - 1.0) / half).max(0.0)
+}
+
+/// How likely this person (or, with none, the ordinary lender) reckons it that a treasury will fail to pay what it
+/// owes: its record with lenders (`reneged`: a share of what fell due it failed to pay, lately), how heavily what
+/// it owes each week (`weekly_due`, this loan's included) weighs on what it takes in a week (`weekly_takings`),
+/// as far as the town's records let them see it (`clarity`, 0..=1; else they guess at middling), and how far
+/// they trust the government at all.
+pub fn public_default_risk(w: &World, pid: Option<PersonId>, reneged: f32, weekly_due: f32, weekly_takings: f32, clarity: f32) -> f32 {
+    let record = (0.8 * reneged.max(0.0)).min(0.8);
+    let load = weekly_due.max(0.0) / weekly_takings.max(1.0);
+    let seen = clarity.clamp(0.0, 1.0) * load + (1.0 - clarity.clamp(0.0, 1.0)) * 0.5;
+    let strain = 0.7 * ((seen - 0.25) / 0.75).clamp(0.0, 1.0);
+    let trust = pid.and_then(|p| w.get_person(p)).map(|p| p.trust).unwrap_or(0.5).clamp(0.0, 1.0);
+    let doubt = 0.2 * (1.0 - trust);
+    1.0 - (1.0 - record) * (1.0 - strain) * (1.0 - doubt)
+}
+
 /// Would this person lay out `cost` coins (their own or what they answer for) for an uncertain return later? When
 /// what it is worth to them (`venture_value`), with a wobble of the day's mood, beats the outlay. Founding, research,
 /// any investment whose payoff is a reckoning: one arithmetic for everyone.

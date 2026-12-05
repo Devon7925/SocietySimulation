@@ -188,6 +188,8 @@ pub enum Clause {
     /// A legal reserve: the share of what each bank it covers owes its depositors that it must keep in its till,
     /// lending none of it.
     Reserve(ReserveRule),
+    /// The treasury borrows: it issues notes on stated terms to those who will (or, a forced loan, must) lend.
+    Borrow(Borrowing),
 }
 impl Clause {
     /// The clause's kind, as its JSON `type` (what a `Matter` names).
@@ -198,14 +200,14 @@ impl Clause {
             Clause::Instrument(_) => "instrument", Clause::Court(_) => "court", Clause::Clerks { .. } => "clerks", Clause::Assessment(_) => "assessment", Clause::Abolish { .. } => "abolish",
             Clause::Research { .. } => "research", Clause::PublicWorks(_) => "public_works", Clause::Mint { .. } => "mint", Clause::Repeal { .. } => "repeal", Clause::Declaration { .. } => "declaration",
             Clause::Zone(_) => "zone", Clause::Districts(_) => "districts", Clause::Agency(_) => "agency", Clause::Plan(_) => "plan", Clause::Competence(_) => "competence", Clause::Right(_) => "right",
-            Clause::Reserve(_) => "reserve",
+            Clause::Reserve(_) => "reserve", Clause::Borrow(_) => "borrow",
         }
     }
 }
 /// Every clause kind, as `Clause::kind` gives them.
-pub const CLAUSE_KINDS: [&str; 29] = [
+pub const CLAUSE_KINDS: [&str; 30] = [
     "conduct", "levy", "transfer", "subsidy", "price", "status", "event", "property", "office", "body", "procedure", "unit", "instrument", "court", "clerks", "assessment", "abolish",
-    "research", "public_works", "mint", "repeal", "declaration", "zone", "districts", "agency", "plan", "competence", "right", "reserve",
+    "research", "public_works", "mint", "repeal", "declaration", "zone", "districts", "agency", "plan", "competence", "right", "reserve", "borrow",
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -572,6 +574,84 @@ pub enum Shortfall {
     /// The rest is owed: it is carried as arrears and paid with later payments, as funds allow, for as long as
     /// the statute stands.
     Arrears,
+}
+
+// ---------------------------------------------------------------- public borrowing
+
+/// The treasury of the enacting jurisdiction borrows: it issues notes, each a loan from one lender repaid in equal
+/// weekly parts with its interest over `term_weeks`. Lenders weigh whether to lend and at what interest as anyone
+/// weighs a return later against coin now (`decide::lending_rate`); the treasury takes the cheapest offers it may.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Borrowing {
+    #[serde(default)]
+    pub label: String,
+    /// The most the treasury may owe under this clause at once, coins.
+    pub limit: f32,
+    /// The highest interest it may pay, per day on what it owes (a forced loan pays exactly this).
+    pub rate: f32,
+    /// Weeks over which each note is repaid.
+    #[serde(default = "ten_weeks")]
+    pub term_weeks: f32,
+    /// Who may lend.
+    #[serde(default = "usual_lenders")]
+    pub lenders: Vec<Lender>,
+    /// A forced loan: those who may lend must, each in proportion to what they have beyond their needs, at `rate`.
+    #[serde(default)]
+    pub compulsory: bool,
+    /// Borrow, up to `limit`, when the treasury cannot pay what falls due (a week's worth at a time).
+    #[serde(default = "yes")]
+    pub on_shortfall: bool,
+    /// Besides, raise this much every `period` while under `limit` (0: none; `period` "once": when enacted).
+    #[serde(default)]
+    pub amount: f32,
+    #[serde(default)]
+    pub period: Period,
+    /// Whether what falls due to its lenders is paid before the treasury's other outlays or after them.
+    #[serde(default)]
+    pub service: DebtService,
+    /// What happens when the treasury cannot pay its lenders what falls due.
+    #[serde(default)]
+    pub on_default: DebtDefault,
+}
+fn ten_weeks() -> f32 { 10.0 }
+fn usual_lenders() -> Vec<Lender> { vec![Lender::Residents, Lender::Firms, Lender::Banks] }
+
+/// Who may lend to a treasury.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lender {
+    /// Households subject to the borrowing jurisdiction (their heads decide).
+    Residents,
+    /// Businesses other than banks (their managers decide).
+    Firms,
+    /// Banks, from what they may lend beyond their reserve.
+    Banks,
+    /// Other jurisdictions' treasuries, from what they hold beyond their own needs (their officials decide).
+    Jurisdictions,
+}
+
+/// When a treasury pays what falls due on its debts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DebtService {
+    /// Before anything else it pays out that day.
+    #[default]
+    First,
+    /// From what is left after its other outlays.
+    Last,
+}
+
+/// What a treasury does when it cannot pay its lenders what falls due.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DebtDefault {
+    /// What it could not pay stays owed, with interest, and falls due again with the next payment.
+    #[default]
+    Arrears,
+    /// The rest of the note is spread afresh over its full term from now.
+    Reschedule,
+    /// What it could not pay is written off: the lenders lose it.
+    Partial,
 }
 
 /// Something with a price the law can bound or subsidise, resolved against
@@ -1642,6 +1722,7 @@ mod tests {
             parse(json!({"type": "right", "name": "assembly", "protects": {"kind": "conduct", "action": "protest"}})),
             parse(json!({"type": "reserve", "ratio": "0.25", "who": "is_bank"})),
             parse(json!({"type": "levy", "base": "firm_profit", "rate": "0.2"})),
+            parse(json!({"type": "borrow", "limit": 500.0, "rate": 0.003, "lenders": ["residents", "jurisdictions"], "compulsory": true, "service": "last", "on_default": "partial"})),
         ]
     }
 

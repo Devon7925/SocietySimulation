@@ -72,6 +72,7 @@ use serde::{Deserialize, Serialize};
 mod assess;
 mod conduct;
 mod ctx;
+mod debt;
 mod describe;
 mod districts;
 mod enact;
@@ -584,11 +585,31 @@ pub fn headroom(w: &World, jur: JurId) -> f32 {
     let j = w.polity.jur(jur);
     let reserve = j.treasury.max(0.0) / (RESERVE_YEARS * DAYS_PER_YEAR as f32);
     let outlays = if j.books.is_empty() { j.spending_today + j.shortfall_today } else { books_mean(&j.books, DAYS_PER_WEEK as usize, |d| d[1] + d[2]).max(books_mean(&j.books, RECENT_DAYS, |d| d[1] + d[2])) };
-    takings(w, jur) - outlays + reserve
+    takings(w, jur) - outlays + reserve + debt::credit_per_day(w, jur)
 }
 
 /// The years over which a treasury's reserve is reckoned to help pay for what it is asked to take on (`headroom`).
-const RESERVE_YEARS: f32 = 4.0;
+pub(crate) const RESERVE_YEARS: f32 = 4.0;
+
+/// What the treasury of `jur` owes on its notes (`Clause::Borrow`), principal and interest run up. REAL.
+pub fn public_debt(w: &World, jur: JurId) -> f32 { debt::owed(w, jur, None) }
+
+/// What falls due each week on the notes of `jur`. REAL.
+pub fn debt_service(w: &World, jur: JurId) -> f32 { debt::weekly_service(w, jur) }
+
+/// How likely a lender (`who`, or the ordinary one) reckons it that the treasury of `jur` will fail to pay what it
+/// owes (its record with lenders, the weight of its debts on its takings, their trust in it). REAL.
+pub fn public_default_risk(w: &World, jur: JurId, who: Option<PersonId>) -> f32 { debt::default_risk(w, jur, who, 0.0) }
+
+/// Issue notes now under a borrowing clause in force (statute, clause index) for up to `want` coins, as far as its
+/// limit allows and lenders will. What was raised. REAL.
+pub fn borrow_now(w: &mut World, sid: StatuteId, clause: usize, want: f32) -> f32 {
+    let Some(s) = w.statute(sid) else { return 0.0 };
+    let jur = s.jur;
+    let Some(Clause::Borrow(b)) = s.clauses.get(clause).cloned() else { return 0.0 };
+    if !s.clause_binds(clause) { return 0.0; }
+    debt::issue(w, jur, sid, clause as u32, &b, want)
+}
 
 /// What the treasury of `jur` takes in a day, reckoned with prudence: over the last week, or over the last few
 /// days if that is less (with what levies by the week bring in a day added to those few days, as it comes in one
@@ -698,10 +719,14 @@ pub fn start_of_day(w: &mut World) {
         s.stats.today_refrained = 0;
     }
     fiscal::fold_day(w);
+    debt::fold_day(w);
     status::daily(w);
     fiscal::run_mint(w);
     if w.weekday() == 0 { fiscal::weekly(w); }
+    debt::planned(w);
+    debt::service(w, DebtService::First);
     fiscal::pay_transfers(w);
+    debt::service(w, DebtService::Last);
     assess::daily(w);
 }
 

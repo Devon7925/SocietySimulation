@@ -133,6 +133,11 @@ fn apply(w: &mut World, r: &Ref, clause: &Clause, title: &str) {
             let b = dissolve(w, name);
             if a || b { w.chronicle_about("politics", format!("The {} is abolished under \"{title}\".", name.trim()), Vec::new(), Some(sid)); }
         }
+        Clause::Borrow(b) => {
+            if b.amount > 0.0 && b.period == Period::Once {
+                super::debt::issue(w, jur, sid, r.clause, &b.clone(), b.amount);
+            }
+        }
         Clause::Mint { amount, period } => {
             if *period == Period::Once {
                 let made = fiscal::mint(w, jur, *amount);
