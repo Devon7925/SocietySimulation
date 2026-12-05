@@ -213,9 +213,9 @@ pub(super) fn incentive(w: &World, si: usize, e: PersonId, fine: f32) -> f32 {
 pub(super) fn dereliction_cost(w: &World, si: usize, e: PersonId) -> f32 { 4.0 * daily_pay(w, e, w.polity.squads[si].firm) }
 
 /// The chance a commander notices what one of the squad does or fails to do: something, if the office is filled.
+/// The office named, or - once it is abolished - whoever now holds command (`Polity::commanding_office`).
 fn command_watch(w: &World, jur: JurId, office: &str) -> f32 {
-    if office.trim().is_empty() { return 0.0; }
-    let Some(o) = w.polity.office_by_name(jur, office) else { return 0.0 };
+    let Some(o) = w.polity.commanding_office(jur, office) else { return 0.0 };
     match w.polity.office(o).holder {
         Some(Actor::Player) => 0.15,
         Some(Actor::Person(c)) if w.get_person(c).is_some_and(|p| p.present) => 0.2,

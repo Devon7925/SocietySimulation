@@ -231,11 +231,11 @@ pub fn pricing_of(w: &World, firm: FirmId, good: GoodId) -> Option<Pricing> {
     })
 }
 
-/// The office holder who directs an agency (its `head`), if the office exists and is filled by a townsperson.
+/// The office holder who directs an agency (its `head`), if the office exists and is filled by a townsperson. Once
+/// the office named is abolished, whoever holds command in its stead (`Polity::commanding_office`).
 pub fn head_of(w: &World, firm: FirmId) -> Option<PersonId> {
     let a = w.polity.agency_of(firm)?;
-    if a.def.head.trim().is_empty() { return None; }
-    let o = w.polity.office_by_name(a.jur, &a.def.head)?;
+    let o = w.polity.commanding_office(a.jur, &a.def.head)?;
     match w.polity.office(o).holder { Some(crate::polity::Actor::Person(p)) => Some(p), _ => None }
 }
 
@@ -321,6 +321,13 @@ pub fn start_of_day(w: &mut World) {
     hazards::morning(w);
     agencies::morning(w);
     subscribe::morning(w);
+}
+
+/// What the agencies of `jur` will ask of its treasury this morning to make up their day's budgets (as
+/// `start_of_day` grants them): the first charge on it, which `law` sets aside before paying out benefits. Bounded
+/// by the agencies.
+pub fn agencies_due(w: &World, jur: JurId) -> f32 {
+    w.polity.agencies.iter().filter(|a| !a.dissolved && a.jur == jur).map(|a| (agencies::allotment(w, a.firm, &a.def) - w.purse(Owner::Firm(a.firm))).max(0.0)).sum()
 }
 
 /// The day's close: the sick who have run their course are well again; hazards that have run their course end.

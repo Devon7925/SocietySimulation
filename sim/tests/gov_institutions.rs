@@ -322,7 +322,8 @@ fn the_player_sitting_as_judge_rules_on_a_challenge() {
 /// One member for each district, by plurality. Lines drawn to favour the old give them a majority in more districts,
 /// and with voters here backing their own side, the elections held on those lines return at least as many of them.
 /// What lines can do is limited by where people live: households mix old and young, so the old are spread fairly
-/// evenly and there is little to pack. One town is too few to judge by, so towns are summed.
+/// evenly and there is little to pack. One town is too few to judge by, so towns are summed (fourteen: in any one,
+/// a district or two either way is down to where a few households happen to have settled).
 #[test]
 fn redrawn_lines_change_who_is_returned() {
     let (mut mb, mut md, mut before, mut after) = (0, 0, 0, 0);

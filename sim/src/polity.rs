@@ -361,6 +361,14 @@ impl Polity {
     pub fn offices_of(&self, a: Actor) -> Vec<OfficeId> { self.offices.iter().filter(|o| !o.abolished && o.holder == Some(a)).map(|o| o.id).collect() }
     pub fn bodies_of(&self, a: Actor) -> Vec<BodyId> { self.bodies.iter().filter(|b| !b.abolished && b.has_member(a)).map(|b| b.id).collect() }
     pub fn holds_any(&self, a: Actor) -> bool { self.offices.iter().any(|o| !o.abolished && o.holder == Some(a)) || self.bodies.iter().any(|b| !b.abolished && b.has_member(a)) }
+    /// The office that directs a watch or agency naming `name` as its head: that office while it stands; once it is
+    /// abolished (or if it never was), the live office nearest above `jur` holding `Power::Command` - the command of
+    /// the watch passes with the power to command it. None for a unit that names no head.
+    pub fn commanding_office(&self, jur: JurId, name: &str) -> Option<OfficeId> {
+        if name.trim().is_empty() { return None; }
+        if let Some(o) = self.office_by_name(jur, name) { return Some(o); }
+        self.chain(jur).into_iter().find_map(|j| self.offices.iter().find(|o| !o.abolished && o.jur == j && o.def.powers.contains(&Power::Command)).map(|o| o.id))
+    }
     pub fn has_power(&self, a: Actor, jur: JurId, power: Power) -> bool {
         self.offices.iter().any(|o| !o.abolished && o.holder == Some(a) && o.def.powers.contains(&power) && self.within(jur, o.jur))
     }
@@ -420,6 +428,28 @@ mod tests {
         assert_eq!(p.player_actor(), Actor::Player);
         p.player.possessing = Some(PersonId(9));
         assert_eq!(p.player_actor(), Actor::Person(PersonId(9)));
+    }
+
+    #[test]
+    fn a_watch_whose_head_is_abolished_answers_to_whoever_holds_command() {
+        let mut p = tree();
+        let def = |name: &str, powers: Vec<Power>| OfficeDef { name: name.into(), powers, selection: Selection::Fixed, term_days: 0, term_limit: 0, salary: 0.0, eligibility: "is_adult".into(), holder: String::new(), removal: vec![], removal_by: vec![], may_dissolve: vec![], decree_matters: vec![] };
+        let office = |id: u32, jur: u32, name: &str, powers: Vec<Power>| Office { id: OfficeId(id), jur: JurId(jur), def: def(name, powers), holder: Some(Actor::Person(PersonId(id))), since_day: 0, term_ends: None, abolished: false, created_by: None, served: vec![] };
+        p.offices.push(office(0, 0, "Sovereign", vec![Power::Decree, Power::Command]));
+        p.offices.push(office(1, 0, "Clerk of the Works", vec![Power::Appoint]));
+        p.offices.push(office(2, 0, "Mayor", vec![Power::Appoint, Power::Command]));
+        p.offices.push(office(3, 1, "Reeve", vec![Power::Command]));
+        // While it stands, the office named heads the watch; one that names nobody has no head.
+        assert_eq!(p.commanding_office(JurId(0), "Sovereign"), Some(OfficeId(0)));
+        assert_eq!(p.commanding_office(JurId(0), ""), None);
+        // Abolished, its command passes to the nearest office that holds command: the north's reeve for a northern
+        // watch, the mayor for the town's - never an office without the power.
+        p.offices[0].abolished = true;
+        assert_eq!(p.commanding_office(JurId(0), "Sovereign"), Some(OfficeId(2)));
+        assert_eq!(p.commanding_office(JurId(3), "Sovereign"), Some(OfficeId(3)));
+        assert_eq!(p.commanding_office(JurId(2), "Sovereign"), Some(OfficeId(2)));
+        p.offices[2].abolished = true;
+        assert_eq!(p.commanding_office(JurId(0), "Sovereign"), None);
     }
 
     #[test]
