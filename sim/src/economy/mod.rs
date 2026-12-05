@@ -921,7 +921,9 @@ pub fn repay(w: &mut World, loan: LoanId, amount: f32) -> f32 {
     } else { 0.0 };
     if let Owner::Firm(f) = borrower { if let Some(fm) = w.firms.get_mut(f.ix()) { fm.today.interest += paid_i; } }
     if let Owner::Firm(f) = lender { if let Some(fm) = w.firms.get_mut(f.ix()) { fm.today.revenue += paid_i; } }
-    let rest = if paid_i + 1e-6 >= want_i { (amount - paid_i).min(owed) } else { 0.0 };
+    // (What left a large purse is read to within its float precision: a hair short of the interest is all of it.)
+    let slack = 1e-6 + 1e-6 * w.purse(borrower).abs();
+    let rest = if paid_i + slack >= want_i { (amount - paid_i).min(owed) } else { 0.0 };
     let paid_p = w.transfer(borrower, lender, rest);
     let l = &mut w.loans[loan.ix()];
     l.accrued = (l.accrued - paid_i).max(0.0);

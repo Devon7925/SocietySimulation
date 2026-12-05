@@ -93,6 +93,7 @@ fn subject(c: &Clause) -> Option<String> {
         Clause::Status(s) => format!("status|{}", s.name.trim().to_lowercase()),
         Clause::Event(e) => format!("event|{}", e.label.trim().to_lowercase()),
         Clause::PublicWorks(pw) => format!("works|{:?}", pw.project),
+        Clause::Borrow(b) => format!("borrow|{}", if b.compulsory { "forced" } else { "voluntary" }),
         _ => return None,
     })
 }
@@ -103,6 +104,7 @@ fn fmt(x: f32) -> String {
 }
 fn lit(e: &str) -> Option<f32> { e.trim().parse::<f32>().ok() }
 fn round2(x: f32) -> f32 { (x * 100.0).round() / 100.0 }
+fn round4(x: f32) -> f32 { (x * 10000.0).round() / 10000.0 }
 fn slug(s: &str) -> String { s.trim().to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect() }
 fn period_days(p: Period) -> f32 { match p { Period::Day => 1.0, Period::Week => DAYS_PER_WEEK as f32, Period::Year => DAYS_PER_YEAR as f32, Period::Once => f32::INFINITY } }
 
@@ -462,6 +464,33 @@ impl<'a> Gen<'a> {
             let per_day = round2(col);
             let def = AgencyDef { name: format!("Seekers of {}", t.name), tasks: vec![Task::Research { subject: t.name.clone() }], budget: per_day, staff: 0, wage: 0.0, head: String::new(), eligibility: "is_adult".into() };
             self.add(&format!("A search for {}", t.name), vec![Clause::Agency(def)], AHEAD, per_day, 0.0);
+        }
+    }
+
+    /// Borrowing, as a response to a treasury failing to pay its way: notes for a few weeks or a few months of the
+    /// gap, offered at what the drafter reckons lenders would want of it (and a little more), repaid over ten weeks;
+    /// and a forced loan at less.
+    fn borrowing(&mut self) {
+        let (w, jur) = (self.w, self.jur);
+        let j = w.polity.jur(jur);
+        let short = if j.books.is_empty() { j.shortfall_today } else { j.books.iter().map(|d| d[2]).sum::<f32>() / j.books.len() as f32 };
+        let gap = short.max(-headroom(w, jur));
+        if !(gap > 0.0) { return; }
+        let term_weeks = 10.0;
+        let risk = law::public_default_risk(w, jur, Some(self.p));
+        let ask = decide::lending_rate(w, self.p, risk, 0.25, term_weeks * DAYS_PER_WEEK as f32);
+        if !ask.is_finite() { return; }
+        let offer = round4((ask * 1.5).max(0.0005).min(0.05));
+        for weeks in [3.0, 10.0] {
+            let limit = (gap * DAYS_PER_WEEK as f32 * weeks).round().max(1.0);
+            // What it raises a day while it lasts, less its interest: room for the treasury's promises.
+            let cost = -(limit / (term_weeks * DAYS_PER_WEEK as f32)) * (1.0 - risk) + limit * offer * 0.5;
+            for compulsory in [false, true] {
+                let rate = if compulsory { round4((offer * 0.5).max(0.0001)) } else { offer };
+                let b = Borrowing { label: "public loan".into(), limit, rate, term_weeks, lenders: vec![Lender::Residents, Lender::Firms, Lender::Banks], compulsory, on_shortfall: true, amount: 0.0, period: Period::Once, service: DebtService::First, on_default: DebtDefault::Arrears };
+                let title = if compulsory { format!("A forced loan of up to {}", fmt(limit)) } else { format!("Public loans of up to {}", fmt(limit)) };
+                self.add(&title, vec![Clause::Borrow(b)], FAIR, cost, 0.0);
+            }
         }
     }
 
@@ -852,6 +881,7 @@ fn search(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bo
     if ordinary {
         g.levies();
         g.spends();
+        g.borrowing();
         g.rules();
         g.land();
         g.plans();

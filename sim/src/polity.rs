@@ -54,6 +54,12 @@ pub struct Jurisdiction {
     /// it clears them).
     #[serde(default)]
     pub books: Vec<[f32; 3]>,
+    /// Its notes outstanding (`Clause::Borrow`), each a loan in `World::loans` it is the borrower of.
+    #[serde(default)]
+    pub debts: Vec<PublicDebt>,
+    /// What lenders remember of how it has kept its word to them.
+    #[serde(default)]
+    pub credit: Credit,
     /// Land and buildings it owns. Kept true by `World::set_parcel_owner` / `set_building_owner`.
     #[serde(default)]
     pub holdings: Holdings,
@@ -63,8 +69,31 @@ pub struct Jurisdiction {
 }
 impl Jurisdiction {
     pub fn new(id: JurId, name: &str, parent: Option<JurId>) -> Jurisdiction {
-        Jurisdiction { id, name: name.to_string(), parent, treasury: 0.0, procedure: ProcedureDef::default(), amend: ProcedureDef { constitutional: true, ..Default::default() }, court: CourtDef::default(), revenue_today: 0.0, spending_today: 0.0, shortfall_today: 0.0, books: Vec::new(), holdings: Holdings::default(), dissolved: false }
+        Jurisdiction { id, name: name.to_string(), parent, treasury: 0.0, procedure: ProcedureDef::default(), amend: ProcedureDef { constitutional: true, ..Default::default() }, court: CourtDef::default(), revenue_today: 0.0, spending_today: 0.0, shortfall_today: 0.0, books: Vec::new(), debts: Vec::new(), credit: Credit::default(), holdings: Holdings::default(), dissolved: false }
     }
+}
+
+/// A note a treasury owes: the loan, and the statute and clause it was raised under (whose terms govern it).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PublicDebt {
+    pub loan: LoanId,
+    pub statute: StatuteId,
+    pub clause: u32,
+}
+
+/// A treasury's standing with lenders, and the day's borrowing.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Credit {
+    /// What it lately failed to pay its lenders, as a share of what fell due (written off counts in full,
+    /// arrears half, rescheduling a quarter), fading by a tenth a week: what lenders see of its record.
+    pub reneged: f32,
+    /// Coins borrowed today.
+    pub borrowed_today: f32,
+    /// Coins paid to lenders today (interest and principal).
+    pub serviced_today: f32,
+    /// Day of the last chronicle line about failing its lenders.
+    pub noted: i32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

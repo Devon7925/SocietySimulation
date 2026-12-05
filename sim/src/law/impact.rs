@@ -7,7 +7,7 @@
 //! agency is reckoned); tariffs and sales levies borne through prices by buyers
 //! (a seller's own share is reckoned); death duties (nobody plans on dying);
 //! event rules waiting on events; offices, bodies, procedures, courts, rights,
-//! competences, the mint and instruments.
+//! competences, the mint and instruments; what a public debt costs later.
 use super::ctx::*;
 use super::index::{idx, Key, Ref};
 use super::*;
@@ -46,6 +46,8 @@ enum Memo {
     /// Firms a property rule takes, and what each is worth.
     Firms(Vec<(FirmId, f32)>),
     Idle(f32),
+    /// What households subject to a jurisdiction have beyond their needs, all told (a forced loan's base).
+    Spare(f32),
 }
 impl Town {
     fn get<T>(&self, key: (u8, usize, u32), make: impl FnOnce() -> Memo, read: impl FnOnce(&Memo) -> T) -> T {
@@ -575,6 +577,50 @@ fn jobs_gain(v: &View, c: &Clause, jur: JurId) -> f32 {
     wage * 8.0 * 5.0 / 7.0 * (def.staff as f32 / idle).min(1.0)
 }
 
+/// What a household has beyond its needs (what a forced loan reaches).
+fn spare_of(w: &World, h: HouseholdId) -> f32 {
+    let hh = &w.households[h.ix()];
+    (hh.money - 2.0 * decide::cushion(w, hh)).max(0.0)
+}
+
+/// Borrowing, to one person: while the treasury is failing to pay transfers, what it lets be paid of theirs (for as
+/// long as the borrowing lasts, set against how short the treasury runs); and if the loan is forced, what lending
+/// against their will costs them (the return later is worth less to them than the coin now). What the debt costs
+/// later falls on whoever pays the treasury's way then: not a first-order flow.
+fn borrow_flow(v: &View, b: &Borrowing, jur: JurId) -> f32 {
+    let (w, p) = (v.w, v.p);
+    if !w.is_adult(p) || !subject(w, p, jur) { return 0.0; }
+    let mut flow = 0.0;
+    let term = b.term_weeks.max(1.0) * DAYS_PER_WEEK as f32;
+    if b.on_shortfall {
+        let j = w.polity.jur(jur);
+        let short = if j.books.is_empty() { j.shortfall_today } else { j.books.iter().map(|d| d[2]).sum::<f32>() / j.books.len() as f32 };
+        if short > 0.0 {
+            let risk = super::debt::default_risk(w, jur, None, 0.0);
+            let cover = (b.limit.max(0.0) * (1.0 - risk) / term / short).min(1.0);
+            for s in w.statutes.iter().filter(|s| s.is_active() && s.jur == jur && s.stats.unpaid > 0.0) {
+                for (i, c) in s.clauses.iter().enumerate() {
+                    if let Clause::Transfer(t) = c { if s.clause_binds(i) { flow += transfer_gain(v, t, jur) * s.stats.unpaid.clamp(0.0, 1.0) * cover; } }
+                }
+            }
+        }
+    }
+    if b.compulsory && b.lenders.contains(&Lender::Residents) {
+        let h = w.person(p).household;
+        if w.head_of(h) == Some(p) {
+            let total = || w.households.iter().filter(|x| !x.members.is_empty() && w.head_of(x.id).is_some_and(|q| subject(w, q, jur))).map(|x| spare_of(w, x.id)).sum::<f32>();
+            let all = match v.memo() { Some(t) => t.get((9, 0, jur.0), || Memo::Spare(total()), |m| match m { Memo::Spare(n) => *n, _ => 0.0 }), None => total() };
+            if all > 0.0 {
+                let forced = spare_of(w, h) * (b.limit / all).min(1.0);
+                let risk = super::debt::default_risk(w, jur, Some(p), 0.0);
+                let worth = decide::lending_value(w, p, b.rate, risk, super::debt::loss_if_default(b.on_default), term);
+                flow -= forced * (1.0 - worth).max(0.0) / term;
+            }
+        }
+    }
+    flow
+}
+
 /// The first-order flow of one clause to one person, coins a day.
 fn clause_flow(v: &View, c: &Clause, jur: JurId, own: StatuteId, depth: u8) -> f32 {
     let w = v.w;
@@ -587,6 +633,7 @@ fn clause_flow(v: &View, c: &Clause, jur: JurId, own: StatuteId, depth: u8) -> f
         Clause::Property(pt) => property_flow(v, pt.what, &pt.select, &pt.to, pt.compensation, jur),
         Clause::Event(e) => event_flow(v, e, jur),
         Clause::Agency(_) | Clause::PublicWorks(_) | Clause::Unit(_) | Clause::Clerks { .. } => jobs_gain(v, c, jur),
+        Clause::Borrow(b) => borrow_flow(v, b, jur),
         Clause::Repeal { statutes } => {
             if depth > 0 { return 0.0; }
             // Striking a statute undoes whatever it does to them now.
@@ -736,7 +783,9 @@ pub fn expected_unpaid(w: &World, s: &Statute) -> f32 {
     let freed: f32 = s.clauses.iter().filter_map(|c| match c { Clause::Repeal { statutes } => Some(statutes), _ => None }).flatten()
         .filter_map(|id| w.statute(*id)).filter(|o| o.is_active() && o.id != s.id)
         .map(|o| (o.stats.owed - o.stats.revenue) / (day - o.enacted_day.unwrap_or(day)).max(1) as f32).sum();
-    let avail = super::headroom(w, jur) + freed + raised;
+    // Borrowing it allows itself is room as the treasury's own is (prudently: `law::headroom`).
+    let credit: f32 = s.clauses.iter().enumerate().filter(|(i, _)| binds(*i)).filter_map(|(_, c)| match c { Clause::Borrow(b) => Some(super::debt::credit_of(w, jur, b)), _ => None }).sum();
+    let avail = super::headroom(w, jur) + freed + raised + credit;
     1.0 - (avail / promised).clamp(0.0, 1.0)
 }
 

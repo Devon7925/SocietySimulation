@@ -860,7 +860,11 @@ fn disburse_with_arrears(w: &mut World, dues: Vec<(Ref, PersonId, f32)>, fresh: 
     for jur in jurs {
         let total: f32 = dues.iter().filter(|(r, _, _)| r.jur == jur).map(|(_, _, a)| *a).sum();
         if total <= 0.0 { continue; }
-        let free = w.purse(Owner::State(jur)) - crate::public::agencies_due(w, jur);
+        let mut free = w.purse(Owner::State(jur)) - crate::public::agencies_due(w, jur);
+        // Short: borrow a week's worth of the gap where the law allows (`Clause::Borrow`).
+        if free < total && super::debt::raise(w, jur, (total - free.max(0.0)) * DAYS_PER_WEEK as f32) > 0.0 {
+            free = w.purse(Owner::State(jur)) - crate::public::agencies_due(w, jur);
+        }
         let scale = (free.max(0.0) / total).min(1.0);
         let short = scale < 0.98;
         for (i, (r, p, amount)) in dues.iter().enumerate().filter(|(_, (r, _, _))| r.jur == jur) {

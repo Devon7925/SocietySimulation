@@ -396,7 +396,7 @@ fn fiscal_line(w: &World, was: &mut Vec<(f32, f32, f32)>) {
     let (mut paid, mut owed) = (0.0f32, 0.0f32);
     for (i, x) in w.statutes.iter().enumerate() {
         let pays = x.clauses.iter().any(|c| matches!(c, Clause::Transfer(_)));
-        let levies = x.clauses.iter().any(|c| matches!(c, Clause::Levy(_)));
+        let levies = x.clauses.iter().any(|c| matches!(c, Clause::Levy(_) | Clause::Borrow(_)));
         let (r0, p0, o0) = was[i];
         was[i] = (x.stats.revenue, x.stats.paid_out, x.stats.owed);
         if pays { paid += x.stats.paid_out - p0; owed += x.stats.owed - o0; }
@@ -413,7 +413,17 @@ fn fiscal_line(w: &World, was: &mut Vec<(f32, f32, f32)>) {
     let n = adults.len().max(1) as f32;
     let arrears: f32 = w.persons.iter().map(|p| p.fiscal.arrears.iter().map(|a| a.1).sum::<f32>()).sum();
     let let_down = adults.iter().map(|p| w.person(*p).fiscal.let_down).sum::<f32>() / n;
-    println!("         purse: treasury {:.0}, in {:.0}, out {:.0}, owed and unpaid {:.0}, room {:.0}; stipends paid {paid:.0} of {owed:.0}, arrears {arrears:.0}, trust let down {let_down:.3}; {}", s.treasury, s.revenue, s.spending, s.shortfall, society::law::headroom(w, w.polity.town), parts.join(", "));
+    // Public debt, everywhere: owed, borrowed and paid to lenders today, notes, record with lenders (worst).
+    let (mut debt, mut borrowed, mut serviced, mut notes, mut reneged) = (0.0f32, 0.0f32, 0.0f32, 0usize, 0.0f32);
+    for j in &w.polity.jurisdictions {
+        debt += society::law::public_debt(w, j.id);
+        borrowed += j.credit.borrowed_today;
+        serviced += j.credit.serviced_today;
+        notes += j.debts.len();
+        reneged = reneged.max(j.credit.reneged);
+    }
+    let debt_part = if debt > 0.0 || borrowed > 0.0 || serviced > 0.0 { format!("; debt {debt:.0} in {notes} notes, borrowed {borrowed:.0}, paid lenders {serviced:.0}, reneged {reneged:.2}") } else { String::new() };
+    println!("         purse: treasury {:.0}, in {:.0}, out {:.0}, owed and unpaid {:.0}, room {:.0}; stipends paid {paid:.0} of {owed:.0}, arrears {arrears:.0}, trust let down {let_down:.3}{debt_part}; {}", s.treasury, s.revenue, s.spending, s.shortfall, society::law::headroom(w, w.polity.town), parts.join(", "));
 }
 
 /// Hungry: sustenance below this.

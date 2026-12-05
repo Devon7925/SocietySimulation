@@ -149,7 +149,8 @@ pub fn accrue(w: &mut World) {
 pub fn service(w: &mut World) {
     for id in w.econ.open_loans.clone() {
         let l = w.loans[id.ix()].clone();
-        if l.closed || w.day() - l.since < 7 { continue; }
+        // (A treasury's notes are paid as its law says: `law`'s public debt.)
+        if l.closed || w.day() - l.since < 7 || matches!(l.borrower, Owner::State(_)) { continue; }
         let due = l.weekly_due.max(l.accrued).min(l.principal + l.accrued);
         // A borrower short of coin draws on its deposits first.
         if w.purse(l.borrower) < due {
