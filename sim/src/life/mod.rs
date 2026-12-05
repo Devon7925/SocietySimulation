@@ -115,6 +115,9 @@ pub struct LifeState {
     /// Changes to the law already settled for what people did toward them (`efficacy`): the statute, whether it
     /// was a repeal, and the night it was settled (kept two nights).
     pub settled: Vec<(StatuteId, bool, i32)>,
+    /// Points of sustenance eaten in town since the counter was last cleared (by whoever reads it: a diagnostic,
+    /// what `budget::fed_from_eaten` reads fed from).
+    pub eaten: f32,
 }
 
 /// What a household's members settle among themselves without a word: who is out buying, what the house is

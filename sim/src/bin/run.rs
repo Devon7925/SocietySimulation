@@ -337,6 +337,22 @@ fn price_over_breakeven(w: &World, be: &[f32]) -> f32 {
     if bv > 0.0 { pv / bv } else { 0.0 }
 }
 
+/// The goods behind `price_over_breakeven`: the dearest against break-even among those that make up most of the
+/// value sold, with their share of it (at break-even).
+fn breakeven_goods(w: &World, be: &[f32]) -> String {
+    let mut v: Vec<(f32, f32, usize)> = Vec::new();
+    let mut tot = 0.0f32;
+    for g in 0..w.codex.goods.len() {
+        let q = w.stats.sold.get(g).copied().unwrap_or(0.0);
+        let b = be.get(g).copied().unwrap_or(0.0);
+        if q <= 0.0 || b <= 0.0 || w.codex.goods[g].class == society::codex::GoodClass::Service { continue; }
+        v.push((q * b, w.stats.price[g] / b, g));
+        tot += q * b;
+    }
+    v.sort_by(|a, b| b.0.total_cmp(&a.0));
+    v.iter().take(8).map(|(x, r, g)| format!("{} {:.2} ({:.0}%)", w.codex.goods[*g].name, r, 100.0 * x / tot.max(1e-6))).collect::<Vec<_>>().join(", ")
+}
+
 /// Experiments on the founded town, to tell the causes of a shortfall apart (each taken away by an environment
 /// variable): CF_NOREST no days of rest; CF_KIT every household holds the kit of every way of eating; CF_NOPERISH
 /// no food perishes; CF_MEALS=n the custom's meals a day.
@@ -417,11 +433,14 @@ fn calib(args: &[String]) {
     let (mut acc13, mut acc22, mut accs, mut nacc) = (0.0f32, 0.0f32, 0.0f32, 0u32);
     let mut deaths = 0u32;
     let mut spoil = [0.0f32; 6];
+    let mut eat_acc = 0.0f32;
+    let mut eat_season: Vec<(f32, f32)> = Vec::new();
     let (mut by_season, mut by_rest): (Vec<(f32, f32)>, [(f32, f32); 2]) = (Vec::new(), [(0.0, 0.0); 2]);
     let mut cpu = 0.0f64;
     let mut pdays = 0.0f64;
     for day in 1..=days {
         let n0 = w.present().len() as f64;
+        w.life.eaten = 0.0;
         let t = Instant::now();
         for _ in 0..SLOTS_PER_DAY {
             let sod = w.slot % SLOTS_PER_DAY;
@@ -435,6 +454,10 @@ fn calib(args: &[String]) {
         pdays += n0;
         deaths += w.history.last().map(|h| h.deaths).unwrap_or(0);
         if day > 7 { acc13 += fed13; acc22 += fed22; accs += sus; nacc += 1; }
+        let eaten = w.life.eaten / (n0 as f32 * w.codex.want_fall[Want::Sustenance as usize]).max(1.0);
+        if day > 7 { eat_acc += eaten; }
+        { let si = w.codex.season_on((day - 1) % DAYS_PER_YEAR).ix(); if eat_season.len() <= si { eat_season.resize(si + 1, (0.0, 0.0)); } eat_season[si].0 += eaten; eat_season[si].1 += 1.0; }
+        if std::env::var("CALIB_EAT").is_ok() { println!("EAT {day} {eaten:.3} {fed22:.3} {}", w.codex.culture.rest_days.contains(&(((day - 1) % DAYS_PER_WEEK) as u8)) as u8); }
         // fed22 of the day just lived, by its season and by whether it was a day of rest.
         { let d = (w.day() - 1) as u32; let si = w.codex.season_on(d % DAYS_PER_YEAR).ix(); let rest = w.codex.culture.rest_days.contains(&((d % DAYS_PER_WEEK) as u8)) as usize;
           if by_season.len() <= si { by_season.resize(si + 1, (0.0, 0.0)); } by_season[si].0 += fed22; by_season[si].1 += 1.0; by_rest[rest].0 += fed22; by_rest[rest].1 += 1.0; }
@@ -542,6 +565,7 @@ fn calib(args: &[String]) {
             if v.len() >= 3 && m > 0.0 { let var = v.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / v.len() as f32; cv += v.len() as f32 * var.sqrt() / m; cvn += v.len() as f32; }
         }
         let multi = w.persons.iter().filter(|p| p.present && p.jobs.len() >= 2).count();
+        if std::env::var("CALIB_PBE").is_ok() { println!("  p/be day {day} {:.2}: {}", price_over_breakeven(&w, &breakeven), breakeven_goods(&w, &breakeven)); }
         println!("{:>4} {:>5} {:>6.3} {:>6.3} {:>5.1} {:>6.2} {:>5.2} {:>5.2} {:>6.2} {:>6.2} {:>6.2} {:>5.2} {:>5.3} {:>4} {:>6.1} {:>6.3} {:>6.1} {:>5} {:>6.1}",
             day, s.population, fed13, fed22, sus, larder, ldays, bare, if pr > 0.0 { pv / pr } else { 0.0 }, pmed, if wn > 0.0 { wr / wn } else { 0.0 }, if cvn > 0.0 { cv / cvn } else { 0.0 },
             s.unemployment, multi, s.want_mean[Want::Comfort as usize], s.mean_wellbeing, s.want_mean[Want::Health as usize], deaths, cpu * 1e6 / pdays.max(1.0));
@@ -550,6 +574,9 @@ fn calib(args: &[String]) {
     println!("after the first week: fed at 13:00 {:.3}, at 22:00 {:.3}, sustenance at 13:00 {:.1}; {deaths} deaths; {:.1} us per person-day", acc13 / k, acc22 / k, accs / k, cpu * 1e6 / pdays.max(1.0));
     if spoil[5] > 0.0 { let k = spoil[5]; println!("spoiled a day after the first week (x drain): fresh food at makers {:.3}, in larders {:.3}; keeping food at makers {:.3}, in larders {:.3}; fresh food made {:.3}", spoil[0] / k, spoil[1] / k, spoil[2] / k, spoil[3] / k, spoil[4] / k); }
     let hunger0 = w.chronicle.iter().filter(|c| c.kind == "people" && c.text.ends_with("died of hunger.")).count();
+    let e = eat_acc / nacc.max(1) as f32;
+    println!("eaten a day after the first week {:.3} of the drain: the budget reads fed22 {:.3} from it; its outlook from the founding eats {:.3}, fed {:.3}", e, society::budget::fed_from_eaten(e), budget.fed.eaten, budget.fed.fed);
+    println!("  by season, eaten (budget's outlook) -> fed read from it: {}", eat_season.iter().enumerate().map(|(i, x)| { let e = x.0 / x.1.max(1.0); let o = budget.fed.seasons.get(i).map(|s| s.3).unwrap_or(0.0); format!("{} {:.2} ({:.2}) -> {:.2}", w.codex.seasons[i].name, e, o, society::budget::fed_from_eaten(e)) }).collect::<Vec<_>>().join(", "));
     let all22: f32 = by_rest.iter().map(|x| x.0).sum::<f32>() / by_rest.iter().map(|x| x.1).sum::<f32>().max(1.0);
     println!("fed22 every day {all22:.3}; work days {:.3}, rest days {:.3}; by season {}; died of hunger {hunger0}", by_rest[0].0 / by_rest[0].1.max(1.0), by_rest[1].0 / by_rest[1].1.max(1.0),
         by_season.iter().enumerate().map(|(i, x)| format!("{} {:.2}", w.codex.seasons[i].name, x.0 / x.1.max(1.0))).collect::<Vec<_>>().join(", "));
@@ -708,6 +735,7 @@ fn diag(args: &[String]) {
     let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
     let quarter = args.get(3).and_then(|s| s.parse::<f32>().ok()).map(|h| (h.fract() * 4.0).round() as u32).unwrap_or(0);
     let target = day * SLOTS_PER_DAY + hour * SLOTS_PER_HOUR + quarter;
+    { let food = food_goods(&w); counterfactuals(&mut w, &food); }
     while w.slot < target { engine::step(&mut w); }
     let food = food_goods(&w);
     println!("day {} {:02}:00; want_fall {:?}; culture rise {} work {}-{} sup {} meals {}", w.day(), w.hour() as u32, w.codex.want_fall, w.codex.culture.rise, w.codex.culture.work_from, w.codex.culture.work_to, w.codex.culture.sup, w.codex.culture.meals);
