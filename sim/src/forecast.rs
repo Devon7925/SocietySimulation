@@ -149,7 +149,10 @@ pub struct ForecastState {
 pub const RECALL_SLOTS: u32 = SLOTS_PER_DAY;
 
 /// Forecasts the townspeople may commission in one day between them (`try_request`). The player's own are not counted.
-pub const DAILY_JOB_BUDGET: u32 = 8;
+/// Each is a fork of the town run a fortnight ahead (with one more for the day's baseline), so this bounds the
+/// dearest day: four, as a morning's drafting asks for no more than two and what is left over goes to candidates'
+/// platforms, which voters read by first reckoning about as truly as by a forecast with other luck.
+pub const DAILY_JOB_BUDGET: u32 = 4;
 
 // ------------------------------------------------------------ the job API
 
@@ -197,6 +200,11 @@ pub fn try_request(w: &mut World, change: Change, due_slot: u32) -> Option<JobId
         w.forecast.requested_today += 1;
     }
     Some(request(w, change, due_slot))
+}
+
+/// Would `try_request` grant a new job now (the day's budget not yet spent, or forecasts cost no forks)?
+pub fn can_request(w: &World) -> bool {
+    w.is_fork() || !costs_forks(w) || w.forecast.budget_day != w.day() || w.forecast.requested_today < DAILY_JOB_BUDGET
 }
 
 /// As `request`, for a bill brought on the strength of a forecast lately read: the same change forecast from a

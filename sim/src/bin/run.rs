@@ -78,6 +78,7 @@ fn main() {
         Some("trend") => return trend(&args[1..]),
         Some("forkday") => return forkday(&args[1..]),
         Some("draftacc") => return draftacc(&args[1..]),
+        Some("platacc") => return platacc(&args[1..]),
         _ => {}
     }
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
@@ -1024,8 +1025,11 @@ fn forkday(args: &[String]) {
         engine::step(&mut w);
         if !real { for (id, _) in forecast::pending(&w) { forecast::deliver(&mut w, id, forecast::Forecast::default()); } }
     }
+    // (Not inlined: a profiler can count this day alone, `--toggle-collect='run::forkday::forkday_day'`.)
+    #[inline(never)]
+    fn forkday_day(w: &mut World) { engine::run_days(w, 1); }
     let c0 = cpu_ns().unwrap_or(0);
-    engine::run_days(&mut w, 1);
+    forkday_day(&mut w);
     let c1 = cpu_ns().unwrap_or(0);
     if !real { for (id, _) in forecast::pending(&w) { forecast::deliver(&mut w, id, forecast::Forecast::default()); } }
     w.settings.forecast = ForecastMode::Fork { horizon_days: 3, samples: 1 };
@@ -1097,4 +1101,73 @@ fn draftacc(args: &[String]) {
     }
     println!("{cases} drafters; the town's way introduces {}", introduced[0]);
     for (j, name) in names.iter().enumerate() { println!("  {name:<36} same choice {}/{cases} ({:.0}%), introduces {}", agree[j], 100.0 * agree[j] as f32 / cases.max(1) as f32, introduced[j + 1]); }
+}
+
+/// `platacc seed population candidates voters [council] days...`: some adults' platforms, each read by some voters
+/// by its forecast, by a forecast with other luck, and by first reckoning; how often two platforms are put in the
+/// same order by each (a voter's reading counts as in `rate_candidate`: ten times, within half again of one).
+fn platacc(args: &[String]) {
+    use society::forecast;
+    use society::gov::politics::{care_set, change_of, platform, reading};
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population, k, m) = (arg(0, 1), arg(1, 600) as u32, arg(2, 8) as usize, arg(3, 60) as usize);
+    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    if args.iter().any(|a| a == "council") { self_government(&mut w); }
+    let days: Vec<i32> = args.iter().skip(4).filter_map(|s| s.parse().ok()).collect();
+    forecast::set_hosted(&mut w, true);
+    let (mut pairs, mut same_other, mut same_first, mut same_mixed) = (0u32, 0u32, 0u32, 0u32);
+    let (mut sign_n, mut sign_other, mut sign_first) = (0u32, 0u32, 0u32);
+    for day in days {
+        while w.day() < day {
+            engine::step(&mut w);
+            for (id, _) in forecast::pending(&w) { forecast::deliver(&mut w, id, forecast::Forecast::default()); }
+        }
+        let town = w.polity.town;
+        let mut other = w.clone();
+        other.seed ^= 0x5EED_0F_07E5;
+        let n = w.persons.len() as u64;
+        let mut plats = Vec::new();
+        for i in 0..n * 4 {
+            if plats.len() >= k { break; }
+            let p = PersonId(((i * 7919 + seed + day as u64 * 31) % n) as u32);
+            if !w.persons[p.ix()].present || !w.is_adult(p) { continue; }
+            if let Some((pr, _)) = platform(&w, p, town, true, false) {
+                let c = change_of(&pr);
+                let f = forecast::now(&w, &c);
+                let g = forecast::now(&other, &c);
+                plats.push((pr, f, g));
+            }
+        }
+        let voters: Vec<PersonId> = (0..n * 4).map(|i| PersonId(((i * 104_729 + 17 + day as u64) % n) as u32)).filter(|p| w.persons[p.ix()].present && w.is_adult(*p)).take(m).collect();
+        for v in voters {
+            let mut care = care_set(&w, v);
+            care.sort_by(|a, b| b.1.total_cmp(&a.1));
+            care.truncate(4);
+            let score = |x: f32| (x * 10.0).clamp(-1.5, 1.5);
+            let rf: Vec<f32> = plats.iter().map(|(pr, f, _)| score(reading(&mut w, v, &care, pr, Some(f)))).collect();
+            let ro: Vec<f32> = plats.iter().map(|(pr, _, g)| score(reading(&mut w, v, &care, pr, Some(g)))).collect();
+            let r1: Vec<f32> = plats.iter().map(|(pr, ..)| score(reading(&mut w, v, &care, pr, None))).collect();
+            // The day's budget lets the first half be forecast; the rest are read by first reckoning.
+            let half = plats.len() / 2;
+            let rm: Vec<f32> = (0..plats.len()).map(|i| if i < half { rf[i] } else { r1[i] }).collect();
+            for i in 0..plats.len() {
+                if rf[i].abs() > 0.05 { sign_n += 1; if (ro[i] > 0.0) == (rf[i] > 0.0) { sign_other += 1; } if (r1[i] > 0.0) == (rf[i] > 0.0) { sign_first += 1; } }
+                for j in i + 1..plats.len() {
+                    if (rf[i] - rf[j]).abs() < 0.05 { continue; }
+                    pairs += 1;
+                    let o = rf[i] > rf[j];
+                    if (ro[i] > ro[j]) == o { same_other += 1; }
+                    if (r1[i] > r1[j]) == o { same_first += 1; }
+                    if (rm[i] > rm[j]) == o { same_mixed += 1; }
+                }
+            }
+        }
+        println!("day {day}: {} platforms", plats.len());
+    }
+    let pc = |a: u32, b: u32| 100.0 * a as f32 / b.max(1) as f32;
+    println!("pairs of platforms a voter tells apart by their forecasts: {pairs}");
+    println!("  same order by a forecast with other luck: {:.0}%", pc(same_other, pairs));
+    println!("  same order by first reckoning: {:.0}%", pc(same_first, pairs));
+    println!("  same order with half forecast, half by first reckoning: {:.0}%", pc(same_mixed, pairs));
+    println!("readings for or against ({sign_n}): same side with other luck {:.0}%, by first reckoning {:.0}%", pc(sign_other, sign_n), pc(sign_first, sign_n));
 }
