@@ -218,6 +218,13 @@ fn soak(args: &[String]) {
             for p in problems.iter().take(20) { println!("  {p}"); }
             std::process::exit(1);
         }
+        // Order and the law: trust, offences and punishments today, those out in protest, how far the rules that
+        // forbid anything are flouted (mean over those statutes), and changes to the law so far.
+        let forbids: Vec<f32> = w.statutes.iter().filter(|x| x.is_active() && x.clauses.iter().any(|c| matches!(c, society::statute::Clause::Conduct(k) if k.mode == society::statute::Mode::Forbid))).map(|x| x.stats.flout_rate).collect();
+        let flout = forbids.iter().sum::<f32>() / forbids.len().max(1) as f32;
+        let made = w.statutes.iter().filter(|x| x.enacted_day.is_some_and(|d| d > 0) && !x.passed_by.contains("founding")).count();
+        let struck = w.statutes.iter().filter(|x| x.repealed_day.is_some()).count();
+        println!("         civic: trust {:.3}, offences {}, punished {}, protesters {}, flout {:.3}; enacted {made}, repealed {struck}, risings {}", s.trust, s.offences, s.punished, s.protesters, flout, w.gov.unrest.risings);
     }
     println!("{days} days in {:.1} s (slowest day {slowest:.0} ms); coin {coin:.1} -> {:.1}, {:+.1} through the gates; worst unaccounted {worst:.6}", started.elapsed().as_secs_f64(), w.coin(), w.flows.net());
     let mut kinds: Vec<(String, usize)> = Vec::new();
