@@ -831,9 +831,10 @@ fn posts_of(w: &World, firm: FirmId, rota: &mut usize) -> Vec<Post> {
             left -= 1;
         }
         let (first, late, service) = shift_start(w, l.recipe);
+        let fresh = crate::economy::book::fresh_daily(w, r);
         for (s, k, _) in alloc {
             for j in 0..k {
-                let days = if service { *rota += 1; rota_mask(&w.codex, *rota) } else { work_mask(&w.codex) };
+                let days = if service || fresh { *rota += 1; rota_mask(&w.codex, *rota) } else { work_mask(&w.codex) };
                 let from = match late { Some(l) if j % 2 == 1 => l, _ => first };
                 out.push(Post { firm, skill: s, terms: Terms::Standing { days, from, slots: 32 } });
             }

@@ -256,6 +256,34 @@ pub fn standard_terms(w: &World, r: &Recipe, seasonal_until: Option<i32>) -> Ter
     if days == 0 { days = Terms::ALL_DAYS; }
     match seasonal_until { Some(until_day) => Terms::Seasonal { until_day, days, from, slots }, None => Terms::Standing { days, from, slots } }
 }
+/// What a night takes of a good made to be eaten fresh: a line making such a good works through the custom's days
+/// of rest on a rota (`rota_days`), for a shut day would leave its custom with nothing but what was bought the day
+/// before and kept a night - a tenth or more of it lost, and the larder bare by evening.
+pub const FRESH: f32 = 0.1;
+
+/// Whether a line making goods (not a venue's service) makes them to be eaten fresh (`FRESH`).
+pub fn fresh_daily(w: &World, r: &Recipe) -> bool {
+    !is_service(w, r) && r.outputs.first().is_some_and(|(g, _)| w.codex.good(*g).perish >= FRESH)
+}
+
+/// A rota: the days of the week a hand works where every day is covered - each hand off on as many days as custom
+/// rests, the days off turning with `k` (the hand's place in the rota).
+pub fn rota_days(c: &crate::codex::Codex, k: usize) -> u8 {
+    let off = c.culture.rest_days.iter().filter(|d| **d < 7).count().min(6);
+    let mut m = Terms::ALL_DAYS;
+    for j in 0..off { m &= !(1 << ((k + j * 3) % 7)); }
+    m
+}
+
+/// The same terms on other days of the week.
+pub fn on_days(t: Terms, days: u8) -> Terms {
+    match t {
+        Terms::Seasonal { until_day, from, slots, .. } => Terms::Seasonal { until_day, days, from, slots },
+        Terms::Standing { from, slots, .. } => Terms::Standing { days, from, slots },
+        Terms::Casual { .. } => t,
+    }
+}
+
 /// Hours a hand on such terms works in an average day of the week.
 pub fn hours_a_day(t: &Terms) -> f32 { t.hours_per_week() / DAYS_PER_WEEK as f32 }
 

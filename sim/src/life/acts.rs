@@ -262,7 +262,7 @@ fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<P
         if matches!(want, Want::Rest | Want::Comfort) { y *= q_home; }
         if *want == Want::Company { y *= q_company; }
         if matches!(want, Want::Diversion | Want::Company | Want::Comfort) { y *= liked; }
-        if *want == Want::Sustenance && y > 0.0 { let room = (100.0 - super::want_now(w, p, Want::Sustenance)).max(0.0); w.life.eaten += y.min(room); }
+        if *want == Want::Sustenance && y > 0.0 { let room = (100.0 - super::want_now(w, p, Want::Sustenance)).max(0.0); w.life.eaten += y.min(room); if let Some(x) = w.life.eaten_by.get_mut(practice.ix()) { *x += y.min(room); } }
         super::add_want(w, p, *want, y);
     }
     // A night's sleep mends the body, as far as the sleeper is fed.

@@ -118,6 +118,9 @@ pub struct LifeState {
     /// Points of sustenance eaten in town since the counter was last cleared (by whoever reads it: a diagnostic,
     /// what `budget::fed_from_eaten` reads fed from).
     pub eaten: f32,
+    /// The same by way of eating (practice index), kept only while a diagnostic has sized it. Not saved.
+    #[serde(skip)]
+    pub eaten_by: Vec<f32>,
 }
 
 /// What a household's members settle among themselves without a word: who is out buying, what the house is

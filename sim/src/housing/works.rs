@@ -17,6 +17,8 @@ use crate::statute::{Act, Action};
 const GIG_SLOTS: u8 = 32;
 /// Gigs a site or a repair posts in a day at most (a crew).
 const CREW: usize = 6;
+/// The fewest hours a gig is posted for.
+const MIN_STINT: f32 = 1.0;
 
 /// The coin an hour of the builder's craft is going for: the median wage in that craft, or the town's.
 fn builder_wage(w: &World, skill: SkillId) -> f32 {
@@ -99,7 +101,10 @@ fn post_hours(w: &mut World, payer: Owner, place: PlaceId, parcel: ParcelId, bui
     let mut left = hours;
     let mut purse = w.purse(payer);
     while left > 0.05 && out.len() < CREW {
-        let h = left.min(per);
+        // (The last of a site's hours is still a stint worth walking to: an hour at least, paid as such - a
+        // quarter-hour's pay is no one's errand, and the site would stand a few minutes short of done for ever. Not
+        // so a repair, which is let by the wear it makes good, a little at a time.)
+        let h = if building.is_none() { left.min(per).max(MIN_STINT.min(per)) } else { left.min(per) };
         let pay = h * wage;
         if purse < pay { break; }
         purse -= pay;

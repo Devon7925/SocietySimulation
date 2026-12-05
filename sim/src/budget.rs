@@ -28,18 +28,25 @@ pub struct SeasonFood {
     pub land_bound: f32,
     /// Share of the drain met on the season's days with ideal keeping (the store below), its days' mean.
     pub stored: f32,
+    /// Points a day with every seasonal crop kept at the source to yield evenly (as the makers carry their making
+    /// through its lean stretches: `economy::manage::carry_rate`), eaten by the season's ways; and of those, the
+    /// points of fresh food (perishing a tenth a night or more), by its perishing: (perish, points).
+    pub steady: f32,
+    pub steady_fresh: Vec<(f32, f32)>,
 }
 
 /// What the town can be expected to eat, and so how many go to bed fed (`fed_from_eaten`), season by season:
-/// the food made at full use with ideal keeping, less what spoils between the making and the eating of what
-/// does not keep (fresh food made on working days is partly eaten the next morning, and the days of rest are
-/// eaten from what was laid in), less what is made only as far as the lines are manned.
+/// the food made at full use (as far as the lines are manned) with every seasonal crop kept at its source and let
+/// go evenly through the year, as its makers carry it (`SeasonFood::steady`); less what spoils between the making
+/// and the eating of fresh food (made every day on a rota, eaten half that day and half the next morning); and
+/// of what is left, what reaches the hungry (`EAT_REACH`).
 #[derive(Clone, Debug, Default)]
 pub struct FedOutlook {
     /// Nights the fresh food eaten has been kept, on the mean day; and the share of it lost so.
     pub nights_kept: f32,
     pub fresh_lost: f32,
-    /// By season: (name, made with ideal keeping x drain, lost to spoiling x drain, eaten x drain, fed at 22:00).
+    /// By season: (name, made with keeping at the source x drain, lost to spoiling x drain, eaten x drain, fed at
+    /// 22:00).
     pub seasons: Vec<(String, f32, f32, f32, f32)>,
     pub eaten: f32,
     pub fed: f32,
@@ -51,8 +58,8 @@ pub struct FedOutlook {
 /// whole drain still has some hungry at night, and one eating six tenths of it has half. Measured over calibration
 /// runs (seeds 1, 4, 7 at 600 people, days 8 to 56; a day's reading within 0.05, a run's mean within 0.02):
 /// fed = Phi((eaten - FED_MID) / FED_SPREAD).
-pub const FED_MID: f32 = 0.61;
-pub const FED_SPREAD: f32 = 0.34;
+pub const FED_MID: f32 = 0.60;
+pub const FED_SPREAD: f32 = 0.30;
 pub fn fed_from_eaten(eaten: f32) -> f32 { 0.5 * (1.0 + erf((eaten - FED_MID) / (FED_SPREAD * std::f32::consts::SQRT_2))) }
 
 /// The error function (Abramowitz and Stegun 7.1.26, within 1.5e-7).
@@ -285,7 +292,7 @@ fn food_budget(w: &World, food: &[bool], drain: f32, rg: &Regime) -> Food {
         let points = eat(w, &mut have, &order, f32::INFINITY, &mut by_s);
         let keeps: f32 = by_s.iter().enumerate().filter(|(g, _)| c.goods[*g].perish < 0.1).map(|(_, x)| x).sum();
         for g in 0..n { by[g] += by_s[g] * sd.days as f32 / DAYS_PER_YEAR as f32; }
-        out.seasons.push(SeasonFood { name: sd.name.clone(), days: sd.days, points, keeps, land_bound, stored: 0.0 });
+        out.seasons.push(SeasonFood { name: sd.name.clone(), days: sd.days, points, keeps, land_bound, stored: 0.0, ..Default::default() });
         left_by_season.push((left, order));
     }
     let mut foods: Vec<(String, f32, f32)> = by.iter().enumerate().filter(|(_, x)| **x > 0.0).map(|(g, x)| (c.goods[g].name.clone(), *x, c.goods[g].perish)).collect();
@@ -323,35 +330,52 @@ fn food_budget(w: &World, food: &[bool], drain: f32, rg: &Regime) -> Food {
     let mut order = eating(w, KEPT);
     let price = |pi: usize| c.practices[pi].inputs.iter().map(|(g, q)| q * c.good(*g).base_price.max(1e-3)).sum::<f32>().max(1e-3);
     order.sort_by(|a, b| (b.1 / price(b.0)).total_cmp(&(a.1 / price(a.0))));
-    let mut have = left;
+    let mut have = left.clone();
     let mut sink = vec![0.0f32; n];
     out.kept = eat(w, &mut have, &order, f32::INFINITY, &mut sink);
+    for (s, sf) in out.seasons.iter_mut().enumerate() {
+        let mut order = eating(w, s);
+        order.sort_by(|a, b| (b.1 / price(b.0)).total_cmp(&(a.1 / price(a.0))));
+        let mut have = left.clone();
+        let mut by = vec![0.0f32; n];
+        sf.steady = eat(w, &mut have, &order, f32::INFINITY, &mut by);
+        sf.steady_fresh = by.iter().enumerate().filter(|(g, x)| **x > 0.0 && c.goods[*g].perish >= crate::economy::book::FRESH).map(|(g, x)| (c.goods[g].perish.clamp(0.0, 1.0), *x)).collect();
+    }
     out.store_peak = peak;
     out
 }
 
-/// See `FedOutlook`. `rest` days of rest a week.
-fn fed_outlook(w: &World, food: &Food, rest: f32) -> FedOutlook {
-    let c = &w.codex;
+/// How much of the food to be had reaches the hungry: a town with as much as it drains still eats under its
+/// drain (what is made is not always where the hungry are when they are hungry, nor bought by those short of it),
+/// and one with plenty over eats near all of it. eaten = had / (1 + had^EAT_REACH)^(1 / EAT_REACH), in shares of
+/// the drain. Measured over calibration runs (seeds 1 and 7 at 600 people, days 8 to 56). Where a town eats
+/// well under it, its food is going other ways than the most filling (seed 4 then eats near half its staple
+/// grain raw or boiled at home, at a third or less of what its kitchens would make of it).
+pub const EAT_REACH: f32 = 5.0;
+pub fn eaten_from_had(had: f32) -> f32 { let h = had.max(0.0); h / (1.0 + h.powf(EAT_REACH)).powf(1.0 / EAT_REACH) }
+
+/// See `FedOutlook`. `drain`: points of sustenance the town drains a day.
+fn fed_outlook(food: &Food, drain: f32) -> FedOutlook {
     let mut out = FedOutlook::default();
-    // Fresh food (perishing a tenth a night or more) made on a working day is about half eaten that day and half
-    // the next morning; a day of rest is eaten from what was laid in the day before (a night), and the second of
-    // two together from two nights before.
-    let mut run = 0.0f32;
-    let mut extra = 0.0f32;
-    for d in 0..DAYS_PER_WEEK as u8 { if c.culture.rest_days.contains(&d) { run += 1.0; extra += run; } else { run = 0.0; } }
-    let work = DAYS_PER_WEEK as f32 - rest;
-    out.nights_kept = (work * 0.5 + extra) / DAYS_PER_WEEK as f32;
+    let d = drain.max(1e-3);
+    // Fresh food (perishing a tenth a night or more) is made every day, the custom's days of rest too (its lines
+    // work on a rota: `economy::book::fresh_daily`), and is about half eaten the day it is made and half the next
+    // morning.
+    out.nights_kept = 0.5;
     let (mut pts, mut lost) = (0.0f32, 0.0f32);
-    for (_, x, perish) in &food.foods { if *perish >= 0.1 { lost += x * (1.0 - (1.0 - perish.clamp(0.0, 1.0)).powf(out.nights_kept)); } pts += x; }
+    for sf in &food.seasons {
+        let l: f32 = sf.steady_fresh.iter().map(|(p, x)| x * (1.0 - (1.0 - p).powf(out.nights_kept))).sum();
+        pts += sf.steady_fresh.iter().map(|(_, x)| x).sum::<f32>() * sf.days as f32;
+        lost += l * sf.days as f32;
+    }
     out.fresh_lost = if pts > 0.0 { lost / pts } else { 0.0 };
     let (mut eaten, mut fed, mut days) = (0.0f32, 0.0f32, 0.0f32);
     for sf in &food.seasons {
-        let fresh = if sf.points > 0.0 { (1.0 - sf.keeps / sf.points).clamp(0.0, 1.0) } else { 0.0 };
-        let loss = (sf.stored * fresh * out.fresh_lost).min(sf.stored);
-        let e = sf.stored - loss;
+        let made = sf.steady / d;
+        let loss = (sf.steady_fresh.iter().map(|(p, x)| x * (1.0 - (1.0 - p).powf(out.nights_kept))).sum::<f32>() / d).min(made);
+        let e = eaten_from_had(made - loss);
         let f = fed_from_eaten(e);
-        out.seasons.push((sf.name.clone(), sf.stored, loss, e, f));
+        out.seasons.push((sf.name.clone(), made, loss, e, f));
         eaten += e * sf.days as f32;
         fed += f * sf.days as f32;
         days += sf.days as f32;
@@ -415,7 +439,7 @@ pub fn reckon(w: &World) -> Budget {
     out.founded = food_budget(w, &food, out.drain, &Regime { stock: true, staff: Vec::new() });
     out.staffed = food_budget(w, &food, out.drain, &Regime { stock: true, staff });
     out.sustained = food_budget(w, &food, out.drain, &Regime { stock: false, staff: Vec::new() });
-    out.fed = fed_outlook(w, &out.staffed, 7.0 - work_days);
+    out.fed = fed_outlook(&out.staffed, out.drain);
 
     // Coin.
     out.base_wage = c.base_wage;
@@ -497,7 +521,7 @@ impl std::fmt::Display for Budget {
         }
         if self.free_eating > 0.0 { writeln!(f, "  (a way of eating taking nothing gives {:.1} points)", self.free_eating)?; }
         let o = &self.fed;
-        writeln!(f, "FED at 22:00, manned as far as the qualified go, with ideal keeping, fresh food kept {:.2} nights on the mean day (losing {:.0}% of it): eaten {:.2}x, fed {:.2}", o.nights_kept, 100.0 * o.fresh_lost, o.eaten, o.fed)?;
+        writeln!(f, "FED at 22:00, manned as far as the qualified go, each crop kept at its source and let go evenly, fresh food kept {:.2} nights on the mean day (losing {:.0}% of it): eaten {:.2}x, fed {:.2}", o.nights_kept, 100.0 * o.fresh_lost, o.eaten, o.fed)?;
         for (n, made, lost, e, fd) in &o.seasons { writeln!(f, "  {:<12} made {:.2}x, spoiled {:.2}x, eaten {:.2}x: fed {:.2}", n, made, lost, e, fd)?; }
         writeln!(f, "LABOUR (hours a day): lines at full use {:.0}, offices {:.0}; adults offer {:.0} ({:.1} h each); engaged at founding {}", self.firm_hours, self.office_hours, self.adult_hours, self.day_hours, self.engaged)?;
         writeln!(f, "  idle with every line and office manned through the day: {:.2} of the adults; a later half-day shift at every station making goods would take {} more (or {:.2} of the adults besides a day's work)",

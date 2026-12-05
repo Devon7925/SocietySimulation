@@ -51,12 +51,20 @@ fn weigh(w: &World, p: PersonId, firm: FirmId, good: GoodId, from: PlaceId) -> O
     // its day's release is passed over for one that has not.)
     if !service && on_offer(f, good) <= 1e-3 { return None; }
     if service && f.staff.is_empty() { return None; }
+    // Nor to one whose hands all have the day off (the custom's day of rest): everyone knows which shops keep it.
+    if !service && !opens_today(w, f) { return None; }
     let site = counter(w, f, good)?;
     let place = w.buildings[site.ix()].place;
     let walk = w.travel_slots(from, place) as f32;
     // A slot's walk each way costs a little of the day: a twentieth of the price per slot, plus a token.
     let cost = (price.max(0.0) + 0.002 * w.codex.base_wage) * (1.0 + 0.05 * walk) / liking(w, p, firm, good);
     Some((cost, Offer { firm, place, price }))
+}
+
+/// Whether anyone at a firm works today (a counter with nobody behind it all day does not open).
+fn opens_today(w: &World, f: &Firm) -> bool {
+    let day = w.day();
+    f.staff.iter().any(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == f.id && e.terms.works_on(day)))
 }
 
 /// The sellers a person would go to for a good, best first: those their household knows, and now and then one
@@ -209,8 +217,9 @@ pub fn buy(w: &mut World, buyer: PersonId, firm: FirmId, good: GoodId, qty: f32,
     let Some(site) = counter(w, f, good) else { return 0.0 };
     let place = w.buildings[site.ix()].place;
     let have = on_offer(f, good);
-    // What the counter saw: someone wanting so much.
-    let short = (qty - have).max(0.0);
+    // What the counter saw: someone wanting so much - and turned away short of it only as far as they could have
+    // paid for it (what a purse would not run to is not custom the shelf lost).
+    let short = (qty.min(if posted > 0.0 { w.households.get(h.ix()).map_or(0.0, |x| x.money) / posted } else { qty }) - have).max(0.0);
     {
         let b = w.firms[firm.ix()].ext.good(good);
         b.asked_today += if posted <= max_price { qty } else { 0.0 };
@@ -313,7 +322,10 @@ pub fn procure(w: &mut World, buyer: Owner, good: GoodId, qty: f32, max_price: f
     let pool = w.econ.sellers.get(good.ix()).cloned().unwrap_or_default();
     if !pool.is_empty() {
         let salt = match buyer { Owner::Firm(f) => f.0 as u64, Owner::Household(h) => h.0 as u64 + (1 << 20), Owner::State(j) => j.0 as u64 + (1 << 21), Owner::None => 0 };
-        let tries = if cand.is_empty() { 3 } else { 1 };
+        // A firm buying for its work asks round more widely than a shopper: what it needs a day may be many
+        // sellers' worth (a kitchen's grain from a score of small farms, each letting go a little of its store).
+        let wide = matches!(buyer, Owner::Firm(_)) as u64 * 4;
+        let tries = if cand.is_empty() { 3 } else { 1 } + wide;
         for k in 0..tries {
             let pick = pool[(hash01(salt, w.day() as u64 + k, good.0 as u64) * pool.len() as f32) as usize % pool.len()];
             if !cand.contains(&pick) && Owner::Firm(pick) != buyer { cand.push(pick); }
@@ -371,7 +383,20 @@ pub fn procure(w: &mut World, buyer: Owner, good: GoodId, qty: f32, max_price: f
             }
         }
     }
-    if let (Some(s), true) = (short_at, got < qty - 1e-4) { w.firms[s.ix()].ext.good(good).lost_today += qty - got; }
+    // (A firm buys for its work many times a day: what it went short of is laid once a day, as for a shopper -
+    // the same want asked again at the next batch is not more custom lost.)
+    // (And only as far as the buyer could have paid for it at that seller's price.)
+    if let (Some(s), true) = (short_at, got < qty - 1e-4) {
+        let at = w.firms[s.ix()].price_of(good).unwrap_or(0.0);
+        let lost = (qty - got).min(if at > 0.0 { w.purse(buyer) / at } else { qty - got });
+        if lost > 1e-4 {
+            match buyer {
+                Owner::Firm(b) => turned_away(w, s, good, b.0 | 1 << 30, lost),
+                Owner::Household(h) => turned_away(w, s, good, h.0, lost),
+                _ => w.firms[s.ix()].ext.good(good).lost_today += lost,
+            }
+        }
+    }
     if got < qty - 1e-4 && super::traders_in(w) {
         let (q, c) = super::trade::import(w, buyer, good, qty - got, max_price, into);
         got += q;
