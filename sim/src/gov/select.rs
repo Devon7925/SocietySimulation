@@ -1242,9 +1242,11 @@ fn heir_eligible(w: &World, seat: SeatRef, c: PersonId) -> bool {
 }
 
 /// Who acts for a child heir: their nearest grown kin, or the holder of the office the rule names.
-fn regent_for(w: &World, rule: &str, heir: PersonId, seat: SeatRef) -> Option<PersonId> {
+/// `left`: the holder whose leaving opened the succession (an abdicated or deposed monarch does not rule on as
+/// regent).
+fn regent_for(w: &World, rule: &str, heir: PersonId, seat: SeatRef, left: Option<PersonId>) -> Option<PersonId> {
     // (A regent already in the seat may go on as regent.)
-    let grown = |c: &PersonId| adult_here(w, *c);
+    let grown = |c: &PersonId| adult_here(w, *c) && Some(*c) != left;
     if rule.eq_ignore_ascii_case("kin") {
         let h = w.person(heir);
         let parents: Vec<PersonId> = [h.mother, h.father].into_iter().flatten().collect();
@@ -1277,7 +1279,8 @@ fn succeed(w: &mut World, o: OfficeId, prev: Option<Actor>) -> Fill {
         install(w, seat, 0, None, h, if waited == Some(h) { "on coming of age" } else { "by inheritance" });
         return Fill::Done;
     }
-    let Some(r) = regent_for(w, &rule, h, seat) else { return Fill::Nobody };
+    let left = match (waited, prev) { (None, Some(Actor::Person(p))) => Some(p), _ => None };
+    let Some(r) = regent_for(w, &rule, h, seat, left) else { return Fill::Nobody };
     w.gov.regencies.push((o, h));
     let child = w.person(h).full_name();
     install(w, seat, 0, None, r, &format!("as regent for {child}, the heir"));
