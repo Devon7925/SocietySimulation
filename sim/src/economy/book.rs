@@ -36,6 +36,9 @@ pub struct GoodBook {
     /// What a unit costs it to make, as it last reckoned (over the year's seasons), and units made a day (slow).
     pub cost: f32,
     pub made: f32,
+    /// What the units it holds cost to make, on the mean (each day's making mixed in at that day's reckoning): a
+    /// store's cost is what it cost when it was made, not what making more would cost now.
+    pub held_cost: f32,
     /// What it asked today, units made today, units sent out with the traders since yesterday.
     pub posted: f32,
     pub made_today: f32,
@@ -122,12 +125,14 @@ pub fn hash01(a: u64, b: u64, c: u64) -> f32 {
 /// The day's trial: +1 on days the price (or wage) is set a step above its base, -1 below. Day by day in turn,
 /// so that over a fortnight each weekday is tried once each way (custom has its weekly round).
 pub fn trial(day: i32, salt: u32) -> f32 { if (day + salt as i32).rem_euclid(2) == 0 { 1.0 } else { -1.0 } }
-/// The day's trial of a price: a week a step above its base and a week below (each weekday once each way in a
-/// fortnight), the dearer week first in one fortnight and second in the next, so that a price still on the move
-/// does not always tell the same way. Not day by day: a household with a few days' food in hand buys on the cheaper day, and custom that
-/// only moves between days says nothing of what a lasting price would bring - read day by day it passes for custom
-/// that flees the dearer asking. The first days of each week, while households run down or make up what they hold,
-/// are not counted (`price_trial_counts`).
+/// The day's trial of a price: a week a step above its base and a week below (each weekday tried each way), read
+/// when the fortnight closes - the dearer week first in one fortnight and second in the next, so that custom
+/// growing or waning over the weeks (as a price still on the move, or a town filling, would make it) tells one way
+/// in one reading and the other way in the next, and the first two readings together (`manage::price`) are clear of
+/// it. Not day by day: a household with a few days' food in hand buys on the cheaper day, and custom that only
+/// moves between days says nothing of what a lasting price would bring - read day by day it passes for custom that
+/// flees the dearer asking. The first days of each week, while households run down or make up what they hold, are
+/// not counted (`price_trial_counts`).
 pub fn price_trial(day: i32, salt: u32) -> f32 { let k = (day + salt as i32).rem_euclid(28); if !(7..21).contains(&k) { 1.0 } else { -1.0 } }
 /// Whether the day's custom counts toward the price trial: past the first two days of the trial's week.
 pub fn price_trial_counts(day: i32, salt: u32) -> bool { (day + salt as i32).rem_euclid(7) >= 2 }
