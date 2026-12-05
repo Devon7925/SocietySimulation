@@ -258,6 +258,9 @@ Every clause is an object with `"type"`. ACT, PERSON etc. name the scope a field
 ### transfer - a payment from the treasury
 `{"type":"transfer","label":(""),"amount":Expr PERSON,"period":("day")|"week"|"year"|"once","who":("true") PERSON,"shortfall":("prorate")|"arrears"}` - coins to each person matching `who`; a child's goes to the head of their household. When the treasury is short (after its own servants are paid) everyone gets the same share of what they are owed; `shortfall` says what becomes of the rest: "prorate", it is not owed; "arrears", it is owed and paid with later payments as funds allow while the statute stands.
 
+### borrow - the treasury issues notes
+`{"type":"borrow","label":(""),"limit":N,"rate":N,"term_weeks":(10),"lenders":(["residents","firms","banks"]) of "residents"|"firms"|"banks"|"jurisdictions","compulsory":(false),"on_shortfall":(true),"amount":(0),"period":("once"),"service":("first")|"last","on_default":("arrears")|"reschedule"|"partial"}` - the treasury may owe up to `limit` coins at once under it. It borrows when it cannot pay what falls due (`on_shortfall`, a week's worth at a time), and besides raises `amount` every `period` ("once": when enacted). `rate` is the most interest a day it may pay on what it owes: those who may lend each decide whether to, and at what rate, by their patience, their taste for risk, their trust in the government and what they can see of the treasury's record and debts (a treasury that has failed its lenders, or owes much against what it takes in, must offer more); it takes the cheapest offers. `compulsory`: a forced loan - all who may lend must, each in proportion to what they have beyond their needs, at exactly `rate`. Each note is repaid with its interest in equal weekly parts over `term_weeks`, paid before the treasury's other outlays (`service` "first") or from what is left after them ("last"). If it cannot pay what falls due: "arrears", the rest stays owed with interest and falls due again; "reschedule", the note is spread afresh over its full term; "partial", the rest is written off and the lenders lose it. Every failure costs the lenders' trust and raises what later lenders ask. A debt outlives the statute that raised it: repealing it stops new borrowing, not repayment.
+
 ### subsidy - the treasury pays part of a price
 `{"type":"subsidy","label":(""),"target":...,"skill":(""),"fraction":("1") PERSON,"who":("true") PERSON}` - `target`: a good's name, or `rent`, `interest`, or `wage` (paid to the employer of matching workers; `skill` a craft, "" = any).
 
@@ -475,6 +478,10 @@ pub fn manual_examples(w: &World) -> Vec<Example> {
         r#"{"type":"right","name":"no confiscatory tax","protects":{"kind":"levy_cap","base":"income","max_rate":"0.5"}}"#.to_string(),
         r#"{"type":"court","mode":"jury","size":5,"review":true}"#.to_string(),
         format!(r#"{{"type":"competence","of":{},"matters":[{{"clause":"zone"}},{{"clause":"levy","about":"land_value"}},{{"clause":"conduct"}}]}}"#, q(&format!("districts of {}", p.town))),
+    ], "");
+    ex("borrow", "Public loans to tide the treasury over a shortfall, and a forced loan from the banks".into(), "The Loans Act", &[
+        r#"{"type":"borrow","label":"Treasury notes","limit":2000,"rate":0.004,"term_weeks":10}"#.to_string(),
+        r#"{"type":"borrow","label":"Forced loan","limit":500,"rate":0.001,"lenders":["banks"],"compulsory":true,"service":"last","on_default":"reschedule"}"#.to_string(),
     ], "");
     ex("mint", "200 new coins struck once".into(), "The Coinage", &[r#"{"type":"mint","amount":200}"#.to_string()], "");
     ex("declaration", "A motto".into(), "The Motto", &[r#"{"type":"declaration","text":"The town honours its founders."}"#.to_string()], "");

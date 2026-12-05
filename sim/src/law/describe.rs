@@ -24,6 +24,8 @@ fn clock(hour: f32) -> String {
     format!("{:02}:{:02}", slots / SLOTS_PER_HOUR, (slots % SLOTS_PER_HOUR) * SLOT_MINUTES)
 }
 fn plural(n: u32, one: &str, many: &str) -> String { if n == 1 { format!("1 {one}") } else { format!("{n} {many}") } }
+/// A daily rate as a percentage, to two places where it is small.
+fn round_pct(x: f32) -> String { let v = x * 100.0; if v >= 10.0 { format!("{}", v.round()) } else { format!("{}", (v * 100.0).round() / 100.0) } }
 fn pct(x: f32) -> String { format!("{}%", (x * 100.0).round() as i64) }
 fn capital(s: &str) -> String { let mut ch = s.chars(); match ch.next() { Some(c) => c.to_uppercase().collect::<String>() + ch.as_str(), None => String::new() } }
 
@@ -554,6 +556,28 @@ fn clause(d: &Words, c: &Clause) -> String {
                 Protection::Franchise { who: x } => format!("{} may not be denied the vote", those(x)),
             };
             format!("Declares the right \"{}\" in {jur} and beneath it: {what}. Statutes that offend it are refused, and a court that may review can strike those already in force.", r.name.trim())
+        }
+        Clause::Borrow(b) => {
+            let who: Vec<&str> = b.lenders.iter().map(|l| match l { Lender::Residents => "households living here", Lender::Firms => "businesses", Lender::Banks => "banks", Lender::Jurisdictions => "other treasuries" }).collect();
+            let from = if who.is_empty() { "nobody".to_string() } else { who.join(", ") };
+            let ask = if b.compulsory {
+                format!("A forced loan: {from} must lend, each in proportion to what they have beyond their needs, at {}% a day", round_pct(b.rate))
+            } else {
+                format!("It takes the cheapest offers of {from} who choose to lend, at no more than {}% a day", round_pct(b.rate))
+            };
+            let when = match (b.on_shortfall, b.amount > 0.0) {
+                (true, true) => format!("when it cannot pay what falls due, and besides {} {}", coins(b.amount), every(b.period)),
+                (true, false) => "when it cannot pay what falls due (a week's worth at a time)".to_string(),
+                (false, true) => format!("{} {}", coins(b.amount), every(b.period)),
+                (false, false) => "never (nothing says when)".to_string(),
+            };
+            let order = match b.service { DebtService::First => "before its other outlays", DebtService::Last => "from what is left after its other outlays" };
+            let default = match b.on_default {
+                DebtDefault::Arrears => "what it cannot pay stays owed, with interest, and falls due again with the next payment",
+                DebtDefault::Reschedule => "the rest of the note is spread afresh over its full term",
+                DebtDefault::Partial => "what it cannot pay is written off, and the lenders lose it",
+            };
+            format!("The treasury of {jur} may borrow up to {} owed at once, {when}. {ask}; each note is repaid with its interest in equal weekly parts over {} weeks, {order}. If it cannot pay what falls due, {default}.", coins(b.limit), b.term_weeks)
         }
         Clause::Reserve(r) => {
             let n = w.econ.banks.iter().filter(|b| w.firms.get(b.ix()).is_some_and(|f| f.open) && super::ctx::binds_at(w, d.jid, super::ctx::firm_place(w, **b)) && crate::scope::firm_bool(w, &r.who, **b, false)).count();

@@ -860,7 +860,11 @@ fn disburse_with_arrears(w: &mut World, dues: Vec<(Ref, PersonId, f32)>, fresh: 
     for jur in jurs {
         let total: f32 = dues.iter().filter(|(r, _, _)| r.jur == jur).map(|(_, _, a)| *a).sum();
         if total <= 0.0 { continue; }
-        let free = w.purse(Owner::State(jur)) - crate::public::agencies_due(w, jur);
+        let mut free = w.purse(Owner::State(jur)) - crate::public::agencies_due(w, jur);
+        // Short: borrow a week's worth of the gap where the law allows (`Clause::Borrow`).
+        if free < total && super::debt::raise(w, jur, (total - free.max(0.0)) * DAYS_PER_WEEK as f32) > 0.0 {
+            free = w.purse(Owner::State(jur)) - crate::public::agencies_due(w, jur);
+        }
         let scale = (free.max(0.0) / total).min(1.0);
         let short = scale < 0.98;
         for (i, (r, p, amount)) in dues.iter().enumerate().filter(|(_, (r, _, _))| r.jur == jur) {
@@ -909,9 +913,11 @@ fn disburse_with_arrears(w: &mut World, dues: Vec<(Ref, PersonId, f32)>, fresh: 
     for (sid, owed, paid) in books {
         // What goes unpaid in arrears is paid later: its record is what of all it has owed so far is still unpaid.
         let in_arrears = w.statute(sid).is_some_and(|s| s.clauses.iter().any(|c| matches!(c, Clause::Transfer(t) if t.shortfall == Shortfall::Arrears && t.period != Period::Once)));
+        let days = w.statute(sid).and_then(|s| s.clauses.iter().find_map(|c| match c { Clause::Transfer(t) if t.period != Period::Once => Some(t.period), _ => None })).map(|p| match p { Period::Week => DAYS_PER_WEEK as f32, Period::Year => DAYS_PER_YEAR as f32, _ => 1.0 });
         if let Some(s) = w.statute_mut(sid) {
             s.stats.owed += owed;
             s.stats.transfers_paid += paid;
+            if let Some(d) = days { s.stats.owed_day += UNPAID_SMOOTH * (owed / d - s.stats.owed_day); }
             if in_arrears {
                 if s.stats.owed > 0.0 { s.stats.unpaid = (1.0 - s.stats.transfers_paid / s.stats.owed).clamp(0.0, 1.0); }
             } else if owed > 0.0 { s.stats.unpaid += UNPAID_SMOOTH * ((1.0 - paid / owed).clamp(0.0, 1.0) - s.stats.unpaid); }

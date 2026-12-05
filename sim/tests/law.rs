@@ -212,6 +212,7 @@ fn every_kind(w: &World, t: &Town) -> Vec<Statute> {
         ("competence", format!(r#"{{"type":"competence","of":{},"matters":[{{"clause":"zone"}},{{"clause":"levy","about":"land_value"}},{{"clause":"conduct"}}]}}"#, q(&format!("districts of {town}")))),
         ("right", r#"{"type":"right","name":"assembly","protects":{"kind":"conduct","action":"protest"}}"#.into()),
         ("reserve", r#"{"type":"reserve","ratio":"0.25","who":"is_bank"}"#.into()),
+        ("borrow", r#"{"type":"borrow","limit":300,"rate":0.01,"amount":50,"period":"once"}"#.into()),
         ("repeal", "REPEAL".into()),
         ("abolish", r#"{"type":"abolish","name":"Reeve"}"#.into()),
     ];
@@ -1334,5 +1335,186 @@ fn an_agency_enacted_again_is_updated_not_duplicated() {
     let same: Vec<_> = w.polity.agencies.iter().filter(|x| !x.dissolved && x.def.name == "Night Watch").collect();
     assert_eq!(same.len(), 1, "the charter still founds it");
     assert_eq!(same[0].def.staff, 4, "as the charter writes it");
+    sound(&w);
+}
+
+
+// ------------------------------------------------------------------ public borrowing
+
+#[test]
+fn a_borrowing_clause_goes_round_as_json_and_says_its_terms() {
+    let (w, _, _) = tiny_town();
+    let s = parse(r#"{"title":"Loans","clauses":[{"type":"borrow","label":"notes","limit":800,"rate":0.004,"term_weeks":6,"lenders":["banks","jurisdictions"],"compulsory":true,"on_shortfall":false,"amount":100,"period":"week","service":"last","on_default":"reschedule"}]}"#);
+    valid(&w, &s);
+    let back: Statute = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    match (&s.clauses[0], &back.clauses[0]) { (Clause::Borrow(a), Clause::Borrow(b)) => assert_eq!(a, b), _ => panic!("not a borrowing") }
+    // Left out, the terms are the usual ones: on a shortfall, from residents, firms and banks, paid first, in arrears.
+    let Clause::Borrow(d) = clause(r#"{"type":"borrow","limit":100,"rate":0.01}"#) else { panic!() };
+    assert!(d.on_shortfall && !d.compulsory && d.term_weeks == 10.0 && d.lenders == vec![Lender::Residents, Lender::Firms, Lender::Banks] && d.service == DebtService::First && d.on_default == DebtDefault::Arrears);
+    let text = law::describe(&w, &s).concat();
+    for word in ["800", "forced loan", "6 weeks", "after its other outlays", "spread afresh"] { assert!(text.contains(word), "{word}: {text}"); }
+    assert!(!law::validate(&w, &statute("Bad", &[r#"{"type":"borrow","limit":100,"rate":0.5}"#])).is_empty(), "a rate of half the debt a day is refused");
+}
+
+/// A town whose treasury holds only what its own servants are owed, with a dole it cannot pay, a lender with coin
+/// to spare who would lend on almost any terms, and a law that lets it borrow.
+fn borrowing_town(on_default: &str) -> (World, Tiny, StatuteId, StatuteId) { borrowing_town_for(on_default, 2) }
+fn borrowing_town_for(on_default: &str, weeks: u32) -> (World, Tiny, StatuteId, StatuteId) {
+    let (mut w, t, _) = tiny_town();
+    let id = enact_valid(&mut w, statute("Dole", &[r#"{"type":"transfer","amount":"20","period":"day"}"#]));
+    fund(&mut w, 0.0, 0.0);
+    let h = w.person(t.owner).household;
+    w.mint(Owner::Household(h), 50_000.0, Door::Mint);
+    let x = w.person_mut(t.owner);
+    x.prefs[Pref::Patience] = 1.0;
+    x.prefs[Pref::Risk] = 1.0;
+    x.trust = 1.0;
+    let loans = enact_valid(&mut w, statute("Loans", &[&format!(r#"{{"type":"borrow","limit":5000,"rate":0.05,"term_weeks":{weeks},"lenders":["residents"],"on_default":{}}}"#, q(on_default))]));
+    (w, t, id, loans)
+}
+
+#[test]
+fn a_treasury_short_of_its_dues_borrows_from_willing_lenders_and_repays_them_with_interest() {
+    let (mut w, t, dole, _) = borrowing_town("arrears");
+    let h = w.person(t.owner).household;
+    let coin = |w: &World| w.households.iter().map(|h| h.money).sum::<f32>() + w.polity.jurisdictions.iter().map(|j| j.treasury).sum::<f32>() + w.firms.iter().map(|f| f.cash).sum::<f32>();
+    let before = coin(&w);
+    law::start_of_day(&mut w);
+    let st = w.statute(dole).unwrap().stats.clone();
+    assert!(st.owed > 0.0 && near(st.paid_out, st.owed), "the dole is paid in full with borrowed coin: {} of {}", st.paid_out, st.owed);
+    let debt = law::public_debt(&w, TOWN);
+    assert!(debt > st.owed, "a week's worth is borrowed: {debt}");
+    let note = w.polity.jur(TOWN).debts[0];
+    let loan = w.loans[note.loan.ix()].clone();
+    assert!(loan.lender == Owner::Household(h) && loan.borrower == Owner::State(TOWN) && loan.rate > 0.0 && loan.rate <= 0.05, "{loan:?}");
+    assert!(w.households[h.ix()].loans.contains(&note.loan), "the lender holds the note");
+    assert!(near(coin(&w), before), "no coin made or lost");
+    // Funds come in; over the term the notes are paid off with their interest.
+    w.mint(Owner::State(TOWN), 100_000.0, Door::Mint);
+    let lent = loan.principal;
+    let had = w.households[h.ix()].money + w.person(t.owner).income.transfer;
+    for _ in 0..(3 * DAYS_PER_WEEK) {
+        w.slot += SLOTS_PER_DAY;
+        law::start_of_day(&mut w);
+        society::economy::bank::accrue(&mut w);
+    }
+    assert!(w.loans[note.loan.ix()].closed, "repaid: {:?}", w.loans[note.loan.ix()]);
+    assert_eq!(law::public_debt(&w, TOWN), 0.0);
+    assert!(w.polity.jur(TOWN).debts.is_empty());
+    let got = w.households[h.ix()].money + w.person(t.owner).income.transfer - had;
+    assert!(got > lent, "the lender has back more than they lent: {got} for {lent}");
+    assert_eq!(w.polity.jur(TOWN).credit.reneged, 0.0);
+    sound(&w);
+}
+
+#[test]
+fn a_treasury_that_cannot_pay_its_lenders_defaults_as_its_law_says_and_lenders_ask_more_after() {
+    for rule in ["arrears", "partial"] {
+        let (mut w, t, _, _) = borrowing_town(rule);
+        let h = w.person(t.owner).household;
+        law::start_of_day(&mut w);
+        let note = w.polity.jur(TOWN).debts[0];
+        let owed = law::public_debt(&w, TOWN);
+        let risk_before = law::public_default_risk(&w, TOWN, Some(t.owner));
+        // Nothing comes in, and nobody has more to lend: when the first payment falls due the treasury cannot meet it.
+        let all = treasury(&w, TOWN);
+        w.transfer(Owner::State(TOWN), Owner::Firm(t.works), all);
+        let spare = w.households[h.ix()].money;
+        w.transfer(Owner::Household(h), Owner::Firm(t.works), spare);
+        let trust = w.person(t.owner).trust;
+        for _ in 0..DAYS_PER_WEEK {
+            w.slot += SLOTS_PER_DAY;
+            law::start_of_day(&mut w);
+            society::economy::bank::accrue(&mut w);
+        }
+        let l = w.loans[note.loan.ix()].clone();
+        let j = w.polity.jur(TOWN);
+        assert!(j.credit.reneged > 0.0, "{rule}: the failure is on its record");
+        match rule {
+            "arrears" => assert!(l.missed > 0 && !l.closed && l.principal + l.accrued > 0.9 * owed, "{rule}: still owed {l:?}"),
+            _ => assert!(l.principal + l.accrued < 0.9 * owed, "{rule}: what it could not pay is written off: {l:?} of {owed}"),
+        }
+        let f = &w.person(t.owner).fiscal;
+        assert!(f.short_today > 0.0 || f.let_down > 0.0 || w.person(t.owner).trust < trust, "{rule}: the lender feels it");
+        // A record of failure (and debts it cannot carry) makes the next lender warier.
+        assert!(law::public_default_risk(&w, TOWN, Some(t.owner)) > risk_before, "{rule}: risk {} after {}", law::public_default_risk(&w, TOWN, Some(t.owner)), risk_before);
+        sound(&w);
+    }
+}
+
+#[test]
+fn a_forced_loan_takes_from_those_who_have_spare_and_owes_it_back() {
+    let (mut w, t, _) = tiny_town();
+    let h = w.person(t.owner).household;
+    w.mint(Owner::Household(h), 10_000.0, Door::Mint);
+    let had = w.households[h.ix()].money;
+    let s = statute("Forced", &[r#"{"type":"borrow","limit":1000,"rate":0.001,"lenders":["residents"],"compulsory":true,"on_shortfall":false,"amount":1000,"period":"once"}"#]);
+    // Lending against their will costs those with coin to spare, at first reading.
+    assert!(law::direct_impact(&w, t.owner, &s) < 0.0);
+    let id = enact_valid(&mut w, s);
+    assert!(w.households[h.ix()].money < had, "they lent, like it or not");
+    let debt = law::public_debt(&w, TOWN);
+    assert!(debt > 999.0 && debt < 1000.5, "{debt}");
+    assert!(w.polity.jur(TOWN).debts.iter().all(|d| d.statute == id && w.loans[d.loan.ix()].rate == 0.001));
+    sound(&w);
+}
+
+
+#[test]
+fn cutting_one_stipend_a_short_treasury_pays_pro_rata_raises_what_the_others_are_paid() {
+    let (mut w, t, _) = tiny_town();
+    let a = enact_valid(&mut w, statute("Dole", &[r#"{"type":"transfer","amount":"100","period":"day","who":"is_adult"}"#]));
+    let b = enact_valid(&mut w, statute("Pension", &[r#"{"type":"transfer","amount":"60","period":"day"}"#]));
+    // A few days of paying half of what is owed: each statute's claim and its share paid are on the books.
+    let dues = { let mut x = w.clone(); fund(&mut x, 1.0e6, 1.0); law::start_of_day(&mut x); x.statute(a).unwrap().stats.owed + x.statute(b).unwrap().stats.owed };
+    for _ in 0..6 { fund(&mut w, dues, 0.5); w.slot += SLOTS_PER_DAY; law::start_of_day(&mut w); }
+    let (sa, sb) = (w.statute(a).unwrap().clone(), w.statute(b).unwrap().clone());
+    assert!(sa.stats.unpaid > 0.3 && sb.stats.unpaid > 0.3 && sa.stats.owed_day > 0.0 && sb.stats.owed_day > 0.0, "{:?} {:?}", sa.stats, sb.stats);
+    // Striking the dole: the owner loses what they are paid of it, and gains as much again of the pension's share.
+    let repeal = statute("No dole", &[&format!(r#"{{"type":"repeal","statutes":[{}]}}"#, a.0)]);
+    let lose = -law::direct_impact(&w, t.owner, &sa);
+    let net = law::direct_impact(&w, t.owner, &repeal);
+    assert!(net > -lose + 1.0, "the pension paid more fully counts: {net} against {lose} lost");
+    // Read as it stands, the dole costs those it is not for what it takes of the pension.
+    let child_of = w.members(w.person(t.owner).household).into_iter().find(|m| !w.is_adult(*m));
+    if let Some(_c) = child_of { /* a child's pension is the owner's: counted through the head */ }
+    // A new stipend the treasury cannot pay dilutes what the others are paid.
+    let more = statute("More", &[r#"{"type":"transfer","amount":"500","period":"day","who":"is_elder"}"#]);
+    let mut more_read = more.clone();
+    more_read.stats.unpaid = law::expected_unpaid(&w, &more);
+    if !w.persons.iter().any(|p| p.present && society::scope::person_bool(&w, "is_elder", p.id, false) && p.id == t.owner) {
+        assert!(law::direct_impact(&w, t.owner, &more_read) < 0.0, "the owner, no elder, loses some of their pension's share");
+    }
+    sound(&w);
+}
+
+#[test]
+fn a_note_in_arrears_falls_due_again_once() {
+    let (mut w, t, _, _) = borrowing_town_for("arrears", 10);
+    let h = w.person(t.owner).household;
+    law::start_of_day(&mut w);
+    let note = w.polity.jur(TOWN).debts[0];
+    // Nobody left to lend, and the dole struck so that only the note draws on the treasury.
+    let _ = h;
+    for hh in w.households.iter().map(|x| (x.id, x.money)).collect::<Vec<_>>() { w.transfer(Owner::Household(hh.0), Owner::Firm(t.works), hh.1); }
+    let all = treasury(&w, TOWN);
+    w.transfer(Owner::State(TOWN), Owner::Firm(t.works), all);
+    // (Nor any levy coming in on the day a payment falls due.)
+    let gone: Vec<StatuteId> = w.statutes.iter().filter(|s| s.is_active() && (s.title == "Dole" || s.clauses.iter().any(|c| matches!(c, Clause::Levy(_))))).map(|s| s.id).collect();
+    for id in gone { law::repeal(&mut w, id, "for the test"); }
+    let weekly = w.loans[note.loan.ix()].weekly_due;
+    let (mut owed_at, mut paid_at): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
+    for day in 1..=(2 * DAYS_PER_WEEK as i32) {
+        w.slot += SLOTS_PER_DAY;
+        // Before the first payment, half of it in the treasury; before the second, nothing.
+        if day == DAYS_PER_WEEK as i32 { let need = weekly * 0.5 + public::agencies_due(&w, TOWN); let have = treasury(&w, TOWN); if need > have { w.mint(Owner::State(TOWN), need - have, Door::Mint); } }
+        law::start_of_day(&mut w);
+        society::economy::bank::accrue(&mut w);
+        if day % DAYS_PER_WEEK as i32 == 0 { owed_at.push(w.polity.jur(TOWN).debts.iter().find(|d| d.loan == note.loan).map(|d| d.overdue).unwrap_or(0.0)); paid_at.push(w.polity.jur(TOWN).credit.serviced_today); }
+    }
+    assert!(owed_at[0] > 0.3 * weekly && owed_at[0] < 0.7 * weekly, "half the first payment overdue: {} of {weekly}", owed_at[0]);
+    // The second week: its own part and what was overdue, once (not the whole first payment again), less what
+    // was paid then.
+    assert!((owed_at[1] - (weekly + owed_at[0] - paid_at[1])).abs() < 0.02 * weekly, "{} against {} + {} - {}", owed_at[1], weekly, owed_at[0], paid_at[1]);
     sound(&w);
 }

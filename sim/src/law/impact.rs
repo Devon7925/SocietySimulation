@@ -7,7 +7,7 @@
 //! agency is reckoned); tariffs and sales levies borne through prices by buyers
 //! (a seller's own share is reckoned); death duties (nobody plans on dying);
 //! event rules waiting on events; offices, bodies, procedures, courts, rights,
-//! competences, the mint and instruments.
+//! competences, the mint and instruments; what a public debt costs later.
 use super::ctx::*;
 use super::index::{idx, Key, Ref};
 use super::*;
@@ -46,6 +46,8 @@ enum Memo {
     /// Firms a property rule takes, and what each is worth.
     Firms(Vec<(FirmId, f32)>),
     Idle(f32),
+    /// What households subject to a jurisdiction have beyond their needs, all told (a forced loan's base).
+    Spare(f32),
 }
 impl Town {
     fn get<T>(&self, key: (u8, usize, u32), make: impl FnOnce() -> Memo, read: impl FnOnce(&Memo) -> T) -> T {
@@ -575,6 +577,60 @@ fn jobs_gain(v: &View, c: &Clause, jur: JurId) -> f32 {
     wage * 8.0 * 5.0 / 7.0 * (def.staff as f32 / idle).min(1.0)
 }
 
+/// How many adults are subject to a jurisdiction.
+fn subjects(w: &World, jur: JurId) -> f32 { residents(w, jur).into_iter().filter(|p| w.is_adult(*p)).count() as f32 }
+
+/// What a household has beyond its needs (what a forced loan reaches).
+fn spare_of(w: &World, h: HouseholdId) -> f32 {
+    let hh = &w.households[h.ix()];
+    (hh.money - 2.0 * decide::cushion(w, hh)).max(0.0)
+}
+
+/// Borrowing, to one person: while the treasury is failing to pay transfers, what it lets be paid of theirs (for as
+/// long as the borrowing lasts, set against how short the treasury runs); and if the loan is forced, what lending
+/// against their will costs them (the return later is worth less to them than the coin now). What the debt costs
+/// later falls on whoever pays the treasury's way then: not a first-order flow.
+fn borrow_flow(v: &View, b: &Borrowing, jur: JurId) -> f32 {
+    let (w, p) = (v.w, v.p);
+    if !w.is_adult(p) || !subject(w, p, jur) { return 0.0; }
+    let mut flow = 0.0;
+    let term = b.term_weeks.max(1.0) * DAYS_PER_WEEK as f32;
+    if b.on_shortfall {
+        let j = w.polity.jur(jur);
+        let short = if j.books.is_empty() { j.shortfall_today } else { j.books.iter().map(|d| d[2]).sum::<f32>() / j.books.len() as f32 };
+        if short > 0.0 {
+            let risk = super::debt::default_risk(w, jur, None, 0.0);
+            let cover = (b.limit.max(0.0) * (1.0 - risk) / term / short).min(1.0);
+            for s in w.statutes.iter().filter(|s| s.is_active() && s.jur == jur && s.stats.unpaid > 0.0) {
+                for (i, c) in s.clauses.iter().enumerate() {
+                    if let Clause::Transfer(t) = c { if s.clause_binds(i) { flow += transfer_gain(v, t, jur) * s.stats.unpaid.clamp(0.0, 1.0) * cover; } }
+                }
+            }
+            // What it borrows is owed back later with its interest, by the treasury and so by those who pay its
+            // way: their share (one adult's), weighed now as they weigh a sum later (`decide::lending_value`: the
+            // impatient care less for what falls due later).
+            let used = cover * short;
+            let adults = match v.memo() { Some(t) => t.get((10, 0, jur.0), || Memo::Spare(subjects(w, jur)), |m| match m { Memo::Spare(n) => *n, _ => 1.0 }), None => subjects(w, jur) };
+            let later = decide::lending_value(w, p, b.rate, 0.0, 0.0, term);
+            flow -= used / adults.max(1.0) * later;
+        }
+    }
+    if b.compulsory && b.lenders.contains(&Lender::Residents) {
+        let h = w.person(p).household;
+        if w.head_of(h) == Some(p) {
+            let total = || w.households.iter().filter(|x| !x.members.is_empty() && w.head_of(x.id).is_some_and(|q| subject(w, q, jur))).map(|x| spare_of(w, x.id)).sum::<f32>();
+            let all = match v.memo() { Some(t) => t.get((9, 0, jur.0), || Memo::Spare(total()), |m| match m { Memo::Spare(n) => *n, _ => 0.0 }), None => total() };
+            if all > 0.0 {
+                let forced = spare_of(w, h) * (b.limit / all).min(1.0);
+                let risk = super::debt::default_risk(w, jur, Some(p), 0.0);
+                let worth = decide::lending_value(w, p, b.rate, risk, super::debt::loss_if_default(b.on_default), term);
+                flow -= forced * (1.0 - worth).max(0.0) / term;
+            }
+        }
+    }
+    flow
+}
+
 /// The first-order flow of one clause to one person, coins a day.
 fn clause_flow(v: &View, c: &Clause, jur: JurId, own: StatuteId, depth: u8) -> f32 {
     let w = v.w;
@@ -587,6 +643,7 @@ fn clause_flow(v: &View, c: &Clause, jur: JurId, own: StatuteId, depth: u8) -> f
         Clause::Property(pt) => property_flow(v, pt.what, &pt.select, &pt.to, pt.compensation, jur),
         Clause::Event(e) => event_flow(v, e, jur),
         Clause::Agency(_) | Clause::PublicWorks(_) | Clause::Unit(_) | Clause::Clerks { .. } => jobs_gain(v, c, jur),
+        Clause::Borrow(b) => borrow_flow(v, b, jur),
         Clause::Repeal { statutes } => {
             if depth > 0 { return 0.0; }
             // Striking a statute undoes whatever it does to them now.
@@ -645,8 +702,83 @@ pub fn direct_impact(w: &World, p: PersonId, s: &Statute) -> f32 {
     if p.ix() >= w.persons.len() || !w.person(p).present { return 0.0; }
     let jur = resolve_jur(w, s);
     let v = View { w, p, has: None, town: None };
-    let total: f32 = s.clauses.iter().enumerate().filter(|(i, _)| !s.struck.contains(&(*i as u32))).map(|(_, c)| clause_flow(&v, c, jur, s.id, 0) * kept(c, s)).sum();
+    let pool = pool_of(w, s, jur);
+    let total: f32 = s.clauses.iter().enumerate().filter(|(i, _)| !s.struck.contains(&(*i as u32))).map(|(_, c)| clause_flow(&v, c, jur, s.id, 0) * kept(c, s)).sum::<f32>() + pool_flow(&v, pool.as_ref(), jur);
     if total.is_finite() { total } else { 0.0 }
+}
+
+/// What a statute does to the share of their due that the other transfers of its jurisdiction are paid, while the
+/// treasury pays them pro rata: `before` and `after` it (or, for one in force, without it and with it), and which
+/// statutes' payments that share governs.
+struct Pool { before: f32, after: f32, others: Vec<StatuteId> }
+
+/// Transfers paid out of the same treasury share what it has for them pro rata when it is short (`disburse`): a
+/// statute that adds to what they are owed, or to what it has, or strikes one of them, moves what each of the
+/// others is paid. What it has for them is what they are paid now and whatever room the treasury has beyond that
+/// (`law::headroom`); what they are owed, each one's claim lately (`StatuteStats::owed_day`). For a bill: what it
+/// promises (sampled as the treasury's clerks would), what its levies would raise and its borrowing allow, less the
+/// claims and revenue of the statutes it strikes. For a statute in force: the same without it. None when it moves
+/// nothing (no shortfall now or after, or no other transfer to share with).
+fn pool_of(w: &World, s: &Statute, jur: JurId) -> Option<Pool> {
+    let pays = |x: &Statute| x.clauses.iter().enumerate().any(|(i, c)| x.clause_binds(i) && matches!(c, Clause::Transfer(t) if t.period != Period::Once));
+    let all: Vec<&Statute> = w.statutes.iter().filter(|x| x.is_active() && x.jur == jur && pays(x)).collect();
+    if all.is_empty() { return None; }
+    let binds = |i: usize| !s.struck.contains(&(i as u32));
+    let struck: Vec<StatuteId> = if s.is_active() { Vec::new() } else {
+        s.clauses.iter().enumerate().filter(|(i, _)| binds(*i)).filter_map(|(_, c)| match c { Clause::Repeal { statutes } => Some(statutes.clone()), _ => None }).flatten().filter(|id| *id != s.id).collect()
+    };
+    let others: Vec<StatuteId> = all.iter().map(|x| x.id).filter(|id| *id != s.id && !struck.contains(id)).collect();
+    if others.is_empty() { return None; }
+    let owed: f32 = all.iter().map(|x| x.stats.owed_day.max(0.0)).sum();
+    let paid: f32 = all.iter().map(|x| x.stats.owed_day.max(0.0) * (1.0 - x.stats.unpaid.clamp(0.0, 1.0))).sum();
+    let has = paid + super::headroom(w, jur).max(0.0);
+    let share = |has: f32, owed: f32| if owed > 0.0 { (has / owed).clamp(0.0, 1.0) } else { 1.0 };
+    let day = w.day();
+    let revenue = |x: &Statute| x.stats.revenue / (day - x.enacted_day.unwrap_or(day)).max(DAYS_PER_WEEK as i32) as f32;
+    let now = share(has, owed);
+    let (before, after) = if s.is_active() {
+        // Without it: its claim gone, and what its levies bring in.
+        (share(has - revenue(s), owed - s.stats.owed_day.max(0.0)), now)
+    } else {
+        let gone: Vec<&Statute> = all.iter().copied().filter(|x| struck.contains(&x.id)).collect();
+        let transfers: Vec<&Transfer> = s.clauses.iter().enumerate().filter(|(i, _)| binds(*i)).filter_map(|(_, c)| match c { Clause::Transfer(t) if t.period != Period::Once => Some(t), _ => None }).collect();
+        let levies: Vec<&Levy> = s.clauses.iter().enumerate().filter(|(i, _)| binds(*i)).filter_map(|(_, c)| match c { Clause::Levy(l) => Some(l), _ => None }).collect();
+        let (sample, scale) = if transfers.is_empty() && levies.is_empty() { (Vec::new(), 0.0) } else { books_sample(w, jur) };
+        let promised = promised_of(w, &transfers, &sample, scale);
+        let raised = if levies.is_empty() { 0.0 } else { levies_ask(w, jur, &sample, scale, &levies) * yield_factor(w, jur, &sample, scale) };
+        let credit: f32 = s.clauses.iter().enumerate().filter(|(i, _)| binds(*i)).filter_map(|(_, c)| match c { Clause::Borrow(b) => Some(super::debt::credit_of(w, jur, b)), _ => None }).sum();
+        let less_owed: f32 = gone.iter().map(|x| x.stats.owed_day.max(0.0)).sum();
+        let less_has: f32 = gone.iter().map(|x| revenue(x)).sum();
+        (now, share(has + raised + credit - less_has, owed + promised - less_owed))
+    };
+    if (after - before).abs() < 1e-3 { return None; }
+    Some(Pool { before, after, others })
+}
+
+/// What a statute's move of the pro rata share (`pool_of`) means to one person: their due from the others, by how
+/// much more or less of it is paid.
+fn pool_flow(v: &View, pool: Option<&Pool>, jur: JurId) -> f32 {
+    let Some(pool) = pool else { return 0.0 };
+    let w = v.w;
+    let mut due = 0.0;
+    for id in &pool.others {
+        let Some(x) = w.statute(*id) else { continue };
+        for (i, c) in x.clauses.iter().enumerate() {
+            if let Clause::Transfer(t) = c { if t.period != Period::Once && x.clause_binds(i) { due += transfer_gain(v, t, jur); } }
+        }
+    }
+    due * (pool.after - pool.before)
+}
+
+/// What the transfers promise a day to those `sample` stands for (each standing for `scale`).
+fn promised_of(w: &World, transfers: &[&Transfer], sample: &[PersonId], scale: f32) -> f32 {
+    let mut promised = 0.0f32;
+    for &p in sample {
+        for t in transfers {
+            if person_truth(w, &t.who, p) { promised += person_num(w, &t.amount, p, &[], 0.0).max(0.0) / period_days(t.period); }
+        }
+    }
+    promised * scale
 }
 
 /// People a treasury's clerks would look at to reckon a statute's yield and its cost.
@@ -720,13 +852,7 @@ pub fn expected_unpaid(w: &World, s: &Statute) -> f32 {
     let levies: Vec<&Levy> = s.clauses.iter().enumerate().filter(|(i, _)| binds(*i)).filter_map(|(_, c)| match c { Clause::Levy(l) => Some(l), _ => None }).collect();
     let (sample, scale) = books_sample(w, jur);
     if sample.is_empty() { return 0.0; }
-    let mut promised = 0.0f32;
-    for &p in &sample {
-        for t in &transfers {
-            if person_truth(w, &t.who, p) { promised += person_num(w, &t.amount, p, &[], 0.0).max(0.0) / period_days(t.period); }
-        }
-    }
-    let promised = promised * scale;
+    let promised = promised_of(w, &transfers, &sample, scale);
     if !(promised > 0.0) { return 0.0; }
     // Its own levies would bring in what they ask in the measure that those in force do.
     let raised = if levies.is_empty() { 0.0 } else { levies_ask(w, jur, &sample, scale, &levies) * yield_factor(w, jur, &sample, scale) };
@@ -736,7 +862,9 @@ pub fn expected_unpaid(w: &World, s: &Statute) -> f32 {
     let freed: f32 = s.clauses.iter().filter_map(|c| match c { Clause::Repeal { statutes } => Some(statutes), _ => None }).flatten()
         .filter_map(|id| w.statute(*id)).filter(|o| o.is_active() && o.id != s.id)
         .map(|o| (o.stats.owed - o.stats.revenue) / (day - o.enacted_day.unwrap_or(day)).max(1) as f32).sum();
-    let avail = super::headroom(w, jur) + freed + raised;
+    // Borrowing it allows itself is room as the treasury's own is (prudently: `law::headroom`).
+    let credit: f32 = s.clauses.iter().enumerate().filter(|(i, _)| binds(*i)).filter_map(|(_, c)| match c { Clause::Borrow(b) => Some(super::debt::credit_of(w, jur, b)), _ => None }).sum();
+    let avail = super::headroom(w, jur) + freed + raised + credit;
     1.0 - (avail / promised).clamp(0.0, 1.0)
 }
 
@@ -747,10 +875,11 @@ pub fn direct_impacts(w: &World, s: &Statute) -> Vec<f32> { direct_impacts_of(w,
 pub fn direct_impacts_of(w: &World, s: &Statute, who: impl IntoIterator<Item = PersonId>) -> Vec<f32> {
     let jur = resolve_jur(w, s);
     let town = Town::default();
+    let pool = pool_of(w, s, jur);
     who.into_iter().map(|p| {
         if !w.persons.get(p.ix()).is_some_and(|x| x.present) { return 0.0; }
         let v = View { w, p, has: None, town: Some(&town) };
-        let total: f32 = s.clauses.iter().enumerate().filter(|(i, _)| !s.struck.contains(&(*i as u32))).map(|(_, c)| clause_flow(&v, c, jur, s.id, 0) * kept(c, s)).sum();
+        let total: f32 = s.clauses.iter().enumerate().filter(|(i, _)| !s.struck.contains(&(*i as u32))).map(|(_, c)| clause_flow(&v, c, jur, s.id, 0) * kept(c, s)).sum::<f32>() + pool_flow(&v, pool.as_ref(), jur);
         if total.is_finite() { total } else { 0.0 }
     }).collect()
 }
