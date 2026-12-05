@@ -79,14 +79,19 @@ pub fn settle(w: &mut World, repeals: bool) {
             let Some(op) = p.opinion(sid) else { continue };
             let view = if repeals { -op } else { op };
             let mut delta = 0.0f32;
+            // Standing in the square, or rising, for a change that came about and that they think well of: it was
+            // not for nothing.
+            let mut answered = false;
             for a in &p.civic.acts {
                 if a.kind == ActKind::Elected {
                     if a.seat.is_some_and(|s| seats.contains(&s) && a.day <= made && made - a.day < term(w, s).min(crate::gov::ACT_DAYS + 1)) { delta += weight(a.kind) * effect(true, view); }
                 } else if a.sid == sid && a.repeal == repeals {
                     delta += weight(a.kind) * effect(a.for_it, view);
+                    answered |= matches!(a.kind, ActKind::Protested | ActKind::Rose) && a.for_it && view > 0.0;
                 }
             }
             let p = &mut w.persons[i];
+            if answered { p.civic.vain = 0.0; }
             // What has been settled is let go; elections stand for the rest of the term.
             p.civic.acts.retain(|a| a.kind == ActKind::Elected || !(a.sid == sid && a.repeal == repeals));
             if delta != 0.0 { p.trust = (p.trust + delta.clamp(-MOST, MOST)).clamp(0.0, 1.0); }

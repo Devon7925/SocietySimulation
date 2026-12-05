@@ -283,7 +283,10 @@ pub fn nightly(w: &mut World) {
         // (It rises when something they did helped change the law for what they think the better: `efficacy`.)
         p.trust = trust.clamp(0.0, 1.0);
         let m = &mut p.mind;
-        m.base += BASELINE * (total - m.base);
+        // A month's average of the nights they have lived, over as many as there have been: until a month has
+        // passed, the plain mean of those (the first night is one sample of how they fare, not the standard).
+        m.nights = m.nights.saturating_add(1);
+        m.base += (1.0 / m.nights as f32).max(BASELINE) * (total - m.base);
         m.transfer_base += 0.2 * (got - m.transfer_base);
         m.sums = [0.0; N_WANT];
         m.ticks = 0;
