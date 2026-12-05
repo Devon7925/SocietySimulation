@@ -225,8 +225,17 @@ fn soak(args: &[String]) {
         let made = w.statutes.iter().filter(|x| x.enacted_day.is_some_and(|d| d > 0) && !x.passed_by.contains("founding")).count();
         let struck = w.statutes.iter().filter(|x| x.repealed_day.is_some()).count();
         println!("         civic: trust {:.3}, offences {}, punished {}, protesters {}, flout {:.3}; enacted {made}, repealed {struck}, risings {}", s.trust, s.offences, s.punished, s.protesters, flout, w.gov.unrest.risings);
+        // The chain of enforcement today: offences, noticed, reported, stopped in the act, let pass, punished,
+        // acquitted, cases waiting.
+        let e = &w.enforce.yesterday;
+        println!("         chain: offences {}, noticed {}, reported {}, stopped {}, ignored {}, punished {}, acquitted {}, pending {}, enforcers {}", e.offences, e.noticed, e.reports, e.stopped, e.ignored, e.punished, e.acquitted, w.enforce.pending.len(), s.enforcers);
     }
     println!("{days} days in {:.1} s (slowest day {slowest:.0} ms); coin {coin:.1} -> {:.1}, {:+.1} through the gates; worst unaccounted {worst:.6}", started.elapsed().as_secs_f64(), w.coin(), w.flows.net());
+    // Each statute anyone has broken: how often, how often reported, let pass, punished, and how far flouted.
+    for x in w.statutes.iter().filter(|x| x.stats.offences > 0 || x.stats.flout_rate > 0.0) {
+        let st = &x.stats;
+        println!("statute {:?}{}: offences {}, refrained {}, reported {}, ignored {}, punished {}, flout {:.2}", x.title, if x.is_active() { "" } else { " (repealed)" }, st.offences, st.refrained, st.reported, st.ignored, st.punished, st.flout_rate);
+    }
     let mut kinds: Vec<(String, usize)> = Vec::new();
     for c in &w.chronicle { match kinds.iter_mut().find(|(k, _)| *k == c.kind) { Some(x) => x.1 += 1, None => kinds.push((c.kind.clone(), 1)) } }
     println!("chronicle: {}", kinds.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", "));
