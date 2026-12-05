@@ -638,6 +638,8 @@ pub struct Stats {
     pub treasury: f32,
     pub revenue: f32,
     pub spending: f32,
+    /// Coins the law owed people that day and the treasury could not pay (see `law::fiscal::disburse`).
+    pub shortfall: f32,
 
     // Order.
     pub offences: u32,
