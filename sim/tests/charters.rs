@@ -27,15 +27,19 @@ thread_local! {
     static INDIFFERENT: Cell<Option<PersonId>> = const { Cell::new(None) };
     /// Whether voters differ in their favourites (else everyone ranks candidates and lists alike).
     static SPREAD: Cell<bool> = const { Cell::new(false) };
+    /// How voters rank party lists, by a rule of the test's (members alone then get no votes).
+    static LIST_BY: Cell<Option<fn(&World, PersonId, PartyId) -> f32>> = const { Cell::new(None) };
 }
 
 fn stand_all(_w: &mut World, _p: PersonId, _s: SeatRef) -> bool { true }
 fn spread(voter: u32, x: u32) -> f32 { ((voter.wrapping_mul(2654435761) ^ x.wrapping_mul(40503)) % 997) as f32 / 997.0 }
 fn rate(_w: &mut World, voter: PersonId, cand: PersonId, _sitting: bool) -> f32 {
+    if LIST_BY.with(|l| l.get()).is_some() { return -10.0; }
     if SPREAD.with(|s| s.get()) { return spread(voter.0, cand.0); }
     1.0 - (cand.0 % 1000) as f32 * 1e-4
 }
-fn rate_list(_w: &mut World, voter: PersonId, party: PartyId) -> f32 {
+fn rate_list(w: &mut World, voter: PersonId, party: PartyId) -> f32 {
+    if let Some(f) = LIST_BY.with(|l| l.get()) { return f(w, voter, party); }
     if SPREAD.with(|s| s.get()) { return spread(voter.0, party.0 + 7919); }
     1.0 - party.0 as f32 * 1e-3
 }
@@ -56,6 +60,7 @@ fn town(seed: u64, population: u32) -> World {
     LEAN_BY.with(|l| l.set(None));
     INDIFFERENT.with(|c| c.set(None));
     SPREAD.with(|s| s.set(false));
+    LIST_BY.with(|l| l.set(None));
     w
 }
 fn vote_all(w: &mut World) {
@@ -570,3 +575,289 @@ fn the_civil_service_by_merit_and_by_patronage() {
     }
     healthy(&w);
 }
+
+// ------------------------------------------------------------ parties, coalitions, the central bank
+
+/// Give someone a mind of a direction: what they want (the parts of wellbeing) leaning along `dir` (one weight for
+/// the even parts, one for the odd), so that people of one direction think alike and of opposite ones unlike; and how
+/// much they want standing.
+fn mind(w: &mut World, p: PersonId, dir: (f32, f32), esteem: f32) {
+    let mut pr = w.persons[p.ix()].prefs;
+    for k in 0..N_PARTS { pr.0[k] = 0.5 + 0.4 * if k % 2 == 0 { dir.0 } else { dir.1 }; }
+    pr.0[Pref::Esteem as usize] = esteem;
+    pr.0[Pref::Leisure as usize] = 0.2;
+    w.persons[p.ix()].prefs = pr;
+    w.persons[p.ix()].opinions.clear();
+}
+/// A party of these people (the first founds it), all of one mind.
+fn party_of(w: &mut World, name: &str, people: &[PersonId], dir: (f32, f32), esteem: f32) -> PartyId {
+    for p in people { gov::join_party(w, *p, None); mind(w, *p, dir, esteem); }
+    let id = gov::found_party(w, people[0], name);
+    for p in &people[1..] { gov::join_party(w, *p, Some(id)); }
+    id
+}
+fn party_named(w: &World, name: &str) -> Option<PartyId> { w.polity.party_by_name(name) }
+fn in_party(w: &World, p: PersonId, x: PartyId) -> bool { w.person(p).civic.party == Some(x) }
+
+/// A one-party state by law: the law makes the Workers' Party, led by the general secretary and ordered by the
+/// politburo; it is the only lawful party (the others are dissolved and none may be founded), and only its nominees
+/// may stand for the assembly.
+#[test]
+fn the_law_makes_a_ruling_party_and_only_its_nominees_stand() {
+    let mut w = town(67, 240);
+    let adults = w.present_adults();
+    let rivals = party_of(&mut w, "Free League", &adults[20..24], (1.0, -1.0), 0.5);
+    let cadres: Vec<PersonId> = adults[30..42].to_vec();
+    for c in &cadres { mind(&mut w, *c, (-1.0, 1.0), 0.8); }
+    charter(&mut w, "The Leading Role of the Party", vec![
+        json!({"type": "body", "name": "Politburo", "seats": 3, "selection": {"by": "cooptation"}}),
+        json!({"type": "office", "name": "General Secretary", "powers": ["decree", "command"], "selection": {"by": "indirect", "college": {"kind": "body", "name": "Politburo"}}}),
+        json!({"type": "party", "name": "Workers' Party", "admits": "is_adult", "leader": "General Secretary", "organ": "Politburo"}),
+        json!({"type": "parties", "only": ["Workers' Party"], "stand": "parties"}),
+        json!({"type": "body", "name": "Assembly", "seats": 5, "selection": {"by": "election"}, "term_days": 40}),
+    ]);
+    let wp = party_named(&w, "Workers' Party").expect("the law made it");
+    assert!(w.polity.party(rivals).unwrap().dissolved, "the other party is dissolved");
+    assert!(chronicle_has(&w, "The Free League is dissolved: the law does not allow it"), "{}", dump(&w));
+    assert!(w.polity.party(wp).unwrap().created_by.is_some());
+    // Cadres join it (as anyone joins a party, by their own lights; here the test has them do so at once).
+    for c in &cadres { gov::join_party(&mut w, *c, Some(wp)); }
+    let (assembly, sec) = (body_id(&w, "Assembly"), office_id(&w, "General Secretary"));
+    assert!(run_until(&mut w, 30, |w| w.polity.body(assembly).seats.len() == 5 && holder(w, sec).is_some()), "{}", dump(&w));
+    assert!(persons(&w, assembly).iter().all(|m| in_party(&w, *m, wp)), "only the party's nominees sit");
+    assert!(w.polity.body(assembly).seats.iter().all(|s| s.party == Some(wp)), "the seats are the party's");
+    // The general secretary leads it, and heads its list, once the weekly reckoning has come round.
+    assert!(run_until(&mut w, 8, |w| w.polity.party(wp).unwrap().leader == holder(w, sec)), "{}", dump(&w));
+    assert_eq!(w.polity.party(wp).unwrap().order.first().copied(), holder(&w, sec));
+    assert_eq!(w.polity.parties.iter().filter(|p| !p.dissolved).count(), 1, "nobody may found another");
+    // A party made by law is dissolved with its statute.
+    let sid = w.polity.party(wp).unwrap().created_by.unwrap();
+    law::repeal(&mut w, sid, "test");
+    assert!(w.polity.party(wp).unwrap().dissolved);
+    healthy(&w);
+}
+
+/// Registration, bans and vetting: a party too small to register may not put up a list (its founder stands alone);
+/// a banned party is dissolved; and every candidate must pass the ruling party's organ.
+#[test]
+fn small_parties_do_not_register_and_the_ruling_party_vets() {
+    let mut w = town(71, 260);
+    let adults = w.present_adults();
+    let front = party_of(&mut w, "National Front", &adults[10..18], (1.0, 1.0), 0.8);
+    let tiny = party_of(&mut w, "Tiny League", &adults[40..41], (1.0, -1.0), 0.8);
+    let banned = party_of(&mut w, "Red League", &adults[50..54], (-1.0, -1.0), 0.8);
+    charter(&mut w, "The Parties Act", vec![
+        json!({"type": "body", "name": "Front Council", "seats": 3, "selection": {"by": "cooptation"}, "eligibility": "party == \"National Front\""}),
+        json!({"type": "party", "name": "National Front", "organ": "Front Council"}),
+        json!({"type": "parties", "min_members": 3, "ban": ["Red League"], "vet": "National Front"}),
+        json!({"type": "body", "name": "Diet", "seats": 5, "selection": {"by": "election", "method": {"proportional": {"formula": "dhondt"}}}, "term_days": 40}),
+        json!({"type": "body", "name": "Council", "seats": 3, "selection": {"by": "election"}, "term_days": 40}),
+    ]);
+    assert!(w.polity.party(banned).unwrap().dissolved);
+    let law_now = gov::party_law(&w);
+    assert!(gov::party_registered(&w, &law_now, front) && !gov::party_registered(&w, &law_now, tiny));
+    let (diet, council) = (body_id(&w, "Diet"), body_id(&w, "Council"));
+    // At nomination, every candidate has passed the Front; no list is the tiny party's.
+    assert!(run_until(&mut w, 6, |w| w.gov.elections.iter().any(|e| e.seat == SeatRef::Body(diet)) && w.gov.elections.iter().any(|e| e.seat == SeatRef::Body(council))), "{}", dump(&w));
+    let law_now = gov::party_law(&w);
+    for e in w.gov.elections.iter().filter(|e| e.seat == SeatRef::Body(diet) || e.seat == SeatRef::Body(council)) {
+        assert!(e.lists.iter().all(|l| l.party != Some(tiny)), "the tiny party puts up no list");
+        assert!(e.candidates.iter().all(|c| c.party != Some(tiny)), "its members stand, if at all, alone");
+        assert!(e.candidates.iter().all(|c| gov::vetted(&w, &law_now, c.person)), "every candidate has passed the Front");
+    }
+    assert!(chronicle_has(&w, "struck"), "the Front struck some from the field\n{}", dump(&w));
+    assert!(run_until(&mut w, 10, |w| w.polity.body(diet).seats.len() == 5), "{}", dump(&w));
+    healthy(&w);
+}
+
+/// Parties split and merge by their members' own lights: half of a party who think unlike the rest leave together and
+/// found their own; a small party whose leader thinks like a larger one, and is well regarded by its leader, goes in.
+#[test]
+fn parties_split_and_merge() {
+    let mut w = town(73, 260);
+    let adults = w.present_adults();
+    // A party of two minds: its head and most of its list of one, a band of the other.
+    let mixed: Vec<PersonId> = adults[10..20].to_vec();
+    let split_from = party_of(&mut w, "Broad League", &mixed, (1.0, 1.0), 0.5);
+    for p in &mixed[5..] { mind(&mut w, *p, (-1.0, -1.0), 0.5); }
+    // A small party whose leader lives with the leader of a larger one of the same mind.
+    let (big_leader, small_leader) = adults.iter().copied().find_map(|p| w.person(p).spouse.filter(|s| adults.contains(s) && !mixed.contains(s) && !mixed.contains(&p) && w.persons[s.ix()].present).map(|s| (p, s))).expect("a couple");
+    let big_people: Vec<PersonId> = std::iter::once(big_leader).chain(adults[30..36].iter().copied().filter(|p| *p != small_leader && *p != big_leader)).collect();
+    let big = party_of(&mut w, "Great League", &big_people, (1.0, -1.0), 0.5);
+    let small_people: Vec<PersonId> = std::iter::once(small_leader).chain(adults[40..42].iter().copied().filter(|p| *p != small_leader && *p != big_leader)).collect();
+    let small = party_of(&mut w, "Little League", &small_people, (1.0, -1.0), 0.5);
+    for p in &small_people[1..] { mind(&mut w, *p, (-1.0, 1.0), 0.5); }
+    assert!(run_until(&mut w, 30, |w| chronicle_has(w, "out of the Broad League") && chronicle_has(w, "merges into")), "{}", dump(&w));
+    assert!(chronicle_has(&w, "The Little League merges into the Great League"), "{}", dump(&w));
+    assert!(w.polity.party(small).unwrap().dissolved && in_party(&w, small_leader, big));
+    let left = mixed[5..].iter().filter(|p| !in_party(&w, **p, split_from)).count();
+    assert!(left >= 3, "the band left together");
+    healthy(&w);
+}
+
+/// A party's candidates run on its platform: the platform of the member highest on its list who has one.
+#[test]
+fn a_party_runs_on_one_platform() {
+    let mut w = town(79, 200);
+    let adults = w.present_adults();
+    let x = party_of(&mut w, "Plain League", &adults[5..10], (1.0, 1.0), 0.5);
+    let order = w.polity.party(x).unwrap().order.clone();
+    let (head, foot) = (order[1], order[4]);
+    let jur = w.polity.town;
+    let day = w.day();
+    let proposal = gov::Proposal { kind: BillKind::Enact, statute: Statute::draft("A Well for Everyone", vec![serde_json::from_value(declaration("A well.")).unwrap()]), target: None };
+    w.politics.platforms.push(gov::politics::Platform { person: head, jur, day, proposal: Some(proposal), value: 0.1, job: None });
+    assert_eq!(gov::platform_author(&w, foot), head, "the foot of the list runs on the platform of the head");
+    assert_eq!(gov::platform_author(&w, adults[50]), adults[50], "one alone runs on their own");
+}
+
+/// The client is shown parties: each person's party in the roster, each party's members and seats.
+#[test]
+fn the_api_shows_parties() {
+    let mut w = town(83, 200);
+    let adults = w.present_adults();
+    let x = party_of(&mut w, "Open League", &adults[3..8], (1.0, 1.0), 0.5);
+    society::api::set_world(w);
+    let roster: Value = serde_json::from_str(&society::api::call_json(r#"{"cmd":"roster","limit":2000}"#)).unwrap();
+    let row = roster["people"].as_array().unwrap().iter().find(|r| r["id"] == adults[3].0).unwrap();
+    assert_eq!(row["party"], "Open League");
+    let gv: Value = serde_json::from_str(&society::api::call_json(r#"{"cmd":"government"}"#)).unwrap();
+    let p = gv["parties"].as_array().unwrap().iter().find(|p| p["id"] == x.0).unwrap();
+    assert_eq!(p["member_ids"].as_array().unwrap().len(), 5);
+    assert_eq!(p["registered"], true);
+    assert!(gv["party_law"].is_object());
+}
+
+/// Seven seats by party lists: the Blue (four voters in ten), the Teal (three) and the Red (three). With
+/// `partners_alike`, Blue and Teal think alike and Red unlike either; otherwise each thinks unlike the others and
+/// cares little for posts.
+///
+/// (For three minds pairwise unlike, the three point a third of a turn apart over every part of wellbeing but standing
+/// and leisure - the even/odd halves of `mind` share the low esteem and cannot hold three apart - with leisure
+/// indifferent; the parts are paired so each direction weighs four of them. They also start out reading the laws
+/// in force three ways - each law a third of a turn apart again, the laws spread over a half turn so no pair agrees
+/// on the whole - since views soon count for more than wants in how alike two people think.)
+fn hung(seed: u64, fallback: &str, partners_alike: bool) -> World {
+    let mut w = town(seed, 260);
+    let adults = w.present_adults();
+    let (blue_dir, teal_dir, red_dir) = if partners_alike { ((1.0, 1.0), (1.0, 0.8), (-1.0, -1.0)) } else { ((1.0, 0.0), (-0.5, 0.866), (-0.5, -0.866)) };
+    let esteem = if partners_alike { 0.5 } else { 0.1 };
+    party_of(&mut w, "Blue", &adults[10..20], blue_dir, esteem);
+    party_of(&mut w, "Teal", &adults[30..38], teal_dir, esteem);
+    party_of(&mut w, "Red", &adults[50..58], red_dir, esteem);
+    if !partners_alike {
+        const X: [usize; 4] = [0, 2, 4, 6];
+        const Y: [usize; 4] = [3, 5, 7, 8];
+        for (k, people) in [&adults[10..20], &adults[30..38], &adults[50..58]].into_iter().enumerate() {
+            let a = k as f32 * std::f32::consts::TAU / 3.0;
+            for p in people {
+                let pr = &mut w.persons[p.ix()].prefs;
+                for i in X { pr.0[i] = 0.5 + 0.45 * a.cos(); }
+                for i in Y { pr.0[i] = 0.5 + 0.45 * a.sin(); }
+                pr.0[Pref::Leisure as usize] = 0.5;
+                pr.0[Pref::Esteem as usize] = 0.02;
+            }
+        }
+    }
+    fn by_tenths(w: &World, voter: PersonId, party: PartyId) -> f32 {
+        let name = w.polity.party(party).map(|p| p.name.as_str()).unwrap_or("");
+        let fav = match voter.0 % 10 { 0..=3 => "Blue", 4..=6 => "Teal", _ => "Red" };
+        if name == fav { 1.0 } else { 0.0 }
+    }
+    LIST_BY.with(|l| l.set(Some(by_tenths)));
+    charter(&mut w, "The Basic Law", vec![
+        json!({"type": "body", "name": "Parliament", "seats": 7, "selection": {"by": "election", "method": {"proportional": {"formula": "sainte_lague"}}}, "term_days": 60}),
+        json!({"type": "office", "name": "Chancellor", "powers": ["appoint", "command"], "selection": {"by": "investiture", "body": "Parliament", "majority": "absolute", "attempts": 3, "fallback": fallback, "posts": ["Minister of Finance", "Minister of the Interior"]},
+            "removal": [{"step": "body", "name": "Parliament"}], "removal_by": [{"who": "body", "name": "Parliament"}]}),
+        json!({"type": "office", "name": "Minister of Finance", "selection": {"by": "appointment", "appointer": "Chancellor"}}),
+        json!({"type": "office", "name": "Minister of the Interior", "selection": {"by": "appointment", "appointer": "Chancellor"}}),
+    ]);
+    if !partners_alike {
+        let laws: Vec<StatuteId> = w.statutes.iter().filter(|s| s.is_active()).map(|s| s.id).collect();
+        let n = laws.len() as f32;
+        for (k, people) in [&adults[10..20], &adults[30..38], &adults[50..58]].into_iter().enumerate() {
+            let a = k as f32 * std::f32::consts::TAU / 3.0;
+            for p in people { for (j, sid) in laws.iter().enumerate() { w.persons[p.ix()].set_opinion(*sid, (a + j as f32 * std::f32::consts::PI / n).cos()); } }
+        }
+    }
+    w
+}
+
+/// After a list election no party has a majority: the largest party's leader invites the party nearest in mind, they
+/// agree on the posts by seats, and the parliament invests the leader by an absolute majority.
+#[test]
+fn a_parliament_forms_a_coalition_and_invests_its_chancellor() {
+    let mut w = hung(89, "dissolve", true);
+    let (parl, chan) = (body_id(&w, "Parliament"), office_id(&w, "Chancellor"));
+    assert!(run_until(&mut w, 16, |w| holder(w, chan).is_some()), "{}", dump(&w));
+    let (blue, teal) = (party_named(&w, "Blue").unwrap(), party_named(&w, "Teal").unwrap());
+    let seats = |x: PartyId| w.polity.body(parl).seats.iter().filter(|s| s.party == Some(x)).count();
+    assert!(seats(blue) * 2 < 7 && seats(blue) > seats(teal), "no majority; Blue the largest: {} {}", seats(blue), seats(teal));
+    let c = w.gov.coalitions.iter().find(|c| c.office == chan).expect("a coalition").clone();
+    assert!(!c.caretaker && c.blocs.len() >= 2 && c.seats * 2 > c.of, "{c:?}");
+    assert_eq!(c.blocs[0], gov::coalition::Bloc::Party(blue));
+    assert!(c.blocs.contains(&gov::coalition::Bloc::Party(teal)));
+    assert!(in_party(&w, holder(&w, chan).unwrap(), blue), "Blue's leader is chancellor");
+    assert!(chronicle_has(&w, "is invested as Chancellor by the Parliament"), "{}", dump(&w));
+    // The posts are shared by seats: the first to Blue, the second to Teal.
+    let (fin, int) = (office_id(&w, "Minister of Finance"), office_id(&w, "Minister of the Interior"));
+    assert!(run_until(&mut w, 2, |w| holder(w, fin).is_some() && holder(w, int).is_some()), "{}", dump(&w));
+    assert!(in_party(&w, holder(&w, fin).unwrap(), blue) && in_party(&w, holder(&w, int).unwrap(), teal), "{}", dump(&w));
+    // A minister who goes is replaced from the same party.
+    let gone = holder(&w, int).unwrap();
+    gov::seat(&mut w, int, None, "resigned");
+    assert!(run_until(&mut w, 3, |w| holder(w, int).is_some_and(|h| h != gone)), "{}", dump(&w));
+    assert!(in_party(&w, holder(&w, int).unwrap(), teal), "{}", dump(&w));
+    healthy(&w);
+}
+
+/// A parliament where no two parties will govern together: every attempt fails, and the charter's fallback follows -
+/// a fresh election, a caretaker, or whoever had the most ayes.
+#[test]
+fn a_hung_parliament_falls_back_as_its_charter_says() {
+    for (seed, fallback, sign) in [(97, "dissolve", "is dissolved, and goes to the people"), (101, "caretaker", "governs as caretaker Chancellor"), (103, "plurality", "having had the most ayes of any")] {
+        let mut w = hung(seed, fallback, false);
+        let (chan, parl) = (office_id(&w, "Chancellor"), body_id(&w, "Parliament"));
+        assert!(run_until(&mut w, 20, |w| chronicle_has(w, sign)), "{fallback}\n{}", dump(&w));
+        assert!(w.chronicle.iter().filter(|c| c.text.contains("fails to win the Parliament's confidence")).count() >= 3, "{fallback}: three attempts\n{}", dump(&w));
+        match fallback {
+            "dissolve" => assert!(w.gov.dissolved.iter().any(|(b, _)| *b == parl) || w.gov.elections.iter().any(|e| e.seat == SeatRef::Body(parl))),
+            "caretaker" => assert!(holder(&w, chan).is_some() && w.gov.coalitions.iter().any(|c| c.office == chan && c.caretaker) && w.gov.formations.iter().any(|f| f.office == chan)),
+            _ => assert!(holder(&w, chan).is_some() && w.gov.coalitions.iter().any(|c| c.office == chan && !c.caretaker)),
+        }
+        healthy(&w);
+    }
+}
+
+/// Central banks with discretion: one charged with a peg its good trades far above tightens - raising its rate and
+/// withdrawing coin - and one charged with an unreachable rise of prices loosens - lowering its rate and issuing
+/// coin. Each lends at the rate its governor sets.
+#[test]
+fn central_banks_set_their_rates_by_their_mandates() {
+    let mut w = town(107, 200);
+    let adults = w.present_adults();
+    let staple = w.codex.goods.iter().max_by(|a, b| w.stats.sold[a.id.ix()].total_cmp(&w.stats.sold[b.id.ix()])).map(|g| (g.id, g.name.clone())).unwrap();
+    let peg = (w.stats.price[staple.0.ix()] * 0.5).max(0.01);
+    charter(&mut w, "The Currency Act", vec![
+        json!({"type": "office", "name": "Governor", "holder": adults[4].0.to_string(), "term_days": 200, "removal": [{"step": "body", "name": "Senate", "threshold": 0.667}], "removal_by": [{"who": "body", "name": "Senate"}]}),
+        json!({"type": "office", "name": "Second Governor", "holder": adults[5].0.to_string(), "term_days": 200}),
+        json!({"type": "body", "name": "Senate", "seats": 3, "selection": {"by": "lottery"}}),
+        json!({"type": "agency", "name": "Hard Bank", "staff": 1, "head": "Governor", "tasks": [{"task": "lend", "rate": 0.002, "who": "is_adult", "limit": "50"}, {"task": "bank"},
+            {"task": "policy", "mandate": {"keep": "peg", "good": staple.1, "price": peg}, "rate_min": 0.001, "rate_max": 0.006, "issue": 40}]}),
+        json!({"type": "agency", "name": "Easy Bank", "staff": 1, "head": "Second Governor", "budget": 200, "tasks": [{"task": "lend", "rate": 0.004, "who": "is_adult", "limit": "50"},
+            {"task": "policy", "mandate": {"keep": "prices", "target": 0.9}, "rate_min": 0.0005, "rate_max": 0.006, "issue": 40}]}),
+    ]);
+    let firm = |w: &World, n: &str| w.polity.agency_by_name(n).unwrap().firm;
+    let (hard, easy) = (firm(&w, "Hard Bank"), firm(&w, "Easy Bank"));
+    engine::run_days(&mut w, 22);
+    let pol = |w: &World, f| w.public.policies.iter().find(|p| p.firm == f).cloned().expect("a policy");
+    let (h, e) = (pol(&w, hard), pol(&w, easy));
+    assert!(h.rate > 0.002 && h.withdrawn > 0.0 && h.issued == 0.0, "the peg is defended: {h:?}");
+    assert!(e.rate < 0.004 && e.issued > 0.0 && e.withdrawn == 0.0, "prices are let rise: {e:?}");
+    assert!(chronicle_has(&w, "raised the Hard Bank's rate") && chronicle_has(&w, "lowered the Easy Bank's rate"), "{}", w.chronicle.iter().filter(|c| c.kind == "economy").map(|c| c.text.clone()).collect::<Vec<_>>().join("\n"));
+    // It lends at the rate its governor set.
+    let hh = w.persons[adults[9].ix()].household;
+    if let Some((f, r, _)) = society::public::agency_loan_terms(&w, Owner::Household(hh)) { assert!((f == hard && (r - h.rate).abs() < 1e-7) || (f == easy && (r - e.rate).abs() < 1e-7), "{f:?} {r}"); }
+    healthy(&w);
+}
+

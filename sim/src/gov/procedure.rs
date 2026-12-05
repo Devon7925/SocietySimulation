@@ -893,17 +893,22 @@ pub(super) fn dissolve(w: &mut World, by: Actor, body: BodyId) -> Result<(), Str
     let b = w.polity.bodies.get(body.ix()).filter(|b| !b.abolished).ok_or("there is no such body")?.clone();
     let may = w.polity.offices.iter().any(|o| !o.abolished && o.holder == Some(by) && o.def.may_dissolve.iter().any(|n| w.polity.body_by_name(o.jur, n) == Some(body)));
     if !may { return Err(format!("{} may not dissolve the {}", actor_name(w, by), b.def.name)); }
-    let day = w.day();
-    let poll = day + select::NOMINATION_DAYS;
+    let poll = send_to_people(w, body);
+    let who = actor_name(w, by);
+    w.chronicle_about("politics", format!("{who} dissolved the {}; it goes to the people on day {poll}.", b.def.name), actor_persons(by), None);
+    select::review_body(w, body);
+    Ok(())
+}
+
+/// A body is sent to an early election (dissolved): every seat's term ends on the polling day, returned.
+pub(super) fn send_to_people(w: &mut World, body: BodyId) -> i32 {
+    let poll = w.day() + select::NOMINATION_DAYS;
     w.gov.elections.retain(|e| e.seat != SeatRef::Body(body));
     for s in w.polity.body_mut(body).seats.iter_mut() { s.term_ends = Some(poll); }
     w.polity.body_mut(body).term_ends = Some(poll);
     w.gov.dissolved.retain(|(x, _)| *x != body);
     w.gov.dissolved.push((body, poll));
-    let who = actor_name(w, by);
-    w.chronicle_about("politics", format!("{who} dissolved the {}; it goes to the people on day {poll}.", b.def.name), actor_persons(by), None);
-    select::review_body(w, body);
-    Ok(())
+    poll
 }
 
 // ------------------------------------------------------------ housekeeping

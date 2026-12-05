@@ -212,6 +212,14 @@ pub enum Clause {
     /// A sunset: the statute lapses `days` after it comes into force. It is struck from the book, and the offices
     /// and bodies it created go with it (an emergency commissioner, a temporary council).
     Lapse { days: u32 },
+    // parties:
+    /// A party made by law, or a charter given to the party of that name: who it admits, the office whose holder
+    /// leads it, the body that is its organ (choosing its list, its nominees and, with no leading office, its
+    /// leader). A party made by law stands while the statute does, though nobody has joined it yet.
+    Party(PartyDef),
+    /// The law of parties: registration, bans, a closed list of lawful parties, whether only parties' nominees may
+    /// stand, and a party whose organ vets every candidate.
+    Parties(PartyLaw),
 }
 impl Clause {
     /// The clause's kind, as its JSON `type` (what a `Matter` names).
@@ -223,14 +231,71 @@ impl Clause {
             Clause::Research { .. } => "research", Clause::PublicWorks(_) => "public_works", Clause::Mint { .. } => "mint", Clause::Repeal { .. } => "repeal", Clause::Declaration { .. } => "declaration",
             Clause::Zone(_) => "zone", Clause::Districts(_) => "districts", Clause::Agency(_) => "agency", Clause::Plan(_) => "plan", Clause::Competence(_) => "competence", Clause::Right(_) => "right",
             Clause::Reserve(_) => "reserve", Clause::Borrow(_) => "borrow", Clause::Suspend { .. } => "suspend", Clause::Lapse { .. } => "lapse",
+            Clause::Party(_) => "party", Clause::Parties(_) => "parties",
         }
     }
 }
 /// Every clause kind, as `Clause::kind` gives them.
-pub const CLAUSE_KINDS: [&str; 32] = [
+pub const CLAUSE_KINDS: [&str; 34] = [
     "conduct", "levy", "transfer", "subsidy", "price", "status", "event", "property", "office", "body", "procedure", "unit", "instrument", "court", "clerks", "assessment", "abolish",
     "research", "public_works", "mint", "repeal", "declaration", "zone", "districts", "agency", "plan", "competence", "right", "reserve", "borrow", "suspend", "lapse",
+    "party", "parties",
 ];
+
+// ---------------------------------------------------------------- parties
+
+/// A party made or chartered by law (`Clause::Party`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PartyDef {
+    pub name: String,
+    /// Who may join it (person scope; "" = anyone).
+    #[serde(default)]
+    pub admits: Expr,
+    /// An office whose holder leads it, and is enrolled in it ("" = its members' or organ's choice).
+    #[serde(default)]
+    pub leader: String,
+    /// A body whose members order its list, choose its nominees and, with no `leader` office, its leader
+    /// ("" = its members, by their regard for one another).
+    #[serde(default)]
+    pub organ: String,
+}
+
+/// Who may stand for elected seats, as far as parties go (`PartyLaw::stand`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartyStanding {
+    /// Anyone the candidacy rule allows; each party puts up no more of its members than there are seats.
+    #[default]
+    Open,
+    /// Only the nominees of registered parties.
+    Parties,
+}
+
+/// The law of parties (`Clause::Parties`). Several such clauses in force combine: bans and lists add up, the
+/// strictest registration and standing rule hold, and the first vetting party named does the vetting.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PartyLaw {
+    /// Registration: a party with fewer members may not put up candidates or lists (parties chartered by law are
+    /// registered whatever their numbers).
+    #[serde(default)]
+    pub min_members: u32,
+    /// Registration: nor may one founded fewer days ago.
+    #[serde(default)]
+    pub min_days: u32,
+    /// Parties dissolved and forbidden, by name.
+    #[serde(default)]
+    pub ban: Vec<String>,
+    /// If any are named, the only lawful parties: every other is dissolved and none may be founded (a one-party
+    /// state names one).
+    #[serde(default)]
+    pub only: Vec<String>,
+    #[serde(default)]
+    pub stand: PartyStanding,
+    /// A party whose organ (or, wanting one, its leader) must approve every candidate for an elected seat:
+    /// its own nominees pass, others only if its judges find them of like mind.
+    #[serde(default)]
+    pub vet: String,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1030,6 +1095,49 @@ pub enum Selection {
     Force,
     /// Chosen by electors rather than by the people at large (an electoral college).
     Indirect { college: College },
+    /// Parliamentary investiture: after `body` is returned (and whenever the office falls vacant), the parties
+    /// seated in it bargain - the largest's leader first - over a coalition, sharing the `posts` (offices) by seats
+    /// and weighing how near their members' views lie; the body then votes on the formateur by `majority`. After
+    /// `attempts` failures, `fallback`. The office's term runs with the body's.
+    Investiture {
+        body: String,
+        #[serde(default)]
+        majority: Majority,
+        #[serde(default = "three_u8")]
+        attempts: u8,
+        #[serde(default)]
+        fallback: Fallback,
+        #[serde(default)]
+        posts: Vec<String>,
+    },
+}
+fn three_u8() -> u8 { 3 }
+
+/// What an investiture vote needs (`Selection::Investiture`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Majority {
+    /// More ayes than half the body's seats.
+    #[default]
+    Absolute,
+    /// More ayes than noes.
+    Simple,
+    /// Not a majority of the seats against (abstentions help the formateur).
+    Negative,
+}
+
+/// What follows when every attempt at investiture fails (`Selection::Investiture`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fallback {
+    /// The outgoing holder stays on as caretaker (or the formateur who came nearest acts as one), and formation
+    /// begins again a week later.
+    #[default]
+    Caretaker,
+    /// The body is dissolved and a fresh election held.
+    Dissolve,
+    /// A last vote: whoever had the most ayes is invested.
+    Plurality,
 }
 fn plurality() -> VoteMethod { VoteMethod::Plurality }
 
@@ -1622,6 +1730,31 @@ pub enum Task {
     Inspect,
     /// Study: a field (its scholars choose what to work at) or one discovery, by name.
     Research { subject: String },
+    /// Monetary policy (a central bank): each week its head - the governor - reads what the bank can see against
+    /// the `mandate`, and sets the rate it lends at (within `rate_min`..`rate_max`, a daily rate; it pays half of
+    /// it on deposits) and issues coin into its till or withdraws it from there, up to `issue` coins a week.
+    Policy {
+        mandate: Mandate,
+        #[serde(default)]
+        rate_min: f32,
+        #[serde(default = "policy_rate_max")]
+        rate_max: f32,
+        #[serde(default)]
+        issue: f32,
+    },
+}
+fn policy_rate_max() -> f32 { 0.01 }
+
+/// What a central bank is charged to keep (`Task::Policy`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "keep", rename_all = "snake_case")]
+pub enum Mandate {
+    /// Prices: the yearly rise of the price of what the town buys (its basket), at `target` (0.02 = 2% a year).
+    Prices { #[serde(default)] target: f32 },
+    /// Work: the share of working-age adults without work, at `target`.
+    Employment { #[serde(default)] target: f32 },
+    /// A peg: the price of `good` held at `price` coins.
+    Peg { good: String, price: f32 },
 }
 
 /// A body of the state with a mandate. The watch, the clerks, schools, a
@@ -1771,6 +1904,8 @@ mod tests {
             parse(json!({"type": "repeal", "statutes": [3, 4]})),
             parse(json!({"type": "suspend", "statutes": [2], "days": 7})),
             parse(json!({"type": "lapse", "days": 56})),
+            parse(json!({"type": "party", "name": "Workers' Party", "admits": "is_adult", "leader": "General Secretary", "organ": "Politburo"})),
+            parse(json!({"type": "parties", "min_members": 3, "min_days": 7, "ban": ["Old League"], "only": [], "stand": "parties", "vet": "Workers' Party"})),
             parse(json!({"type": "declaration", "text": "Be it known."})),
             parse(json!({"type": "zone", "name": "Quiet", "where": "district == \"North\"", "allow": ["dwelling"], "max_storeys": 2, "nuisance_max": 0.1})),
             parse(json!({"type": "districts", "under": "", "scheme": {"kind": "assign", "rules": [["x < 20", "West"], ["true", "East"]]}})),

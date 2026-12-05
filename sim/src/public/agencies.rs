@@ -235,7 +235,9 @@ pub fn agency_loan_terms(w: &World, borrower: Owner) -> Option<(FirmId, f32, f32
             if let Task::Lend { rate, who, limit } = t {
                 if !scope::person_bool(w, who, person, false) { continue; }
                 let cap = if limit.trim().is_empty() { w.purse(Owner::Firm(a.firm)) } else { scope::person_num(w, limit, person, 0.0) };
-                if cap > 0.0 { return Some((a.firm, *rate, cap.min(w.purse(Owner::Firm(a.firm))))); }
+                // A central bank lends at the rate its governor sets.
+                let rate = super::monetary::policy_rate(w, a.firm).unwrap_or(*rate);
+                if cap > 0.0 { return Some((a.firm, rate, cap.min(w.purse(Owner::Firm(a.firm))))); }
             }
         }
     }

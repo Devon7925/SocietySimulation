@@ -397,6 +397,15 @@ impl Check<'_> {
                     if parent.is_some_and(|p| self.w.polity.children(p).is_empty()) { self.bad(format!("{field}.college: {} has no districts to return electors", super::ctx::jur_name(self.w, parent.unwrap_or_default()))); }
                 }
             },
+            Selection::Investiture { body, attempts, posts, .. } => {
+                if may_list { self.bad(format!("{field}: investiture fills an office (a prime minister, a chancellor), not the seats of a body")); }
+                self.body(&format!("{field}.body"), body);
+                if *attempts == 0 || *attempts > 10 { self.bad(format!("{field}.attempts must be between 1 and 10 (got {attempts}): how many formateurs may try before the fallback")); }
+                for p in posts {
+                    if p.trim().eq_ignore_ascii_case(own.trim()) { self.bad(format!("{field}.posts names \"{own}\" itself; list the other offices the coalition shares out")); }
+                    else { self.office(&format!("{field}.posts"), p); }
+                }
+            }
             Selection::Fixed | Selection::Heredity | Selection::Cooptation | Selection::Auction | Selection::Force => {}
         }
     }
@@ -738,6 +747,22 @@ impl Check<'_> {
                     self.expr(&format!("{f}.quantity"), quantity, Sc::Person, true);
                     self.expr(&format!("{f}.who"), who, Sc::Person, false);
                 }
+                Task::Policy { mandate, rate_min, rate_max, issue } => {
+                    if a.head.trim().is_empty() { self.bad(format!("{f}: monetary policy is decided by the agency's head (its governor); name the office in head")); }
+                    if !a.tasks.iter().any(|t| matches!(t, Task::Lend { .. })) { self.bad(format!("{f}: the rate it sets is the rate it lends at; give the agency a lend task too")); }
+                    self.range(&format!("{f}.rate_min"), *rate_min, 0.0, 0.05, " a day");
+                    self.range(&format!("{f}.rate_max"), *rate_max, 0.0, 0.05, " a day");
+                    if rate_max < rate_min { self.bad(format!("{f}.rate_max must be at least rate_min (got {rate_max} < {rate_min})")); }
+                    self.range(&format!("{f}.issue"), *issue, 0.0, 100_000.0, " coins a week");
+                    match mandate {
+                        Mandate::Prices { target } => self.range(&format!("{f}.mandate.target"), *target, -0.5, 1.0, " (a yearly rise of prices: 0.02 = 2%)"),
+                        Mandate::Employment { target } => self.range(&format!("{f}.mandate.target"), *target, 0.0, 0.5, " (the share of working-age adults out of work)"),
+                        Mandate::Peg { good, price } => {
+                            self.good(&format!("{f}.mandate.good"), good);
+                            if !(*price > 0.0 && *price <= 1_000_000.0) { self.bad(format!("{f}.mandate.price must be more than 0 (got {price})")); }
+                        }
+                    }
+                }
                 Task::Lend { rate, who, limit } => {
                     self.range(&format!("{f}.rate"), *rate, 0.0, 0.2, " a day");
                     self.expr(&format!("{f}.who"), who, Sc::Person, false);
@@ -911,6 +936,22 @@ impl Check<'_> {
                             self.bad(format!("there is no statute with id {}; statutes in force: {}", id.0, if live.is_empty() { "none".to_string() } else { live.join(", ") }));
                         }
                     }
+                }
+            }
+            Clause::Party(p) => {
+                self.name("name", &p.name);
+                if !p.admits.trim().is_empty() { self.expr("admits", &p.admits, Sc::Person, true); }
+                if !p.leader.trim().is_empty() { self.office("leader", &p.leader); }
+                if !p.organ.trim().is_empty() { self.body("organ", &p.organ); }
+            }
+            Clause::Parties(l) => {
+                if l.min_members > 10_000 { self.bad(format!("min_members must be at most 10000 (got {})", l.min_members)); }
+                if l.min_days > 2800 { self.bad(format!("min_days must be at most 2800 (got {})", l.min_days)); }
+                for n in l.ban.iter().chain(l.only.iter()) { if n.trim().is_empty() { self.bad("a party named in ban or only has no name"); } }
+                if let Some(n) = l.ban.iter().find(|b| l.only.iter().any(|o| o.eq_ignore_ascii_case(b.trim()))) { self.bad(format!("\"{n}\" is both banned and the only party allowed")); }
+                if !l.vet.trim().is_empty() && w.polity.party_by_name(&l.vet).is_none() && !self.s.clauses.iter().any(|c| matches!(c, Clause::Party(p) if p.name.eq_ignore_ascii_case(l.vet.trim()))) {
+                    let live: Vec<String> = w.polity.parties.iter().filter(|p| !p.dissolved).map(|p| format!("\"{}\"", p.name)).collect();
+                    self.bad(format!("vet names no party: \"{}\" neither exists nor is made by this statute; parties now: {}", l.vet.trim(), if live.is_empty() { "none".to_string() } else { live.join(", ") }));
                 }
             }
             Clause::Lapse { days } => { if *days == 0 || *days > 2800 { self.bad(format!("days must be between 1 and 2800: the days after enactment that it lapses (got {days})")); } }
@@ -1128,6 +1169,7 @@ pub fn validate(w: &World, s: &Statute) -> Vec<String> {
             Clause::Unit(u) => format!("unit {}", u.name.trim().to_ascii_lowercase()),
             Clause::Agency(a) => format!("agency {}", a.name.trim().to_ascii_lowercase()),
             Clause::Right(r) => format!("right {}", r.name.trim().to_ascii_lowercase()),
+            Clause::Party(p) => format!("party {}", p.name.trim().to_ascii_lowercase()),
             _ => continue,
         };
         if seen.contains(&key) { ck.bad(format!("the {key} is defined twice in this statute; define it once")); }

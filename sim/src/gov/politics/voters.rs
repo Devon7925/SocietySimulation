@@ -235,6 +235,8 @@ fn task_flow(w: &World, q: PersonId, h: HouseholdId, jur: JurId, t: &Task, adult
     let col = w.stats.cost_of_living.max(0.1);
     match t {
         Task::Upkeep { works } => upkeep_flow(w, h, jur, works) / adults,
+        // What monetary policy will do to a household is not read off the statute.
+        Task::Policy { .. } => 0.0,
         Task::Build { building, count, .. } => {
             let kind = if building.trim().is_empty() { Some(w.codex.landmarks.house) } else { w.codex.building_named(building) };
             let Some(kind) = kind else { return 0.0 };
@@ -393,7 +395,9 @@ pub fn alignment(w: &World, a: PersonId, b: PersonId) -> f32 {
 fn platform_reading(w: &mut World, voter: PersonId, cand: PersonId) -> f32 {
     // (Read where they lie, not copied: every voter reads every candidate's, and a forecast holds a figure for
     // everyone in town.)
-    let Some(i) = w.politics.platforms.iter().rposition(|x| x.person == cand) else { return 0.0 };
+    // A party's candidates run on its platform.
+    let author = super::parties::platform_author(w, cand);
+    let Some(i) = w.politics.platforms.iter().rposition(|x| x.person == author) else { return 0.0 };
     let Some(pr) = w.politics.platforms[i].proposal.as_ref() else { return 0.0 };
     let care = heaviest(&care_set(w, voter), 4);
     let key = draft::key_of(pr);

@@ -50,6 +50,7 @@ use crate::types::*;
 use crate::{forecast, law};
 use serde::{Deserialize, Serialize};
 
+pub mod coalition;
 pub mod procedure;
 pub mod review;
 pub mod select;
@@ -161,6 +162,9 @@ pub struct GovState {
     // constitution:
     /// Hereditary offices held by a regent (`OfficeDef::regent`) for a child heir: (office, heir).
     pub regencies: Vec<(OfficeId, PersonId)>,
+    /// Governments formed by investiture (`Selection::Investiture`), and those being formed.
+    pub coalitions: Vec<coalition::Coalition>,
+    pub formations: Vec<coalition::Formation>,
     /// Stand-ins for the deciding functions of `politics` (tests, and any caller that wants to steer people's
     /// minds). Not saved.
     #[serde(skip)]
@@ -467,7 +471,7 @@ pub fn districts_redrawn(w: &mut World, under: JurId) {
 /// caller's. REAL.
 pub fn found_party(w: &mut World, founder: PersonId, name: &str) -> PartyId {
     let id = PartyId(w.polity.parties.len() as u32);
-    w.polity.parties.push(Party { id, name: name.trim().to_string(), founded_day: w.day(), leader: Some(founder), members: Vec::new(), order: Vec::new(), dissolved: false });
+    w.polity.parties.push(Party { id, name: name.trim().to_string(), founded_day: w.day(), leader: Some(founder), members: Vec::new(), order: Vec::new(), dissolved: false, charter: None, created_by: None });
     join_party(w, founder, Some(id));
     id
 }
@@ -480,8 +484,8 @@ pub fn join_party(w: &mut World, p: PersonId, party: Option<PartyId>) {
             x.members.retain(|m| *m != p);
             x.order.retain(|m| *m != p);
             if x.leader == Some(p) { x.leader = x.order.first().or(x.members.first()).copied(); }
-            // A party its last member has left is no more.
-            if x.members.is_empty() && !x.dissolved { x.dissolved = true; x.leader = None; }
+            // A party its last member has left is no more (unless the law made it: it stands while its statute does).
+            if x.members.is_empty() && !x.dissolved && x.created_by.is_none() { x.dissolved = true; x.leader = None; }
         }
     }
     let Some(id) = party else { return };
@@ -711,6 +715,8 @@ pub fn player_rule(w: &mut World, jur: JurId, sid: StatuteId, strike: bool) -> R
 // the deciding functions the institutions call. Re-exported here so callers write `gov::alignment` etc.
 pub mod politics;
 pub use politics::{alignment, grievance, grudges, office_worth, wants_to_protest};
+pub use politics::{party_admits, party_judges, party_law, party_lawful, party_registered, platform_author, vetted};
+pub(crate) use politics::{charter_party, enforce_party_law, unchartered_party};
 
 // ------------------------------------------------------------ the player
 
