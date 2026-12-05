@@ -383,9 +383,11 @@ fn bound(w: &mut World, p: PersonId) -> bool {
             }
         }
         // A ballot, while the polls are open (8:00 to 20:00) and they are up: once they have voted, or found
-        // nothing open to them today, not asked again today.
+        // nothing open to them today, not asked again today. Some go first thing, others later in the morning
+        // (each their own hour, up to three after: the town does not all reckon its vote in one quarter-hour).
         let hour = w.hour();
-        if flags & (flag::BALLOT_ASKED | flag::VOTED) == 0 && w.gov.polls_today && hour >= (w.rise_hour() + 1.0).min(10.0).max(8.0) && hour < 19.5 {
+        let later = 3.0 * hash01(p.0, 0xB0_7E, w.day().max(0) as u32);
+        if flags & (flag::BALLOT_ASKED | flag::VOTED) == 0 && w.gov.polls_today && hour >= (w.rise_hour() + 1.0).min(10.0).max(8.0) + later && hour < 19.5 {
             w.persons[p.ix()].mind.flags |= flag::BALLOT_ASKED;
             if crate::gov::has_ballot(w, p) {
                 let jur = w.home_jur_of(w.persons[p.ix()].household).unwrap_or(w.polity.town);

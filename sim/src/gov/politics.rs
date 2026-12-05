@@ -196,8 +196,11 @@ pub fn bill_lean(w: &mut World, p: PersonId, bill: BillId) -> f32 { voters::bill
 pub fn morning(w: &mut World) {
     if w.is_fork() { return; }
     unrest::morning(w);
+    crate::engine::probe("gov: unrest::morning");
     parties::morning(w);
+    crate::engine::probe("gov: parties::morning");
     draft::morning(w);
+    crate::engine::probe("gov: draft::morning");
 }
 /// Night (not in forks): the day's protest tally, grudges, uprisings and their outcome.
 pub fn night(w: &mut World) {

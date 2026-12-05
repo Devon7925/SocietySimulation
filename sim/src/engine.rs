@@ -15,8 +15,9 @@
 //!     research::start_of_day     what is studied; held recipes released
 //!     economy::start_of_day      firms' plans, gigs posted, traders, loans due; weekly: entry and exit
 //!     housing::start_of_day      the roofless look for a roof, evictions, building sites, land values
-//!     gov::start_of_day          (not in forks) terms, selections, salaries, sessions, bills, drafting, challenges
 //!     life::start_of_day         per-person daily resets
+//! second slot of a day (`GOV_MORNING_SLOT`; kept apart from the first so that neither is one long step):
+//!     gov::start_of_day          (not in forks) terms, selections, salaries, sessions, bills, drafting, challenges
 //! every slot:
 //!     housing::on_slot           at the rising hour: last night's rooms by the night are given up
 //!     those whose activity ends this slot, in id order (the time wheel): life::catch_up, life::next
@@ -44,31 +45,65 @@ use crate::rng::Rng;
 use crate::types::*;
 use crate::{demography, economy, enforce, forecast, gov, housing, law, life, public, research, stats};
 
+thread_local! {
+    /// A profiler's probe (`set_probe`): called with the name of each part of a step as it ends. None in a game.
+    static PROBE: std::cell::Cell<Option<fn(&'static str)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Have `f` called with the name of each part of a step as that part ends (`None` to stop): for a headless
+/// profiler that keeps the time between calls. Has no effect on the world.
+pub fn set_probe(f: Option<fn(&'static str)>) { PROBE.with(|p| p.set(f)); }
+
+#[inline]
+pub fn probe(part: &'static str) { PROBE.with(|p| if let Some(f) = p.get() { f(part) }); }
+
+/// The slot of the day in which the town's government does its morning's work (`gov::start_of_day`: elections
+/// called, bills moved, drafts weighed and begun): the one after the day's own beginning, so that the two are not
+/// one long step. (Nobody is about at a quarter past midnight; polls open and sittings meet hours later.)
+pub const GOV_MORNING_SLOT: u32 = 1;
+
 fn start_of_day(w: &mut World) {
-    let fork = w.is_fork();
+    w.refresh_place_roads();
     stats::refresh(w);
+    probe("stats::refresh");
     demography::start_of_day(w);
+    probe("demography::start_of_day");
     law::start_of_day(w);
+    probe("law::start_of_day");
     enforce::start_of_day(w);
+    probe("enforce::start_of_day");
     public::start_of_day(w);
+    probe("public::start_of_day");
     research::start_of_day(w);
+    probe("research::start_of_day");
     economy::start_of_day(w);
+    probe("economy::start_of_day");
     housing::start_of_day(w);
-    if !fork { gov::start_of_day(w); }
+    probe("housing::start_of_day");
     life::start_of_day(w);
+    probe("life::start_of_day");
 }
 
 fn end_of_day(w: &mut World) {
     let fork = w.is_fork();
     research::end_of_day(w);
+    probe("research::end_of_day");
     economy::end_of_day(w);
+    probe("economy::end_of_day");
     housing::end_of_day(w);
+    probe("housing::end_of_day");
     public::end_of_day(w);
+    probe("public::end_of_day");
     law::end_of_day(w);
+    probe("law::end_of_day");
     stats::count_day(w);
+    probe("stats::count_day");
     life::end_of_day(w);
+    probe("life::end_of_day");
     if !fork { gov::end_of_day(w); }
+    probe("gov::end_of_day");
     stats::end_of_day(w);
+    probe("stats::end_of_day");
 }
 
 /// Wake everyone whose activity ends this slot and have each choose what next. Bounded by the number woken.
@@ -80,6 +115,7 @@ fn wake(w: &mut World) {
         let Some(per) = w.persons.get(p.ix()) else { continue };
         if !per.present || per.until > slot { continue; }
         life::catch_up(w, p);
+        probe("life: catch_up");
         life::next(w, p);
         // Whatever happened, nobody is left with nothing to do and no appointment to do it at.
         let per = &w.persons[p.ix()];
@@ -89,22 +125,36 @@ fn wake(w: &mut World) {
 
 /// Advance the world by one slot (15 minutes).
 pub fn step(w: &mut World) {
+    probe("(between steps)");
     forecast::begin_slot(w);
+    probe("forecast::begin_slot");
     w.rng = Rng::for_slot(w.luck, w.slot);
     let day = w.day();
     if w.day_begun != day {
         w.day_begun = day;
         start_of_day(w);
     }
+    if w.slot_of_day() == GOV_MORNING_SLOT && !w.is_fork() {
+        gov::start_of_day(w);
+        probe("gov::start_of_day");
+    }
     housing::on_slot(w);
+    probe("housing::on_slot");
+    economy::labour::board_gigs(w);
     wake(w);
+    probe("wake");
     law::on_slot(w);
+    probe("law::on_slot");
     economy::on_slot(w);
+    probe("economy::on_slot");
     enforce::on_slot(w);
+    probe("enforce::on_slot");
     if !w.is_fork() { gov::on_slot(w); }
+    probe("gov::on_slot");
     if w.slot_of_day() == SLOTS_PER_DAY - 1 { end_of_day(w); }
     w.slot += 1;
     forecast::end_slot(w);
+    probe("forecast::end_slot");
 }
 
 /// Advance by whole days, as fast as possible.

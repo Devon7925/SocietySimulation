@@ -768,7 +768,7 @@ fn dispatch(slot: &mut Option<World>, c: &Value) -> Result<Value, String> {
                 }
                 "forecast_host" => { forecast::set_hosted(w, c.get("on").and_then(|x| x.as_bool()).unwrap_or(true)); Ok(json!({"hosted": w.forecast.hosted})) }
                 "forecast_pending" => Ok(json!({"jobs": forecast::pending(w).iter().map(|(id, as_of)| json!([id.0, as_of, w.forecast.jobs.iter().find(|j| j.id == *id).map(|j| j.due)])).collect::<Vec<_>>()})),
-                "forecast_compute" => forecast::compute(w, JobId(num(c, "job")?)).map(|f| json!({"forecast": f})).ok_or_else(|| "this copy of the world cannot compute that job".to_string()),
+                "forecast_compute" => forecast::compute_keeping(w, JobId(num(c, "job")?)).map(|f| json!({"forecast": f})).ok_or_else(|| "this copy of the world cannot compute that job".to_string()),
                 "forecast_deliver" => {
                     let f: forecast::Forecast = serde_json::from_value(c.get("forecast").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
                     Ok(json!({"accepted": forecast::deliver(w, JobId(num(c, "job")?), f)}))
