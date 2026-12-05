@@ -508,7 +508,9 @@ fn hire(w: &mut World, firm: FirmId) {
             let n = if seasonal || eve { (stations - day_hands).min(afford) } else { (stations - day_hands).min(1 + (stations - day_hands) / 3) };
             wanted.push((s, n));
             let until = if eve { Some(season_end_on(w, doy + 1)) } else if seasonal { Some(season_end(w)) } else { None };
-            terms.push((s, standard_terms(w, &r, until)));
+            // A line making what is eaten fresh takes its hands on a rota, the next turn of it for the next hand.
+            let t = standard_terms(w, &r, until);
+            terms.push((s, if fresh_daily(w, &r) { on_days(t, rota_days(&w.codex, hands as usize + firm.ix())) } else { t }));
         }
         // A later shift: every station manned through the day, and a hand for the hours after it (half a day,
         // which someone who works the day may hold besides) would still add more than they cost - all year, or for

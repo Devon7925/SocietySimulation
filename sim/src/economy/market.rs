@@ -51,12 +51,20 @@ fn weigh(w: &World, p: PersonId, firm: FirmId, good: GoodId, from: PlaceId) -> O
     // its day's release is passed over for one that has not.)
     if !service && on_offer(f, good) <= 1e-3 { return None; }
     if service && f.staff.is_empty() { return None; }
+    // Nor to one whose hands all have the day off (the custom's day of rest): everyone knows which shops keep it.
+    if !service && !opens_today(w, f) { return None; }
     let site = counter(w, f, good)?;
     let place = w.buildings[site.ix()].place;
     let walk = w.travel_slots(from, place) as f32;
     // A slot's walk each way costs a little of the day: a twentieth of the price per slot, plus a token.
     let cost = (price.max(0.0) + 0.002 * w.codex.base_wage) * (1.0 + 0.05 * walk) / liking(w, p, firm, good);
     Some((cost, Offer { firm, place, price }))
+}
+
+/// Whether anyone at a firm works today (a counter with nobody behind it all day does not open).
+fn opens_today(w: &World, f: &Firm) -> bool {
+    let day = w.day();
+    f.staff.iter().any(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == f.id && e.terms.works_on(day)))
 }
 
 /// The sellers a person would go to for a good, best first: those their household knows, and now and then one

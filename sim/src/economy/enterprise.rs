@@ -51,6 +51,8 @@ fn ground(w: &mut World, recipe: RecipeId, holder: Owner, skip: &[ParcelId], rec
     let r = w.codex.recipe(recipe);
     let (kind, site) = (r.building, r.site);
     if !w.codex.building_known(kind) { return None; }
+    // A building whose materials can be had neither in town nor of the traders would stand half-raised for ever.
+    if !materials_to_be_had(w, kind) { return None; }
     let t = w.codex.building(kind);
     let (min_w, min_h, per10) = (t.min_size.0 as i32, t.min_size.1 as i32, t.units_per_10);
     let mut cands: Vec<(ParcelId, f32)> = Vec::new();
@@ -77,6 +79,12 @@ fn ground(w: &mut World, recipe: RecipeId, holder: Owner, skip: &[ParcelId], rec
         if best.as_ref().is_none_or(|b| per < b.0) { best = Some((per, p, land, cost, units)); }
     }
     best.map(|(_, p, l, c, u)| (p, l, c, u))
+}
+
+/// Whether every material a building of this type is built of is to be had: someone in town sells it, or the
+/// traders carry it.
+fn materials_to_be_had(w: &World, kind: BuildingTypeId) -> bool {
+    w.codex.building(kind).materials.iter().all(|(g, _)| w.econ.sellers.get(g.ix()).is_some_and(|v| !v.is_empty()) || super::trade::import_ask(w, *g).is_some())
 }
 
 /// The week's board: every recipe known to the town that yields something people buy, with its going terms.
@@ -442,7 +450,9 @@ fn raise(w: &mut World, firm: FirmId, recipe: RecipeId, taken: &mut Vec<ParcelId
     let Some((parcel, land, cost, units)) = g else { return };
     let clear = (sb.year_worth() - sb.cost).max(0.0) * 0.6 * units.min(3) as f32 * (HORIZON - RAISING_DAYS);
     if clear < land + cost { return; }
-    if cash < land + cost + keep { w.firms[firm.ix()].ext.saving_for = land + cost; return; }
+    // (What it keeps back is all it must hold before it builds: the land, the raising and the hands' keep - else the
+    // till pays out what lies beyond the land and the raising, and the firm never gets there.)
+    if cash < land + cost + keep { w.firms[firm.ix()].ext.saving_for = land + cost + keep; return; }
     let Some(p) = w.firms[firm.ix()].manager.or_else(|| w.firms[firm.ix()].staff.first().copied()) else { return };
     if land > 0.0 {
         let place = w.street_of(w.parcels[parcel.ix()].jur);

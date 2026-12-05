@@ -579,7 +579,12 @@ fn calib(args: &[String]) {
     let (mut by_season, mut by_rest): (Vec<(f32, f32)>, [(f32, f32); 2]) = (Vec::new(), [(0.0, 0.0); 2]);
     let mut cpu = 0.0f64;
     let mut pdays = 0.0f64;
+    // CALIB_WAYS: sustenance eaten by way of eating, on work days and on rest days (after the first week).
+    let ways = std::env::var("CALIB_WAYS").is_ok();
+    let mut ways_acc: [Vec<f32>; 2] = [vec![0.0; w.codex.practices.len()], vec![0.0; w.codex.practices.len()]];
+    let mut ways_n = [0.0f32; 2];
     for day in 1..=days {
+        if ways { w.life.eaten_by = vec![0.0; w.codex.practices.len()]; }
         let n0 = w.present().len() as f64;
         w.life.eaten = 0.0;
         let t = Instant::now();
@@ -588,6 +593,38 @@ fn calib(args: &[String]) {
             let t0 = Instant::now();
             if sod == 52 { let (f, s) = fed_share(&w); fed13 = f; sus = s; }
             if sod == 88 { fed22 = fed_share(&w).0; if std::env::var("CALIB_FED").is_ok() { fed_split(&w); } }
+            // CALIB_GIGS: at noon, the day's gigs posted by firms whose line makes food, and how many are taken.
+            if sod == 48 && std::env::var("CALIB_GIGS").is_ok() {
+                let (mut posted, mut taken) = (0, 0);
+                for g in w.gigs.iter().filter(|g| g.day == w.day()) {
+                    let Owner::Firm(f) = g.poster else { continue };
+                    if !w.firms[f.ix()].lines.iter().any(|l| w.codex.recipe(l.recipe).outputs.first().is_some_and(|(o, _)| food[o.ix()])) { continue; }
+                    posted += 1; if g.taker.is_some() { taken += 1; }
+                }
+                println!("  gigs day {} {}: food firms posted {posted}, taken {taken}", w.day(), if w.is_rest_day() { "REST" } else { "work" });
+                // Counters of fresh food: how many, how many served at noon, stock on them, price.
+                let mut line = String::new();
+                for f in w.firms.iter().filter(|f| f.open) {
+                    let Some(l) = f.lines.iter().find(|l| society::economy::book::fresh_daily(&w, w.codex.recipe(l.recipe))) else { continue };
+                    let g = w.codex.recipe(l.recipe).outputs[0].0;
+                    if !food[g.ix()] { continue; }
+                    let site = society::economy::market::counter(&w, f, g).unwrap_or(l.site);
+                    let at = society::economy::any_staff_present(&w, f.id, site);
+                    let hands = w.people_at(w.buildings[site.ix()].place).len();
+                    line += &format!(" [{} serving {} here {} stock {:.0} p {:.2} sold {:.0}]", w.codex.good(g).name, at as u8, hands, f.has(g), f.price_of(g).unwrap_or(0.0), f.today.sold);
+                }
+                println!("   fresh counters:{line}");
+                // What the households are out to buy just now, and whether whoever they would buy it of works today.
+                let mut tally: Vec<(String, u32, u32)> = Vec::new();
+                for h in w.life.hh.iter() {
+                    let Some((g, _, _)) = h.need else { continue };
+                    let open = h.need_offer.is_some_and(|(f, _, _)| w.firms[f.ix()].staff.iter().any(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == f && e.terms.works_on(w.day()))));
+                    let n = w.codex.good(g).name.clone();
+                    match tally.iter_mut().find(|t| t.0 == n) { Some(t) => { t.1 += 1; t.2 += open as u32; } None => tally.push((n, 1, open as u32)) }
+                }
+                tally.sort_by(|a, b| b.1.cmp(&a.1));
+                println!("   wanted (households, of whom their seller works today): {:?}", tally.iter().take(8).collect::<Vec<_>>());
+            }
             cpu -= t0.elapsed().as_secs_f64();
             engine::step(&mut w);
         }
@@ -598,6 +635,11 @@ fn calib(args: &[String]) {
         let eaten = w.life.eaten / (n0 as f32 * w.codex.want_fall[Want::Sustenance as usize]).max(1.0);
         if day > 7 { eat_acc += eaten; }
         { let si = w.codex.season_on((day - 1) % DAYS_PER_YEAR).ix(); if eat_season.len() <= si { eat_season.resize(si + 1, (0.0, 0.0)); } eat_season[si].0 += eaten; eat_season[si].1 += 1.0; }
+        if ways && day > 7 {
+            let rest = w.codex.culture.rest_days.contains(&(((day - 1) % DAYS_PER_WEEK) as u8)) as usize;
+            for (i, x) in w.life.eaten_by.iter().enumerate() { ways_acc[rest][i] += x / n0 as f32; }
+            ways_n[rest] += 1.0;
+        }
         if std::env::var("CALIB_EAT").is_ok() { println!("EAT {day} {eaten:.3} {fed22:.3} {}", w.codex.culture.rest_days.contains(&(((day - 1) % DAYS_PER_WEEK) as u8)) as u8); }
         // fed22 of the day just lived, by its season and by whether it was a day of rest.
         { let d = (w.day() - 1) as u32; let si = w.codex.season_on(d % DAYS_PER_YEAR).ix(); let rest = w.codex.culture.rest_days.contains(&((d % DAYS_PER_WEEK) as u8)) as usize;
@@ -706,10 +748,23 @@ fn calib(args: &[String]) {
             if v.len() >= 3 && m > 0.0 { let var = v.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / v.len() as f32; cv += v.len() as f32 * var.sqrt() / m; cvn += v.len() as f32; }
         }
         let multi = w.persons.iter().filter(|p| p.present && p.jobs.len() >= 2).count();
+        // CALIB_SITES: each building going up - whose, what, since when, builder-hours and materials still wanted.
+        if std::env::var("CALIB_SITES").is_ok() {
+            for st in &w.housing.sites {
+                let who = match st.owner { Owner::Firm(f) => format!("firm {}", w.firms[f.ix()].name), Owner::Household(_) => "household".into(), _ => "other".into() };
+                println!("  site day {day}: {} for {who} since {} hours {:.0}/{:.0} materials {:?} premium {:.2}", w.codex.building(st.kind).name, st.started, st.hours_left, st.hours_total, st.materials_left.iter().map(|(g, q)| format!("{} {:.1} (town {:.1}, sellers {}, import {:?}, makers {})", w.codex.good(*g).name, q, w.stats.sold.get(g.ix()).copied().unwrap_or(0.0), w.econ.sellers.get(g.ix()).map(|v| v.len()).unwrap_or(0), society::economy::trade::import_ask(&w, *g), w.firms.iter().filter(|f| f.open && f.lines.iter().any(|l| w.codex.recipe(l.recipe).outputs.iter().any(|o| o.0 == *g))).count())).collect::<Vec<_>>(), st.premium);
+            }
+        }
         if std::env::var("CALIB_PBE").is_ok() { println!("  p/be day {day} {:.2}: {}", price_over_breakeven(&w, &breakeven), breakeven_goods(&w, &breakeven)); }
         println!("{:>4} {:>5} {:>6.3} {:>6.3} {:>5.1} {:>6.2} {:>5.2} {:>5.2} {:>6.2} {:>6.2} {:>6.2} {:>5.2} {:>5.3} {:>4} {:>6.1} {:>6.3} {:>6.1} {:>5} {:>6.1}",
             day, s.population, fed13, fed22, sus, larder, ldays, bare, if pr > 0.0 { pv / pr } else { 0.0 }, pmed, if wn > 0.0 { wr / wn } else { 0.0 }, if cvn > 0.0 { cv / cvn } else { 0.0 },
             s.unemployment, multi, s.want_mean[Want::Comfort as usize], s.mean_wellbeing, s.want_mean[Want::Health as usize], deaths, cpu * 1e6 / pdays.max(1.0));
+    }
+    if ways {
+        let mut v: Vec<usize> = (0..w.codex.practices.len()).filter(|i| ways_acc[0][*i] + ways_acc[1][*i] > 0.0).collect();
+        v.sort_by(|a, b| (ways_acc[0][*b] + ways_acc[1][*b]).total_cmp(&(ways_acc[0][*a] + ways_acc[1][*a])));
+        println!("eaten a person a day by way of eating (points): work days | rest days");
+        for i in v { println!("  {:40} {:6.1} | {:6.1}", w.codex.practices[i].name, ways_acc[0][i] / ways_n[0].max(1.0), ways_acc[1][i] / ways_n[1].max(1.0)); }
     }
     let k = nacc.max(1) as f32;
     println!("after the first week: fed at 13:00 {:.3}, at 22:00 {:.3}, sustenance at 13:00 {:.1}; {deaths} deaths; {:.1} us per person-day", acc13 / k, acc22 / k, accs / k, cpu * 1e6 / pdays.max(1.0));
