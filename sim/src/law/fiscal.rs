@@ -123,6 +123,7 @@ pub(crate) fn fold_day(w: &mut World) {
         f.deferred_today = 0.0;
         for k in 0..4 {
             f.avg_kind[k] = f.avg_kind[k] * (6.0 / 7.0) + f.today_kind[k] / 7.0;
+            f.recent_kind[k] = 0.5 * f.recent_kind[k] + 0.5 * f.today_kind[k];
             f.today_kind[k] = 0.0;
         }
         if f.impact.is_empty() { continue; }
@@ -571,6 +572,14 @@ pub fn subsidy(w: &mut World, who: PersonId, target: Priced, gross: f32, to: Own
 }
 
 // -------------------------------------------------- the weekly reckoning
+
+/// See `law::taxable_income`.
+pub(crate) fn books_income(w: &World, p: PersonId) -> [f32; 4] {
+    let f = &w.person(p).fiscal;
+    let mut out = income_record(w, p);
+    for k in 0..4 { if f.avg_kind[k] > 0.0 { out[k] = out[k].min(f.recent_kind[k]); } }
+    out
+}
 
 /// A day's worth of each kind of taxable income, from a person's record: (wage, profit, rent, interest).
 pub(crate) fn income_record(w: &World, p: PersonId) -> [f32; 4] {

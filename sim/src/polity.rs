@@ -50,6 +50,10 @@ pub struct Jurisdiction {
     pub spending_today: f32,
     /// Coins it owed today and could not pay.
     pub shortfall_today: f32,
+    /// The last week's day books, oldest first: revenue, spending, owed and not paid (`stats` adds each day's as
+    /// it clears them).
+    #[serde(default)]
+    pub books: Vec<[f32; 3]>,
     /// Land and buildings it owns. Kept true by `World::set_parcel_owner` / `set_building_owner`.
     #[serde(default)]
     pub holdings: Holdings,
@@ -59,7 +63,7 @@ pub struct Jurisdiction {
 }
 impl Jurisdiction {
     pub fn new(id: JurId, name: &str, parent: Option<JurId>) -> Jurisdiction {
-        Jurisdiction { id, name: name.to_string(), parent, treasury: 0.0, procedure: ProcedureDef::default(), amend: ProcedureDef { constitutional: true, ..Default::default() }, court: CourtDef::default(), revenue_today: 0.0, spending_today: 0.0, shortfall_today: 0.0, holdings: Holdings::default(), dissolved: false }
+        Jurisdiction { id, name: name.to_string(), parent, treasury: 0.0, procedure: ProcedureDef::default(), amend: ProcedureDef { constitutional: true, ..Default::default() }, court: CourtDef::default(), revenue_today: 0.0, spending_today: 0.0, shortfall_today: 0.0, books: Vec::new(), holdings: Holdings::default(), dissolved: false }
     }
 }
 

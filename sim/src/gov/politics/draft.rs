@@ -410,9 +410,10 @@ impl<'a> Gen<'a> {
                 }
             }
         }
-        // A graduated levy: little from most, much from those who have much.
-        for (base, cut, lo, hi) in [(LevyBase::Income, rich.clone(), 0.02, 0.25), (LevyBase::Wealth, fmt((w.stats.median_wealth * 2.0).max(1.0)), 0.0, 0.01)] {
-            let l = Levy { label: format!("graduated levy on {}", base.name()), base, rate: format!("amount > {cut} ? {} : {}", fmt(hi), fmt(lo)), who: "true".into(), good: String::new(), what: "true".into(), place: String::new(), evasion_fine_multiple: 2.0, evasion_jail_days: 0.0 };
+        // A graduated levy: little from most, much from those who have much. (An income levy is taken from each
+        // payment as it is made, so its bracket is written on the payer's usual income a day, not on the payment.)
+        for (base, on, cut, lo, hi) in [(LevyBase::Income, "income", rich.clone(), 0.02, 0.25), (LevyBase::Wealth, "amount", fmt((w.stats.median_wealth * 2.0).max(1.0)), 0.0, 0.01)] {
+            let l = Levy { label: format!("graduated levy on {}", base.name()), base, rate: format!("{on} > {cut} ? {} : {}", fmt(hi), fmt(lo)), who: "true".into(), good: String::new(), what: "true".into(), place: String::new(), evasion_fine_multiple: 2.0, evasion_jail_days: 0.0 };
             let y = self.revenue(&l);
             self.add(&format!("A graduated levy on {}", base.name().replace('_', " ")), vec![Clause::Levy(l)], FAIR, -y, 0.0);
         }
@@ -838,6 +839,12 @@ impl<'a> Gen<'a> {
 
 // ------------------------------------------------------------ the search
 
+/// The matters (`subject`) that statutes in force in `jur`, and bills before it to enact one, already deal with.
+fn treated(w: &World, jur: JurId) -> Vec<String> {
+    let pending = w.polity.bills.iter().filter(|b| b.kind == BillKind::Enact && b.jur == jur && !matches!(b.state, BillState::Passed | BillState::Failed { .. })).map(|b| &b.statute);
+    w.statutes.iter().filter(|s| s.is_active() && s.jur == jur).chain(pending).flat_map(|s| s.clauses.iter().filter_map(subject)).collect()
+}
+
 /// Everything this person might propose in `jur`, screened and ranked, best first; scores are in wellbeing.
 fn search(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bool, care: &[(PersonId, f32)]) -> Vec<Cand> {
     if jur.ix() >= w.polity.jurisdictions.len() || p.ix() >= w.persons.len() { return Vec::new(); }
@@ -855,8 +862,7 @@ fn search(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bo
     let mut cands = std::mem::take(&mut g.out);
     cands.retain(|c| if c.pr.statute.is_constitutional() { constitutional } else { ordinary || c.pr.kind == BillKind::Repeal });
     // One statute on a matter at a time.
-    let pending = w.polity.bills.iter().filter(|b| b.kind == BillKind::Enact && b.jur == jur && !matches!(b.state, BillState::Passed | BillState::Failed { .. })).map(|b| &b.statute);
-    let treated: Vec<String> = w.statutes.iter().filter(|s| s.is_active() && s.jur == jur).chain(pending).flat_map(|s| s.clauses.iter().filter_map(subject)).collect();
+    let treated = treated(w, jur);
     cands.retain(|c| c.pr.kind != BillKind::Enact || c.amends.is_some() || !c.pr.statute.clauses.iter().filter_map(subject).any(|s| treated.contains(&s)));
     // What was tried not long ago and struck is remembered as the drafter took the town to think of it at the end
     // (`decide::perceived_approval`: their own view and what they heard around them).
@@ -1197,6 +1203,13 @@ fn weigh(w: &mut World, d: Drafting) {
         }
     }
     let Some((pr, _)) = best else { w.politics.tally.nothing_worth_it += 1; return };
+    // Someone else may have brought a bill on the same matter since they sat down to it (one statute on a matter
+    // at a time): then theirs is not brought.
+    if pr.kind == BillKind::Enact && !pr.statute.clauses.iter().any(|c| matches!(c, Clause::Repeal { .. })) {
+        let jur = d.jur;
+        let done = treated(w, jur);
+        if pr.statute.clauses.iter().filter_map(subject).any(|s| done.contains(&s)) { w.politics.tally.nothing_worth_it += 1; return; }
+    }
     let title = pr.statute.title.clone();
     let repeal = pr.kind == BillKind::Repeal;
     match super::super::introduce(w, pr.statute, Actor::Person(p), pr.kind, pr.target) {

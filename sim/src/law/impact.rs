@@ -671,19 +671,33 @@ fn levies_ask(w: &World, jur: JurId, sample: &[PersonId], scale: f32, levies: &[
         let v = View { w, p, has: None, town: Some(&town) };
         let hh = w.household(w.person(p).household);
         let cash = (hh.money.max(0.0) / adults_in(w, hh.id)) / DAYS_PER_WEEK as f32;
+        let earns = super::fiscal::books_income(w, p);
         for l in levies {
-            let due = levy_cost(&v, l, jur);
+            // Income levies on what people earn now (`law::taxable_income`); the rest as they would bear them.
+            let due = match l.base {
+                LevyBase::Income | LevyBase::Wage | LevyBase::Profit | LevyBase::RentIncome | LevyBase::Interest => {
+                    if !subject(w, p, jur) { 0.0 } else {
+                        let [wage, profit, rent, interest] = earns;
+                        let base = match l.base { LevyBase::Income => wage + profit + rent + interest, LevyBase::Wage => wage, LevyBase::Profit => profit, LevyBase::RentIncome => rent, _ => interest };
+                        if base > 0.0 { base * super::fiscal::levy_rate(w, l, p, base).unwrap_or(0.0) } else { 0.0 }
+                    }
+                }
+                _ => levy_cost(&v, l, jur),
+            };
             asked += if matches!(l.base, LevyBase::Wealth | LevyBase::LandValue | LevyBase::BuildingValue | LevyBase::Head) { due.min(cash) } else { due };
         }
     }
     asked * scale
 }
 
-/// What the treasury of `jur` has lately been paid of what the levies in force ask, as its books show (0.05..=1;
-/// 0.8 where no levy is in force yet).
+/// What the treasury of `jur` has lately been paid of what the levies in force ask, as its books show (0.05..=1).
+/// Where none is in force, what the jurisdiction it lies in finds (0.8 at the top, before any levy).
 fn yield_factor(w: &World, jur: JurId, sample: &[PersonId], scale: f32) -> f32 {
     let levies: Vec<&Levy> = w.statutes.iter().filter(|s| s.is_active() && s.jur == jur)
         .flat_map(|s| s.clauses.iter().enumerate().filter(|(i, _)| s.clause_binds(*i)).filter_map(|(_, c)| match c { Clause::Levy(l) => Some(l), _ => None })).collect();
+    if levies.is_empty() {
+        return match w.polity.jurisdictions.get(jur.ix()).and_then(|j| j.parent) { Some(up) if up != jur => levy_yield_factor(w, up), _ => 0.8 };
+    }
     let asked = levies_ask(w, jur, sample, scale, &levies);
     if !(asked > 0.0) { return 0.8; }
     (super::takings(w, jur) / asked).clamp(0.05, 1.0)
