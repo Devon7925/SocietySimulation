@@ -115,6 +115,9 @@ pub struct LifeState {
     /// Changes to the law already settled for what people did toward them (`efficacy`): the statute, whether it
     /// was a repeal, and the night it was settled (kept two nights).
     pub settled: Vec<(StatuteId, bool, i32)>,
+    /// Points of sustenance eaten in town since the counter was last cleared (by whoever reads it: a diagnostic,
+    /// what `budget::fed_from_eaten` reads fed from).
+    pub eaten: f32,
 }
 
 /// What a household's members settle among themselves without a word: who is out buying, what the house is
@@ -210,6 +213,8 @@ pub struct Mind {
     pub blocked: Vec<PracticeId>,
     /// A gig they have taken, and the slot it begins: it binds them like a stint.
     pub gig: Option<(GigId, u32)>,
+    /// The part of a helping the meal now begun was (0: a whole one), credited when it ends (`plan::LEAST_HELPING`).
+    pub portion: f32,
 
     // ---- the day as lived, for wellbeing
     /// Want levels summed over the slots since the morning, and the slots summed.

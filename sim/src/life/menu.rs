@@ -137,7 +137,7 @@ pub fn draw(w: &World, p: PersonId) -> Vec<Entry> {
                 if n >= 3 { break; }
                 let pr = c.practice(id);
                 if picked.iter().any(|(x, _)| x.practice == id) || !of_age(pr, age) || pr.inputs.is_empty() || !matches!(pr.venue, Venue::Home | Venue::Anywhere) { continue; }
-                if pr.inputs.iter().any(|(g, q)| c.good(*g).class == GoodClass::Service || hh.has(*g) < *q) || pr.kit.iter().any(|g| hh.has(*g) < 0.5) { continue; }
+                if pr.inputs.iter().any(|(g, q)| c.good(*g).class == GoodClass::Service || hh.has(*g) < *q * super::plan::LEAST_HELPING) || pr.kit.iter().any(|g| hh.has(*g) < 0.5) { continue; }
                 let e = match memo[id.ix()] { Some(x) => x, None => entry(w, p, pr, home, from) };
                 if let Some(e) = e { picked.push((e, 0.0)); n += 1; }
             }
