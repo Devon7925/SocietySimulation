@@ -34,6 +34,23 @@
 //! `council`, the Sovereign first decrees an elected council and mayor, a court, and a way to make law without
 //! the Sovereign, and steps aside: the town then governs itself.
 //!
+//! `cargo run --release --bin run -- profile [seed] [population] [days] [council]`
+//!
+//! A worldgen town lives a day, then `days` more timed part by part (`engine::set_probe`): the time each part of
+//! the step took in all, its worst single slot, and the worst slots of all with the hour they fell at.
+//!
+//! `cargo run --release --bin run -- digest [seed] [population] [days] [council]`
+//!
+//! A worldgen town lived so many days, then a hash of the whole world as saved, day by day: two builds that print
+//! the same digests ran the same history (for checking that a change meant only for speed changed nothing).
+//!
+//! `cargo run --release --bin run -- fcast [seed] [population] [bills] [warm days] [horizons...]`
+//!
+//! A self-governing worldgen town lives `warm` days; then the drafts a few townspeople would bring are each
+//! forecast as the settings stand (timed), and again with each other horizon given, and the answers set against
+//! the first: how closely each person's forecast change agrees, and how often those who care which way a bill
+//! goes would come down on the same side.
+//!
 //! The same stand-in town, timed: the cost of a simulated day per person (life is nearly all of it while the
 //! other modules are stubs), and how many times a day each person was woken.
 use society::types::*;
@@ -52,6 +69,11 @@ fn main() {
         Some("diag") => return diag(&args[1..]),
         Some("synth") => return synth_trace(&args[1..]),
         Some("soak") => return soak(&args[1..]),
+        Some("profile") => return profile(&args[1..]),
+        Some("digest") => return digest(&args[1..]),
+        Some("fcast") => return fcast(&args[1..]),
+        Some("clonecost") => return clonecost(&args[1..]),
+        Some("platforms") => return platforms(&args[1..]),
         Some("budget") => return budget(&args[1..]),
         _ => {}
     }
@@ -206,6 +228,7 @@ fn soak(args: &[String]) {
     let started = Instant::now();
     for day in 1..=days {
         let t = Instant::now();
+        let forks = w.forecast.forks_run;
         engine::run_days(&mut w, 1);
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         slowest = slowest.max(ms);
@@ -213,7 +236,7 @@ fn soak(args: &[String]) {
         worst = worst.max(drift.abs());
         let problems = testkit::check(&w);
         let s = &w.stats;
-        println!("day {day:>3}: {} people, wellbeing {:.3}, wage {:.2}, idle {:.1}%, rough {}, firms {}, treasury {:.0}; {ms:.0} ms; coin unaccounted {drift:+.6}; books {}", s.population, s.mean_wellbeing, s.median_wage, s.unemployment * 100.0, s.housing.rough, s.firms, s.treasury, if problems.is_empty() { "sound".to_string() } else { format!("{} problems", problems.len()) });
+        println!("day {day:>3}: {} people, wellbeing {:.3}, wage {:.2}, idle {:.1}%, rough {}, firms {}, treasury {:.0}; {ms:.0} ms ({} forks run); coin unaccounted {drift:+.6}; books {}", s.population, s.mean_wellbeing, s.median_wage, s.unemployment * 100.0, s.housing.rough, s.firms, s.treasury, w.forecast.forks_run - forks, if problems.is_empty() { "sound".to_string() } else { format!("{} problems", problems.len()) });
         if !problems.is_empty() {
             for p in problems.iter().take(20) { println!("  {p}"); }
             std::process::exit(1);
@@ -640,4 +663,202 @@ fn diag(args: &[String]) {
         let held: Vec<(String, f32)> = (0..food.len()).filter(|g| food[*g] && hh.has(GoodId(*g as u16)) > 0.05).map(|g| (w.codex.goods[g].name.clone(), hh.has(GoodId(g as u16)))).collect();
         println!("-- {} of a household of {} (money {:.1}); larder {:?}; blocked {:?}", p.0, hh.members.len(), hh.money, held, w.persons[p.ix()].mind.blocked);
         let (a, f) = (w.persons[p.ix()].activity, life::want_now(&w, p, Want::Sustenance)); println!("== {} {:?} food {:.0}\n{}", p.0, a, f, life::explain(&mut w, p)); }
+}
+
+thread_local! {
+    static PARTS: std::cell::RefCell<(Option<Instant>, Vec<(&'static str, f64, f64, f64)>)> = const { std::cell::RefCell::new((None, Vec::new())) };
+}
+
+/// The probe `profile` sets: the time since the last call is charged to `part` (in all, and in this step).
+fn charge(part: &'static str) {
+    let now = Instant::now();
+    PARTS.with(|c| {
+        let mut c = c.borrow_mut();
+        let dt = c.0.map(|t| (now - t).as_secs_f64() * 1000.0).unwrap_or(0.0);
+        c.0 = Some(now);
+        match c.1.iter_mut().find(|x| x.0 == part) { Some(x) => { x.1 += dt; x.3 += dt; } None => c.1.push((part, dt, 0.0, dt)) }
+    });
+}
+
+fn profile(args: &[String]) {
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population, days) = (arg(0, 1), arg(1, 2000) as u32, arg(2, 3) as u32);
+    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    if args.iter().any(|a| a == "council") { self_government(&mut w); }
+    // `pool`: forecasts are left to a host (as in the browser), which here answers at once with nothing (outside
+    // the timing), so that what is timed is the town's own step.
+    let pool = args.iter().any(|a| a == "pool");
+    let warm: u32 = args.iter().find_map(|a| a.strip_prefix("warm=").and_then(|x| x.parse().ok())).unwrap_or(1);
+    if pool { society::forecast::set_hosted(&mut w, true); }
+    let answer = |w: &mut World| if pool { for (id, _) in society::forecast::pending(w) { society::forecast::deliver(w, id, society::forecast::Forecast::default()); } };
+    for _ in 0..warm * SLOTS_PER_DAY { engine::step(&mut w); answer(&mut w); }
+    let n = w.present().len().max(1) as f64;
+    println!("{}: seed {seed}, {} people", w.town_name, w.present().len());
+    engine::set_probe(Some(charge));
+    let mut worst: Vec<(f64, u32)> = Vec::new();
+    let started = Instant::now();
+    for _ in 0..days * SLOTS_PER_DAY {
+        let slot = w.slot;
+        let t = Instant::now();
+        engine::step(&mut w);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        charge("(between steps)");
+        // Each part's worst single step.
+        PARTS.with(|c| for x in c.borrow_mut().1.iter_mut() { x.2 = x.2.max(x.3); x.3 = 0.0; });
+        worst.push((ms, slot));
+        answer(&mut w);
+        PARTS.with(|c| c.borrow_mut().0 = Some(Instant::now()));
+    }
+    engine::set_probe(None);
+    let total = started.elapsed().as_secs_f64() * 1000.0;
+    println!("{days} days in {total:.0} ms: {:.1} ms a day, {:.2} us per person-day", total / days as f64, total * 1000.0 / days as f64 / n);
+    PARTS.with(|c| {
+        let mut v = c.borrow().1.clone();
+        v.sort_by(|a, b| b.1.total_cmp(&a.1));
+        println!("{:<28} {:>10} {:>8} {:>10}", "part", "ms a day", "share", "worst slot");
+        for (p, t, m, _) in v { println!("{p:<28} {:>10.2} {:>7.1}% {:>10.2}", t / days as f64, t / total * 100.0, m); }
+    });
+    worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+    println!("worst slots: {}", worst.iter().take(8).map(|(ms, s)| format!("{ms:.1} ms at day {} {:02}:{:02}", s / SLOTS_PER_DAY, (s % SLOTS_PER_DAY) / 4, (s % 4) * 15)).collect::<Vec<_>>().join(", "));
+}
+
+fn fnv(text: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() { h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3); }
+    h
+}
+
+fn digest(args: &[String]) {
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population, days) = (arg(0, 1), arg(1, 600) as u32, arg(2, 3) as u32);
+    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    if args.get(3).is_some_and(|a| a == "council") { self_government(&mut w); }
+    for day in 1..=days {
+        engine::run_days(&mut w, 1);
+        // (Forecasts lately read, while there are none, are left out: digests stay comparable with those taken
+        // before they were kept.)
+        let mut text = serde_json::to_string(&w).expect("a world saves");
+        if let Some(at) = text.find("\"forks_run\":") { if let Some(k) = text[at..].find(",\"recent\":[]") { text.replace_range(at + k..at + k + 12, ""); } }
+        println!("day {day}: {:016x} ({} people, {} bytes)", fnv(&text), w.present().len(), text.len());
+    }
+}
+
+/// The view a person forms of a bill from a forecast, before noise: what it does to those they care for.
+fn seen(care: &[(PersonId, f32)], f: &society::forecast::Forecast) -> f32 { care.iter().map(|(q, wt)| wt * f.of(*q)).sum() }
+
+fn fcast(args: &[String]) {
+    use society::forecast::{self, Change};
+    use society::polity::BillKind;
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population, bills, warm) = (arg(0, 1), arg(1, 2000) as u32, arg(2, 4) as usize, arg(3, 3) as u32);
+    // (A horizon written with an x after it is forecast with other luck: how far a forecast agrees with itself.)
+    let horizons: Vec<(u32, bool)> = args.iter().skip(4).filter_map(|s| { let other = s.ends_with('x'); s.trim_end_matches('x').parse().ok().map(|h| (h, other)) }).collect();
+    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    self_government(&mut w);
+    w.settings.npc_legislation = false;
+    engine::run_days(&mut w, warm);
+    let town = w.polity.town;
+    let day = w.day();
+    // A few drafts, from adults taken in a fixed order.
+    let mut changes: Vec<(String, Change)> = Vec::new();
+    let n = w.persons.len();
+    for i in 0..n {
+        if changes.len() >= bills { break; }
+        let p = PersonId(((i as u64 * 7919 + seed) % n as u64) as u32);
+        if !w.persons[p.ix()].present || w.persons[p.ix()].age_on(day) < ADULT_AGE { continue; }
+        for pr in society::gov::politics::survey(&w, p, town).into_iter().take(6) {
+            let c = match pr.kind { BillKind::Enact if society::law::validate(&w, &pr.statute).is_empty() => Change::Enact(pr.statute.clone()), BillKind::Repeal => match pr.target { Some(t) => Change::Repeal(t), None => continue }, _ => continue };
+            let title = pr.statute.title.clone();
+            if changes.iter().any(|(t, _)| *t == title) { continue; }
+            changes.push((title, c));
+            break;
+        }
+    }
+    let adults: Vec<PersonId> = w.persons.iter().filter(|p| p.present && p.age_on(day) >= ADULT_AGE).map(|p| p.id).collect();
+    let cares: Vec<Vec<(PersonId, f32)>> = adults.iter().map(|p| society::gov::politics::care_set(&w, *p)).collect();
+    println!("{}: {} people; {} drafts; forecast mode {:?}", w.town_name, w.present().len(), changes.len(), w.settings.forecast);
+    let base_mode = w.settings.forecast;
+    for (title, change) in &changes {
+        let t = Instant::now();
+        let reference = forecast::now(&w, change);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        println!("\n{title}: mean {:+.4}, better {:.2}, worse {:.2}; {ms:.0} ms", reference.summary.mean_delta, reference.summary.share_better, reference.summary.share_worse);
+        let ref_seen: Vec<f32> = cares.iter().map(|c| seen(c, &reference)).collect();
+        for (h, other) in &horizons {
+            let mut v = w.clone();
+            if *other { v.seed ^= 0x5EED_0F_07E5; }
+            v.settings.forecast = match base_mode { ForecastMode::Blend { samples, .. } => ForecastMode::Blend { horizon_days: *h, samples }, ForecastMode::Fork { samples, .. } => ForecastMode::Fork { horizon_days: *h, samples }, m => m };
+            let t = Instant::now();
+            let f = forecast::now(&v, change);
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            let (a, b): (Vec<f32>, Vec<f32>) = adults.iter().map(|p| (reference.of(*p), f.of(*p))).unzip();
+            let corr = pearson(&a, &b);
+            let alt_seen: Vec<f32> = cares.iter().map(|c| seen(c, &f)).collect();
+            let decided: Vec<usize> = (0..adults.len()).filter(|i| ref_seen[*i].abs() > 0.05).collect();
+            let same = decided.iter().filter(|i| (ref_seen[**i] > 0.0) == (alt_seen[**i] > 0.0)).count();
+            let mae = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.len().max(1) as f32;
+            println!("  horizon {h:>2}{}:", if *other { " (other luck)" } else { "" });
+            println!("    mean {:+.4}, better {:.2}, worse {:.2}; per-adult r {corr:.3}, mean abs diff {mae:.4}; same side {}/{} ({:.1}%); {ms:.0} ms",
+                f.summary.mean_delta, f.summary.share_better, f.summary.share_worse, same, decided.len(), 100.0 * same as f32 / decided.len().max(1) as f32);
+        }
+    }
+}
+
+fn pearson(a: &[f32], b: &[f32]) -> f32 {
+    let n = a.len().min(b.len()).max(1) as f64;
+    let (ma, mb) = (a.iter().map(|x| *x as f64).sum::<f64>() / n, b.iter().map(|x| *x as f64).sum::<f64>() / n);
+    let (mut sab, mut saa, mut sbb) = (0.0f64, 0.0f64, 0.0f64);
+    for (x, y) in a.iter().zip(b) { let (dx, dy) = (*x as f64 - ma, *y as f64 - mb); sab += dx * dy; saa += dx * dx; sbb += dy * dy; }
+    if saa <= 0.0 || sbb <= 0.0 { return 0.0; }
+    (sab / (saa * sbb).sqrt()) as f32
+}
+
+/// `run clonecost [seed] [population] [days]`: what copying the world costs, and which parts of it.
+fn clonecost(args: &[String]) {
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population, days) = (arg(0, 1), arg(1, 10000) as u32, arg(2, 3) as u32);
+    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    engine::run_days(&mut w, days);
+    fn time<T: Clone>(name: &str, x: &T) { let t = Instant::now(); let y = x.clone(); let ms = t.elapsed().as_secs_f64() * 1000.0; drop(y); println!("{name:<14} {ms:8.2} ms"); }
+    time("world", &w);
+    time("persons", &w.persons);
+    time("households", &w.households);
+    time("firms", &w.firms);
+    time("places", &w.places);
+    time("buildings", &w.buildings);
+    time("parcels", &w.parcels);
+    time("map", &w.map);
+    time("statutes", &w.statutes);
+    time("chronicle", &w.chronicle);
+    time("history", &w.history);
+    time("codex", &w.codex);
+    time("life", &w.life);
+    time("forecast", &w.forecast);
+    let wishes: usize = w.persons.iter().map(|p| p.wishes.len()).sum();
+    let diary: usize = w.persons.iter().map(|p| p.diary.len()).sum();
+    let menu: usize = w.persons.iter().map(|p| p.mind.menu.len()).sum();
+    println!("wishes {wishes}, diary entries {diary}, menu entries {menu}");
+    let ps: Vec<Vec<society::statute::Wish>> = w.persons.iter().map(|p| p.wishes.clone()).collect();
+    time("wishes", &ps);
+}
+
+/// `run platforms [seed] [population] [warm days] [n]`: a self-governing town lives `warm` days, then `n` adults'
+/// platforms (the draft search a would-be candidate makes) are reckoned, each timed.
+fn platforms(args: &[String]) {
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population, warm, n) = (arg(0, 1), arg(1, 10000) as u32, arg(2, 2) as u32, arg(3, 12) as usize);
+    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    self_government(&mut w);
+    engine::run_days(&mut w, warm);
+    let town = w.polity.town;
+    let day = w.day();
+    let adults: Vec<PersonId> = w.persons.iter().filter(|p| p.present && p.age_on(day) >= ADULT_AGE).map(|p| p.id).collect();
+    let t0 = Instant::now();
+    for k in 0..n.min(adults.len()) {
+        let p = adults[(k * 7919) % adults.len()];
+        let t = Instant::now();
+        let found = society::gov::politics::platform(&w, p, town, true, true);
+        println!("{:>6}: {:7.2} ms  {}", p.0, t.elapsed().as_secs_f64() * 1000.0, found.map(|(pr, v)| format!("{v:+.3} {}", pr.statute.title)).unwrap_or_default());
+    }
+    println!("{n} platforms in {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
 }

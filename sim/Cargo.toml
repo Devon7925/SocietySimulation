@@ -32,3 +32,8 @@ inherits = "release"
 lto = false
 codegen-units = 16
 panic = "unwind"
+
+# For profilers (`cargo build --profile prof --bin run`, then valgrind --tool=callgrind): quick, with line tables.
+[profile.prof]
+inherits = "quick"
+debug = "line-tables-only"

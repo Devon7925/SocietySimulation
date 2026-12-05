@@ -345,11 +345,17 @@ pub(super) fn group_size(w: &World, body: BodyId, g: u8) -> u32 { constituencies
 
 pub(super) fn morning(w: &mut World) {
     departures(w);
+    crate::engine::probe("gov: select departures");
     review_offices(w);
+    crate::engine::probe("gov: select review_offices");
     review_bodies(w);
+    crate::engine::probe("gov: select review_bodies");
     confirmations(w);
+    crate::engine::probe("gov: select confirmations");
     polls_morning(w);
+    crate::engine::probe("gov: select polls_morning");
     coups(w);
+    crate::engine::probe("gov: select coups");
     let day = w.day();
     w.gov.retry.retain(|(_, _, until)| *until > day);
     w.gov.rejected.retain(|(_, _, d)| *d + 28 > day);
@@ -1013,6 +1019,10 @@ fn seat_winners(w: &mut World, e: &Election, winners: &[(PersonId, Option<PartyI
                 let peer = w.polity.body(b).seats.iter().find(|s| s.group == e.group && s.class == class && s.term_ends.is_some()).and_then(|s| s.term_ends);
                 let term_ends = if term == 0 { None } else if e.class.is_some() || classes <= 1 { Some(day + term as i32) } else if !e.full { peer.or(Some(day + term as i32)) } else { Some(day + (term * (class as u32 + 1) / classes).max(1) as i32) };
                 let s = Seat { member: Actor::Person(*p), group: e.group, district: e.district, class, party: *party, since_day: day, term_ends };
+                // One who sits for another of its seats (lines redrawn under them, and they stood where they now
+                // live) takes this one and leaves that: it is filled at its own count, or falls empty to be filled
+                // as any empty seat is. (Kept, the new seat would not be taken, and the old would go at its count.)
+                if w.polity.body(b).has_member(s.member) { remove_seat(w, b, s.member, "elected for another seat"); }
                 add_seat(w, b, s, "elected");
             }
         }

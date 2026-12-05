@@ -17,7 +17,12 @@ const FELT_CAP: f32 = 12.0;
 /// folded into one entry so that a busy hour does not push a week of other wishes out of the log.
 fn remember(w: &mut World, p: PersonId, act: &Act) {
     let wish = Wish::of(w, act);
-    let wishes = &mut w.persons[p.ix()].wishes;
+    if w.wish_clean.len() < w.persons.len() { w.wish_clean.resize(w.persons.len(), 0); }
+    let World { persons, wish_clean, .. } = w;
+    let wishes = &mut persons[p.ix()].wishes;
+    // (No wish before `clean` is worth nothing. A wish's worth only ever grows - it is pushed at no less than
+    // nought and added to - so what was found worth something stays so; only `remove` moves them.)
+    let clean = &mut wish_clean[p.ix()];
     if let Some(last) = wishes.last_mut() {
         if last.day == wish.day && last.action == wish.action && last.place == wish.place && last.good == wish.good && last.practice == wish.practice && last.recipe == wish.recipe && (last.hour - wish.hour).abs() < 1.0 {
             last.value += wish.value.max(0.0);
@@ -31,8 +36,11 @@ fn remember(w: &mut World, p: PersonId, act: &Act) {
     wishes.push(Wish { value: wish.value.max(0.0), ..wish });
     if wishes.len() > WISH_CAP {
         // Forget an occasion that was worth nothing before one that mattered.
-        let cut = wishes.iter().position(|x| x.value <= 0.0).unwrap_or(0);
-        wishes.remove(cut);
+        let from = (*clean as usize).min(wishes.len());
+        match wishes[from..].iter().position(|x| x.value <= 0.0) {
+            Some(k) => { wishes.remove(from + k); *clean = (from + k).min(u8::MAX as usize) as u8; }
+            None => { wishes.remove(0); *clean = wishes.len().min(u8::MAX as usize) as u8; }
+        }
     }
 }
 

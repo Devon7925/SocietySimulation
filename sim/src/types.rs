@@ -551,6 +551,8 @@ pub enum ForecastMode {
 pub struct Settings {
     /// Share of a child's preferences set by inheritance (the rest by upbringing, lessons, peers and chance).
     pub heritability: f32,
+    /// How townspeople and the player foresee a change. By default a blend over 14 days: as close to a 21-day run
+    /// as two 21-day runs of other luck are to each other many times over, for two thirds of the cost (`run fcast`).
     pub forecast: ForecastMode,
     /// Spread of individual error in reading a forecast (shrinks with education).
     pub forecast_noise: f32,
@@ -564,7 +566,7 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { heritability: 0.5, forecast: ForecastMode::Blend { horizon_days: 21, samples: 1 }, forecast_noise: 0.35, npc_legislation: true, immigration: true, population: 2000, gen: Default::default() }
+        Settings { heritability: 0.5, forecast: ForecastMode::Blend { horizon_days: 14, samples: 1 }, forecast_noise: 0.35, npc_legislation: true, immigration: true, population: 2000, gen: Default::default() }
     }
 }
 
@@ -877,6 +879,24 @@ pub struct World {
     // protest reckonings, the programme of a rising (`gov::politics::PoliticsState`).
     #[serde(default)]
     pub politics: crate::gov::politics::PoliticsState,
+    // engine: where each person stands in their place's list in `here` (a hint kept by `set_loc`, checked before
+    // it is trusted, so that moving someone out of a crowded street is not a search of it). Not saved.
+    #[serde(skip)]
+    pub here_ix: Vec<u32>,
+    // engine: the road beside each place's door (`Map::road_near` at its `pos`, by `PlaceId`), read by
+    // `travel_slots` for every walk weighed. Taken each morning (`refresh_place_roads`); a place made since is
+    // reckoned afresh. Not saved.
+    #[serde(skip)]
+    pub place_road: Vec<f32>,
+    // law: for each person, how many of their remembered wishes, from the first, are known to be worth something
+    // (`law::conduct::remember` forgets the first worth nothing when the list is full, and need not look again
+    // where it has looked). Nought is always safe. Not saved.
+    #[serde(skip)]
+    pub wish_clean: Vec<u8>,
+    // economy: the day's open gigs as they stood when this slot began, best paid an hour first
+    // (`economy::labour::board_gigs`), for `best_gig` to stop at the first that cannot be the best. Not saved.
+    #[serde(skip)]
+    pub gig_board: crate::economy::labour::GigBoard,
 }
 
 fn minus_one() -> i32 { -1 }
@@ -903,7 +923,7 @@ impl World {
             stats, history: Vec::new(), chronicle: Vec::new(), day_begun: -1,
             econ: Default::default(), housing: Default::default(), public: Default::default(), law: Default::default(), enforce: Default::default(), gov: Default::default(),
             life: Default::default(), demo: Default::default(), research: Default::default(), forecast: Default::default(),
-            politics: Default::default(),
+            politics: Default::default(), here_ix: Vec::new(), place_road: Vec::new(), wish_clean: Vec::new(), gig_board: Default::default(),
         }
     }
     /// As `new`, with an empty codex (for tests of things that need no codex).
@@ -1059,9 +1079,17 @@ impl World {
         let (dx, dy) = ((pa.pos.0 - pb.pos.0) as f32, (pa.pos.1 - pb.pos.1) as f32);
         let dist = (dx * dx + dy * dy).sqrt() * DETOUR;
         let mid = ((pa.pos.0 + pb.pos.0) / 2, (pa.pos.1 + pb.pos.1) / 2);
-        let road = (self.map.road_near(pa.pos.0, pa.pos.1) + self.map.road_near(pb.pos.0, pb.pos.1) + self.map.road_near(mid.0, mid.1)) / 3.0;
+        let at = |x: PlaceId, pos: (i32, i32)| self.place_road.get(x.ix()).copied().unwrap_or_else(|| self.map.road_near(pos.0, pos.1));
+        let road = (at(a, pa.pos) + at(b, pb.pos) + self.map.road_near(mid.0, mid.1)) / 3.0;
         let pace = WALK_TILES_PER_SLOT * (1.0 + (ROAD_GAIN - 1.0) * road) * self.going();
         ((dist / pace.max(1.0)).ceil() as u32).max(1)
+    }
+    /// Take the road beside every place's door afresh (`place_road`): each morning, and after the roads change.
+    pub fn refresh_place_roads(&mut self) {
+        let mut v = std::mem::take(&mut self.place_road);
+        v.clear();
+        v.extend(self.places.iter().map(|p| self.map.road_near(p.pos.0, p.pos.1)));
+        self.place_road = v;
     }
     /// As `travel_slots`, for one person: anything quickening or slowing them (`Effect::Pace`) is reckoned in.
     pub fn travel_slots_for(&self, p: PersonId, a: PlaceId, b: PlaceId) -> u32 {
@@ -1075,15 +1103,35 @@ impl World {
     pub fn set_loc(&mut self, p: PersonId, place: PlaceId) {
         if place.ix() >= self.places.len() || p.ix() >= self.persons.len() { return; }
         let old = self.persons[p.ix()].loc;
-        if old == place && self.here[place.ix()].contains(&p) { return; }
-        if let Some(v) = self.here.get_mut(old.ix()) { if let Some(i) = v.iter().position(|x| *x == p) { v.swap_remove(i); } }
+        if old == place && self.here_pos(p, old).is_some() { return; }
+        self.leave_here(p, old);
         self.here[place.ix()].push(p);
+        self.note_here(p, self.here[place.ix()].len() - 1);
         self.persons[p.ix()].loc = place;
+    }
+    /// Where a person stands in a place's list, if they are in it (the hint first, else a search).
+    fn here_pos(&self, p: PersonId, place: PlaceId) -> Option<usize> {
+        let v = self.here.get(place.ix())?;
+        match self.here_ix.get(p.ix()) {
+            Some(&i) if v.get(i as usize) == Some(&p) => Some(i as usize),
+            _ => v.iter().position(|x| *x == p),
+        }
+    }
+    fn note_here(&mut self, p: PersonId, i: usize) {
+        if self.here_ix.len() <= p.ix() { self.here_ix.resize(self.persons.len().max(p.ix() + 1), u32::MAX); }
+        self.here_ix[p.ix()] = i as u32;
+    }
+    /// Take a person out of a place's list, as `swap_remove` does (the last moved into their room).
+    fn leave_here(&mut self, p: PersonId, place: PlaceId) {
+        let Some(i) = self.here_pos(p, place) else { return };
+        let v = &mut self.here[place.ix()];
+        v.swap_remove(i);
+        if let Some(&moved) = v.get(i) { self.note_here(moved, i); }
     }
     /// Take a person off the map altogether (dead, emigrated, exiled): they are at no place and will not be woken.
     pub fn unplace(&mut self, p: PersonId) {
         let old = self.persons[p.ix()].loc;
-        if let Some(v) = self.here.get_mut(old.ix()) { if let Some(i) = v.iter().position(|x| *x == p) { v.swap_remove(i); } }
+        self.leave_here(p, old);
     }
     /// Set the slot at which a person's present activity ends and file them on the wheel for it. The one way
     /// `Person::until` changes. A slot not after the present one means the next slot.
@@ -1289,7 +1337,7 @@ impl World {
         let (h, loc) = (p.household, p.loc);
         self.persons.push(p);
         if let Some(hh) = self.households.get_mut(h.ix()) { if !hh.members.contains(&id) { hh.members.push(id); } }
-        if let Some(v) = self.here.get_mut(loc.ix()) { v.push(id); }
+        if let Some(v) = self.here.get_mut(loc.ix()) { v.push(id); let i = v.len() - 1; self.note_here(id, i); }
         self.wake_at(id, self.slot);
         id
     }
@@ -1339,7 +1387,7 @@ impl World {
         for i in 0..self.persons.len() {
             if !self.persons[i].present { continue; }
             let (id, loc, until) = (self.persons[i].id, self.persons[i].loc, self.persons[i].until);
-            if let Some(v) = self.here.get_mut(loc.ix()) { v.push(id); }
+            if let Some(v) = self.here.get_mut(loc.ix()) { v.push(id); let i = v.len() - 1; self.note_here(id, i); }
             self.wheel.schedule(id, until.max(self.slot));
         }
     }

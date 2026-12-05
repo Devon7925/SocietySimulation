@@ -280,8 +280,33 @@ pub fn parse(src: &str) -> Result<Ast, String> {
     Ok(ast)
 }
 
+/// The hash the cache of parsed expressions is kept by: a word at a time (as rustc's own), not the default's
+/// keyed SipHash, which cost more than the lookups it served. Nothing is ever read out of the cache in its order.
+#[derive(Default, Clone, Copy)]
+struct WordHash(u64);
+impl std::hash::Hasher for WordHash {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+        let mut h = self.0;
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks { h = (h.rotate_left(5) ^ u64::from_le_bytes(c.try_into().expect("eight"))).wrapping_mul(K); }
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            let mut b = [0u8; 8];
+            b[..rest.len()].copy_from_slice(rest);
+            h = (h.rotate_left(5) ^ u64::from_le_bytes(b) ^ ((rest.len() as u64) << 59)).wrapping_mul(K);
+        }
+        self.0 = h;
+    }
+    #[inline]
+    fn write_u8(&mut self, i: u8) { self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95); }
+    #[inline]
+    fn finish(&self) -> u64 { self.0 }
+}
+
 thread_local! {
-    static CACHE: RefCell<HashMap<String, Result<Rc<Ast>, String>>> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<HashMap<String, Result<Rc<Ast>, String>, std::hash::BuildHasherDefault<WordHash>>> = RefCell::new(HashMap::default());
 }
 
 /// Parse with caching. Expressions are short and reused constantly.

@@ -171,7 +171,7 @@ pub(super) fn begin(w: &mut World, id: BillId, remove: Option<(SeatRef, Option<A
         (BillKind::Remove, Some((SeatRef::Office(o), _))) => Some(Change::Seat(o, None)),
         _ => None,
     };
-    let job = change.map(|c| crate::forecast::request(w, c, due));
+    let job = change.map(|c| crate::forecast::request_or_recall(w, c, due));
     {
         let m = meta_mut(w, id);
         m.job = job;

@@ -734,10 +734,15 @@ fn pay_salaries(w: &mut World) {
 pub fn start_of_day(w: &mut World) {
     if w.is_fork() { return; }
     release_the_departed(w);
+    crate::engine::probe("gov: release_the_departed");
     pay_salaries(w);
+    crate::engine::probe("gov: pay_salaries");
     select::morning(w);
+    crate::engine::probe("gov: select::morning");
     procedure::morning(w);
+    crate::engine::probe("gov: procedure::morning");
     review::morning(w);
+    crate::engine::probe("gov: review::morning");
     politics::morning(w);
     procedure::prune(w);
     recompute_due(w);
