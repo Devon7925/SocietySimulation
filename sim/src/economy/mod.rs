@@ -267,16 +267,10 @@ pub fn start_of_day(w: &mut World) {
     let mut home = vec![false; w.codex.goods.len()];
     for p in w.codex.practices.iter().filter(|p| w.codex.practice_known(p.id)) { for (g, _) in &p.inputs { if let Some(x) = home.get_mut(g.ix()) { *x = w.codex.good(*g).class != crate::codex::GoodClass::Service; } } }
     w.econ.home_goods = home;
-    let mut lay = vec![0.0f32; w.codex.goods.len()];
-    for r in w.codex.recipes.iter().filter(|r| w.codex.recipe_known(r.id)) {
-        let Some(&(g, _)) = r.outputs.first() else { continue };
-        let perish = w.codex.good(g).perish;
-        if perish >= 0.1 || book::season_now(w, r) < book::season_mean(w, r) { continue; }
-        let lean = manage::lean_ahead(w, r);
-        let days = if perish > 0.0 { lean.min(0.35 / perish) } else { lean };
-        if let Some(x) = lay.get_mut(g.ix()) { *x = x.max(days); }
-    }
-    w.econ.lay_in = lay;
+    // (Users of a seasonal good that keeps no longer lay it in while it is in season: its makers carry it through
+    // the lean stretch themselves and sell it evenly (`manage::carry_rate`), and two holding the same harvest
+    // against the same lean days bid it away from those who would eat it now.)
+    w.econ.lay_in.clear();
     lapse_seasons(w);
     read_gigs(w);
     let weekly = day.rem_euclid(DAYS_PER_WEEK as i32) == 0;
@@ -440,7 +434,16 @@ fn measure(w: &mut World) {
         for (g, q) in &f.sold_today {
             if g.ix() >= n || *q <= 0.0 { continue; }
             sellers[g.ix()] += 1;
-            if let Some(b) = f.ext.good_ref(*g) { if b.cost > 0.0 && b.cost.is_finite() { val[g.ix()] += q * f.price_of(*g).unwrap_or(0.0); cost[g.ix()] += q * b.cost; } }
+            // The mark-up is over what the seller reckons a unit costs it to make (or to buy, selling again). A
+            // by-product has no cost of its own (its batch is costed to the chief output), so it is not counted;
+            // and a cost reckoned at next to nothing (a firm whose by-products pay for its batches) is read as
+            // no less than a fifth of the good's reference cost, so that one such seller does not swamp the rest.
+            let by_product = f.lines.iter().any(|l| { let r = w.codex.recipe(l.recipe); r.outputs.iter().skip(1).any(|o| o.0 == *g) }) && !f.lines.iter().any(|l| w.codex.recipe(l.recipe).outputs.first().is_some_and(|o| o.0 == *g));
+            if by_product { continue; }
+            if let Some(b) = f.ext.good_ref(*g) {
+                let c = b.cost.max(0.2 * w.codex.goods[g.ix()].base_price);
+                if c > 0.0 && c.is_finite() { val[g.ix()] += q * f.price_of(*g).unwrap_or(0.0); cost[g.ix()] += q * c; }
+            }
         }
         for (s, _) in &f.wage { if s.ix() < k && f.staff.iter().any(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == f.id && e.skill == *s && !e.owner)) { employers[s.ix()] += 1; } }
     }

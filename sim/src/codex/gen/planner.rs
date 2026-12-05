@@ -148,6 +148,25 @@ pub(crate) fn set_renewal(g: &mut Gen) {
     }
 }
 
+/// What a store of a seasonal recipe's chief output holds at the start of a day of the year, kept as
+/// `kept_season` keeps it (drawn on evenly at its steady rate, losing what perishes each night), as days of making
+/// at a multiplier of one: what a town that has lived some years by its seasons has put by on that day. 0 for a
+/// recipe with no seasons. Bounded by the halvings and three years of days.
+pub fn kept_store(c: &Codex, r: &Recipe, day_of_year: u32) -> f32 {
+    if r.season.len() != c.seasons.len() || r.season.is_empty() { return 0.0; }
+    let p = r.outputs.first().map(|(g, _)| c.goods.get(g.ix()).map(|x| x.perish).unwrap_or(0.0).clamp(0.0, 1.0)).unwrap_or(0.0);
+    let rate = kept_season(c, r);
+    let prof: Vec<f32> = (0..28u32).map(|d| r.season.get(c.season_on(d).ix()).copied().unwrap_or(1.0).max(0.0)).collect();
+    let mut store = 0.0f32;
+    for year in 0..3 {
+        for (d, m) in prof.iter().enumerate() {
+            if year == 2 && d as u32 == day_of_year % 28 { return store; }
+            store = (store + m - rate).max(0.0) * (1.0 - p);
+        }
+    }
+    store
+}
+
 /// What a batch uses of an input, with what thrift is known.
 pub fn input_need(c: &Codex, r: &Recipe, good: GoodId, qty: f32) -> f32 {
     qty * c.thrift_of.iter().filter(|t| t.0 == r.id && t.1 == good).map(|t| t.2).product::<f32>()

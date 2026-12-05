@@ -38,6 +38,12 @@ pub struct GoodBook {
     pub posted: f32,
     pub made_today: f32,
     pub exported: f32,
+    /// A store made to last (`manage::carry_rate`): what it will still sell today before holding the rest back
+    /// for the lean days ahead. None where it sells whatever it has.
+    pub release: Option<f32>,
+    /// Whether today's custom at the counter was turned away for want of stock (or of the day's release): a
+    /// day whose trial says nothing of how custom answers the price.
+    pub short_today: bool,
 }
 
 /// What a firm knows about one craft it engages.
@@ -150,6 +156,36 @@ pub fn season_mean(w: &World, r: &Recipe) -> f32 {
 pub fn season_on(w: &World, r: &Recipe, day_of_year: u32) -> f32 {
     let s = w.codex.season_on(day_of_year % DAYS_PER_YEAR).ix();
     if r.season.len() == w.codex.seasons.len() { r.season.get(s).copied().unwrap_or(1.0) } else { 1.0 }
+}
+
+/// The stretch a store of a recipe's output must be made to last: from today to the end of the next lean
+/// stretch of its making (days under seven tenths of its mean, as `manage::lean_ahead` reckons them; the present
+/// one if today is lean), in days, and the season multipliers summed over those days (what the making will add
+/// meanwhile, per unit of a day's making at a multiplier of one). None for making that knows no lean stretch.
+/// Bounded by the year's days.
+pub fn carry_stretch(w: &World, r: &Recipe) -> Option<(f32, f32)> {
+    if r.season.len() != w.codex.seasons.len() || r.season.is_empty() { return None; }
+    let mean = season_mean(w, r).max(1e-3);
+    let today = w.day_of_year();
+    let (mut seen, mut sum) = (false, 0.0f32);
+    for k in 0..DAYS_PER_YEAR {
+        let m = season_on(w, r, today + k).max(0.0);
+        if m / mean < 0.7 { seen = true; } else if seen { return Some((k as f32, sum)); }
+        sum += m;
+    }
+    None
+}
+
+/// What a firm has to sell of a good just now: its stock, or what is left of the day's release of a store it is
+/// making last.
+pub fn on_offer(f: &Firm, g: GoodId) -> f32 {
+    let have = f.has(g);
+    match f.ext.good_ref(g).and_then(|b| b.release) { Some(r) => have.min(r.max(0.0)), None => have }
+}
+
+/// A sale out of a store made to last comes off the day's release.
+pub fn released(f: &mut Firm, g: GoodId, q: f32) {
+    if let Some(b) = f.ext.goods.iter_mut().find(|b| b.good == g) { if let Some(r) = b.release.as_mut() { *r = (*r - q).max(0.0); } }
 }
 
 /// Hours of all crafts in a batch, and of its principal craft.

@@ -206,12 +206,13 @@ pub fn buy(w: &mut World, buyer: PersonId, firm: FirmId, good: GoodId, qty: f32,
     let h = per.household;
     let Some(site) = counter(w, f, good) else { return 0.0 };
     let place = w.buildings[site.ix()].place;
-    let have = f.has(good);
+    let have = on_offer(f, good);
     // What the counter saw: someone wanting so much.
     let short = (qty - have).max(0.0);
     {
         let b = w.firms[firm.ix()].ext.good(good);
         b.asked_today += if posted <= max_price { qty } else { 0.0 };
+        if posted <= max_price && short > 1e-4 { b.short_today = true; }
     }
     if posted <= max_price && short > 1e-4 { turned_away(w, firm, good, h.0, short); }
     if posted > max_price || have <= 1e-4 { return 0.0; }
@@ -227,6 +228,7 @@ pub fn buy(w: &mut World, buyer: PersonId, firm: FirmId, good: GoodId, qty: f32,
     if !crate::law::attempt(w, buyer, &act).proceeds() { return 0.0; }
     settle(w, firm, buyer, good, q, price, place);
     super::take_firm_stock(w, firm, good, q);
+    released(&mut w.firms[firm.ix()], good, q);
     super::give_stock(w, h, good, q);
     remember(w, h, good, firm);
     q
@@ -316,6 +318,7 @@ pub fn procure(w: &mut World, buyer: Owner, good: GoodId, qty: f32, max_price: f
         }
     }
     let mut ranked: Vec<(f32, FirmId)> = cand.into_iter().filter_map(|f| { let x = w.get_firm(f)?; if !x.open || x.has(good) <= 1e-3 { return None; } Some((x.price_of(good)?, f)) }).collect();
+    // (A seller holding its store back for the lean days is still asked; what it will not let go today is custom it turns away.)
     ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let (mut got, mut spent) = (0.0, 0.0);
     // Custom a seller turned away for want of stock, laid only at the first that fell short and only for what
@@ -330,8 +333,9 @@ pub fn procure(w: &mut World, buyer: Owner, good: GoodId, qty: f32, max_price: f
         }
         if price > max_price { continue; }
         let f = &w.firms[seller.ix()];
-        let have = f.has(good);
+        let have = on_offer(f, good);
         if have < qty - got && short_at.is_none() { short_at = Some(seller); }
+        if have < qty - got { w.firms[seller.ix()].ext.good(good).short_today = true; }
         let q = (qty - got).min(have).min(if price > 0.0 { w.purse(buyer) / price } else { f32::INFINITY });
         if q <= 1e-4 { continue; }
         let f = &w.firms[seller.ix()];
@@ -353,6 +357,7 @@ pub fn procure(w: &mut World, buyer: Owner, good: GoodId, qty: f32, max_price: f
         f.today.sold += q;
         match f.sold_today.iter_mut().find(|(g, _)| *g == good) { Some(e) => e.1 += q, None => f.sold_today.push((good, q)) }
         super::take_firm_stock(w, seller, good, q);
+        released(&mut w.firms[seller.ix()], good, q);
         if let Some(into) = into { super::give_firm_stock(w, into, good, q); }
         got += q;
         spent += paid;

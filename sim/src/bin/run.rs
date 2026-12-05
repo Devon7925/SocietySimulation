@@ -266,11 +266,31 @@ fn fed_share(w: &World) -> (f32, f32) {
     (fed / n.max(1.0), sum / n.max(1.0))
 }
 
+/// What sold in town yesterday at what it fetched, against what it would cost to make at the founding's reference
+/// wage and input prices (value-weighted at break-even).
+fn price_over_breakeven(w: &World, be: &[f32]) -> f32 {
+    let (mut pv, mut bv) = (0.0f32, 0.0f32);
+    for g in 0..w.codex.goods.len() {
+        let q = w.stats.sold.get(g).copied().unwrap_or(0.0);
+        let b = be.get(g).copied().unwrap_or(0.0);
+        if q <= 0.0 || b <= 0.0 || w.codex.goods[g].class == society::codex::GoodClass::Service { continue; }
+        pv += q * w.stats.price[g];
+        bv += q * b;
+    }
+    if bv > 0.0 { pv / bv } else { 0.0 }
+}
+
 fn calib(args: &[String]) {
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (seed, population, days, every) = (arg(0, 4), arg(1, 600) as u32, arg(2, 56) as u32, arg(3, 7).max(1) as u32);
     let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
     let food = food_goods(&w);
+    // What each good costs to make at the founding's reference wage and input prices (the budget's break-even on
+    // the mean day), for prices to be read against.
+    let budget = society::budget::reckon(&w);
+    let breakeven: Vec<f32> = w.codex.goods.iter().map(|g| budget.prices.iter().find(|b| b.name == g.name).map(|b| b.mean).unwrap_or(g.base_price)).collect();
+    let houses0 = w.buildings.iter().filter(|b| b.standing).count();
+    let mut be_mid = 0.0f32;
     println!("{}: seed {seed}, {} people, {} households, {} firms", w.town_name, w.present().len(), w.households.len(), w.firms.len());
     println!("{:>4} {:>5} {:>6} {:>6} {:>5} {:>6} {:>5} {:>5} {:>6} {:>6} {:>6} {:>5} {:>5} {:>4} {:>6} {:>6} {:>6} {:>5} {:>6}",
         "day", "pop", "fed13", "fed22", "sus", "larder", "ldays", "bare", "price", "pmed", "wage", "wcv", "unemp", "2+", "comf", "wellb", "health", "dead", "us/pd");
@@ -314,13 +334,15 @@ fn calib(args: &[String]) {
                 let mut line = String::new();
                 for fm in w.firms.iter().filter(|f| f.open && f.lines.iter().any(|l| w.codex.recipe(l.recipe).outputs.first().is_some_and(|(x, _)| *x == gid))).take(6) {
                     let b = fm.ext.good_ref(gid).cloned().unwrap_or_default();
-                    line += &format!(" [p{:.2} st{:.0} sales{:.0} lost{:.0} e{:.1}]", fm.price_of(gid).unwrap_or(0.0), fm.has(gid), b.sales, b.lost, b.elast);
+                    let hands = fm.staff.len(); let sk = fm.ext.skills.iter().map(|k| format!("{}:{:.0}/{:.0} {}/{} u{} w{:.2}", k.skill.0, k.mrp, k.cost, k.hands, k.stations, k.unfilled, k.base)).collect::<Vec<_>>().join(","); let hands = format!("{hands} {sk} want{:?} cash{:.0}", fm.wanted, fm.cash);
+                    line += &format!(" [p{:.2} c{:.2} st{:.0} sales{:.0} lost{:.0} rel{:.0} e{:.1} h{}]", fm.price_of(gid).unwrap_or(0.0), b.cost, fm.has(gid), b.sales, b.lost, b.release.unwrap_or(-1.0), b.elast, hands);
                 }
                 println!("   {line}");
             }
             println!("  {} day {day}: made {made:.0} sold {:.0} price {:.2} at makers {at_makers:.0} at users {at_users:.0} (their cash {users_cash:.0}) larders {larders:.0}",
                 w.codex.goods[g].name, w.stats.sold.get(g).copied().unwrap_or(0.0), w.stats.price.get(g).copied().unwrap_or(0.0));
         }
+        if day == days / 2 { be_mid = price_over_breakeven(&w, &breakeven); }
         if day % every != 0 && day != days { continue; }
         let s = &w.stats;
         let n = s.population.max(1) as f32;
@@ -420,6 +442,14 @@ fn calib(args: &[String]) {
     }
     let problems = testkit::check(&w);
     println!("firms: {} open; founded {}, premises raised {} (going up {}), stations added {}, shut {}", w.firms.iter().filter(|f| f.open).count(), w.econ.founded, w.econ.raised, w.econ.raising.len(), w.econ.expanded, w.econ.closed);
+    // The run in one line: fed, deaths (of hunger), prices against break-even (half-way and at the end), idle,
+    // two or more engagements, mark-up by sellers, buildings put up, wellbeing at the end.
+    let hunger = w.chronicle.iter().filter(|c| c.kind == "people" && c.text.ends_with("died of hunger.")).count();
+    let multi = w.persons.iter().filter(|p| p.present && p.jobs.len() >= 2).count();
+    let raised = w.buildings.iter().filter(|b| b.standing).count().saturating_sub(houses0);
+    let mk: Vec<String> = groups.iter().map(|(m, _, v, _)| if *v > 0.0 { format!("{:+.2}", m / v) } else { "-".into() }).collect();
+    println!("SUMMARY fed13 {:.2} fed22 {:.2} deaths {deaths} hunger {hunger} p/be {:.2}->{:.2} unemp {:.2} 2+ {multi} markup(1/2-3/4-9/10+) {} raised {raised} (firms' {}) wellb {:.3}",
+        acc13 / k, acc22 / k, be_mid, price_over_breakeven(&w, &breakeven), w.stats.unemployment, mk.join("/"), w.econ.raised, w.stats.mean_wellbeing);
     println!("books: {}", if problems.is_empty() { "sound".to_string() } else { format!("{} problems: {:?}", problems.len(), problems.iter().take(3).collect::<Vec<_>>()) });
 }
 

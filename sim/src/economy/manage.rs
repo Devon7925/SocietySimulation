@@ -147,7 +147,12 @@ pub fn margin_value(w: &World, f: &Firm, g: GoodId) -> f32 {
     let e = b.elast.max(1.05);
     let mut v = p * (1.0 - 1.0 / e);
     let service = w.codex.good(g).class == GoodClass::Service;
-    if !service {
+    if let (false, Some(r)) = (service, b.release) {
+        // A store made to last is reckoned by what it can let go a day to the end of the lean stretch (this
+        // morning's release) against the custom asking: a store that will not last that long wants more hands.
+        let x = (r / 1.1) / (b.sales + b.lost).max(0.05);
+        if x > 1.0 { v /= x; }
+    } else if !service {
         let target = (b.sales + b.lost).max(0.05) * cover_days(w, f, g);
         let x = f.has(g) / target.max(1e-3);
         if x > 1.0 { v /= x; }
@@ -163,8 +168,64 @@ pub fn margin_value(w: &World, f: &Firm, g: GoodId) -> f32 {
     v
 }
 
-/// The day's price for a good: the trial of the fortnight read when it closes; the base moved by how stock and
-/// custom stand; kept above what it costs (unless a glut must go) and above what the traders give.
+/// What a maker of a good whose making has its seasons can sell a day and still have some to sell until the end of
+/// the next lean stretch of its making (`book::carry_stretch`): what it holds and what its hands will make meanwhile
+/// (at the seasons' multipliers, the hands it has and those it is taking on), less what perishes while it waits,
+/// spread over the days to the end of that stretch. None where the making knows no lean stretch, the firm does not
+/// make the good as a line's principal output, or the good keeps too poorly to be carried (more than half of it
+/// lost over the stretch). The store is the maker's own reckoning of what the year will bring, not a guess at
+/// what the price will do: it sells no faster than that, whatever the harvest brings in at once, and no slower.
+pub fn carry_rate(w: &World, f: &Firm, g: GoodId) -> Option<f32> {
+    let l = f.lines.iter().find(|l| w.codex.recipe(l.recipe).outputs.first().is_some_and(|o| o.0 == g))?;
+    let r = w.codex.recipe(l.recipe);
+    if is_service(w, r) { return None; }
+    let (days, msum) = carry_stretch(w, r)?;
+    if days < 2.0 { return None; }
+    let perish = w.codex.good(g).perish.clamp(0.0, 1.0) / (1.0 + 0.3 * w.codex.level(crate::codex::Capability::Storage) as f32);
+    let keep = (1.0 - perish).powf(days * 0.5);
+    if keep < 0.5 { return None; }
+    // Its hands in the line's craft, and those it is taking on, as far as its stations in the recipe go.
+    let s = r.labour[0].0;
+    let stations: f32 = f.lines.iter().filter(|x| x.recipe == l.recipe).map(|x| x.stations as f32).sum();
+    let hands = f.staff.iter().filter(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == f.id && e.skill == s)).count() as f32;
+    let coming = f.wanted.iter().filter(|(k, _)| *k == s).map(|(_, n)| *n as f32).sum::<f32>();
+    let hands = (hands + coming).min(stations.max(1.0));
+    let (all, _) = batch_hours(r);
+    let per_day = ((hands * hours_a_day(&standard_terms(w, r, None)) - r.overhead_hours).max(0.0)) / all * yield_per_batch(w, r, 1.0) * 0.9;
+    let have = f.has(g) * keep + per_day * msum * (1.0 - perish).powf(days * 0.25);
+    Some(have / days)
+}
+
+/// What a unit of a good costs the firm, as it reckons to price it: what it pays for it if it buys it to sell
+/// again; what a unit of a line's principal output costs to make over the year's seasons - and where the line's
+/// making is carried through its lean days (`carry_rate`), as much more as keeping it loses (`planner::kept_season`
+/// against the mean); a by-product at half what it lately fetched.
+fn reckon_cost(w: &World, f: &Firm, g: GoodId, carried: bool) -> f32 {
+    let cost = match line_for(w, f, g) {
+        Some(l) => {
+            let r = w.codex.recipe(l.recipe);
+            if r.outputs[0].0 != g { super::market_price(w, g) * 0.5 } else {
+                let mean = season_mean(w, r);
+                let keep = if carried { (mean / crate::codex::gen::planner::kept_season(&w.codex, r).max(1e-3)).clamp(1.0, 2.0) } else { 1.0 };
+                unit_cost(w, f, r, mean) * keep
+            }
+        }
+        None => input_price(w, f, g),
+    };
+    if cost.is_finite() { cost } else { w.codex.good(g).base_price.max(0.01) * 3.0 }
+}
+
+/// The day's price for a good: the trial of the fortnight read when it closes; the base moved by how custom stands
+/// against what the firm has to sell; kept above what it costs (unless a glut must go) and above what the traders
+/// give.
+///
+/// What moves it is custom turned away or left wanting, never a target for the shelf: a firm whose counter turns
+/// people away asks more (as fast as a few in a hundred a day, the more turned away the faster), one whose stock
+/// stands unsold asks less, and between the two it settles toward what its own trials say pays best - its cost
+/// marked up by as much as its custom will bear (the more sharply custom answers its price, the nearer cost: among
+/// many sellers that is close to cost, a sole seller whose custom has nowhere else to go finds it can ask more).
+/// A store made to last (`carry_rate`) is sold at no more than its day's release, and its price follows custom
+/// asked against that release.
 fn price(w: &mut World, firm: FirmId, g: GoodId) {
     let day = w.day();
     let salt = firm.0.wrapping_mul(7).wrapping_add(g.0 as u32);
@@ -172,15 +233,8 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
     let service = def.class == GoodClass::Service;
     // An agency's mandate may take the price out of its manager's hands.
     let mandate = if w.firms[firm.ix()].is_agency() { crate::public::pricing_of(w, firm, g) } else { None };
-    let line = line_for(w, &w.firms[firm.ix()], g);
-    let cost = {
-        let f = &w.firms[firm.ix()];
-        match line {
-            Some(l) => { let r = w.codex.recipe(l.recipe); if r.outputs[0].0 == g { unit_cost(w, f, r, season_mean(w, r)) } else { super::market_price(w, g) * 0.5 } }
-            None => input_price(w, f, g),
-        }
-    };
-    let cost = if cost.is_finite() { cost } else { def.base_price.max(0.01) * 3.0 };
+    let carry = if service { None } else { carry_rate(w, &w.firms[firm.ix()], g) };
+    let cost = reckon_cost(w, &w.firms[firm.ix()], g, carry.is_some());
     let stock = w.firms[firm.ix()].has(g);
     let cover = cover_days(w, &w.firms[firm.ix()], g);
     let bid = super::trade::export_bid(w, g).unwrap_or(0.0);
@@ -190,10 +244,11 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
     b.cost = cost;
     if b.base <= 0.0 { b.base = f.price.iter().find(|(k, _)| *k == g).map(|(_, p)| *p).filter(|p| *p > 0.0).unwrap_or(def.base_price.max(cost).max(0.01)); }
     let b = f.ext.good(g);
-    // The trial: today's asking either side of the base; read the fortnight's when it closes.
+    // The trial: today's asking either side of the base; read the fortnight's when it closes. A day the counter
+    // ran short tells nothing of how custom answers the price, and is left out.
     let s = trial(day, salt);
     let posted_yesterday = b.posted;
-    if posted_yesterday > 0.0 {
+    if posted_yesterday > 0.0 && !b.short_today {
         if trial(day - 1, salt) > 0.0 { b.q_up += b.asked_today; b.p_up += posted_yesterday; b.n_up += 1; } else { b.q_dn += b.asked_today; b.p_dn += posted_yesterday; b.n_dn += 1; }
     }
     if (day + salt as i32).rem_euclid(14) == 0 && b.n_up >= 3 && b.n_dn >= 3 {
@@ -206,34 +261,32 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
         b.q_up = 0.0; b.q_dn = 0.0; b.p_up = 0.0; b.p_dn = 0.0; b.n_up = 0; b.n_dn = 0;
     }
     b.asked_today = 0.0;
+    b.short_today = false;
     let lost = b.lost_today;
     b.lost_today = 0.0;
-    // Move the base by how custom and stock stand. With stock about right, the price the firm's own trials say
-    // pays best: cost marked up by as much as its custom will bear (the more sharply custom answers its price,
-    // the nearer cost). Short of stock (or of room, at a venue): dearer, the shorter the faster. Stock standing
-    // beyond what custom takes: cheaper.
     let mut p = b.base;
-    let e = b.elast;
-    let best = if e > 1.05 { cost * e / (e - 1.0) } else { cost * 21.0 };
-    let x = if service {
+    // What its trials say pays best: custom that barely answers the price is not taken to mean the firm may ask
+    // without end (a mark-up of twice cost at most).
+    let e = b.elast.max(1.5);
+    let best = cost * e / (e - 1.0);
+    let asked = (b.sales + b.lost).max(0.05);
+    let turned = b.lost / asked;
+    // How far to move: up while custom is turned away (or a venue is full), down while what it has goes unsold.
+    let step: Option<f32> = if service {
         let cap: f32 = f.ext.capacity.iter().filter(|(k, _)| *k == g).map(|(_, c)| *c).sum();
         let b = f.ext.good(g);
-        if lost > 0.1 * b.sales.max(1.0) || (cap > 0.0 && b.sales >= 0.9 * cap) { 0.5 } else if cap > 0.0 && b.sales < 0.5 * cap { 1.6 } else { 1.0 }
+        if lost > 0.1 * b.sales.max(1.0) || (cap > 0.0 && b.sales >= 0.9 * cap) { Some(0.03) } else if cap > 0.0 && b.sales < 0.5 * cap { Some(-0.03) } else { None }
+    } else if let Some(t) = carry {
+        // A store made to last: custom asking beyond the day's release, or short of it.
+        let r = asked / t.max(0.01);
+        if r > 1.15 { Some(0.03 * ((r - 1.15) / 0.85).min(1.0)) } else if r < 0.85 && stock > 0.5 * t { Some(-0.03 * ((0.85 - r) / 0.5).min(1.0)) } else { None }
     } else {
-        // A good that keeps poorly is made day by day and its stock always looks thin, so the shelf is read
-        // together with the custom actually turned away: short when many go without or the shelf is near bare.
-        let b = f.ext.good(g);
-        let x = stock / ((b.sales + b.lost).max(0.05) * cover);
-        let turned = b.lost / (b.sales + b.lost).max(0.05);
-        if turned > 0.1 || x < 0.3 { 0.8 * (1.0 - turned).min(x / 0.3) } else if x > 1.5 && turned < 0.02 { x - 0.25 } else { 1.0 }
+        let x = stock / (asked * cover);
+        if turned > 0.15 { Some(0.03 * ((turned - 0.15) / 0.35).min(1.0)) } else if x > 1.5 && turned < 0.05 { Some(-0.03 * (x - 1.25).min(1.0)) } else { None }
     };
-    if x < 0.8 {
-        p *= 1.0 + 0.03 * ((0.8 - x) / 0.8).min(1.0);
-        if service && lost > 0.05 * f.ext.good(g).sales.max(0.2) { p *= 1.01; }
-    } else if x <= 1.25 {
-        p += 0.05 * (best - p);
-    } else {
-        p *= 1.0 - 0.03 * (x - 1.25).min(1.0);
+    match step {
+        Some(k) => p *= 1.0 + k,
+        None => p += 0.08 * (best - p),
     }
     // Never long below cost (a glut that must go aside), nor below what the traders give.
     let glut = !service && stock > 3.0 * (f.ext.good(g).sales.max(0.05) * cover);
@@ -241,6 +294,7 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
     p = p.max(floor).clamp(def.base_price.max(0.01) * 0.02, def.base_price.max(0.01) * 200.0);
     let b = f.ext.good(g);
     b.base = p;
+    b.release = carry.map(|t| t * 1.1);
     let mut posted = p * (1.0 + TRIAL * s);
     match mandate {
         Some(Pricing::Free) => posted = 0.0,
@@ -488,17 +542,10 @@ fn buy_inputs(w: &mut World, firm: FirmId) {
         let n_in = r.inputs.len().max(1) as f32;
         for (g, q) in &r.inputs {
             let need = batches * q * w.codex.thrift(r.id, *g);
-            // An input whose making is seasonal and which keeps is laid in while it is in season, enough to carry
-            // the work through the lean stretch ahead - as far as half the till beyond a week's costs will buy.
-            let lay = w.econ.lay_in.get(g.ix()).copied().unwrap_or(0.0);
-            let extra = if lay > 0.0 && !service {
-                let spare = ((f.cash - 7.0 * f.ext.costs.max(0.0)) * 0.5 / super::market_price(w, *g).max(1e-3)).max(0.0);
-                (need / 2.5 * lay).min(spare)
-            } else { 0.0 };
             let have = f.has(*g);
-            if have < need * 0.6 + extra {
+            if have < need * 0.6 {
                 let cap = (per_batch_v / n_in / (q * w.codex.thrift(r.id, *g)).max(1e-6)).max(super::market_price(w, *g) * 1.1);
-                want.push((*g, need + extra - have, cap));
+                want.push((*g, need - have, cap));
             }
         }
         for (g, q) in &r.tools {

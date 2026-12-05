@@ -884,7 +884,13 @@ pub fn equip(w: &mut World, f: &mut Founding) {
                 w.firms[firm.ix()].set_price(*g, price);
                 let made = planner::mean_output(&codex, &r, i) * batches;
                 turnover += made * base;
-                if codex.good(*g).class != GoodClass::Service { let q = made * w.rng.range(0.5, 2.0); economy::give_firm_stock(w, firm, *g, q); }
+                if codex.good(*g).class != GoodClass::Service {
+                    // A seasonal crop's makers hold what keeping it from its good seasons for its lean ones would
+                    // have put by on this day of the year.
+                    let store = if i == 0 { planner::kept_store(&codex, &r, w.day_of_year()) * r.outputs[0].1 * codex.yield_of.get(r.id.ix()).copied().unwrap_or(1.0) * batches * wd / 7.0 } else { 0.0 };
+                    let q = made * w.rng.range(0.5, 2.0) + store;
+                    economy::give_firm_stock(w, firm, *g, q);
+                }
             }
             for (g, q) in &r.inputs {
                 let need = planner::input_need(&codex, &r, *g, *q) * batches;
