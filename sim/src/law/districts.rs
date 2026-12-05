@@ -124,8 +124,9 @@ fn pieces(members: &[usize], adj: &[Vec<usize>], group: &[usize], g: usize) -> V
 }
 
 /// Give stray pieces of a group to the neighbouring group they touch most, so that every group is in one piece
-/// (where the land itself allows).
-fn mend(group: &mut [usize], adj: &[Vec<usize>], k: usize) {
+/// (where the land itself allows). The piece a group keeps is its weightiest (where its people live), not merely
+/// the one with most lots: else a district could keep a run of empty lots and give all its people away.
+fn mend(group: &mut [usize], adj: &[Vec<usize>], k: usize, weight: &[f64]) {
     for _ in 0..4 {
         let mut changed = false;
         for g in 0..k {
@@ -133,7 +134,8 @@ fn mend(group: &mut [usize], adj: &[Vec<usize>], k: usize) {
             if members.is_empty() { continue; }
             let mut parts = pieces(&members, adj, group, g);
             if parts.len() <= 1 { continue; }
-            parts.sort_by_key(|p| std::cmp::Reverse(p.len()));
+            let heft = |p: &Vec<usize>| p.iter().map(|i| weight[*i]).sum::<f64>();
+            parts.sort_by(|a, b| heft(b).total_cmp(&heft(a)).then(b.len().cmp(&a.len())));
             for part in parts.into_iter().skip(1) {
                 let mut touch: Vec<(usize, usize)> = Vec::new();
                 for &x in &part { for &y in &adj[x] { let h = group[y]; if h != g { match touch.iter_mut().find(|(t, _)| *t == h) { Some(e) => e.1 += 1, None => touch.push((h, 1)) } } } }
@@ -158,12 +160,13 @@ fn equal_groups(w: &World, ps: &[ParcelId], adj: &[Vec<usize>], k: usize, by: Me
         let c = (pc.rect.x as f32 + pc.rect.w as f32 / 2.0, pc.rect.y as f32 + pc.rect.h as f32 / 2.0);
         Lot { id: *p, centre: c, weight }
     }).collect();
+    let weight: Vec<f64> = lots.iter().map(|l| l.weight).collect();
     let mut out = Vec::new();
     bisect(&mut lots, k.max(1), &mut out);
     let pos: HashMap<ParcelId, usize> = ps.iter().enumerate().map(|(i, p)| (*p, i)).collect();
     let mut group = vec![0usize; ps.len()];
     for (g, list) in out.iter().enumerate() { for p in list { group[pos[p]] = g; } }
-    mend(&mut group, adj, out.len());
+    mend(&mut group, adj, out.len(), &weight);
     group
 }
 
