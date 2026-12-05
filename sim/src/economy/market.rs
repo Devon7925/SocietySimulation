@@ -47,7 +47,9 @@ fn weigh(w: &World, p: PersonId, firm: FirmId, good: GoodId, from: PlaceId) -> O
     if !f.open { return None; }
     let price = f.price_of(good)?;
     let service = w.codex.good(good).class == GoodClass::Service;
-    if !service && f.has(good) <= 1e-3 { return None; }
+    // (A shopper does not walk to a counter with nothing it will let go today: a store made to last that has sold
+    // its day's release is passed over for one that has not.)
+    if !service && on_offer(f, good) <= 1e-3 { return None; }
     if service && f.staff.is_empty() { return None; }
     let site = counter(w, f, good)?;
     let place = w.buildings[site.ix()].place;

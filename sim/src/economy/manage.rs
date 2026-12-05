@@ -272,29 +272,40 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
     b.cost = cost;
     if b.base <= 0.0 { b.base = f.price.iter().find(|(k, _)| *k == g).map(|(_, p)| *p).filter(|p| *p > 0.0).unwrap_or(def.base_price.max(cost).max(0.01)); }
     let b = f.ext.good(g);
-    // The trial: today's asking either side of the base; read the fortnight's when it closes. A day the counter
-    // ran short tells nothing of how custom answers the price, and is left out.
-    let s = trial(day, salt);
+    // The trial: today's asking either side of the base; read the fortnight's when it closes. A store made to last
+    // lets go no more than its release, so a day it ran short tells nothing of how custom answers the price, and is
+    // left out. A counter made day by day that sells out at the dearer asking as at the cheaper has custom that
+    // does not fall away when it asks more - which is what the reading then says.
+    let s = price_trial(day, salt);
     let posted_yesterday = b.posted;
-    if posted_yesterday > 0.0 && !b.short_today {
-        if trial(day - 1, salt) > 0.0 { b.q_up += b.asked_today; b.p_up += posted_yesterday; b.n_up += 1; } else { b.q_dn += b.asked_today; b.p_dn += posted_yesterday; b.n_dn += 1; }
+    if posted_yesterday > 0.0 && (!b.short_today || carry.is_none()) && price_trial_counts(day - 1, salt) {
+        // (The price as a share of the base it was set from: the trial's own step, not the base's drift over the
+        // fortnight.)
+        let rel = posted_yesterday / b.base.max(1e-6);
+        if price_trial(day - 1, salt) > 0.0 { b.q_up += b.asked_today; b.p_up += rel; b.n_up += 1; } else { b.q_dn += b.asked_today; b.p_dn += rel; b.n_dn += 1; }
     }
     if (day + salt as i32).rem_euclid(14) == 0 && b.n_up >= 3 && b.n_dn >= 3 {
         let (qu, qd) = (b.q_up / b.n_up as f32, b.q_dn / b.n_dn as f32);
         let (pu, pd) = (b.p_up / b.n_up as f32, b.p_dn / b.n_dn as f32);
         if pu > pd * 1.001 && (qu + qd) > 0.5 {
             let e = -((qu + 0.05).ln() - (qd + 0.05).ln()) / (pu.ln() - pd.ln());
-            b.elast += 0.25 * (e.clamp(0.3, 30.0) - b.elast);
+            // A fortnight's reading is noisy either way: it is averaged in as read (a reading that custom rose with the
+            // price counts against the others), so that noise does not pass for custom that answers the price -
+            // clipping each reading from below only would. Read with a floor where it is used.
+            // The first readings are weighed as their mean, so the guess it began with is soon left behind.
+            b.reads = b.reads.saturating_add(1).min(6);
+            b.elast += (1.0 / b.reads as f32).max(0.25) * (e.clamp(-30.0, 30.0) - b.elast);
         }
         b.q_up = 0.0; b.q_dn = 0.0; b.p_up = 0.0; b.p_dn = 0.0; b.n_up = 0; b.n_dn = 0;
     }
     b.asked_today = 0.0;
     b.short_today = false;
     let lost = b.lost_today;
+    let prev_release = b.release;
     b.lost_today = 0.0;
     let mut p = b.base;
     // What its trials say pays best: custom that barely answers the price is not taken to mean the firm may ask
-    // without end (a mark-up of twice cost at most).
+    // without end (a mark-up of three times cost at most).
     let e = b.elast.max(1.5);
     let best = cost * e / (e - 1.0);
     let asked = (b.sales + b.lost).max(0.05);
@@ -305,12 +316,22 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
         let b = f.ext.good(g);
         if lost > 0.1 * b.sales.max(1.0) || (cap > 0.0 && b.sales >= 0.9 * cap) { Some(0.03) } else if cap > 0.0 && b.sales < 0.5 * cap { Some(-0.03) } else { None }
     } else if let Some(t) = carry {
-        // A store made to last: custom asking beyond the day's release, or short of it.
-        let r = asked / t.max(0.01);
+        // A store made to last: custom asking beyond the day's release, or short of it. A release sold to the
+        // last of it by the day's end is custom beyond it too (shoppers pass over a counter with nothing left to
+        // let go, so they are not there to be turned away).
+        let spent = prev_release.is_some_and(|x| x <= 0.02 * t);
+        let r = if spent { (asked / t.max(0.01)).max(1.3) } else { asked / t.max(0.01) };
         if r > 1.15 { Some(0.03 * ((r - 1.15) / 0.85).min(1.0)) } else if r < 0.85 && stock > 0.5 * t { Some(-0.03 * ((0.85 - r) / 0.5).min(1.0)) } else { None }
     } else {
+        // Stock standing unsold brings the price down to what pays best, not under it: a seller whose custom
+        // barely answers its price has made too much, and makes less (`hire`) rather than sell below its mark-up;
+        // among many sellers what pays best is near cost. A glut (three times what it means to hold) must go
+        // whatever it fetches, down to the floor below.
         let x = stock / (asked * cover);
-        if turned > 0.15 { Some(0.03 * ((turned - 0.15) / 0.35).min(1.0)) } else if x > 1.5 && turned < 0.05 { Some(-0.03 * (x - 1.25).min(1.0)) } else { None }
+        // A counter sold bare by the day's end has custom it never saw (shoppers pass over an empty counter): as
+        // good as a share turned away.
+        let turned = if stock < 0.1 * f.ext.good(g).sales && f.ext.good(g).sales > 0.5 { turned.max(0.3) } else { turned };
+        if turned > 0.15 { Some(0.03 * ((turned - 0.15) / 0.35).min(1.0)) } else if x > 1.5 && turned < 0.05 && (p > best || x > 3.0) { Some(-0.03 * (x - 1.25).min(1.0)) } else { None }
     };
     match step {
         Some(k) => p *= 1.0 + k,

@@ -21,7 +21,7 @@ pub struct GoodBook {
     /// Today's tallies: units asked for at the counter (sold or not for want of stock or room), units turned away.
     pub asked_today: f32,
     pub lost_today: f32,
-    /// The trial: asked-for units and prices summed over the days priced above (`up`) and below (`dn`) the base
+    /// The trial: asked-for units and prices (as a share of the day's base) summed over the days priced above (`up`) and below (`dn`) the base
     /// in the present fortnight, and how many such days.
     pub q_up: f32,
     pub q_dn: f32,
@@ -31,6 +31,8 @@ pub struct GoodBook {
     pub n_dn: u8,
     /// How sharply its custom answers its price, as the trials have shown it (the elasticity of its own demand).
     pub elast: f32,
+    /// Fortnights' trials read so far (to six): the first readings weigh more, the guess it began with less.
+    pub reads: u8,
     /// What a unit costs it to make, as it last reckoned (over the year's seasons), and units made a day (slow).
     pub cost: f32,
     pub made: f32,
@@ -120,6 +122,15 @@ pub fn hash01(a: u64, b: u64, c: u64) -> f32 {
 /// The day's trial: +1 on days the price (or wage) is set a step above its base, -1 below. Day by day in turn,
 /// so that over a fortnight each weekday is tried once each way (custom has its weekly round).
 pub fn trial(day: i32, salt: u32) -> f32 { if (day + salt as i32).rem_euclid(2) == 0 { 1.0 } else { -1.0 } }
+/// The day's trial of a price: a week a step above its base and a week below (each weekday once each way in a
+/// fortnight), the dearer week first in one fortnight and second in the next, so that a price still on the move
+/// does not always tell the same way. Not day by day: a household with a few days' food in hand buys on the cheaper day, and custom that
+/// only moves between days says nothing of what a lasting price would bring - read day by day it passes for custom
+/// that flees the dearer asking. The first days of each week, while households run down or make up what they hold,
+/// are not counted (`price_trial_counts`).
+pub fn price_trial(day: i32, salt: u32) -> f32 { let k = (day + salt as i32).rem_euclid(28); if !(7..21).contains(&k) { 1.0 } else { -1.0 } }
+/// Whether the day's custom counts toward the price trial: past the first two days of the trial's week.
+pub fn price_trial_counts(day: i32, salt: u32) -> bool { (day + salt as i32).rem_euclid(7) >= 2 }
 /// The size of a trial step.
 pub const TRIAL: f32 = 0.03;
 
