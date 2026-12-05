@@ -67,7 +67,7 @@ pub(crate) fn key_of(pr: &Proposal) -> u64 {
 }
 
 /// The change a proposal would make, for forecasting.
-pub(crate) fn change_of(pr: &Proposal) -> Change {
+pub fn change_of(pr: &Proposal) -> Change {
     match pr.kind {
         BillKind::Enact => Change::Enact(pr.statute.clone()),
         BillKind::Repeal => Change::Repeal(pr.target.unwrap_or(pr.statute.id)),
@@ -1033,6 +1033,12 @@ fn finalists(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional:
         offered.push(pr);
     }
     offered
+}
+
+/// The finalists this person would put to forecast were they to sit down to draft in `jur` now. For tools.
+pub fn shortlist(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bool) -> Vec<Proposal> {
+    let care = care_set(w, p);
+    finalists(w, p, jur, ordinary, constitutional, &care)
 }
 
 /// What, if anything, this person would introduce in `jur` now: the search, the finalists, each weighed - by a
