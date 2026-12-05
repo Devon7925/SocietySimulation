@@ -168,15 +168,17 @@ pub fn apply_for(w: &mut World, p: PersonId, o: &Opening) -> bool {
     true
 }
 
-/// The day's open gigs, best paid an hour first, as they stood when a slot began.
+/// The day's open gigs as they stood when a slot began: by their hours (a few, the same for most), and in each,
+/// best paid an hour first.
 #[derive(Clone, Debug, Default)]
 pub struct GigBoard {
     /// The slot it was drawn up in, plus one (nought: never).
     slot: u32,
     /// The gigs posted by then are those up to this one.
     upto: Option<GigId>,
-    /// (pay an hour, gig), best first, the earlier posted first among equals.
-    order: Vec<(f32, GigId)>,
+    /// For each (from, slots): (pay an hour, gig, where it stood in `World::gigs`), best first, the earlier posted
+    /// first among equals.
+    hours: Vec<((u8, u8), Vec<(f32, GigId, u32)>)>,
 }
 
 /// Draw up the board for this slot (`World::gig_board`): before anyone wakes in it. Bounded by the gigs up.
@@ -185,9 +187,13 @@ pub fn board_gigs(w: &mut World) {
     let (day, now) = (w.day(), w.slot_of_day());
     b.slot = w.slot + 1;
     b.upto = w.gigs.last().map(|g| g.id);
-    b.order.clear();
-    b.order.extend(w.gigs.iter().filter(|g| g.day == day && g.taker.is_none() && g.from as u32 >= now).map(|g| (gross_rate(g), g.id)));
-    b.order.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)));
+    for (_, v) in b.hours.iter_mut() { v.clear(); }
+    for (i, g) in w.gigs.iter().enumerate().filter(|(_, g)| g.day == day && g.taker.is_none() && g.from as u32 >= now) {
+        let k = match b.hours.iter().position(|(h, _)| *h == (g.from, g.slots)) { Some(k) => k, None => { b.hours.push(((g.from, g.slots), Vec::new())); b.hours.len() - 1 } };
+        b.hours[k].1.push((gross_rate(g), g.id, i as u32));
+    }
+    b.hours.retain(|(_, v)| !v.is_empty());
+    for (_, v) in b.hours.iter_mut() { v.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1))); }
     w.gig_board = b;
 }
 
@@ -204,7 +210,20 @@ pub fn best_gig(w: &World, p: PersonId) -> Option<GigId> {
     // (Reckoned at the first gig that could be theirs: most wakings find none open.)
     let mut reserve: Option<f32> = None;
     let mut best: Option<(f32, GigId)> = None;
+    // (Gigs keep a few hours between them: whether those clash with their engagements is reckoned once each.)
     let clashes: std::cell::RefCell<Vec<((u8, u8), bool)>> = Default::default();
+    let clash = |(from, slots): (u8, u8)| -> bool {
+        let mut m = clashes.borrow_mut();
+        match m.iter().find(|(h, _)| *h == (from, slots)) {
+            Some((_, c)) => *c,
+            None => {
+                let t = Terms::Casual { day, from, slots };
+                let c = per.jobs.iter().any(|e| e.terms.clashes(&t, day) || t.clashes(&e.terms, day));
+                m.push(((from, slots), c));
+                c
+            }
+        }
+    };
     // What a gig comes to for them an hour, if it is one they would take.
     let weigh = |g: &Gig, reserve: f32, best: Option<(f32, GigId)>| -> Option<f32> {
         let hours = g.slots as f32 / SLOTS_PER_HOUR as f32;
@@ -217,19 +236,7 @@ pub fn best_gig(w: &World, p: PersonId) -> Option<GigId> {
         let learner = k < 0.25;
         if learner && now + SLOTS_PER_HOUR / 2 < g.from as u32 { return None; }
         // (Gigs keep a few hours between them: whether those clash with their engagements is reckoned once each.)
-        let clash = {
-            let mut m = clashes.borrow_mut();
-            match m.iter().find(|(h, _)| *h == (g.from, g.slots)) {
-                Some((_, c)) => *c,
-                None => {
-                    let t = Terms::Casual { day, from: g.from, slots: g.slots };
-                    let c = per.jobs.iter().any(|e| e.terms.clashes(&t, day) || t.clashes(&e.terms, day));
-                    m.push(((g.from, g.slots), c));
-                    c
-                }
-            }
-        };
-        if clash { return None; }
+        if clash((g.from, g.slots)) { return None; }
         let walk = w.travel_slots(per.loc, g.place) as f32 / SLOTS_PER_HOUR as f32;
         let share = if learner { learner_share(w, g.skill, k) } else { 1.0 };
         let wage = share * g.pay / hours.max(0.25);
@@ -243,14 +250,18 @@ pub fn best_gig(w: &World, p: PersonId) -> Option<GigId> {
     let better = |v: f32, id: GigId, best: Option<(f32, GigId)>| best.is_none_or(|b| v > b.0 || (v == b.0 && id < b.1));
     let board = &w.gig_board;
     if board.slot == w.slot + 1 {
-        // Best paid first: once what one pays before tax and the walk cannot come to the best so far (or to what
-        // they would work for), nor can any after it.
-        for &(rate, id) in &board.order {
-            let Some(g) = w.gig(id).filter(|g| g.taker.is_none()) else { continue };
-            let reserve = *reserve.get_or_insert_with(|| reservation_wage(w, p));
-            let most = margin(rate);
-            if most < reserve || best.is_some_and(|b| most < b.0) { break; }
-            if let Some(v) = weigh(g, reserve, best) { if better(v, id, best) { best = Some((v, id)); } }
+        for (hours, list) in &board.hours {
+            if clash(*hours) { continue; }
+            // Best paid first: once what one pays before tax and the walk cannot come to the best so far (or to
+            // what they would work for), nor can any after it.
+            for &(rate, id, at) in list {
+                let g = match w.gigs.get(at as usize) { Some(g) if g.id == id => g, _ => match w.gig(id) { Some(g) => g, None => continue } };
+                if g.taker.is_some() { continue; }
+                let reserve = *reserve.get_or_insert_with(|| reservation_wage(w, p));
+                let most = margin(rate);
+                if most < reserve || best.is_some_and(|b| most < b.0) { break; }
+                if let Some(v) = weigh(g, reserve, best) { if better(v, id, best) { best = Some((v, id)); } }
+            }
         }
         // And any posted since the board was drawn up.
         let from = match board.upto { Some(u) => w.gigs.partition_point(|g| g.id <= u), None => 0 };

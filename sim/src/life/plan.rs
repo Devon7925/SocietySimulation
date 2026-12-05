@@ -308,15 +308,11 @@ pub fn choose(w: &mut World, p: PersonId) {
         m.blocked.clear();
     }
     if w.life.standin { super::standin::checkout(w, p); }
-    let bd = bound(w, p);
-    crate::engine::probe("choose: bound");
-    if bd { return; }
+    if bound(w, p) { return; }
     if w.life.skeleton { let c = context(w, p); idle(w, &c); if w.persons[p.ix()].until <= slot { w.wake_at(p, slot + 1); } return; }
     menu::ensure(w, p);
-    crate::engine::probe("choose: menu");
     let mut c = context(w, p);
     remember(w, &c);
-    crate::engine::probe("choose: context");
     // What the house lacks, looked into by one of them at most every hour or two (and again once someone has shopped).
     if c.age >= 12.0 {
         let quiet = w.life.hh.get(c.hh.ix()).map(|h| h.quiet_until).unwrap_or(0);
@@ -330,12 +326,9 @@ pub fn choose(w: &mut World, p: PersonId) {
             c.need_offer = h.need_offer;
         }
     }
-    crate::engine::probe("choose: shopping");
     let (best, rate) = best_option(w, &c);
     let _ = rate;
-    crate::engine::probe("choose: best");
     carry_out(w, &c, best);
-    crate::engine::probe("choose: carry_out");
     // Whatever happened, they have something to do that ends in the future.
     if w.persons[p.ix()].until <= slot { w.wake_at(p, slot + 1); }
 }
@@ -453,12 +446,10 @@ pub fn best_option(w: &World, c: &Ctx) -> (Opt, f32) {
         if matches!(opt, Opt::Practice { slots, .. } if slots >= 12) { had_sleep = true; }
         if rate > best.1 { best = (opt, rate); }
     }
-    crate::engine::probe("best: menu");
     // Sleep where they lie, when no practice of sleep can be begun.
     if !had_sleep && (c.in_bed_hours || c.levels[Want::Rest as usize] < 20.0) {
         if let Some((opt, rate)) = plain_sleep(w, c, avail) { if rate > best.1 { best = (opt, rate); } }
     }
-    crate::engine::probe("best: sleep");
     if !small {
         for e in errands::options(w, c, avail).iter() { if e.1 > best.1 { best = (Opt::Errand(e.0), e.1); } }
     }
