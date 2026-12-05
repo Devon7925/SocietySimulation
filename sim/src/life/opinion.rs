@@ -4,7 +4,9 @@
 //! made counts for nothing; a ban they have slipped past counts for a quarter), and how their life has gone since
 //! it came in - for some months a change is held to account for the life that followed it, so that slow harms are
 //! laid at the door of the change they followed. Statutes the town was founded with are no change: there is no
-//! time before them to set life against, and they are judged by their plain effect alone.
+//! time before them to set life against, and they are judged by their plain effect alone. So too, for each person,
+//! a statute already in force on their first night here (whenever it was made): their first night is where their
+//! life here begins, not a standard it has since fallen from.
 use super::Lived;
 use crate::polity::BillState;
 use crate::statute::{Clause, Mode, Statute};
@@ -110,7 +112,12 @@ pub fn nightly(w: &mut World) {
         for (k, &(sid, ix)) in active.iter().enumerate() {
             let li = match w.persons[i].mind.lived.iter().position(|l| l.sid == sid) {
                 Some(li) => li,
-                None => { let l = &mut w.persons[i].mind.lived; l.push(Lived { sid, since: day, wb_at: total, direct: 0.0, hit: 0.0, known: false }); l.len() - 1 }
+                None => {
+                    let before = w.persons[i].mind.nights <= 1;
+                    let l = &mut w.persons[i].mind.lived;
+                    l.push(Lived { sid, since: day, wb_at: total, direct: 0.0, hit: 0.0, known: false, before });
+                    l.len() - 1
+                }
             };
             // What it plainly costs or pays them, re-reckoned every few days (the reckoning is not cheap).
             let known = w.persons[i].mind.lived[li].known;
@@ -129,7 +136,7 @@ pub fn nightly(w: &mut World) {
             // Things it stopped them doing lately: the statute that barred them today weighs a little more.
             if let Some((bsid, at)) = w.persons[i].mind.barred { if bsid == sid && w.slot.saturating_sub(at) < SLOTS_PER_DAY { w.persons[i].mind.lived[li].hit -= 0.15; } }
             let l = w.persons[i].mind.lived[li];
-            let fresh = if founding[k] { 0.0 } else { 1.0 / (1.0 + (day - l.since.min(w.statutes[ix].enacted_day.unwrap_or(l.since))).max(0) as f32 / BLAMED) };
+            let fresh = if founding[k] || l.before { 0.0 } else { 1.0 / (1.0 + (day - l.since.min(w.statutes[ix].enacted_day.unwrap_or(l.since))).max(0) as f32 / BLAMED) };
             let lived = (DIRECT * l.direct + l.hit + 6.0 * (total - l.wb_at) * fresh).tanh();
             let op = match w.persons[i].opinion(sid) {
                 Some(o) => o + DRIFT * (lived - o),

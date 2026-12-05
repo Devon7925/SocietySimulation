@@ -185,6 +185,12 @@ fn a_harsh_statute_brings_grudges_protest_and_a_rising_that_unseats_the_player()
     assert_ne!(w.polity.office(sovereign).holder, Some(Actor::Player), "the player who decreed it is turned out");
     assert!(!w.polity.holds_any(Actor::Player), "and holds nothing now: they look on");
     assert!(w.polity.player.deposed >= 1);
+    // What follows stands: the statute struck and those who made it turned out, the square empties and the town
+    // does not rise again on the old quarrel.
+    let after: Vec<u32> = (0..21).map(|_| a_day_of_protest(&mut w)).collect();
+    println!("out each day after: {after:?}");
+    assert_eq!(w.gov.unrest.risings, 1, "the town does not rise again at once: {after:?}");
+    assert!((after[7..].iter().copied().max().unwrap_or(0) as f32) < 0.05 * adults.len() as f32, "the square empties: {after:?}");
     let problems = testkit::check(&w);
     assert!(problems.is_empty(), "{problems:#?}");
 }
