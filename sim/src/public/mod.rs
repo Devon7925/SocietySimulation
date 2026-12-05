@@ -323,6 +323,13 @@ pub fn start_of_day(w: &mut World) {
     subscribe::morning(w);
 }
 
+/// What the agencies of `jur` will ask of its treasury this morning to make up their day's budgets (as
+/// `start_of_day` grants them): the first charge on it, which `law` sets aside before paying out benefits. Bounded
+/// by the agencies.
+pub fn agencies_due(w: &World, jur: JurId) -> f32 {
+    w.polity.agencies.iter().filter(|a| !a.dissolved && a.jur == jur).map(|a| (agencies::allotment(w, a.firm, &a.def) - w.purse(Owner::Firm(a.firm))).max(0.0)).sum()
+}
+
 /// The day's close: the sick who have run their course are well again; hazards that have run their course end.
 pub fn end_of_day(w: &mut World) { hazards::evening(w); }
 

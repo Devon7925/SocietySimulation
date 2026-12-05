@@ -641,11 +641,17 @@ fn a_profits_tax_takes_its_share_of_a_days_profit_and_a_reserve_binds_the_banks(
 fn a_transfer_from_a_short_treasury_is_paid_pro_rata_and_a_childs_to_the_head() {
     let (mut w, t, _) = tiny_town();
     let all = treasury(&w, TOWN);
+    let kept = society::public::agencies_due(&w, TOWN);
+    assert!(kept > 0.0 && kept < all, "the clerks are owed their day ({kept} of {all})");
     let id = enact_valid(&mut w, statute("Dole", &[r#"{"type":"transfer","amount":"100","period":"day"}"#]));
     law::start_of_day(&mut w);
-    assert!(treasury(&w, TOWN) < 0.01, "the treasury pays out all it has");
+    assert!(near(treasury(&w, TOWN), kept), "the treasury pays out all it has but what its own servants are owed");
     assert!(w.polity.jur(TOWN).shortfall_today > 0.0);
-    assert!(near(w.statute(id).unwrap().stats.paid_out, all));
+    assert!(near(w.statute(id).unwrap().stats.paid_out, all - kept));
+    // The clerks are paid their day in full.
+    let before = w.firm(t.agency).cash;
+    society::public::start_of_day(&mut w);
+    assert!(near(w.firm(t.agency).cash - before, kept), "{} {kept}", w.firm(t.agency).cash - before);
     // The children's share went to the head of their household.
     assert_eq!(w.person(t.child).income.transfer, 0.0);
     assert!(w.person(t.owner).income.transfer > w.person(t.spouse).income.transfer);
