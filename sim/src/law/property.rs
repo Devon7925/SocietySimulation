@@ -113,6 +113,7 @@ fn yields(w: &mut World, sid: StatuteId, jur: JurId, head: PersonId, loss: f32, 
     let cost = decide::sanction_cost(w, head, &penalty, 0.0);
     if !decide::would_break(w, head, sid, loss, p_detect, cost) { return true; }
     if let Some(s) = w.statute_mut(sid) { s.stats.offences += 1; s.stats.today_offences += 1; }
+    crate::life::broke(w, head, sid);
     let own = w.person(head).household;
     let mut taker = None;
     for e in enforcers.iter().copied() {

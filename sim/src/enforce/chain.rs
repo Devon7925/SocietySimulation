@@ -84,6 +84,9 @@ pub(super) fn report_offence(w: &mut World, off: Offence, firm: Option<FirmId>) 
     let wronged = off.victim.filter(|v| v.ix() < w.persons.len() && *v != off.offender);
     if let Some(l) = detect::local_mut(w, jur_here) { l.offences += 1; l.thefts += wronged.is_some() as u32; }
     if let Some(v) = wronged { w.person_mut(v).felt.victimized += off.stake.max(off.gain).max(0.0); }
+    // The offender knows what they did; the one wronged knows it was done to them.
+    crate::life::broke(w, off.offender, off.statute);
+    if let Some(v) = wronged { crate::life::saw(w, v, off.statute); }
     if w.enforce.depth >= MAX_DEPTH { return false; }
     let (offender, sid, place, trail, victim) = (off.offender, off.statute, off.place, off.trail, off.victim);
     let mut case = Case::new(off, w.slot);
@@ -95,6 +98,7 @@ pub(super) fn report_offence(w: &mut World, off: Offence, firm: Option<FirmId>) 
     let mut noticed: Vec<detect::Eye> = Vec::new();
     for e in eyes { if w.rng.chance(e.p) { noticed.push(e); } }
     let post_saw = trail == Trail::Seen && instruments::marked(w, place, instruments::WATCHPOST) && w.rng.chance(instruments::post_notices(w) * detect::scene(w, offender, place, victim).min(1.0));
+    for e in &noticed { if Some(e.who) != wronged { crate::life::saw(w, e.who, sid); } }
     if !noticed.is_empty() || post_saw {
         w.enforce.today.noticed += 1;
         if let Some(l) = detect::local_mut(w, jur_here) { l.noticed += 1; }

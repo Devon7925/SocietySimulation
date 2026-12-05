@@ -156,6 +156,7 @@ fn negotiate(w: &mut World, payer: PersonId, official: PersonId, stake: f32, sid
 
 /// An offer that broke a ban, counted once as an offence (as `chain::report_offence` counts what it is handed).
 fn tally(w: &mut World, off: &Offence) {
+    crate::life::broke(w, off.offender, off.statute);
     w.enforce.today.offences += 1;
     if let Some(s) = w.statute_mut(off.statute) { s.stats.offences += 1; s.stats.today_offences += 1; }
     let jur = w.jur_of_place(off.place);

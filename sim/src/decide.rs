@@ -113,16 +113,28 @@ pub fn perceived_approval(w: &World, pid: PersonId, sid: StatuteId) -> f32 {
     }
 }
 
+/// How far this person takes a statute to be broken around them, 0..=1. Nobody knows the town's figure: they know
+/// whether they have broken it lately themselves (the prior, weighted as their own view is in
+/// `perceived_approval`), which of the adults they deal with have (`circle`, as last heard: `life::Mind::sense`),
+/// the breaches those people tell of (at half weight), and the breaches they have seen or suffered themselves -
+/// each a person seen breaking it. Nothing seen or heard: nobody they know breaks it.
+pub fn perceived_flout(w: &World, pid: PersonId, sid: StatuteId) -> f32 {
+    let Some(p) = w.persons.get(pid.ix()) else { return 0.0 };
+    let (broke, seen) = p.mind.witnessed.iter().find(|e| e.sid == sid).map(|e| (e.broke.min(1.0), e.seen)).unwrap_or((0.0, 0.0));
+    let (ring_broke, ring) = p.mind.sense.iter().find(|s| s.sid == sid).map(|s| (s.ring_broke, s.ring)).unwrap_or((0.0, 0.0));
+    ((OWN_VIEW * broke + ring_broke + seen) / (OWN_VIEW + ring + seen)).clamp(0.0, 1.0)
+}
+
 /// How strongly a person feels bound to keep a rule for its own sake (0..~1.7).
 /// Stronger in conformists, under a government they trust, for rules they
-/// agree with, for rules their neighbours actually keep, and for rules the
-/// town at large is seen to stand behind - as far as they can see it: what
-/// they take the town to think (`perceived_approval`, -1..=1). How the rule
-/// was made - by vote, council, decree - counts only through what people make
-/// of it, so every frame of government is judged by the same measure.
+/// agree with, for rules those around them keep (`perceived_flout`), and for
+/// rules the town at large is seen to stand behind - as far as they can see
+/// it: what they take the town to think (`perceived_approval`, -1..=1). How the
+/// rule was made - by vote, council, decree - counts only through what people
+/// make of it, so every frame of government is judged by the same measure.
 pub fn duty(w: &World, pid: PersonId, sid: StatuteId) -> f32 {
     let p = w.person(pid);
-    let flout = w.statute(sid).map(|s| s.stats.flout_rate).unwrap_or(0.0);
+    let flout = perceived_flout(w, pid, sid);
     let approval = perceived_approval(w, pid, sid);
     let d = p.prefs[Pref::Conformity] * (0.3 + 0.7 * p.trust) * (1.0 + 0.6 * opinion(w, pid, sid)) * (1.0 - 0.6 * flout) * (1.0 + 0.3 * approval);
     d.max(0.0)
@@ -517,6 +529,39 @@ mod tests {
         crate::life::hear(&mut w, me);
         let one = perceived_approval(&w, me, sid);
         assert!(one > -0.6 && one < 0.2, "{one}");
+    }
+
+    #[test]
+    fn how_far_a_rule_is_kept_is_read_off_those_one_deals_with_and_sees() {
+        let (mut w, t) = tiny_world();
+        let sid = crate::law::enact(&mut w, ban(Action::Protest, "true", 5.0), "decree");
+        let me = t.tenant;
+        for p in w.persons.iter_mut() { p.set_opinion(sid, 0.5); }
+        // The town's books say everyone breaks it; nobody the tenant knows does, and they have seen nobody do it.
+        w.statutes.iter_mut().find(|s| s.id == sid).unwrap().stats.flout_rate = 1.0;
+        crate::life::hear(&mut w, me);
+        assert_eq!(perceived_flout(&w, me, sid), 0.0);
+        let kept = duty(&w, me, sid);
+        // Someone in their household breaks it: once they have heard, they take it to be broken around them.
+        crate::life::broke(&mut w, t.two_jobs, sid);
+        assert_eq!(perceived_flout(&w, me, sid), 0.0);
+        crate::life::hear(&mut w, me);
+        let heard = perceived_flout(&w, me, sid);
+        assert!(heard > 0.1 && heard < 0.6, "{heard}");
+        // They see it broken in the street, twice: more yet.
+        crate::life::saw(&mut w, me, sid);
+        crate::life::saw(&mut w, me, sid);
+        let seen = perceived_flout(&w, me, sid);
+        assert!(seen > heard + 0.1, "{seen} vs {heard}");
+        // And they break it themselves: their own conduct is the prior.
+        crate::life::broke(&mut w, me, sid);
+        assert!(perceived_flout(&w, me, sid) > seen);
+        // A rule seen broken binds less.
+        assert!(duty(&w, me, sid) < kept * 0.8, "{} vs {kept}", duty(&w, me, sid));
+        // Nobody else's record moved: those who know nothing of it still take it to be kept.
+        let stranger = w.persons.iter().map(|p| p.id).find(|q| { let mut c = false; circle(&w, *q, |x, _| c |= x == me || x == t.two_jobs); !c && *q != me && *q != t.two_jobs }).unwrap();
+        crate::life::hear(&mut w, stranger);
+        assert_eq!(perceived_flout(&w, stranger, sid), 0.0);
     }
 
     #[test]

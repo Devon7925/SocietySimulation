@@ -70,7 +70,7 @@ pub use errands::larder_days;
 pub use plan::explain;
 pub use trace::trace;
 pub use wellbeing::{comfort_at, comfort_part, parts_now, shield, ward};
-pub use sense::hear;
+pub use sense::{broke, hear, saw};
 
 /// Points a day each want falls by of itself on a world that does not say otherwise (the test fixture's rates).
 /// A generated world carries its own in `Codex::want_fall`, and that is what `level_at` reads.
@@ -142,14 +142,11 @@ pub struct HhMind {
     pub food_pick: (i32, Option<PracticeId>),
 }
 
-/// The town-wide readings wellbeing is measured against, refreshed nightly.
+/// The town-wide readings wellbeing is measured against, refreshed nightly: only what everyone can know (how the
+/// law has changed). How others fare and how lawless the town is, each person hears from those they deal with.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Town {
-    /// Mean self-regarding wellbeing of everyone present.
-    pub mean_own: f32,
-    /// Thefts and offences per head lately (smoothed).
-    pub offence: f32,
     /// How much the rules have changed in the last fortnight.
     pub churn: f32,
 }
@@ -243,6 +240,11 @@ pub struct Mind {
     /// reads it; `sense::nightly` refreshes it every few nights, staggered, and at once for a statute new to them).
     /// Kept a while after a statute is struck: what was thought of it at the end is remembered.
     pub sense: Vec<Sensed>,
+    /// Breaches of each statute they have committed, seen or suffered lately (`sense::broke`, `sense::saw`).
+    pub witnessed: Vec<Witnessed>,
+    /// How those they deal with fare and what trouble they tell of, as last heard (wellbeing's community and
+    /// security parts read it).
+    pub fellows: Fellows,
 }
 
 /// What someone has gathered of how the people they deal with see one statute.
@@ -256,6 +258,33 @@ pub struct Sensed {
     pub weight: f32,
     /// Their own view when they last heard (stands in for it once their own view is gone with the statute).
     pub own: f32,
+    /// How far those they deal with have lately broken it, as heard: their weight among those adults (counting one
+    /// who has broken it, and - at half weight - offences each tells of), and the weight of them all with those
+    /// tales. `decide::perceived_flout` reads them with what the person has done and seen themselves.
+    pub ring_broke: f32,
+    pub ring: f32,
+}
+
+/// What someone knows at first hand of how one statute is kept: their own breaches of it lately, and those they
+/// saw or suffered (each fading over a few weeks).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Witnessed {
+    pub sid: StatuteId,
+    pub broke: f32,
+    pub seen: f32,
+}
+
+/// How the people someone deals with beyond their household and kin (friends, those they work beside, the
+/// neighbours under their roof) fare, and the trouble everyone they deal with tells of, as last heard (`sense`).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fellows {
+    /// Their weighted mean self-regarding wellbeing, and the weight of them together (0: nobody).
+    pub wellbeing: f32,
+    pub weight: f32,
+    /// Offences seen or suffered lately, per person they deal with (each counted up to a few).
+    pub trouble: f32,
 }
 
 /// What someone set out to do: bought, served or taken when they arrive, credited when it is done.
