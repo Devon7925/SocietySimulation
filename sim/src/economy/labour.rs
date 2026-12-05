@@ -168,48 +168,108 @@ pub fn apply_for(w: &mut World, p: PersonId, o: &Opening) -> bool {
     true
 }
 
-/// See `economy::best_gig`.
+/// The day's open gigs, best paid an hour first, as they stood when a slot began.
+#[derive(Clone, Debug, Default)]
+pub struct GigBoard {
+    /// The slot it was drawn up in, plus one (nought: never).
+    slot: u32,
+    /// The gigs posted by then are those up to this one.
+    upto: Option<GigId>,
+    /// (pay an hour, gig), best first, the earlier posted first among equals.
+    order: Vec<(f32, GigId)>,
+}
+
+/// Draw up the board for this slot (`World::gig_board`): before anyone wakes in it. Bounded by the gigs up.
+pub fn board_gigs(w: &mut World) {
+    let mut b = std::mem::take(&mut w.gig_board);
+    let (day, now) = (w.day(), w.slot_of_day());
+    b.slot = w.slot + 1;
+    b.upto = w.gigs.last().map(|g| g.id);
+    b.order.clear();
+    b.order.extend(w.gigs.iter().filter(|g| g.day == day && g.taker.is_none() && g.from as u32 >= now).map(|g| (gross_rate(g), g.id)));
+    b.order.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)));
+    w.gig_board = b;
+}
+
+/// What a gig pays an hour before tax and the walk.
+fn gross_rate(g: &Gig) -> f32 { g.pay / (g.slots as f32 / SLOTS_PER_HOUR as f32).max(0.25) }
+
+/// See `economy::best_gig`. The best by what it comes to an hour, net of tax and over the walk, of those that clear
+/// the reservation wage and fit around their engagements (the first posted among equals).
 pub fn best_gig(w: &World, p: PersonId) -> Option<GigId> {
     let per = w.get_person(p)?;
     if !per.present || !w.is_adult(p) { return None; }
     let day = w.day();
+    let now = w.slot_of_day();
     // (Reckoned at the first gig that could be theirs: most wakings find none open.)
     let mut reserve: Option<f32> = None;
     let mut best: Option<(f32, GigId)> = None;
-    // The gig before: one posted just like it (a firm posts its empty places as so many gigs alike) comes to the
-    // same for them, and so can do no better than it did.
-    let mut before: Option<(PlaceId, SkillId, u8, u8, u32)> = None;
-    // Bounded by the day's postings.
-    let now = w.slot_of_day();
-    for g in w.gigs.iter().filter(|g| g.day == day && g.taker.is_none() && g.from as u32 >= now) {
-        let alike = (g.place, g.skill, g.from, g.slots, g.pay.to_bits());
-        if before.replace(alike) == Some(alike) { continue; }
-        let reserve = *reserve.get_or_insert_with(|| reservation_wage(w, p));
+    let clashes: std::cell::RefCell<Vec<((u8, u8), bool)>> = Default::default();
+    // What a gig comes to for them an hour, if it is one they would take.
+    let weigh = |g: &Gig, reserve: f32, best: Option<(f32, GigId)>| -> Option<f32> {
         let hours = g.slots as f32 / SLOTS_PER_HOUR as f32;
-        // (What it pays before tax and the walk is the most it could come to: below the reservation, passed over.)
-        if g.pay / hours.max(0.25) < reserve || best.is_some_and(|b| g.pay / hours.max(0.25) <= b.0) { continue; }
+        // (What it pays before tax and the walk is the most it could come to.)
+        let most = margin(gross_rate(g));
+        if most < reserve || best.is_some_and(|b| most < b.0) { return None; }
         // A craft they lack: a work short of hands takes on whoever turns up as it starts (those who can do the
         // work have had their pick), paid for what a learner gets done - and the learner learns.
         let k = if g.skill == w.codex.common { 1.0 } else { w.skill_of(p, g.skill) };
         let learner = k < 0.25;
-        if learner && now + SLOTS_PER_HOUR / 2 < g.from as u32 { continue; }
-        let t = Terms::Casual { day, from: g.from, slots: g.slots };
-        if per.jobs.iter().any(|e| e.terms.clashes(&t, day) || t.clashes(&e.terms, day)) { continue; }
+        if learner && now + SLOTS_PER_HOUR / 2 < g.from as u32 { return None; }
+        // (Gigs keep a few hours between them: whether those clash with their engagements is reckoned once each.)
+        let clash = {
+            let mut m = clashes.borrow_mut();
+            match m.iter().find(|(h, _)| *h == (g.from, g.slots)) {
+                Some((_, c)) => *c,
+                None => {
+                    let t = Terms::Casual { day, from: g.from, slots: g.slots };
+                    let c = per.jobs.iter().any(|e| e.terms.clashes(&t, day) || t.clashes(&e.terms, day));
+                    m.push(((g.from, g.slots), c));
+                    c
+                }
+            }
+        };
+        if clash { return None; }
         let walk = w.travel_slots(per.loc, g.place) as f32 / SLOTS_PER_HOUR as f32;
         let share = if learner { learner_share(w, g.skill, k) } else { 1.0 };
         let wage = share * g.pay / hours.max(0.25);
         // Tax takes nothing back (no levy's rate is below nothing): the wage over the walk is the most it comes
-        // to, and the tax need not be reckoned for a gig that could not be the best even untaxed. (A hair of room
-        // for the rounding of `net`.)
-        let most = wage * hours / (hours + walk);
-        let most = most + most.abs() * 1e-5 + 1e-6;
-        if most < reserve || best.is_some_and(|b| most <= b.0) { continue; }
+        // to, and the tax need not be reckoned for a gig that could not be the best even untaxed.
+        let most = margin(wage * hours / (hours + walk));
+        if most < reserve || best.is_some_and(|b| most < b.0) { return None; }
         let per_hour = net(w, p, wage, hours) * hours / (hours + walk);
-        if per_hour < reserve { continue; }
-        if best.is_none_or(|b| per_hour > b.0) { best = Some((per_hour, g.id)); }
+        (per_hour >= reserve).then_some(per_hour)
+    };
+    let better = |v: f32, id: GigId, best: Option<(f32, GigId)>| best.is_none_or(|b| v > b.0 || (v == b.0 && id < b.1));
+    let board = &w.gig_board;
+    if board.slot == w.slot + 1 {
+        // Best paid first: once what one pays before tax and the walk cannot come to the best so far (or to what
+        // they would work for), nor can any after it.
+        for &(rate, id) in &board.order {
+            let Some(g) = w.gig(id).filter(|g| g.taker.is_none()) else { continue };
+            let reserve = *reserve.get_or_insert_with(|| reservation_wage(w, p));
+            let most = margin(rate);
+            if most < reserve || best.is_some_and(|b| most < b.0) { break; }
+            if let Some(v) = weigh(g, reserve, best) { if better(v, id, best) { best = Some((v, id)); } }
+        }
+        // And any posted since the board was drawn up.
+        let from = match board.upto { Some(u) => w.gigs.partition_point(|g| g.id <= u), None => 0 };
+        for g in w.gigs[from..].iter().filter(|g| g.day == day && g.taker.is_none() && g.from as u32 >= now) {
+            let reserve = *reserve.get_or_insert_with(|| reservation_wage(w, p));
+            if let Some(v) = weigh(g, reserve, best) { if better(v, g.id, best) { best = Some((v, g.id)); } }
+        }
+        return best.map(|b| b.1);
+    }
+    // No board for this slot (a world just loaded, or asked from outside a step): all of the day's postings.
+    for g in w.gigs.iter().filter(|g| g.day == day && g.taker.is_none() && g.from as u32 >= now) {
+        let reserve = *reserve.get_or_insert_with(|| reservation_wage(w, p));
+        if let Some(v) = weigh(g, reserve, best) { if better(v, g.id, best) { best = Some((v, g.id)); } }
     }
     best.map(|b| b.1)
 }
+
+/// A bound on a pay an hour, with a hair of room for the rounding of `net`.
+fn margin(x: f32) -> f32 { x + x.abs() * 1e-5 + 1e-6 }
 
 /// What a learner (under a fair hand in the craft) is paid of a gig, and gets done of it: their efficiency at it.
 pub fn learner_share(w: &World, skill: SkillId, mastery: f32) -> f32 { super::book::efficiency(w, skill, mastery).min(1.0) }

@@ -893,6 +893,10 @@ pub struct World {
     // where it has looked). Nought is always safe. Not saved.
     #[serde(skip)]
     pub wish_clean: Vec<u8>,
+    // economy: the day's open gigs as they stood when this slot began, best paid an hour first
+    // (`economy::labour::board_gigs`), for `best_gig` to stop at the first that cannot be the best. Not saved.
+    #[serde(skip)]
+    pub gig_board: crate::economy::labour::GigBoard,
 }
 
 fn minus_one() -> i32 { -1 }
@@ -919,7 +923,7 @@ impl World {
             stats, history: Vec::new(), chronicle: Vec::new(), day_begun: -1,
             econ: Default::default(), housing: Default::default(), public: Default::default(), law: Default::default(), enforce: Default::default(), gov: Default::default(),
             life: Default::default(), demo: Default::default(), research: Default::default(), forecast: Default::default(),
-            politics: Default::default(), here_ix: Vec::new(), place_road: Vec::new(), wish_clean: Vec::new(),
+            politics: Default::default(), here_ix: Vec::new(), place_road: Vec::new(), wish_clean: Vec::new(), gig_board: Default::default(),
         }
     }
     /// As `new`, with an empty codex (for tests of things that need no codex).

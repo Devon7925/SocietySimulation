@@ -140,6 +140,7 @@ pub fn step(w: &mut World) {
     }
     housing::on_slot(w);
     probe("housing::on_slot");
+    economy::labour::board_gigs(w);
     wake(w);
     probe("wake");
     law::on_slot(w);
