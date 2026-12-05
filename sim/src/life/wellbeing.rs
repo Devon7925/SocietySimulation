@@ -30,6 +30,14 @@ const BASELINE: f32 = 1.0 / 28.0;
 
 #[inline]
 fn sat(x: f32) -> f32 { let x = x.max(0.0); x / (1.0 + x) }
+
+/// Trust lost a night when what the law promises someone goes wholly unpaid and it is all they live on (less in
+/// proportion to the share unpaid, and to the square root of its share of their living).
+const BROKEN: f32 = 0.03;
+/// Of the trust a broken promise cost, the share restored each night it is kept again.
+const MADE_GOOD: f32 = 0.15;
+/// How the memory of a broken promise not made good fades, a night.
+const LET_DOWN_FADES: f32 = 0.99;
 /// A want level 0..100 as a part's term in -1..1 (50 is neither here nor there).
 #[inline]
 fn lvl(x: f32) -> f32 { ((x - 50.0) / 50.0).clamp(-1.0, 1.0) }
@@ -242,7 +250,6 @@ pub fn nightly(w: &mut World) {
         if s.stats.punished > seen { punishing.push(s.id); }
     }
     w.life.punished_seen = w.statutes.iter().filter(|s| s.stats.punished > 0).map(|s| (s.id, s.stats.punished)).collect();
-    let shortfall = w.polity.jurisdictions.iter().any(|j| j.shortfall_today > 0.01);
 
     // Newcomers have no standing wellbeing for kin and neighbours to go by yet: their own part first.
     for i in 0..n {
@@ -276,9 +283,24 @@ pub fn nightly(w: &mut World) {
         let mut trust = p.trust + 0.08 * (target - p.trust);
         // ...falls when they are punished, the more so under rules they reject...
         if p.felt.punished > 0.0 { trust -= sat(p.felt.punished / daily) * (0.02 + 0.12 * reject); }
-        // ...and when what the government promised does not arrive...
+        // ...and when what the law promised them does not arrive: in proportion to the share of it that is
+        // missing and to how much of their living it is, and what is only deferred (owed as arrears) half as much.
+        // Paid in full again (arrears and all), what it cost is in part forgiven; otherwise it fades only slowly.
         let got = p.income.transfer;
-        if shortfall && p.mind.transfer_base > 0.2 && got < 0.9 * p.mind.transfer_base { trust -= 0.05 * (1.0 - got / p.mind.transfer_base); }
+        let f = &mut p.fiscal;
+        if f.owed_today > 0.0 {
+            let unpaid = ((f.short_today - 0.5 * f.deferred_today).max(0.0) / f.owed_today).min(1.0);
+            if unpaid > 0.02 {
+                let lost = BROKEN * unpaid * (f.owed_today / daily).min(1.0).sqrt();
+                trust -= lost;
+                f.let_down += lost;
+            } else if f.short_today <= 0.0 && f.let_down > 0.0 {
+                let back = MADE_GOOD * f.let_down;
+                trust += back;
+                f.let_down -= back;
+            }
+        }
+        f.let_down *= LET_DOWN_FADES;
         if public_pay_owed { trust -= 0.03; }
         // (It rises when something they did helped change the law for what they think the better: `efficacy`.)
         p.trust = trust.clamp(0.0, 1.0);

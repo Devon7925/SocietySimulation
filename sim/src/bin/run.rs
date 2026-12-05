@@ -232,7 +232,7 @@ fn soak(args: &[String]) {
     println!("unrest expected from the founding: a crowd of {:.1}% of adults gathers of itself, {:.1}% once the square is full", from_empty * 100.0, from_full * 100.0);
     let mut unrest_base: Vec<Option<[f32; N_PARTS]>> = Vec::new();
     let mut trust_was: Vec<Option<f32>> = Vec::new();
-    let mut fiscal_was: Vec<(f32, f32)> = Vec::new();
+    let mut fiscal_was: Vec<(f32, f32, f32)> = Vec::new();
     let (mut worst, mut slowest) = (0.0f64, 0.0f64);
     let started = Instant::now();
     for day in 1..=days {
@@ -385,23 +385,35 @@ fn trust_line(w: &World, was: &mut Vec<Option<f32>>) {
 }
 
 /// The public purse today: the town's treasury, what came in and went out, what the law owed and the treasury could
-/// not pay; and each statute made since the founding that levies or pays, with what it raised or paid today.
-fn fiscal_line(w: &World, was: &mut Vec<(f32, f32)>) {
-    use society::statute::Clause;
-    if was.len() < w.statutes.len() { was.resize(w.statutes.len(), (0.0, 0.0)); }
+/// not pay; stipends paid against owed, arrears outstanding, and the trust broken promises have cost and not been
+/// made good (mean over adults); and each statute in force that levies or pays, with what it raised
+/// or paid against what it owed today, to how many, and the share it has lately left unpaid.
+fn fiscal_line(w: &World, was: &mut Vec<(f32, f32, f32)>) {
+    use society::statute::{Clause, Shortfall};
+    if was.len() < w.statutes.len() { was.resize(w.statutes.len(), (0.0, 0.0, 0.0)); }
     let s = &w.stats;
     let mut parts = Vec::new();
+    let (mut paid, mut owed) = (0.0f32, 0.0f32);
     for (i, x) in w.statutes.iter().enumerate() {
         let pays = x.clauses.iter().any(|c| matches!(c, Clause::Transfer(_)));
         let levies = x.clauses.iter().any(|c| matches!(c, Clause::Levy(_)));
-        let (r0, p0) = was[i];
-        was[i] = (x.stats.revenue, x.stats.paid_out);
-        if !(pays || levies) || !x.is_active() || x.passed_by.contains("founding") { continue; }
+        let (r0, p0, o0) = was[i];
+        was[i] = (x.stats.revenue, x.stats.paid_out, x.stats.owed);
+        if pays { paid += x.stats.paid_out - p0; owed += x.stats.owed - o0; }
+        if !(pays || levies) || !x.is_active() { continue; }
         let mut t = x.title.clone();
         if t.len() > 48 { let mut k = 48; while !t.is_char_boundary(k) { k -= 1; } t.truncate(k); }
-        parts.push(format!("{t:?} +{:.0}/-{:.0}", x.stats.revenue - r0, x.stats.paid_out - p0));
+        // Those its stipends are for, today.
+        let to: usize = x.clauses.iter().filter_map(|c| match c { Clause::Transfer(t) => Some(w.persons.iter().filter(|q| q.present && society::scope::person_bool(w, &t.who, q.id, false)).count()), _ => None }).sum();
+        let arrears = x.clauses.iter().any(|c| matches!(c, Clause::Transfer(t) if t.shortfall == Shortfall::Arrears));
+        let pay = if pays { format!(" paid {:.0} of {:.0} to {to}, unpaid {:.2}{}", x.stats.paid_out - p0, x.stats.owed - o0, x.stats.unpaid, if arrears { " (arrears)" } else { "" }) } else { String::new() };
+        parts.push(format!("{t:?} +{:.0}{pay}", x.stats.revenue - r0));
     }
-    println!("         purse: treasury {:.0}, in {:.0}, out {:.0}, owed and unpaid {:.0}; {}", s.treasury, s.revenue, s.spending, s.shortfall, parts.join(", "));
+    let adults = w.present_adults();
+    let n = adults.len().max(1) as f32;
+    let arrears: f32 = w.persons.iter().map(|p| p.fiscal.arrears.iter().map(|a| a.1).sum::<f32>()).sum();
+    let let_down = adults.iter().map(|p| w.person(*p).fiscal.let_down).sum::<f32>() / n;
+    println!("         purse: treasury {:.0}, in {:.0}, out {:.0}, owed and unpaid {:.0}, room {:.0}; stipends paid {paid:.0} of {owed:.0}, arrears {arrears:.0}, trust let down {let_down:.3}; {}", s.treasury, s.revenue, s.spending, s.shortfall, society::law::headroom(w, w.polity.town), parts.join(", "));
 }
 
 /// Hungry: sustenance below this.

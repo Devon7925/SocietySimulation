@@ -152,6 +152,14 @@ pub struct FiscalState {
     pub impact: Vec<Impact>,
     /// Coins the treasury promised them today and could not pay.
     pub short_today: f32,
+    /// Coins the law's transfers owed them today (arrears falling due included), paid or not.
+    pub owed_today: f32,
+    /// Of `short_today`, what is still owed them as arrears (`Shortfall::Arrears`): deferred, not denied.
+    pub deferred_today: f32,
+    /// Transfers owed them and not yet paid, by statute (`Shortfall::Arrears`); dropped if the statute goes.
+    pub arrears: Vec<(StatuteId, f32)>,
+    /// The trust that promises of the law left unkept have cost them and that has not been made good (`life`).
+    pub let_down: f32,
     /// Income received today, and smoothed over about a week, by kind: wage, profit, rent, interest. (What
     /// they reckon hiding it would save, and what a proposed levy on one kind would take.)
     pub today_kind: [f32; 4],
@@ -534,6 +542,10 @@ pub fn toll(w: &mut World, p: PersonId, place: PlaceId) -> f32 { fiscal::toll(w,
 /// Returns the tax taken. Called by `demography`. REAL.
 pub fn inheritance_tax(w: &mut World, deceased: PersonId, estate: f32) -> f32 { fiscal::inheritance_tax(w, deceased, estate) }
 
+/// What income levies reach of a person's income, coins a day by kind (wage, profit, rent, interest): their
+/// recent record, or for someone newly engaged what their engagements will pay. REAL.
+pub fn taxable_income(w: &World, p: PersonId) -> [f32; 4] { fiscal::income_record(w, p) }
+
 /// The share of a price the treasury would pay for this buyer / tenant / borrower / worker (0..=1). REAL.
 pub fn subsidy_rate(w: &World, who: PersonId, target: Priced) -> f32 { fiscal::subsidy_rate(w, who, target) }
 /// A sale, a day's rent, a week's interest or a wage of `gross` coins is being settled for `who`: pay the
@@ -550,6 +562,58 @@ pub fn lived_impact(w: &World, p: PersonId, sid: StatuteId) -> f32 { fiscal::liv
 /// `scope::WishScope`), its duties demand. No knock-on effects: those are what forecasts are for. Used to
 /// pre-screen drafts, and as the whole of foresight inside a fork. REAL.
 pub fn direct_impact(w: &World, p: PersonId, s: &Statute) -> f32 { impact::direct_impact(w, p, s) }
+
+/// The share of what a statute's transfers promise that the treasury can be expected not to pay, 0..=1, as its
+/// clerks would reckon it from the books: what is promised a day (on a sample of those it names) against what the
+/// treasury can bear (`headroom`), what the statutes it strikes now cost, and what its own levies would raise
+/// (what they ask on the same sample, what is levied on property no more than people have in hand, times
+/// `levy_yield_factor`). 0 for a statute with no recurring transfer. Bills are given it
+/// when introduced (`StatuteStats::unpaid`); first-order readings of a transfer count only the rest. REAL.
+pub fn expected_unpaid(w: &World, s: &Statute) -> f32 { impact::expected_unpaid(w, s) }
+
+/// What the treasury of `jur` can bear in new spending a day, as its books show, reckoned with prudence: what it
+/// takes in (`takings`) less what it lays out and owes and cannot pay (over the last week, or the last few days
+/// if that is more), plus its reserve spread over a year. A district's books are its day's. Negative when it is
+/// already failing its promises. REAL.
+pub fn headroom(w: &World, jur: JurId) -> f32 {
+    let j = w.polity.jur(jur);
+    let reserve = j.treasury.max(0.0) / DAYS_PER_YEAR as f32;
+    if jur != w.polity.town { return j.revenue_today - j.spending_today - j.shortfall_today + reserve; }
+    let outlays = if w.history.is_empty() { w.stats.spending + w.stats.shortfall } else { books_mean(w, DAYS_PER_WEEK as usize, |d| d.spending + d.shortfall).max(books_mean(w, RECENT_DAYS, |d| d.spending + d.shortfall)) };
+    takings(w, jur) - outlays + reserve
+}
+
+/// What the treasury of `jur` takes in a day, reckoned with prudence: over the last week, or over the last few
+/// days if that is less (with what levies by the week bring in a day added to those few days, as it comes in one
+/// day in seven). A district's is its day's. REAL.
+pub fn takings(w: &World, jur: JurId) -> f32 {
+    if jur != w.polity.town { return w.polity.jur(jur).revenue_today; }
+    if w.history.is_empty() { return w.stats.revenue; }
+    let week = DAYS_PER_WEEK as i32;
+    let day = w.day();
+    let by_week = |b: LevyBase| matches!(b, LevyBase::Wealth | LevyBase::LandValue | LevyBase::BuildingValue | LevyBase::Head | LevyBase::Vacancy | LevyBase::Nuisance);
+    let weekly: f32 = w.statutes.iter().filter(|s| s.is_active() && s.jur == jur && s.clauses.iter().any(|c| matches!(c, Clause::Levy(l) if by_week(l.base))))
+        .map(|s| s.stats.revenue / (day - s.enacted_day.unwrap_or(day)).max(week) as f32).sum();
+    books_mean(w, week as usize, |d| d.revenue).min(books_mean(w, RECENT_DAYS, |d| d.revenue) + weekly)
+}
+
+/// The mean of a day's figure over the last `k` days of the town's books (as many as there are).
+fn books_mean(w: &World, k: usize, f: fn(&Stats) -> f32) -> f32 {
+    let h = &w.history;
+    let k = h.len().min(k).max(1);
+    if h.is_empty() { return 0.0; }
+    h[h.len() - k..].iter().map(f).sum::<f32>() / k as f32
+}
+
+/// What the treasury of `jur` has lately been paid of what the levies in force there ask on people's present
+/// records (`takings` over what they ask, on a sample, 0.05..=1; 0.8 where no levy is in force yet): evasion, what
+/// people cannot pay, and records that run ahead of what is earned, all in one. What a new levy is expected to
+/// raise is what it asks times this. REAL.
+pub fn levy_yield_factor(w: &World, jur: JurId) -> f32 { impact::levy_yield_factor(w, jur) }
+
+/// The last few days of the books, against which the week's are checked (`headroom`).
+const RECENT_DAYS: usize = 3;
+
 // integration:
 /// `direct_impact` for everyone at once, by person index (0 for those not present): what is town-wide in the
 /// reckoning (who a selector picks, what others want to steal, what land and firms a property rule moves) is

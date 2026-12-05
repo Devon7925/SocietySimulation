@@ -594,7 +594,7 @@ fn clause_flow(v: &View, c: &Clause, jur: JurId, own: StatuteId, depth: u8) -> f
             for id in statutes {
                 if *id == own { continue; }
                 if let Some(t) = w.statute(*id).filter(|t| t.is_active()) {
-                    flow -= t.clauses.iter().enumerate().filter(|(i, _)| t.clause_binds(*i)).map(|(_, c)| clause_flow(v, c, t.jur, t.id, depth + 1)).sum::<f32>();
+                    flow -= t.clauses.iter().enumerate().filter(|(i, _)| t.clause_binds(*i)).map(|(_, c)| clause_flow(v, c, t.jur, t.id, depth + 1) * kept(c, t)).sum::<f32>();
                 }
             }
             flow
@@ -629,19 +629,99 @@ pub fn status_value(w: &World, p: PersonId, status: &str) -> f32 {
     for r in others {
         let Some(c) = r.get(w) else { continue };
         if !clause_mentions(c, status) { continue; }
-        value += clause_flow(&with, c, r.jur, r.statute, 1) - clause_flow(&without, c, r.jur, r.statute, 1);
+        let k = w.statute(r.statute).map(|s| kept(c, s)).unwrap_or(1.0);
+        value += k * (clause_flow(&with, c, r.jur, r.statute, 1) - clause_flow(&without, c, r.jur, r.statute, 1));
     }
     let _ = Key::Any;
     if value.is_finite() { value } else { 0.0 }
 }
+
+/// What of a clause's first-order flow will in fact be paid: a transfer only the share the treasury can be
+/// expected to pay (`StatuteStats::unpaid`), everything else in full.
+fn kept(c: &Clause, s: &Statute) -> f32 { if matches!(c, Clause::Transfer(_)) { 1.0 - s.stats.unpaid.clamp(0.0, 1.0) } else { 1.0 } }
 
 /// See `law::direct_impact`.
 pub fn direct_impact(w: &World, p: PersonId, s: &Statute) -> f32 {
     if p.ix() >= w.persons.len() || !w.person(p).present { return 0.0; }
     let jur = resolve_jur(w, s);
     let v = View { w, p, has: None, town: None };
-    let total: f32 = s.clauses.iter().enumerate().filter(|(i, _)| !s.struck.contains(&(*i as u32))).map(|(_, c)| clause_flow(&v, c, jur, s.id, 0)).sum();
+    let total: f32 = s.clauses.iter().enumerate().filter(|(i, _)| !s.struck.contains(&(*i as u32))).map(|(_, c)| clause_flow(&v, c, jur, s.id, 0) * kept(c, s)).sum();
     if total.is_finite() { total } else { 0.0 }
+}
+
+/// People a treasury's clerks would look at to reckon a statute's yield and its cost.
+const BOOKS_SAMPLE: usize = 200;
+
+/// A sample of those subject to `jur` (every so many in id order), and how many each stands for.
+fn books_sample(w: &World, jur: JurId) -> (Vec<PersonId>, f32) {
+    let people = residents(w, jur);
+    if people.is_empty() { return (people, 0.0); }
+    let step = (people.len() / BOOKS_SAMPLE).max(1);
+    let scale = people.len() as f32 / people.len().div_ceil(step) as f32;
+    (people.into_iter().step_by(step).collect(), scale)
+}
+
+/// What levies would ask a day of those sampled (scaled up to everyone), on their present records: what is levied
+/// on what people own no more than they have in hand to pay a week's due from.
+fn levies_ask(w: &World, jur: JurId, sample: &[PersonId], scale: f32, levies: &[&Levy]) -> f32 {
+    if levies.is_empty() { return 0.0; }
+    let town = Town::default();
+    let mut asked = 0.0;
+    for &p in sample {
+        let v = View { w, p, has: None, town: Some(&town) };
+        let hh = w.household(w.person(p).household);
+        let cash = (hh.money.max(0.0) / adults_in(w, hh.id)) / DAYS_PER_WEEK as f32;
+        for l in levies {
+            let due = levy_cost(&v, l, jur);
+            asked += if matches!(l.base, LevyBase::Wealth | LevyBase::LandValue | LevyBase::BuildingValue | LevyBase::Head) { due.min(cash) } else { due };
+        }
+    }
+    asked * scale
+}
+
+/// What the treasury of `jur` has lately been paid of what the levies in force ask, as its books show (0.05..=1;
+/// 0.8 where no levy is in force yet).
+fn yield_factor(w: &World, jur: JurId, sample: &[PersonId], scale: f32) -> f32 {
+    let levies: Vec<&Levy> = w.statutes.iter().filter(|s| s.is_active() && s.jur == jur)
+        .flat_map(|s| s.clauses.iter().enumerate().filter(|(i, _)| s.clause_binds(*i)).filter_map(|(_, c)| match c { Clause::Levy(l) => Some(l), _ => None })).collect();
+    let asked = levies_ask(w, jur, sample, scale, &levies);
+    if !(asked > 0.0) { return 0.8; }
+    (super::takings(w, jur) / asked).clamp(0.05, 1.0)
+}
+
+/// See `law::levy_yield_factor`.
+pub fn levy_yield_factor(w: &World, jur: JurId) -> f32 {
+    let (sample, scale) = books_sample(w, jur);
+    yield_factor(w, jur, &sample, scale)
+}
+
+/// See `law::expected_unpaid`.
+pub fn expected_unpaid(w: &World, s: &Statute) -> f32 {
+    let jur = resolve_jur(w, s);
+    let binds = |i: usize| !s.struck.contains(&(i as u32));
+    let transfers: Vec<&Transfer> = s.clauses.iter().enumerate().filter(|(i, _)| binds(*i)).filter_map(|(_, c)| match c { Clause::Transfer(t) if t.period != Period::Once => Some(t), _ => None }).collect();
+    if transfers.is_empty() { return 0.0; }
+    let levies: Vec<&Levy> = s.clauses.iter().enumerate().filter(|(i, _)| binds(*i)).filter_map(|(_, c)| match c { Clause::Levy(l) => Some(l), _ => None }).collect();
+    let (sample, scale) = books_sample(w, jur);
+    if sample.is_empty() { return 0.0; }
+    let mut promised = 0.0f32;
+    for &p in &sample {
+        for t in &transfers {
+            if person_truth(w, &t.who, p) { promised += person_num(w, &t.amount, p, &[], 0.0).max(0.0) / period_days(t.period); }
+        }
+    }
+    let promised = promised * scale;
+    if !(promised > 0.0) { return 0.0; }
+    // Its own levies would bring in what they ask in the measure that those in force do.
+    let raised = if levies.is_empty() { 0.0 } else { levies_ask(w, jur, &sample, scale, &levies) * yield_factor(w, jur, &sample, scale) };
+    // What the statutes it strikes now cost the treasury (what they owe, paid or not, less what they bring in) is
+    // freed for it.
+    let day = w.day();
+    let freed: f32 = s.clauses.iter().filter_map(|c| match c { Clause::Repeal { statutes } => Some(statutes), _ => None }).flatten()
+        .filter_map(|id| w.statute(*id)).filter(|o| o.is_active() && o.id != s.id)
+        .map(|o| (o.stats.owed - o.stats.revenue) / (day - o.enacted_day.unwrap_or(day)).max(1) as f32).sum();
+    let avail = super::headroom(w, jur) + freed + raised;
+    1.0 - (avail / promised).clamp(0.0, 1.0)
 }
 
 /// See `law::direct_impacts`.
@@ -654,7 +734,7 @@ pub fn direct_impacts_of(w: &World, s: &Statute, who: impl IntoIterator<Item = P
     who.into_iter().map(|p| {
         if !w.persons.get(p.ix()).is_some_and(|x| x.present) { return 0.0; }
         let v = View { w, p, has: None, town: Some(&town) };
-        let total: f32 = s.clauses.iter().enumerate().filter(|(i, _)| !s.struck.contains(&(*i as u32))).map(|(_, c)| clause_flow(&v, c, jur, s.id, 0)).sum();
+        let total: f32 = s.clauses.iter().enumerate().filter(|(i, _)| !s.struck.contains(&(*i as u32))).map(|(_, c)| clause_flow(&v, c, jur, s.id, 0) * kept(c, s)).sum();
         if total.is_finite() { total } else { 0.0 }
     }).collect()
 }

@@ -117,23 +117,13 @@ fn burden(w: &World, p: PersonId, care: &[(PersonId, f32)]) -> [f32; N_PARTS] {
     b
 }
 
-/// The share of what levies ask that the drafter takes to be paid in `jur`, going by how they see the levies in
-/// force kept by those around them (`decide::perceived_flout`).
-fn compliance(w: &World, p: PersonId, jur: JurId) -> f32 {
-    let kept: Vec<f32> = w.statutes.iter().filter(|s| s.is_active() && s.jur == jur && s.clauses.iter().any(|c| matches!(c, Clause::Levy(_)))).map(|s| 1.0 - decide::perceived_flout(w, p, s.id)).collect();
-    if kept.is_empty() { 0.8 } else { kept.iter().sum::<f32>() / kept.len() as f32 }
-}
+/// The share of what levies ask that the drafter takes to be paid in `jur`: what the treasury's books show the
+/// levies in force bring in of what they ask (`law::levy_yield_factor`: evasion, what people cannot pay, and
+/// records that run ahead of what is earned).
+fn compliance(w: &World, jur: JurId) -> f32 { law::levy_yield_factor(w, jur) }
 
-/// What the treasury of `jur` can bear in new spending a day: what it took in over what it laid out lately, and its
-/// reserve spread over a year.
-fn headroom(w: &World, jur: JurId) -> f32 {
-    let j = w.polity.jur(jur);
-    let reserve = j.treasury.max(0.0) / DAYS_PER_YEAR as f32;
-    if jur != w.polity.town { return j.revenue_today - j.spending_today + reserve; }
-    let n = w.history.len().min(DAYS_PER_WEEK as usize);
-    let net = if n == 0 { w.stats.revenue - w.stats.spending } else { w.history[w.history.len() - n..].iter().map(|d| d.revenue - d.spending).sum::<f32>() / n as f32 };
-    net + reserve
-}
+/// What the treasury of `jur` can bear in new spending a day (`law::headroom`).
+fn headroom(w: &World, jur: JurId) -> f32 { crate::law::headroom(w, jur) }
 
 /// Is a bill to amend or strike this statute already before the town?
 fn in_question(w: &World, sid: StatuteId) -> bool {
@@ -181,6 +171,8 @@ struct Cand {
     score: f32,
     /// The statute it would replace, if it is an amendment.
     amends: Option<StatuteId>,
+    /// Of `score`, what it would do to the drafter's people (first-order), once reckoned.
+    material: f32,
 }
 
 const COMFORT: &[(Pref, f32)] = &[(Pref::Comfort, 0.6), (Pref::Wealth, 0.3)];
@@ -233,7 +225,7 @@ impl<'a> Gen<'a> {
         }
         let salt = hash2(p.0 as u64, w.day() as u64);
         Gen {
-            w, p, jur, jname, out: Vec::new(), s: sample(w, jur, salt), people_in: Vec::new(), firms_in: Vec::new(), comply: compliance(w, p, jur),
+            w, p, jur, jname, out: Vec::new(), s: sample(w, jur, salt), people_in: Vec::new(), firms_in: Vec::new(), comply: compliance(w, jur),
             col: w.stats.cost_of_living.max(0.5), hour: w.stats.median_wage.max(w.codex.base_wage).max(0.1), day_wage: w.day_wage().max(1.0), traded, bases: Vec::new(),
         }
     }
@@ -242,7 +234,7 @@ impl<'a> Gen<'a> {
     fn add(&mut self, title: &str, clauses: Vec<Clause>, aims: &'static [(Pref, f32)], cost: f32, extra: f32) {
         let mut s = Statute::draft(title, clauses);
         s.jurisdiction = self.jname.clone();
-        self.out.push(Cand { pr: Proposal { kind: BillKind::Enact, statute: s, target: None }, aims, cost, extra, score: 0.0, amends: None });
+        self.out.push(Cand { pr: Proposal { kind: BillKind::Enact, statute: s, target: None }, aims, cost, extra, score: 0.0, amends: None, material: 0.0 });
     }
 
     /// Which of the sample a condition on the records picks out.
@@ -268,18 +260,29 @@ impl<'a> Gen<'a> {
         let h = w.household(per.household);
         let share = if w.is_adult(q) { 1.0 / w.adults_of(h.id).len().max(1) as f32 } else { 0.0 };
         let owns = |what: &str| -> f32 { h.holdings.parcels.iter().take(8).map(|pc| scope::parcel_num(w, what, *pc, 0.0)).sum::<f32>() * share };
+        // What income levies reach: the wages, profits, rents and interest the treasury's records show (not
+        // stipends or gifts).
+        let [wage, profit, rent, interest] = law::taxable_income(w, q);
         match base {
-            LevyBase::Income => per.income.avg,
-            LevyBase::Wage => (per.income.avg - per.income.unearned_avg).max(0.0),
-            LevyBase::Profit => if per.jobs.iter().any(|j| j.owner) { 0.6 * per.income.unearned_avg } else { 0.0 },
-            LevyBase::RentIncome => if scope::person_bool(w, "is_landlord", q, false) { 0.5 * per.income.unearned_avg } else { 0.0 },
-            LevyBase::Interest => 0.1 * per.income.unearned_avg,
+            LevyBase::Income => wage + profit + rent + interest,
+            LevyBase::Wage => wage,
+            LevyBase::Profit => profit,
+            LevyBase::RentIncome => rent,
+            LevyBase::Interest => interest,
             LevyBase::Wealth => share * h.wealth.max(0.0),
             LevyBase::LandValue => owns("land_value"),
             LevyBase::BuildingValue => owns("building_value"),
             LevyBase::Inheritance => share * h.wealth.max(0.0),
             _ => 0.0,
         }
+    }
+
+    /// What a person has in hand to pay a week's levy on property from: their share of the household's money.
+    fn in_hand(&self, q: PersonId) -> f32 {
+        let w = self.w;
+        if !w.is_adult(q) { return 0.0; }
+        let h = w.household(w.person(q).household);
+        h.money.max(0.0) / w.adults_of(h.id).len().max(1) as f32
     }
 
     /// A rough day's yield of a levy, from the records as they stand.
@@ -309,7 +312,9 @@ impl<'a> Gen<'a> {
                     if !m[i] { continue; }
                     if l.base == LevyBase::Head { if w.is_adult(q) { sum += rate_of(0.0, Some(q)); } continue; }
                     let a = base[i];
-                    sum += rate_of(a, Some(q)) * a;
+                    // What is levied on what people own is paid out of what they have in hand.
+                    let due = rate_of(a, Some(q)) * a;
+                    sum += if per_week { due.min(self.in_hand(q)) } else { due };
                 }
                 let k = if per_week { 1.0 / DAYS_PER_WEEK as f32 } else if l.base == LevyBase::Inheritance { 1.0 / (40.0 * DAYS_PER_YEAR as f32) } else { 1.0 };
                 sum * self.s.scale * k
@@ -421,7 +426,7 @@ impl<'a> Gen<'a> {
             if n == 0.0 || who.starts_with("convictions") { continue; }
             for share in [0.2, 0.5, 1.0] {
                 let amount = round2(col * share);
-                self.add(&format!("A stipend for {noun}"), vec![Clause::Transfer(Transfer { label: format!("stipend for {noun}"), amount: fmt(amount), period: Period::Day, who: who.clone() })], FAIR, n * amount, 0.0);
+                self.add(&format!("A stipend for {noun}"), vec![Clause::Transfer(Transfer { label: format!("stipend for {noun}"), amount: fmt(amount), period: Period::Day, who: who.clone(), shortfall: Shortfall::Prorate })], FAIR, n * amount, 0.0);
             }
         }
         // Aid toward what people buy: the goods this town trades, rent, wages.
@@ -709,6 +714,12 @@ impl<'a> Gen<'a> {
                         _ => {}
                     }
                 }
+                // What the law says of a shortfall, turned: arrears for a cut, or the other way.
+                if let Clause::Transfer(t) = c {
+                    let other = if t.shortfall == Shortfall::Arrears { Shortfall::Prorate } else { Shortfall::Arrears };
+                    variants.push((Clause::Transfer(Transfer { shortfall: other, ..t.clone() }), 0.0, other == Shortfall::Arrears));
+                }
+                let pays = s.clauses.iter().any(|c| matches!(c, Clause::Transfer(_)));
                 for (clause, cost, further) in variants {
                     // Whether they look to carry it further or to draw it back goes by how they have found it.
                     let lean = 0.02 * view * if further { 1.0 } else { -1.0 };
@@ -717,7 +728,10 @@ impl<'a> Gen<'a> {
                     clauses.push(Clause::Repeal { statutes: vec![s.id] });
                     let base = s.title.trim_end_matches(" (amended)");
                     self.add(&format!("{base} (amended)"), clauses, NONE, cost, lean);
-                    if let Some(c) = self.out.last_mut() { c.amends = Some(s.id); }
+                    if let Some(c) = self.out.last_mut() {
+                        c.amends = Some(s.id);
+                        if pays { c.pr.statute.stats.unpaid = law::expected_unpaid(w, &c.pr.statute); }
+                    }
                 }
             }
         }
@@ -733,7 +747,7 @@ impl<'a> Gen<'a> {
             let brings: f32 = s.clauses.iter().map(|c| match c { Clause::Levy(l) => self.revenue(l), _ => 0.0 }).sum();
             let costs: f32 = s.clauses.iter().map(|c| self.outlay(c)).sum();
             let crowd = super::unrest::protest_against(w, s.id);
-            self.out.push(Cand { pr: Proposal { kind: BillKind::Repeal, statute: s.clone(), target: Some(s.id) }, aims, cost: brings - costs, extra: 0.05 * crowd, score: 0.0, amends: None });
+            self.out.push(Cand { pr: Proposal { kind: BillKind::Repeal, statute: s.clone(), target: Some(s.id) }, aims, cost: brings - costs, extra: 0.05 * crowd, score: 0.0, amends: None, material: 0.0 });
         }
     }
 
@@ -917,13 +931,14 @@ fn search(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bo
     let mut spare: Vec<Cand> = Vec::new();
     for (i, mut c) in cands.into_iter().enumerate() {
         if !take[i] { if is_levy(&c) { spare.push(c); } continue; }
-        c.score += material_of(&c);
+        c.material = material_of(&c);
+        c.score += c.material;
         kept.push(c);
     }
     // Pair spending the treasury cannot bear with a levy that covers it: of those reckoned, or else of those passed
     // over that would raise enough (the least that would do first, a few of them reckoned now).
     spare.sort_by(|a, b| b.cost.partial_cmp(&a.cost).unwrap_or(Ordering::Equal));
-    let mut spare_score: Vec<Option<f32>> = vec![None; spare.len()];
+    let mut spare_score: Vec<Option<(f32, f32)>> = vec![None; spare.len()];
     let rank = |a: &&Cand, b: &&Cand| b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal);
     let mut levies: Vec<&Cand> = kept.iter().filter(|c| is_levy(c)).collect();
     levies.sort_by(rank);
@@ -932,20 +947,26 @@ fn search(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bo
     let mut paired = Vec::new();
     for s in unfunded.iter().take(3) {
         let need = s.cost - room.max(0.0);
-        let mut cover: Vec<(f32, &Cand)> = levies.iter().filter(|l| -l.cost >= need).take(3).map(|l| (l.score, *l)).collect();
+        let mut cover: Vec<((f32, f32), &Cand)> = levies.iter().filter(|l| -l.cost >= need).take(3).map(|l| ((l.score, l.material), *l)).collect();
         if cover.len() < 3 {
             for j in (0..spare.len()).filter(|j| -spare[*j].cost >= need).take(SPARE_LEVIES) {
-                let v = *spare_score[j].get_or_insert_with(|| spare[j].score + material_of(&spare[j]));
+                let v = *spare_score[j].get_or_insert_with(|| { let m = material_of(&spare[j]); (spare[j].score + m, m) });
                 cover.push((v, &spare[j]));
             }
-            cover.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
+            cover.sort_by(|a, b| b.0 .0.partial_cmp(&a.0 .0).unwrap_or(Ordering::Equal));
             cover.truncate(3);
         }
-        for (lscore, l) in cover {
+        for ((lscore, lmaterial), l) in cover {
             let mut st = s.pr.statute.clone();
             st.clauses.extend(l.pr.statute.clauses.iter().cloned());
             st.title = paired_title(&s.pr.statute.title, &l.pr.statute);
-            paired.push(Cand { pr: Proposal { kind: BillKind::Enact, statute: st, target: None }, aims: s.aims, cost: s.cost + l.cost, extra: s.extra + l.extra, score: s.score + lscore, amends: None });
+            // The two together are read as one: the stipend counted at what the treasury's books say the levy and
+            // what room there is will in fact pay (`law::expected_unpaid`), not at what it promises.
+            st.stats.unpaid = law::expected_unpaid(w, &st);
+            let mut c = Cand { pr: Proposal { kind: BillKind::Enact, statute: st, target: None }, aims: s.aims, cost: s.cost + l.cost, extra: s.extra + l.extra, score: (s.score - s.material) + (lscore - lmaterial), amends: None, material: 0.0 };
+            c.material = material_of(&c);
+            c.score += c.material;
+            paired.push(c);
         }
     }
     for c in kept.iter_mut() {

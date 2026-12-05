@@ -659,6 +659,77 @@ fn a_transfer_from_a_short_treasury_is_paid_pro_rata_and_a_childs_to_the_head() 
     sound(&w);
 }
 
+#[test]
+fn a_transfer_in_arrears_owes_what_it_could_not_pay_and_pays_it_when_it_can() {
+    let (mut w, t, _) = tiny_town();
+    let kept = society::public::agencies_due(&w, TOWN);
+    let id = enact_valid(&mut w, statute("Dole", &[r#"{"type":"transfer","amount":"100","period":"day","shortfall":"arrears"}"#]));
+    assert!(law::describe(&w, w.statute(id).unwrap()).concat().contains("arrears"), "the law says what becomes of a shortfall");
+    law::start_of_day(&mut w);
+    assert!(near(treasury(&w, TOWN), kept), "as much is paid as pro rata");
+    let st = w.statute(id).unwrap().stats.clone();
+    assert!(st.owed > st.paid_out + 1.0 && st.unpaid > 0.0, "owed {} paid {} unpaid {}", st.owed, st.paid_out, st.unpaid);
+    let f = &w.person(t.owner).fiscal;
+    let owed_back: f32 = f.arrears.iter().filter(|a| a.0 == id).map(|a| a.1).sum();
+    let (a_day, got) = (f.owed_today, w.person(t.owner).income.transfer);
+    assert!(f.short_today > 0.0 && near(f.deferred_today, f.short_today) && near(owed_back, f.short_today), "what was not paid is owed: {owed_back} of {}", f.short_today);
+    // With the means to pay, the next payment brings the arrears with it, and nothing is owed after.
+    w.mint(Owner::State(TOWN), 10_000.0, Door::Mint);
+    law::start_of_day(&mut w);
+    let f = &w.person(t.owner).fiscal;
+    assert!(f.arrears.is_empty() && f.short_today == 0.0, "{:?}", f.arrears);
+    assert!(near(w.person(t.owner).income.transfer - got, a_day + owed_back), "a day's due and what was owed: {} for {a_day} and {owed_back}", w.person(t.owner).income.transfer - got);
+    sound(&w);
+}
+
+#[test]
+fn a_stipend_its_levy_cannot_pay_for_is_reckoned_at_what_will_be_paid() {
+    let (mut w, t, _) = tiny_town();
+    // Nothing in the treasury's books to spare: what a levy on the town's small incomes would raise pays a part.
+    let all = treasury(&w, TOWN);
+    w.transfer(Owner::State(TOWN), Owner::Household(w.person(t.owner).household), all);
+    let s = statute("Dole", &[r#"{"type":"transfer","amount":"100","period":"day"}"#, r#"{"type":"levy","base":"income","rate":"0.1"}"#]);
+    let unpaid = law::expected_unpaid(&w, &s);
+    assert!(unpaid > 0.5 && unpaid <= 1.0, "{unpaid}");
+    // The first-order reading counts only what will be paid of the stipend, and the levy in full.
+    let mut paid = s.clone();
+    paid.stats.unpaid = unpaid;
+    let levy = statute("Levy", &[r#"{"type":"levy","base":"income","rate":"0.1"}"#]);
+    let (full, part, cost) = (law::direct_impact(&w, t.spouse, &s), law::direct_impact(&w, t.spouse, &paid), law::direct_impact(&w, t.spouse, &levy));
+    assert!(near(part - cost, (1.0 - unpaid) * (full - cost)), "{part} of {full}, the levy {cost}");
+    // With the means to pay it, nothing is expected to go unpaid; a statute with no transfer never is.
+    w.mint(Owner::State(TOWN), 1_000_000.0, Door::Mint);
+    assert_eq!(law::expected_unpaid(&w, &s), 0.0);
+    assert_eq!(law::expected_unpaid(&w, &levy), 0.0);
+}
+
+/// Set the town's treasury to hold what its own servants are owed and `share` of a day's dues besides.
+fn fund(w: &mut World, dues: f32, share: f32) {
+    let target = public::agencies_due(w, TOWN) + share * dues;
+    let have = treasury(w, TOWN);
+    if have > target { let h = w.households[0].id; w.transfer(Owner::State(TOWN), Owner::Household(h), have - target); } else { w.mint(Owner::State(TOWN), target - have, Door::Mint); }
+}
+
+#[test]
+fn a_promise_the_treasury_breaks_costs_trust_in_proportion_and_keeping_it_again_wins_some_back() {
+    let (mut w0, t, _) = tiny_town();
+    let id = enact_valid(&mut w0, statute("Dole", &[r#"{"type":"transfer","amount":"100","period":"day"}"#]));
+    let dues = { let mut x = w0.clone(); fund(&mut x, 1.0e6, 1.0); law::start_of_day(&mut x); x.statute(id).unwrap().stats.owed };
+    assert!(dues > 0.0);
+    // The same day lived three times: the dole paid in full, half of it, none of it.
+    let day = |share: f32| { let mut w = w0.clone(); fund(&mut w, dues, share); law::start_of_day(&mut w); society::life::end_of_day(&mut w); w };
+    let (full, half, none) = (day(1.0), day(0.5), day(0.0));
+    let (trust, let_down) = (|w: &World| w.person(t.owner).trust, |w: &World| w.person(t.owner).fiscal.let_down);
+    assert_eq!(let_down(&full), 0.0);
+    assert!(let_down(&half) > 0.0 && let_down(&none) > 1.8 * let_down(&half) && let_down(&none) < 2.2 * let_down(&half), "in proportion to what is missing: {} {}", let_down(&half), let_down(&none));
+    assert!(trust(&none) < trust(&half) && trust(&half) < trust(&full), "{} {} {}", trust(&none), trust(&half), trust(&full));
+    // The next day, paid in full again, part of what was lost comes back; left unpaid, more is lost.
+    let next = |mut w: World, share: f32| { fund(&mut w, dues, share); law::start_of_day(&mut w); society::life::end_of_day(&mut w); w };
+    let (kept, broken) = (next(none.clone(), 1.0), next(none.clone(), 0.0));
+    assert!(let_down(&kept) < let_down(&none) && let_down(&broken) > let_down(&none), "{} {} {}", let_down(&kept), let_down(&none), let_down(&broken));
+    assert!(trust(&kept) > trust(&broken) + 0.02, "{} {}", trust(&kept), trust(&broken));
+}
+
 // ------------------------------------------------------------------ prices
 
 #[test]

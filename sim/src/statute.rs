@@ -65,6 +65,13 @@ pub struct StatuteStats {
     pub flout_rate: f32,
     /// Mean opinion of the statute among adults, -1..=1 (refreshed daily).
     pub approval: f32,
+    /// Coins its transfers have owed since enactment (paid or not): `paid_out` against it is what was kept.
+    pub owed: f32,
+    /// The share of what its transfers promise that goes unpaid for want of funds (0..=1): for a bill, what was
+    /// reckoned when it was introduced from the treasury's books (`law::expected_unpaid`); once in force, what
+    /// has gone unpaid lately (smoothed over about a week of payments). First-order readings of it count only
+    /// what will be paid.
+    pub unpaid: f32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -545,8 +552,24 @@ pub struct Transfer {
     pub period: Period,
     #[serde(default = "t")]
     pub who: Expr,
+    /// What happens when the treasury cannot pay everyone in full.
+    #[serde(default)]
+    pub shortfall: Shortfall,
 }
 fn per_day() -> Period { Period::Day }
+
+/// What a transfer does when the treasury cannot pay what it owes. Either way everyone is paid the same share of
+/// what they are owed that day (after the jurisdiction's own servants are paid).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shortfall {
+    /// The rest is not owed: the payment is cut pro rata, and that is the end of it.
+    #[default]
+    Prorate,
+    /// The rest is owed: it is carried as arrears and paid with later payments, as funds allow, for as long as
+    /// the statute stands.
+    Arrears,
+}
 
 /// Something with a price the law can bound or subsidise, resolved against
 /// the codex. In statutes it is written as a `target` string - a good's name,
