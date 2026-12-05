@@ -192,6 +192,10 @@ fn tally(w: &mut World) -> Vec<PersonId> {
         }
     }
     causes.retain(|(s, _)| w.statute(*s).is_some_and(|x| x.is_active()));
+    // Each who stood out against a statute remembers having done so (`life` asks, if it is struck, whether it counted).
+    for p in &outs {
+        if let Some(s) = w.person(*p).civic.cause.filter(|s| causes.iter().any(|(x, _)| x == s)) { crate::gov::note_act(w, *p, crate::gov::ActKind::Protested, s, true, true, None); }
+    }
     causes.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal).then(a.0.cmp(&b.0)));
     let u = &mut w.gov.unrest;
     u.share_yesterday = outs.len() as f32 / n;
@@ -296,6 +300,7 @@ fn consider(w: &mut World, outs: &[PersonId]) {
         return;
     }
     for p in &ready {
+        for s in &programme { crate::gov::note_act(w, *p, crate::gov::ActKind::Rose, *s, true, true, None); }
         w.person_mut(*p).civic.rebelling = true;
         w.note(*p, "politics", "We are done asking. Tomorrow we go to the square and do not go home.");
     }
@@ -420,6 +425,7 @@ fn resolve(w: &mut World, outs: &[PersonId]) {
     if won {
         w.gov.unrest.toppled += 1;
         w.chronicle_about("unrest", format!("The rising carried the day: {sides}. {killed}"), rebels.iter().copied().take(20).collect(), None);
+        for p in &rebels { for s in &opposed { crate::gov::note_act(w, *p, crate::gov::ActKind::Rose, *s, true, true, None); } }
         overthrow(w, &rebels, &opposed, fought);
         stand_down(w, 14);
     } else {
