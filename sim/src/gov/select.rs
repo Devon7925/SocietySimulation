@@ -346,6 +346,7 @@ pub(super) fn group_size(w: &World, body: BodyId, g: u8) -> u32 { constituencies
 pub(super) fn morning(w: &mut World) {
     departures(w);
     crate::engine::probe("gov: select departures");
+    regencies(w);
     review_offices(w);
     crate::engine::probe("gov: select review_offices");
     review_bodies(w);
@@ -430,6 +431,10 @@ fn review_offices(w: &mut World) {
             _ => {
                 let due = vacant || ends.is_some_and(|t| t <= day);
                 if !due || retry_blocked(w, seat, 0) || w.gov.appointments.iter().any(|a| a.seat == seat) || w.gov.confirmations.iter().any(|c| c.seat == seat) { continue; }
+                // An office whose term ran with a body just returned: the seat is given up, so that whoever held it
+                // may be chosen again with the rest.
+                let with = w.polity.office(id).def.serves_with.trim().to_string();
+                if !vacant && !with.is_empty() { super::seat(w, id, None, &format!("the {with} was returned anew")); }
                 if fill_office(w, id) == Fill::Nobody { set_retry(w, seat, 0); }
                 // Whoever holds it now (confirmed in place, or because nobody else could be found) begins a new term.
                 let o = w.polity.office_mut(id);
@@ -1025,6 +1030,7 @@ fn seat_winners(w: &mut World, e: &Election, winners: &[(PersonId, Option<PartyI
                 if w.polity.body(b).has_member(s.member) { remove_seat(w, b, s.member, "elected for another seat"); }
                 add_seat(w, b, s, "elected");
             }
+            if e.full && e.class.is_none() { renew_with(w, b); }
         }
     }
     for (p, _) in winners { law::emit(w, EventKind::Election, *p); }
@@ -1130,8 +1136,13 @@ fn appoint(w: &mut World, seat: SeatRef, g: u8, district: Option<JurId>, appoint
 
 /// The eldest living child of `p`, failing that a grandchild, a sibling or their child, a spouse or parent, who may hold the seat.
 pub(super) fn heir(w: &World, p: PersonId, seat: SeatRef) -> Option<PersonId> {
+    line(w, p, &|c| may_hold(w, seat, c) && !sits(w, seat, Actor::Person(c)))
+}
+
+/// The first in the line of `p` (as `heir`) for whom `fits` holds.
+fn line(w: &World, p: PersonId, fits: &dyn Fn(PersonId) -> bool) -> Option<PersonId> {
     let per = w.person(p);
-    let ok = |c: &PersonId| *c != p && may_hold(w, seat, *c) && !sits(w, seat, Actor::Person(*c));
+    let ok = |c: &PersonId| *c != p && fits(*c);
     let by_age = |v: &mut Vec<PersonId>| { v.sort_by_key(|c| (w.person(*c).birth_day, c.0)); v.dedup(); };
     let mut kids = per.children.clone();
     by_age(&mut kids);
@@ -1174,9 +1185,12 @@ fn fill_one(w: &mut World, seat: SeatRef, g: u8, district: Option<JurId>, sel: &
             install(w, seat, g, district, pick, "drawn by lot");
             Fill::Done
         }
-        Selection::Heredity => match prev {
-            Some(Actor::Person(p)) => match heir(w, p, seat) { Some(h) => { install(w, seat, g, district, h, "by inheritance"); Fill::Done } None => Fill::Nobody },
-            _ => Fill::Nobody,
+        Selection::Heredity => match seat {
+            SeatRef::Office(o) if !w.polity.office(o).def.regent.trim().is_empty() || w.gov.regencies.iter().any(|(x, _)| *x == o) => succeed(w, o, prev),
+            _ => match prev {
+                Some(Actor::Person(p)) => match heir(w, p, seat) { Some(h) => { install(w, seat, g, district, h, "by inheritance"); Fill::Done } None => Fill::Nobody },
+                _ => Fill::Nobody,
+            },
         },
         Selection::Merit { score } => {
             let mut best: Option<(PersonId, f32)> = None;
@@ -1213,6 +1227,93 @@ fn fill_one(w: &mut World, seat: SeatRef, g: u8, district: Option<JurId>, sel: &
         }
         Selection::Auction => auction(w, seat, g, district),
         Selection::Fixed | Selection::Force | Selection::Election { .. } | Selection::Indirect { .. } => Fill::Wait,
+    }
+}
+
+// ------------------------------------------------------------ regency
+
+/// May `c` be heir to a hereditary office, though a child? As `may_hold`, age apart: a child heir must meet the
+/// office's eligibility as a child can (the default `is_adult` is read as met).
+fn heir_eligible(w: &World, seat: SeatRef, c: PersonId) -> bool {
+    if !alive_here(w, c) || sits(w, seat, Actor::Person(c)) { return false; }
+    if w.is_adult(c) { return may_hold(w, seat, c); }
+    let e = eligibility(w, seat);
+    e.trim() == "is_adult" || holds(w, &e, c)
+}
+
+/// Who acts for a child heir: their nearest grown kin, or the holder of the office the rule names.
+/// `left`: the holder whose leaving opened the succession (an abdicated or deposed monarch does not rule on as
+/// regent).
+fn regent_for(w: &World, rule: &str, heir: PersonId, seat: SeatRef, left: Option<PersonId>) -> Option<PersonId> {
+    // (A regent already in the seat may go on as regent.)
+    let grown = |c: &PersonId| adult_here(w, *c) && Some(*c) != left;
+    if rule.eq_ignore_ascii_case("kin") {
+        let h = w.person(heir);
+        let parents: Vec<PersonId> = [h.mother, h.father].into_iter().flatten().collect();
+        let mut sibs: Vec<PersonId> = parents.iter().flat_map(|par| w.person(*par).children.clone()).filter(|c| *c != heir).collect();
+        sibs.sort_by_key(|c| (w.person(*c).birth_day, c.0));
+        sibs.dedup();
+        let grand: Vec<PersonId> = parents.iter().flat_map(|par| { let x = w.person(*par); [x.mother, x.father] }).flatten().collect();
+        return parents.into_iter().chain(sibs).chain(grand).find(grown);
+    }
+    let jur = seat_jur(w, seat).unwrap_or(w.polity.town);
+    match w.polity.office_by_name(jur, rule).and_then(|o| w.polity.office(o).holder) { Some(Actor::Person(p)) if grown(&p) => Some(p), _ => None }
+}
+
+/// A hereditary office with a regency rule falls to be filled: the heir takes it if grown; a child heir has it held
+/// for them by a regent until they come of age.
+fn succeed(w: &mut World, o: OfficeId, prev: Option<Actor>) -> Fill {
+    let seat = SeatRef::Office(o);
+    let rule = w.polity.office(o).def.regent.trim().to_string();
+    // The line runs from the heir a regency waits for (if they have died, from them to the next), else from the
+    // last holder.
+    let waited = w.gov.regencies.iter().find(|(x, _)| *x == o).map(|(_, h)| *h);
+    let heir = match waited {
+        Some(h) if heir_eligible(w, seat, h) => Some(h),
+        Some(h) => line(w, h, &|c| heir_eligible(w, seat, c)),
+        None => match prev { Some(Actor::Person(p)) => line(w, p, &|c| heir_eligible(w, seat, c)), _ => None },
+    };
+    w.gov.regencies.retain(|(x, _)| *x != o);
+    let Some(h) = heir else { return Fill::Nobody };
+    if w.is_adult(h) {
+        install(w, seat, 0, None, h, if waited == Some(h) { "on coming of age" } else { "by inheritance" });
+        return Fill::Done;
+    }
+    let left = match (waited, prev) { (None, Some(Actor::Person(p))) => Some(p), _ => None };
+    let Some(r) = regent_for(w, &rule, h, seat, left) else { return Fill::Nobody };
+    w.gov.regencies.push((o, h));
+    let child = w.person(h).full_name();
+    install(w, seat, 0, None, r, &format!("as regent for {child}, the heir"));
+    Fill::Done
+}
+
+/// Each morning: a child heir who has come of age takes the office from their regent; one who has died or left
+/// passes the line on (the regent stays while the next heir is a child too).
+fn regencies(w: &mut World) {
+    let due: Vec<(OfficeId, PersonId)> = w.gov.regencies.clone();
+    for (o, h) in due {
+        let seat = SeatRef::Office(o);
+        if w.polity.offices.get(o.ix()).is_none_or(|x| x.abolished || !matches!(x.def.selection, Selection::Heredity)) { w.gov.regencies.retain(|(x, _)| *x != o); continue; }
+        if heir_eligible(w, seat, h) && !w.is_adult(h) { continue; }
+        // Grown (or gone): the line is settled again.
+        let held = w.polity.office(o).holder;
+        match held {
+            Some(Actor::Person(_)) => { if succeed(w, o, held) == Fill::Nobody { w.gov.regencies.retain(|(x, _)| *x != o); } }
+            _ => {}
+        }
+    }
+}
+
+/// A body has been returned whole at an election: the offices whose term runs with it (`OfficeDef::serves_with`)
+/// fall to be filled afresh at the next morning's review.
+fn renew_with(w: &mut World, b: BodyId) {
+    let name = w.polity.body(b).def.name.clone();
+    let day = w.day();
+    for i in 0..w.polity.offices.len() {
+        let o = &w.polity.offices[i];
+        if o.abolished || o.def.serves_with.trim().is_empty() || !o.def.serves_with.trim().eq_ignore_ascii_case(name.trim()) { continue; }
+        if w.polity.body_by_name(o.jur, &o.def.serves_with) != Some(b) { continue; }
+        w.polity.offices[i].term_ends = Some(day);
     }
 }
 

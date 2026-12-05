@@ -39,7 +39,17 @@ fn lenient_string<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum StatuteStatus { #[default] Draft, Pending, Active, Repealed, Rejected }
+pub enum StatuteStatus {
+    #[default]
+    Draft,
+    Pending,
+    Active,
+    Repealed,
+    Rejected,
+    // constitution:
+    /// In force but suspended by another statute (`Clause::Suspend`): it binds nobody until the suspension ends.
+    Suspended,
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -193,6 +203,15 @@ pub enum Clause {
     Reserve(ReserveRule),
     /// The treasury borrows: it issues notes on stated terms to those who will (or, a forced loan, must) lend.
     Borrow(Borrowing),
+    // constitution:
+    /// Suspend statutes in force - a state of emergency, martial law, rights set aside: while this clause binds
+    /// (and for at most `days`, if more than 0), what the named statutes require, forbid, levy, pay and protect
+    /// binds nobody; the offices, bodies, agencies and procedures they set up stand. They bind again when the
+    /// suspension ends: its days run out, or this statute lapses or is repealed. Changes the frame of government.
+    Suspend { statutes: Vec<StatuteId>, #[serde(default)] days: u32 },
+    /// A sunset: the statute lapses `days` after it comes into force. It is struck from the book, and the offices
+    /// and bodies it created go with it (an emergency commissioner, a temporary council).
+    Lapse { days: u32 },
 }
 impl Clause {
     /// The clause's kind, as its JSON `type` (what a `Matter` names).
@@ -203,14 +222,14 @@ impl Clause {
             Clause::Instrument(_) => "instrument", Clause::Court(_) => "court", Clause::Clerks { .. } => "clerks", Clause::Assessment(_) => "assessment", Clause::Abolish { .. } => "abolish",
             Clause::Research { .. } => "research", Clause::PublicWorks(_) => "public_works", Clause::Mint { .. } => "mint", Clause::Repeal { .. } => "repeal", Clause::Declaration { .. } => "declaration",
             Clause::Zone(_) => "zone", Clause::Districts(_) => "districts", Clause::Agency(_) => "agency", Clause::Plan(_) => "plan", Clause::Competence(_) => "competence", Clause::Right(_) => "right",
-            Clause::Reserve(_) => "reserve", Clause::Borrow(_) => "borrow",
+            Clause::Reserve(_) => "reserve", Clause::Borrow(_) => "borrow", Clause::Suspend { .. } => "suspend", Clause::Lapse { .. } => "lapse",
         }
     }
 }
 /// Every clause kind, as `Clause::kind` gives them.
-pub const CLAUSE_KINDS: [&str; 30] = [
+pub const CLAUSE_KINDS: [&str; 32] = [
     "conduct", "levy", "transfer", "subsidy", "price", "status", "event", "property", "office", "body", "procedure", "unit", "instrument", "court", "clerks", "assessment", "abolish",
-    "research", "public_works", "mint", "repeal", "declaration", "zone", "districts", "agency", "plan", "competence", "right", "reserve", "borrow",
+    "research", "public_works", "mint", "repeal", "declaration", "zone", "districts", "agency", "plan", "competence", "right", "reserve", "borrow", "suspend", "lapse",
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1075,6 +1094,19 @@ pub struct OfficeDef {
     /// What a `decree` power reaches (empty = anything, as v1): an executive order can be confined to, say, agencies and units.
     #[serde(default)]
     pub decree_matters: Vec<Matter>,
+    // constitution:
+    /// For a hereditary office, who acts while the heir is a child: "" - a child heir is passed over and the next
+    /// grown one in the line succeeds; "kin" - the heir's nearest grown kin (a parent, an elder brother or sister,
+    /// a grandparent) holds the office as regent; or the name of an office whose holder does. The heir takes the
+    /// office on coming of age. A child heir must meet `eligibility`, age apart (the default `is_adult` is read as
+    /// met).
+    #[serde(default)]
+    pub regent: String,
+    /// The body whose term this office's runs with: each time that body is returned whole at an election (its
+    /// term out, or dissolved early), the office is filled afresh by its selection - a prime minister each new
+    /// parliament chooses (or a monarch names with its consent). Until then the holder stays.
+    #[serde(default)]
+    pub serves_with: String,
 }
 
 /// Where the members for a group of seats are returned from.
@@ -1203,6 +1235,22 @@ pub enum Step {
     },
     /// The child districts of `under` ("" = this jurisdiction) each decide; passes when at least `share` of them say yes.
     Districts { #[serde(default)] under: String, share: f32, by: Ratify },
+    // constitution:
+    /// A body votes, as in `Body`, with more to it. With `blocs` (person scope: a community, a party, the members
+    /// returned by one region), the bill must also win more than `threshold` of the votes cast by the members
+    /// matching each bloc - a concurrent majority, which gives each bloc a veto (a bloc none of whose members
+    /// vote does not block). With `overrides`, a rejection here is not the end: the bill goes to those bodies in
+    /// turn, and if each votes it through by its share, the step is passed - an upper house that a lower house may
+    /// overrule.
+    Chamber {
+        name: String,
+        #[serde(default = "half")]
+        threshold: f32,
+        #[serde(default)]
+        blocs: Vec<Expr>,
+        #[serde(default)]
+        overrides: Vec<(String, f32)>,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1240,6 +1288,15 @@ pub struct ProcedureDef {
     pub steps: Vec<Step>,
     #[serde(default)]
     pub veto: Option<VetoDef>,
+    // constitution:
+    /// The bills this procedure is for, when it is not for all of them: a procedure that names matters governs
+    /// every bill (of its kind, ordinary or constitutional) any of whose clauses it covers - a money bill, an
+    /// organic law, a matter put to the people or to a council of elders - in place of the jurisdiction's
+    /// general procedure; a bill it does not cover follows the general one. Several may stand side by side; a bill
+    /// two of them cover follows the one enacted first. One with no proposers and no steps removes the procedure
+    /// for those matters.
+    #[serde(default)]
+    pub matters: Vec<Matter>,
 }
 
 /// What a level of government may legislate about.
@@ -1662,7 +1719,7 @@ impl Statute {
     /// Does it change the frame of government: offices, bodies, procedures, what each level may legislate on, rights?
     /// Such a statute must follow the amending procedure.
     pub fn is_constitutional(&self) -> bool {
-        self.clauses.iter().any(|c| matches!(c, Clause::Office(_) | Clause::Body(_) | Clause::Procedure(_) | Clause::Abolish { .. } | Clause::Competence(_) | Clause::Right(_)))
+        self.clauses.iter().any(|c| matches!(c, Clause::Office(_) | Clause::Body(_) | Clause::Procedure(_) | Clause::Abolish { .. } | Clause::Competence(_) | Clause::Right(_) | Clause::Suspend { .. }))
     }
 }
 
@@ -1712,6 +1769,8 @@ mod tests {
             parse(json!({"type": "public_works", "jobs": 3, "project": "housing"})),
             parse(json!({"type": "mint", "amount": 100.0, "period": "week"})),
             parse(json!({"type": "repeal", "statutes": [3, 4]})),
+            parse(json!({"type": "suspend", "statutes": [2], "days": 7})),
+            parse(json!({"type": "lapse", "days": 56})),
             parse(json!({"type": "declaration", "text": "Be it known."})),
             parse(json!({"type": "zone", "name": "Quiet", "where": "district == \"North\"", "allow": ["dwelling"], "max_storeys": 2, "nuisance_max": 0.1})),
             parse(json!({"type": "districts", "under": "", "scheme": {"kind": "assign", "rules": [["x < 20", "West"], ["true", "East"]]}})),

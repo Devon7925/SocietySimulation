@@ -602,7 +602,7 @@ fn apply_settlement(w: &mut World, leader: PersonId, vacated: &[OfficeId], choic
             let Some(council) = council_def(w) else { return };
             super::super::apply_body(w, town, &council, None);
             for (constitutional, threshold) in [(false, 0.5), (true, 0.667)] {
-                super::super::apply_procedure(w, town, &ProcedureDef { constitutional, proposers: vec![Proposer::Body { name: "Council".into() }], steps: vec![Step::Body { name: "Council".into(), threshold }], veto: None });
+                super::super::apply_procedure(w, town, &ProcedureDef { constitutional, proposers: vec![Proposer::Body { name: "Council".into() }], steps: vec![Step::Body { name: "Council".into(), threshold }], veto: None, matters: Vec::new() });
             }
             for o in vacated {
                 let (jur, def) = { let o = w.polity.office(*o); (o.jur, o.def.clone()) };
@@ -614,7 +614,7 @@ fn apply_settlement(w: &mut World, leader: PersonId, vacated: &[OfficeId], choic
             for (constitutional, threshold) in [(false, 0.5), (true, 0.6)] {
                 super::super::apply_procedure(w, town, &ProcedureDef {
                     constitutional, proposers: vec![Proposer::Initiative { franchise: "is_adult".into(), signatures: 0.1 }],
-                    steps: vec![Step::Referendum { franchise: "is_adult".into(), weight: "1".into(), threshold, turnout: 0.25 }], veto: None,
+                    steps: vec![Step::Referendum { franchise: "is_adult".into(), weight: "1".into(), threshold, turnout: 0.25 }], veto: None, matters: Vec::new(),
                 });
             }
             for o in vacated {

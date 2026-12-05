@@ -306,6 +306,9 @@ fn steps(steps: &[Step]) -> Vec<String> {
     steps.iter().map(|x| match x {
         Step::Assent { office } => format!("the assent of the {office}"),
         Step::Body { name, threshold } => format!("a vote of the {name} with more than {} in favour", pct(*threshold)),
+        Step::Chamber { name, threshold, blocs, overrides } => format!("a vote of the {name} with more than {} in favour{}{}", pct(*threshold),
+            if blocs.is_empty() { String::new() } else { format!(", and as much among the voting members of each of these blocs: {}", blocs.iter().map(|e| format!("[{}]", e.trim())).collect::<Vec<_>>().join(", ")) },
+            if overrides.is_empty() { String::new() } else { format!(" - unless, if it rejects, {} overrule it", overrides.iter().map(|(b, s)| format!("the {b} with more than {}", pct(*s))).collect::<Vec<_>>().join(" and then ")) }),
         Step::Referendum { franchise, weight, threshold, turnout } => format!("a referendum of {}{} with more than {} in favour{}", those(franchise), if constant(weight) == Some(1.0) { String::new() } else { format!(" (each ballot counting [{}])", weight.trim()) }, pct(*threshold), if *turnout > 0.0 { format!(" and at least {} turning out", pct(*turnout)) } else { String::new() }),
         Step::Districts { under, share, by } => format!("the assent of at least {} of the districts{} - each by {}", pct(*share), if under.trim().is_empty() { String::new() } else { format!(" of {}", under.trim()) }, match by { Ratify::Body { name } => format!("its own body called the {name}"), Ratify::Referendum => "a vote of its people".to_string() }),
     }).collect()
@@ -324,9 +327,21 @@ fn removal(r: &[Step], by: &[Proposer]) -> String {
     format!(" It can be ended early if {} set it going and it passes {}.", proposers(by).join(" or "), steps(r).join("; then "))
 }
 
+fn matters(list: &[Matter]) -> String {
+    list.iter().map(|m| if m.about.trim().is_empty() { format!("{} clauses", m.clause.trim()) } else { format!("{} clauses on {}", m.clause.trim(), m.about.trim()) }).collect::<Vec<_>>().join(", ")
+}
+
 fn procedure(p: &ProcedureDef, jur: &str) -> String {
-    let what = if p.constitutional { "the constitution (offices, bodies, procedures, competences and rights) is changed" } else { "ordinary statutes are made" };
-    if p.proposers.is_empty() && p.steps.is_empty() { return format!("Sets how {what} in {jur}: nobody may propose, so it has no lawmaking of its own (only a holder of the decree power, or a higher jurisdiction, can legislate)."); }
+    let what = match (p.constitutional, p.matters.is_empty()) {
+        (true, true) => "the constitution (offices, bodies, procedures, competences and rights) is changed".to_string(),
+        (false, true) => "ordinary statutes are made".to_string(),
+        (true, false) => format!("constitutional bills touching {} are made (other bills follow the general procedure)", matters(&p.matters)),
+        (false, false) => format!("bills touching {} are made (other bills follow the general procedure)", matters(&p.matters)),
+    };
+    if p.proposers.is_empty() && p.steps.is_empty() {
+        if !p.matters.is_empty() { return format!("Ends any special procedure for {} in {jur}: such bills follow the general procedure.", matters(&p.matters)); }
+        return format!("Sets how {what} in {jur}: nobody may propose, so it has no lawmaking of its own (only a holder of the decree power, or a higher jurisdiction, can legislate).");
+    }
     let st = steps(&p.steps);
     let veto = match &p.veto {
         None => String::new(),
@@ -440,7 +455,9 @@ fn clause(d: &Words, c: &Clause) -> String {
             let limit = if o.term_limit > 0 { format!(", at most {} term{} for any one person", o.term_limit, if o.term_limit == 1 { "" } else { "s" }) } else { String::new() };
             let dissolve = if o.may_dissolve.is_empty() { String::new() } else { format!(" It may send the {} to an early election.", o.may_dissolve.join(" and the ")) };
             let decree = if o.decree_matters.is_empty() || !o.powers.contains(&Power::Decree) { String::new() } else { format!(" Its decrees may touch only {}.", o.decree_matters.iter().map(|m| if m.about.trim().is_empty() { m.clause.clone() } else { format!("{} on {}", m.clause, m.about) }).collect::<Vec<_>>().join(", ")) };
-            format!("Creates or replaces the office of {} in {jur}, with {powers}. It is filled {}. It is held {}{limit}, pays {} coins a day from the treasury, and is open to {}; {holder}.{}{dissolve}{decree}", o.name, selection(&o.selection), term(o.term_days), coins(o.salary), those(&o.eligibility), removal(&o.removal, &o.removal_by))
+            let regent = match o.regent.trim() { "" => String::new(), r if r.eq_ignore_ascii_case("kin") => " While the heir is a child, their nearest grown kin holds it as regent until they come of age.".to_string(), r => format!(" While the heir is a child, the {r} holds it as regent until they come of age.") };
+            let with = if o.serves_with.trim().is_empty() { String::new() } else { format!(" Its term runs with the {}'s: each time the {} is returned whole at an election, the office is filled afresh.", o.serves_with.trim(), o.serves_with.trim()) };
+            format!("Creates or replaces the office of {} in {jur}, with {powers}. It is filled {}. It is held {}{limit}, pays {} coins a day from the treasury, and is open to {}; {holder}.{}{dissolve}{decree}{regent}{with}", o.name, selection(&o.selection), term(o.term_days), coins(o.salary), those(&o.eligibility), removal(&o.removal, &o.removal_by))
         }
         Clause::Body(b) => {
             let groups = b.seat_groups();
@@ -504,6 +521,12 @@ fn clause(d: &Words, c: &Clause) -> String {
             let names: Vec<String> = statutes.iter().map(|id| match w.statute(*id) { Some(t) => format!("\"{}\" (statute {})", t.title, id.0), None => format!("statute {} (which does not exist)", id.0) }).collect();
             format!("Repeals {}.", if names.is_empty() { "nothing".to_string() } else { names.join(", ") })
         }
+        Clause::Suspend { statutes, days } => {
+            let names: Vec<String> = statutes.iter().map(|id| match w.statute(*id) { Some(t) => format!("\"{}\" (statute {})", t.title, id.0), None => format!("statute {} (which does not exist)", id.0) }).collect();
+            let span = if *days > 0 { format!("for {} days", days) } else { "while this statute stands".to_string() };
+            format!("Suspends {} {span}: what they require, forbid, levy, pay and protect binds nobody meanwhile, while the offices, bodies and agencies they set up stand. They bind again when the suspension ends.", if names.is_empty() { "nothing".to_string() } else { names.join(", ") })
+        }
+        Clause::Lapse { days } => format!("This statute lapses {days} days after it comes into force: it is struck from the book, and the offices and bodies it created are abolished."),
         Clause::Declaration { text, rename_town } => {
             let mut out = String::new();
             if !text.trim().is_empty() { out.push_str(&format!("Declares: \"{}\" This is symbolic and changes nothing by itself.", text.trim())); }

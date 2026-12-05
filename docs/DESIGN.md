@@ -193,6 +193,34 @@ The format can write out mixed and separated systems (the tests in `statute.rs` 
 * **Parties** are standing associations (`Polity::parties`) with members, a leader and a list order - and no creed: what a party stands for is whatever serves those in it.
 * **Selection** adds appointment with a body's consent and indirect election through a college (a body's members, or electors returned by districts). Offices and bodies have term limits, and **removal** as a procedure of steps (one body vote is confidence; two bodies is impeachment and trial; a referendum is recall). An office may dissolve named bodies; a decree power may be confined to named matters; `Power::Appoint` names holders where a selection says so.
 * **Procedure** adds ratification by districts as a step, and vetoes that several bodies must each vote to override.
+* **Procedures by matter** (`ProcedureDef::matters`, kept in `Jurisdiction::by_matter`): a procedure for bills touching named clause kinds (money bills, taxes for a referendum). A bill follows the first such procedure that matches any of its clauses, else the general one; one with no steps removes it. A **chamber step** (`Step::Chamber`) is a body's vote that must also carry among the voting members of each bloc (a concurrent majority: each community's veto), and whose rejection named bodies may overrule in turn (an upper house the lower may overrule).
+* **Emergency and temporary law**: `Clause::Suspend` holds statutes out of force (status `Suspended`) for some days or while the suspending statute stands; `Clause::Lapse` makes a statute repeal itself after some days, and the offices and bodies it created go with it.
+* **Succession and parliamentary terms**: a hereditary office may name a regent (`OfficeDef::regent`: "kin", or an office) who holds it for a child heir until they come of age (an outgoing holder is never their own heir's regent); an office may serve with a body (`OfficeDef::serves_with`): filled afresh whenever that body is returned whole, as a prime minister by each new parliament.
+
+### Coverage of real systems
+
+The game must be able to write any current government. The checklist, with the feature that expresses each and the test in `tests/charters.rs` (or another named test) that writes and runs it:
+
+| System | Verdict | How |
+|---|---|---|
+| Absolute monarchy, hereditary succession | yes | `Selection::Heredity`, powers decree/appoint/pardon/command/judge, `Abolish` the Sovereign (`an_absolute_monarchy_passes_to_a_child_heir_under_a_regent`) |
+| Regency | yes (added) | `OfficeDef::regent` |
+| Constitutional monarchy, parliamentary government | yes | monarch's `Step::Assent`; PM by `Appointment{appointer: Parliament}` with `serves_with` (added), `removal` by a body vote (confidence), `may_dissolve` (`a_parliament_chooses_its_prime_minister_and_can_dismiss_them`) |
+| Coalition formation | partly | a body appoints by its members' favourites; no bargaining over posts or an investiture vote by absolute majority |
+| Presidential | yes | elected office, `VetoDef` with overrides, impeachment as a two-body removal, `term_limit` (`gov_institutions::a_presidential_frame_works_through_its_steps`) |
+| Semi-presidential | yes | elected president, PM by `Appointment{consent}`, assembly removal (`a_semi_presidential_frame_names_a_prime_minister_with_consent`) |
+| Federal, reserved powers, judicial review | yes | `Competence{exclusive}` for "districts of", district jurisdictions with their own bodies and procedures, `each_district` senate, `Court{review}`, `Step::Districts` (`a_federation_reserves_powers_to_its_states`) |
+| One-party state | yes, partly | a cadre `Status` granted by a co-opted politburo, `candidacy: has("cadre")`, indirect secretary, `Conduct` forbidding `found_party` (`a_one_party_state_admits_only_its_cadres`); the party itself is a status, not one of `Polity::parties` |
+| Theocracy, guardian council | yes | clerical `Status`, council as a procedure step, approved-candidate status as candidacy (`a_guardian_council_vets_laws_and_candidates`); vetting only some matters by a procedure by matter |
+| Junta, emergency rule, suspension of rights | yes (added) | `Selection::Force`, decree, `Clause::Suspend` of a rights statute, `Clause::Lapse` (`a_junta_suspends_rights_for_an_emergency`) |
+| Direct democracy | yes | `Proposer::Initiative`, `Step::Referendum`, recall by initiative and referendum; mandatory referendum by matter (added) (`taxes_go_to_the_people_and_other_laws_do_not`) |
+| Consociational power-sharing | yes (added) | communal statuses, reserved groups on their own rolls, offices by community, mutual veto by chamber blocs (`each_community_holds_a_veto`) |
+| Local self-government, appointed governors | yes | statutes and bodies in district jurisdictions; appointers found up the chain (`districts_govern_themselves_under_appointed_governors`) |
+| Electoral systems | yes | plurality by district (FPTP), runoff, ranked (IRV/STV), list PR with threshold, reserved seats on a roll, indirect (`every_electoral_system_fills_its_seats`); MMP (`gov_institutions::a_mixed_member_house_matches_the_party_vote`) |
+| Franchise by age, property, citizenship, residence, sex | yes | `franchise` expressions over `age`, `owns_home`, `has(..)`, `immigrant`, `days_housed`, `sex` (`the_franchise_is_whatever_the_law_says`) |
+| Bicameralism with differing powers | yes (added) | money bills by matter to the lower house alone; `Step::Chamber{overrides}` (`the_lower_house_overrules_the_upper`) |
+| Independent central bank | partly | a bank-and-lend `Agency` headed by a long-term governor with consent and a removal supermajority, `Reserve`, `Mint` by period (`an_independent_central_bank`); no discretionary monetary policy (the governor cannot set rates or issue at will) |
+| Civil service by merit or patronage | yes | `Assessment` and `Selection::Merit`, agency `eligibility` by score or by an appointed status (`the_civil_service_by_merit_and_by_patronage`) |
 
 ## Research (`research/`)
 

@@ -66,10 +66,15 @@ pub struct Jurisdiction {
     /// Merged away or redrawn out of being: nothing lies in it and nothing new may be made in it.
     #[serde(default)]
     pub dissolved: bool,
+    // constitution:
+    /// Procedures for particular matters (`ProcedureDef::matters`), in the order enacted: a bill any of whose
+    /// clauses one covers follows it instead of `procedure` (or `amend`).
+    #[serde(default)]
+    pub by_matter: Vec<ProcedureDef>,
 }
 impl Jurisdiction {
     pub fn new(id: JurId, name: &str, parent: Option<JurId>) -> Jurisdiction {
-        Jurisdiction { id, name: name.to_string(), parent, treasury: 0.0, procedure: ProcedureDef::default(), amend: ProcedureDef { constitutional: true, ..Default::default() }, court: CourtDef::default(), revenue_today: 0.0, spending_today: 0.0, shortfall_today: 0.0, books: Vec::new(), debts: Vec::new(), credit: Credit::default(), holdings: Holdings::default(), dissolved: false }
+        Jurisdiction { id, name: name.to_string(), parent, treasury: 0.0, procedure: ProcedureDef::default(), amend: ProcedureDef { constitutional: true, ..Default::default() }, court: CourtDef::default(), revenue_today: 0.0, spending_today: 0.0, shortfall_today: 0.0, books: Vec::new(), debts: Vec::new(), credit: Credit::default(), holdings: Holdings::default(), dissolved: false, by_matter: Vec::new() }
     }
 }
 
@@ -452,7 +457,7 @@ mod tests {
     #[test]
     fn offices_are_found_nearest_first_and_powers_reach_downward() {
         let mut p = tree();
-        let def = |name: &str, powers: Vec<Power>| OfficeDef { name: name.into(), powers, selection: Selection::Fixed, term_days: 0, term_limit: 0, salary: 0.0, eligibility: "is_adult".into(), holder: String::new(), removal: vec![], removal_by: vec![], may_dissolve: vec![], decree_matters: vec![] };
+        let def = |name: &str, powers: Vec<Power>| OfficeDef { name: name.into(), powers, selection: Selection::Fixed, term_days: 0, term_limit: 0, salary: 0.0, eligibility: "is_adult".into(), holder: String::new(), removal: vec![], removal_by: vec![], may_dissolve: vec![], decree_matters: vec![], regent: String::new(), serves_with: String::new() };
         p.offices.push(Office { id: OfficeId(0), jur: JurId(0), def: def("Reeve", vec![Power::Decree]), holder: Some(Actor::Player), since_day: 0, term_ends: None, abolished: false, created_by: None, served: vec![(Actor::Player, 1)] });
         p.offices.push(Office { id: OfficeId(1), jur: JurId(1), def: def("Reeve", vec![Power::Command]), holder: Some(Actor::Person(PersonId(5))), since_day: 0, term_ends: None, abolished: false, created_by: None, served: vec![] });
         assert_eq!(p.office_by_name(JurId(3), "reeve"), Some(OfficeId(1))); // the north's own, from within the north
@@ -469,7 +474,7 @@ mod tests {
     #[test]
     fn a_watch_whose_head_is_abolished_answers_to_whoever_holds_command() {
         let mut p = tree();
-        let def = |name: &str, powers: Vec<Power>| OfficeDef { name: name.into(), powers, selection: Selection::Fixed, term_days: 0, term_limit: 0, salary: 0.0, eligibility: "is_adult".into(), holder: String::new(), removal: vec![], removal_by: vec![], may_dissolve: vec![], decree_matters: vec![] };
+        let def = |name: &str, powers: Vec<Power>| OfficeDef { name: name.into(), powers, selection: Selection::Fixed, term_days: 0, term_limit: 0, salary: 0.0, eligibility: "is_adult".into(), holder: String::new(), removal: vec![], removal_by: vec![], may_dissolve: vec![], decree_matters: vec![], regent: String::new(), serves_with: String::new() };
         let office = |id: u32, jur: u32, name: &str, powers: Vec<Power>| Office { id: OfficeId(id), jur: JurId(jur), def: def(name, powers), holder: Some(Actor::Person(PersonId(id))), since_day: 0, term_ends: None, abolished: false, created_by: None, served: vec![] };
         p.offices.push(office(0, 0, "Sovereign", vec![Power::Decree, Power::Command]));
         p.offices.push(office(1, 0, "Clerk of the Works", vec![Power::Appoint]));

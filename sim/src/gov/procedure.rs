@@ -33,6 +33,8 @@ pub enum Stage {
     Veto,
     /// Vetoed; the bodies that may override vote in turn (index into `VetoDef::required`).
     Override(u8),
+    /// Rejected at a `Step::Chamber` that others may overrule; those bodies vote in turn (index into its `overrides`).
+    Overrule(u8),
 }
 
 /// One district in a ratification step: its own body (if it ratifies by body), and what it said.
@@ -134,6 +136,28 @@ pub(super) fn effective_procedure(w: &World, jur: JurId, constitutional: bool) -
     }
     None
 }
+/// The procedure that governs a bill of these clauses in `jur`: going up from `jur`, the first procedure for a
+/// matter one of the clauses falls in (`ProcedureDef::matters`), or else the first general procedure, as
+/// `effective_procedure`.
+pub(super) fn procedure_for(w: &World, jur: JurId, constitutional: bool, clauses: &[Clause]) -> Option<(JurId, ProcedureDef)> {
+    for j in w.polity.chain(jur) {
+        let jj = w.polity.jurisdictions.get(j.ix())?;
+        let special = jj.by_matter.iter().find(|p| p.constitutional == constitutional && !p.proposers.is_empty() && clauses.iter().any(|c| p.matters.iter().any(|m| super::matter_covers(m, c))));
+        if let Some(p) = special { return Some((j, p.clone())); }
+        let p = if constitutional { &jj.amend } else { &jj.procedure };
+        if !p.proposers.is_empty() { return Some((j, p.clone())); }
+    }
+    None
+}
+/// The clauses a bill is about: the statute it would enact, or the one it would strike.
+pub(super) fn bill_clauses(w: &World, b: &Bill) -> Vec<Clause> {
+    match (b.kind, b.target.and_then(|t| w.statute(t))) {
+        (BillKind::Repeal, Some(t)) => t.clauses.clone(),
+        _ => b.statute.clauses.clone(),
+    }
+}
+/// The procedure a bill follows (see `procedure_for`).
+fn bill_procedure(w: &World, b: &Bill) -> Option<(JurId, ProcedureDef)> { procedure_for(w, b.jur, b.constitutional, &bill_clauses(w, b)) }
 /// The steps a bill must pass where it stands: the procedure's (and its veto), or a removal's.
 fn route(w: &World, b: &Bill, m: &BillMeta) -> Option<(JurId, Vec<Step>, Option<VetoDef>)> {
     if let Some((seat, _)) = m.remove {
@@ -142,7 +166,7 @@ fn route(w: &World, b: &Bill, m: &BillMeta) -> Option<(JurId, Vec<Step>, Option<
             SeatRef::Body(bd) => w.polity.bodies.get(bd.ix()).filter(|x| !x.abolished).map(|x| (x.jur, x.def.removal.clone(), None)),
         };
     }
-    effective_procedure(w, b.jur, b.constitutional).map(|(j, p)| (j, p.steps, p.veto))
+    bill_procedure(w, b).map(|(j, p)| (j, p.steps, p.veto))
 }
 fn under_of(w: &World, jur: JurId, under: &str) -> JurId { if under.trim().is_empty() { jur } else { w.polity.jur_by_name(under).unwrap_or(jur) } }
 
@@ -315,7 +339,7 @@ pub(super) fn advance(w: &mut World, id: BillId) {
                     }
                 }
             }
-            Step::Body { name, .. } => {
+            Step::Body { name, .. } | Step::Chamber { name, .. } => {
                 let Some(bid) = w.polity.body_by_name(pjur, &name) else { fail(w, id, format!("there is no {name} to vote on it")); return };
                 let opens = next_sitting(w, bid, day);
                 meta_mut(w, id).opens_day = opens;
@@ -401,7 +425,8 @@ fn voting_body(w: &World, b: &Bill, m: &BillMeta) -> Option<(BodyId, f32)> {
     let (pjur, steps, veto) = route(w, b, m)?;
     match m.stage {
         Stage::Override(i) => { let (name, share) = veto?.required().into_iter().nth(i as usize)?; w.polity.body_by_name(pjur, &name).map(|x| (x, share)) }
-        Stage::Steps => match steps.get(b.step)? { Step::Body { name, threshold } => w.polity.body_by_name(pjur, name).map(|x| (x, *threshold)), _ => None },
+        Stage::Steps => match steps.get(b.step)? { Step::Body { name, threshold } | Step::Chamber { name, threshold, .. } => w.polity.body_by_name(pjur, name).map(|x| (x, *threshold)), _ => None },
+        Stage::Overrule(i) => match steps.get(b.step)? { Step::Chamber { overrides, .. } => { let (name, share) = overrides.get(i as usize)?; w.polity.body_by_name(pjur, name).map(|x| (x, *share)) } _ => None },
         Stage::Veto => None,
     }
 }
@@ -534,8 +559,9 @@ pub(super) fn close_due(w: &mut World) {
     if w.gov.sittings.iter().all(|(_, c)| *c <= now) { w.gov.sittings.retain(|(_, c)| *c > now); }
 }
 
-/// A body's members vote: each by their lean, unless the sponsor buys their vote first. Returns ayes, noes, voters.
-fn body_votes(w: &mut World, body: BodyId, id: BillId, share: f32) -> (f32, f32, Vec<PersonId>) {
+/// A body's members vote: each by their lean, unless the sponsor buys their vote first. Returns ayes, noes, voters,
+/// and how each townsperson who voted voted.
+fn body_votes(w: &mut World, body: BodyId, id: BillId, share: f32) -> (f32, f32, Vec<PersonId>, Vec<(PersonId, bool)>) {
     let members: Vec<Actor> = w.polity.body(body).members().collect();
     let mut votes: Vec<(Actor, Option<bool>)> = Vec::new();
     for m in members {
@@ -567,7 +593,19 @@ fn body_votes(w: &mut World, body: BodyId, id: BillId, share: f32) -> (f32, f32,
     let (yes, no) = tally(&votes);
     for (m, v) in &votes { if let (Actor::Person(p), Some(v)) = (m, v) { took_part(w, *p, id, ActKind::Member, *v); } }
     let voted = votes.iter().filter(|x| x.1.is_some()).filter_map(|x| match x.0 { Actor::Person(p) => Some(p), _ => None }).collect();
-    (yes, no, voted)
+    let said = votes.iter().filter_map(|x| match x { (Actor::Person(p), Some(v)) => Some((*p, *v)), _ => None }).collect();
+    (yes, no, voted, said)
+}
+
+/// A chamber's blocs (`Step::Chamber::blocs`): the first whose members, voting, did not carry it by the share, with
+/// their tally.
+fn bloc_against(w: &World, blocs: &[Expr], said: &[(PersonId, bool)], share: f32) -> Option<(String, f32, f32)> {
+    for e in blocs {
+        let (mut y, mut n) = (0.0, 0.0);
+        for (p, v) in said { if holds(w, e, *p) { if *v { y += 1.0 } else { n += 1.0 } } }
+        if y + n > 0.0 && !carries(y, n, share) { return Some((e.trim().to_string(), y, n)); }
+    }
+    None
 }
 
 fn close_vote(w: &mut World, id: BillId) {
@@ -582,12 +620,16 @@ fn close_vote(w: &mut World, id: BillId) {
             hist(w, id, format!("The {name} has no members; the bill waits until it has."));
             return;
         }
-        let (yes, no, voted) = body_votes(w, bid, id, share);
+        let (yes, no, voted, said) = body_votes(w, bid, id, share);
         w.polity.bills[ix].state = BillState::Voting { closes: w.slot, yes, no, voted };
         // A body decides nothing unless half of those seated on it vote.
         let quorate = yes + no >= 0.5 * w.polity.body(bid).seats.len() as f32;
-        let carried = quorate && carries(yes, no, share);
+        let mut carried = quorate && carries(yes, no, share);
         let tally = format!("{} to {}", num(yes), num(no));
+        // A chamber whose blocs must each carry it, and whose rejection others may overrule.
+        let (blocs, overrides) = match (m.stage, current_step(w, &b, &m)) { (Stage::Steps, Some(Step::Chamber { blocs, overrides, .. })) => (blocs, overrides), _ => (Vec::new(), Vec::new()) };
+        let blocked = if carried { bloc_against(w, &blocs, &said, share) } else { None };
+        if blocked.is_some() { carried = false; }
         match (m.stage, carried) {
             (Stage::Override(i), true) => {
                 hist(w, id, format!("The {name} voted to override the veto, {tally}."));
@@ -604,8 +646,48 @@ fn close_vote(w: &mut World, id: BillId) {
                 }
             }
             (Stage::Override(_), false) => fail(w, id, format!("vetoed, and the {name} did not override it ({tally})")),
+            (Stage::Overrule(i), true) => {
+                hist(w, id, format!("The {name} voted to overrule, {tally}."));
+                let next = route(w, &b, &m).and_then(|(pjur, steps, _)| match steps.get(b.step) { Some(Step::Chamber { overrides, .. }) => overrides.get(i as usize + 1).and_then(|(n, _)| w.polity.body_by_name(pjur, n)), _ => None });
+                match next {
+                    Some(nb) => {
+                        let opens = next_sitting(w, nb, w.day());
+                        let mm = meta_mut(w, id);
+                        mm.stage = Stage::Overrule(i + 1);
+                        mm.opens_day = opens;
+                        w.polity.bills[ix].state = BillState::Queued;
+                    }
+                    None => {
+                        meta_mut(w, id).stage = Stage::Steps;
+                        step_passed(w, id, format!("Carried over the chamber's rejection by the {name}, {tally}."), format!("votes of the {name} overruling a rejection"));
+                        advance(w, id);
+                    }
+                }
+            }
+            (Stage::Overrule(_), false) => fail(w, id, format!("rejected, and the {name} did not overrule it ({tally})")),
             (_, true) => { step_passed(w, id, format!("Passed the {name}, {tally}."), format!("vote of the {name}")); advance(w, id); }
-            (_, false) => fail(w, id, if !quorate && yes + no > 0.0 { format!("too few of the {name} voted on it ({tally})") } else if yes + no > 0.0 { format!("defeated in the {name}, {tally}") } else { format!("no member of the {name} voted on it") }),
+            (_, false) => {
+                let why = match &blocked {
+                    Some((bloc, y, n)) => format!("defeated in the {name}: carried {tally}, but the members [{bloc}] voted {} to {}", num(*y), num(*n)),
+                    None if !quorate && yes + no > 0.0 => format!("too few of the {name} voted on it ({tally})"),
+                    None if yes + no > 0.0 => format!("defeated in the {name}, {tally}"),
+                    None => format!("no member of the {name} voted on it"),
+                };
+                let pjur = route(w, &b, &m).map(|r| r.0).unwrap_or(b.jur);
+                let first = overrides.first().and_then(|(n, _)| w.polity.body_by_name(pjur, n));
+                match first {
+                    Some(ob) if yes + no > 0.0 => {
+                        let opens = next_sitting(w, ob, w.day());
+                        let oname = w.polity.body(ob).def.name.clone();
+                        hist(w, id, format!("Rejected: {why}. The {oname} may overrule it when it sits on day {opens}."));
+                        let mm = meta_mut(w, id);
+                        mm.stage = Stage::Overrule(0);
+                        mm.opens_day = opens;
+                        w.polity.bills[ix].state = BillState::Queued;
+                    }
+                    _ => fail(w, id, why),
+                }
+            }
         }
         return;
     }
@@ -628,7 +710,7 @@ fn close_vote(w: &mut World, id: BillId) {
             for r in m.ratifiers.iter().filter(|r| r.said.is_none()) {
                 let Some(x) = r.body else { continue };
                 if !seated(w, x) || !sits_today(w, x) { continue; }
-                let (yes, no, _) = body_votes(w, x, id, 0.5);
+                let (yes, no, _, _) = body_votes(w, x, id, 0.5);
                 let quorate = yes + no >= 0.5 * w.polity.body(x).seats.len() as f32;
                 let said = quorate && carries(yes, no, 0.5);
                 if let Some(rr) = meta_mut(w, id).ratifiers.iter_mut().find(|q| q.district == r.district) { rr.said = Some(said); rr.yes = yes; rr.no = no; }
@@ -688,7 +770,7 @@ fn answer(w: &mut World, id: BillId, approve: bool) {
     match meta(w, id).stage {
         Stage::Veto => {
             if approve { hist(w, id, format!("{who}, {oname}, let it pass.")); pass(w, id); return; }
-            match (effective_procedure(w, b.jur, b.constitutional), holder) {
+            match (bill_procedure(w, &b), holder) {
                 (Some((pjur, ProcedureDef { veto: Some(v), .. })), Some(h)) => vetoed(w, id, pjur, &v, h),
                 _ => fail(w, id, format!("vetoed by {who}, {oname}")),
             }
