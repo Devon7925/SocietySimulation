@@ -288,6 +288,9 @@ fn describe_step(s: &Step) -> String {
     match s {
         Step::Assent { office } => format!("the {office} must assent"),
         Step::Body { name, threshold } => format!("the {name} votes; passes with more than {:.0}%", threshold * 100.0),
+        Step::Chamber { name, threshold, blocs, overrides } => format!("the {name} votes; passes with more than {:.0}%{}{}", threshold * 100.0,
+            if blocs.is_empty() { String::new() } else { format!(" overall and among the voting members of each of {}", blocs.iter().map(|e| format!("`{e}`")).collect::<Vec<_>>().join(", ")) },
+            if overrides.is_empty() { String::new() } else { format!("; a rejection is overruled by {}", overrides.iter().map(|(b, s)| format!("{:.0}% of the {b}", s * 100.0)).collect::<Vec<_>>().join(" then ")) }),
         Step::Referendum { franchise, threshold, turnout, weight } => format!("a vote of everyone for whom `{franchise}`; passes with more than {:.0}%{}{}", threshold * 100.0, if *turnout > 0.0 { format!(" if at least {:.0}% turn out", turnout * 100.0) } else { String::new() }, if weight == "1" { String::new() } else { format!(", ballots weighted by `{weight}`") }),
         Step::Districts { share, by, .. } => format!("{:.0}% of the districts must agree, each by {}", share * 100.0, match by { Ratify::Body { name } => format!("its {name}"), Ratify::Referendum => "a vote of its people".into() }),
     }
@@ -325,7 +328,8 @@ fn government_view(w: &World) -> Value {
     json!({
         "jurisdictions": pl.jurisdictions.iter().filter(|j| !j.dissolved).map(|j| json!({
             "id": j.id.0, "name": j.name, "parent": j.parent.map(|p| p.0), "treasury": j.treasury, "court": j.court,
-            "procedure": describe_procedure(&j.procedure), "amend": describe_procedure(&j.amend), "has_legislature": !j.procedure.proposers.is_empty(),
+            "procedure": describe_procedure(&j.procedure), "amend": describe_procedure(&j.amend),
+            "by_matter": j.by_matter.iter().map(|p| json!({ "matters": p.matters, "constitutional": p.constitutional, "lines": describe_procedure(p) })).collect::<Vec<_>>(), "has_legislature": !j.procedure.proposers.is_empty(),
             "you_may_propose": gov::can_propose(w, player, j.id, false), "you_may_amend": gov::can_propose(w, player, j.id, true),
             "you_may_decree": pl.has_power(player, j.id, Power::Decree),
         })).collect::<Vec<_>>(),

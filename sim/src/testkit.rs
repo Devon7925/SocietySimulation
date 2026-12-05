@@ -283,7 +283,7 @@ pub fn tiny_world() -> (World, Tiny) {
     w.settings.population = 12;
 
     // ---- the polity: the town, two districts, the Sovereign.
-    let sovereign_proc = ProcedureDef { constitutional: false, proposers: vec![Proposer::Office { name: "Sovereign".into() }], steps: vec![Step::Assent { office: "Sovereign".into() }], veto: None };
+    let sovereign_proc = ProcedureDef { constitutional: false, proposers: vec![Proposer::Office { name: "Sovereign".into() }], steps: vec![Step::Assent { office: "Sovereign".into() }], veto: None, matters: Vec::new() };
     w.polity.add_jurisdiction("Testhold", None);
     w.polity.add_jurisdiction("North", Some(TOWN));
     w.polity.add_jurisdiction("South", Some(TOWN));
@@ -292,7 +292,7 @@ pub fn tiny_world() -> (World, Tiny) {
     w.polity.jurisdictions[0].amend = ProcedureDef { constitutional: true, ..sovereign_proc };
     w.polity.offices.push(Office {
         id: OfficeId(0), jur: TOWN,
-        def: OfficeDef { name: "Sovereign".into(), powers: vec![Power::Decree, Power::Command, Power::Pardon, Power::Judge, Power::Appoint], selection: Selection::Fixed, term_days: 0, term_limit: 0, salary: 0.0, eligibility: "is_adult".into(), holder: "player".into(), removal: Vec::new(), removal_by: Vec::new(), may_dissolve: Vec::new(), decree_matters: Vec::new() },
+        def: OfficeDef { name: "Sovereign".into(), powers: vec![Power::Decree, Power::Command, Power::Pardon, Power::Judge, Power::Appoint], selection: Selection::Fixed, term_days: 0, term_limit: 0, salary: 0.0, eligibility: "is_adult".into(), holder: "player".into(), removal: Vec::new(), removal_by: Vec::new(), may_dissolve: Vec::new(), decree_matters: Vec::new(), regent: String::new(), serves_with: String::new() },
         holder: Some(Actor::Player), since_day: 0, term_ends: None, abolished: false, created_by: None, served: vec![(Actor::Player, 1)],
     });
     w.polity.next_bill = 1;

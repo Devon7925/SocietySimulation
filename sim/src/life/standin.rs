@@ -282,14 +282,14 @@ pub fn found(codex: Codex, seed: u64, population: u32) -> World {
     // ---- the polity: the town, four districts, the Sovereign.
     let town_name = { let s = crate::demography::family_name(&mut w); format!("{s}") };
     w.town_name = town_name.clone();
-    let proc_ = ProcedureDef { constitutional: false, proposers: vec![Proposer::Office { name: "Sovereign".into() }], steps: vec![Step::Assent { office: "Sovereign".into() }], veto: None };
+    let proc_ = ProcedureDef { constitutional: false, proposers: vec![Proposer::Office { name: "Sovereign".into() }], steps: vec![Step::Assent { office: "Sovereign".into() }], veto: None, matters: Vec::new() };
     let town = w.polity.add_jurisdiction(&town_name, None);
     w.polity.jurisdictions[town.ix()].procedure = proc_.clone();
     w.polity.jurisdictions[town.ix()].amend = ProcedureDef { constitutional: true, ..proc_ };
     w.polity.jurisdictions[town.ix()].treasury = 50.0 * pop;
     w.polity.offices.push(Office {
         id: OfficeId(0), jur: town,
-        def: OfficeDef { name: "Sovereign".into(), powers: vec![Power::Decree, Power::Command, Power::Pardon, Power::Judge, Power::Appoint], selection: Selection::Fixed, term_days: 0, term_limit: 0, salary: 0.0, eligibility: "is_adult".into(), holder: "player".into(), removal: Vec::new(), removal_by: Vec::new(), may_dissolve: Vec::new(), decree_matters: Vec::new() },
+        def: OfficeDef { name: "Sovereign".into(), powers: vec![Power::Decree, Power::Command, Power::Pardon, Power::Judge, Power::Appoint], selection: Selection::Fixed, term_days: 0, term_limit: 0, salary: 0.0, eligibility: "is_adult".into(), holder: "player".into(), removal: Vec::new(), removal_by: Vec::new(), may_dissolve: Vec::new(), decree_matters: Vec::new(), regent: String::new(), serves_with: String::new() },
         holder: Some(Actor::Player), since_day: 0, term_ends: None, abolished: false, created_by: None, served: vec![(Actor::Player, 1)],
     });
     let quarters = ["Upper", "Eastern", "Lower", "Western"];

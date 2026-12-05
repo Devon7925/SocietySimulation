@@ -133,6 +133,11 @@ fn apply(w: &mut World, r: &Ref, clause: &Clause, title: &str) {
             let b = dissolve(w, name);
             if a || b { w.chronicle_about("politics", format!("The {} is abolished under \"{title}\".", name.trim()), Vec::new(), Some(sid)); }
         }
+        Clause::Suspend { statutes, days } => {
+            let until = if *days > 0 { w.day() + *days as i32 } else { i32::MAX };
+            for t in statutes { if *t != sid { suspend(w, *t, sid, until, title); } }
+        }
+        Clause::Lapse { .. } => {}
         Clause::Borrow(b) => {
             if b.amount > 0.0 && b.period == Period::Once {
                 super::debt::issue(w, jur, sid, r.clause, &b.clone(), b.amount);
@@ -192,6 +197,7 @@ fn undo(w: &mut World, sid: StatuteId, jur: JurId, ci: usize, c: &Clause) {
             let prior = w.law.prior_courts.iter().position(|(s, j, _)| *s == sid && *j == jur).map(|i| w.law.prior_courts.remove(i).2);
             if let Some(court) = standing.or(prior) { w.polity.jur_mut(jur).court = court; }
         }
+        Clause::Suspend { .. } => release(w, sid),
         Clause::Status(rule) => {
             let still = w.statutes.iter().any(|s| s.is_active() && s.id != sid && s.clauses.iter().any(|c| matches!(c, Clause::Status(r) if r.name.eq_ignore_ascii_case(&rule.name))));
             if !still {
@@ -205,9 +211,71 @@ fn undo(w: &mut World, sid: StatuteId, jur: JurId, ci: usize, c: &Clause) {
     }
 }
 
+// ------------------------------------------------------------ suspension and sunset
+
+/// Suspend a statute in force under `by` until the day `until`: it binds nobody meanwhile (its status is
+/// `Suspended`, so nothing reads it as in force); what it set up stands.
+fn suspend(w: &mut World, target: StatuteId, by: StatuteId, until: i32, title: &str) {
+    let Some(t) = w.statute(target) else { return };
+    if !(t.is_active() || t.status == StatuteStatus::Suspended) { return; }
+    let name = t.title.clone();
+    w.law.suspended.push((target, by, until));
+    if let Some(t) = w.statute_mut(target) { t.status = StatuteStatus::Suspended; }
+    let span = if until == i32::MAX { "while it stands".to_string() } else { format!("until day {}", until + 1) };
+    w.chronicle_about("law", format!("\"{name}\" is suspended under \"{title}\" {span}."), Vec::new(), Some(target));
+}
+
+/// A suspended statute none suspends any longer binds again.
+fn restore(w: &mut World, target: StatuteId) {
+    if w.law.suspended.iter().any(|e| e.0 == target) { return; }
+    let Some(t) = w.statute_mut(target) else { return };
+    if t.status != StatuteStatus::Suspended { return; }
+    t.status = StatuteStatus::Active;
+    let name = t.title.clone();
+    rebuild(w);
+    w.chronicle_about("law", format!("\"{name}\" is in force again."), Vec::new(), Some(target));
+}
+
+/// The suspensions `by` imposed end (it is repealed, lapses, or the clause is struck).
+fn release(w: &mut World, by: StatuteId) {
+    let freed: Vec<StatuteId> = w.law.suspended.iter().filter(|e| e.1 == by).map(|e| e.0).collect();
+    w.law.suspended.retain(|e| e.1 != by);
+    for t in freed { restore(w, t); }
+}
+
+/// Each morning: suspensions whose days are out end, and statutes whose sunset has come lapse.
+pub(crate) fn lapses(w: &mut World) {
+    let day = w.day();
+    if !w.law.suspended.is_empty() {
+        let over: Vec<(StatuteId, StatuteId)> = w.law.suspended.iter().filter(|(_, by, until)| *until <= day || !w.statute(*by).is_some_and(|s| s.is_active())).map(|(t, b, _)| (*t, *b)).collect();
+        if !over.is_empty() {
+            w.law.suspended.retain(|(t, b, _)| !over.contains(&(*t, *b)));
+            for (t, _) in over { restore(w, t); }
+        }
+    }
+    // Bounded by the statute book: one look at each statute in force.
+    let ending: Vec<(StatuteId, u32)> = w.statutes.iter().filter(|s| s.is_active()).filter_map(|s| {
+        let days = s.clauses.iter().enumerate().find_map(|(i, c)| match c { Clause::Lapse { days } if s.clause_binds(i) => Some(*days), _ => None })?;
+        s.enacted_day.filter(|e| day - e >= days as i32).map(|_| (s.id, days))
+    }).collect();
+    for (sid, days) in ending { lapse(w, sid, days); }
+}
+
+/// A statute's sunset has come: it is struck from the book, and the offices and bodies it created are abolished.
+fn lapse(w: &mut World, sid: StatuteId, days: u32) {
+    let made: Vec<(JurId, String)> = w.polity.offices.iter().filter(|o| !o.abolished && o.created_by == Some(sid)).map(|o| (o.jur, o.def.name.clone()))
+        .chain(w.polity.bodies.iter().filter(|b| !b.abolished && b.created_by == Some(sid)).map(|b| (b.jur, b.def.name.clone()))).collect();
+    let title = title_of(w, sid);
+    super::repeal(w, sid, &format!("lapsed after {days} days"));
+    for (jur, name) in made {
+        if gov::abolish(w, jur, &name) { w.chronicle_about("politics", format!("The {} is abolished as \"{title}\" lapses.", name.trim()), Vec::new(), Some(sid)); }
+    }
+}
+
 /// See `law::repeal`.
 pub fn repeal(w: &mut World, id: StatuteId, how: &str) -> bool {
-    let Some(pos) = w.statutes.iter().position(|s| s.id == id && s.is_active()) else { return false };
+    let Some(pos) = w.statutes.iter().position(|s| s.id == id && (s.is_active() || s.status == StatuteStatus::Suspended)) else { return false };
+    w.law.suspended.retain(|e| e.0 != id);
     let day = w.day();
     let (jur, title, clauses, struck) = {
         let s = &mut w.statutes[pos];

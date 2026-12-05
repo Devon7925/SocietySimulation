@@ -644,9 +644,9 @@ fn clause_flow(v: &View, c: &Clause, jur: JurId, own: StatuteId, depth: u8) -> f
         Clause::Event(e) => event_flow(v, e, jur),
         Clause::Agency(_) | Clause::PublicWorks(_) | Clause::Unit(_) | Clause::Clerks { .. } => jobs_gain(v, c, jur),
         Clause::Borrow(b) => borrow_flow(v, b, jur),
-        Clause::Repeal { statutes } => {
+        Clause::Repeal { statutes } | Clause::Suspend { statutes, .. } => {
             if depth > 0 { return 0.0; }
-            // Striking a statute undoes whatever it does to them now.
+            // Striking (or suspending) a statute undoes whatever it does to them now.
             let mut flow = 0.0;
             for id in statutes {
                 if *id == own { continue; }

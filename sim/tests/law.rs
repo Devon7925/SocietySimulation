@@ -60,8 +60,8 @@ fn town_on(codex: Codex, seed: u64, cols: i32, rows: i32) -> (World, Town) {
     let north = gov::create_jurisdiction(&mut w, "North", Some(town));
     let south = gov::create_jurisdiction(&mut w, "South", Some(town));
     let all = vec![Power::Decree, Power::Command, Power::Pardon, Power::Judge, Power::Appoint];
-    gov::apply_office(&mut w, town, &OfficeDef { name: "Sovereign".into(), powers: all, selection: Selection::Fixed, term_days: 0, term_limit: 0, salary: 0.0, eligibility: "is_adult".into(), holder: "player".into(), removal: vec![], removal_by: vec![], may_dissolve: vec![], decree_matters: vec![] }, None);
-    let proc = ProcedureDef { constitutional: false, proposers: vec![Proposer::Office { name: "Sovereign".into() }], steps: vec![Step::Assent { office: "Sovereign".into() }], veto: None };
+    gov::apply_office(&mut w, town, &OfficeDef { name: "Sovereign".into(), powers: all, selection: Selection::Fixed, term_days: 0, term_limit: 0, salary: 0.0, eligibility: "is_adult".into(), holder: "player".into(), removal: vec![], removal_by: vec![], may_dissolve: vec![], decree_matters: vec![], regent: String::new(), serves_with: String::new() }, None);
+    let proc = ProcedureDef { constitutional: false, proposers: vec![Proposer::Office { name: "Sovereign".into() }], steps: vec![Step::Assent { office: "Sovereign".into() }], veto: None, matters: Vec::new() };
     gov::apply_procedure(&mut w, town, &proc);
     gov::apply_procedure(&mut w, town, &ProcedureDef { constitutional: true, ..proc });
     let (wd, ht) = (cols * 7 + 4, rows * 7 + 4);
@@ -213,6 +213,8 @@ fn every_kind(w: &World, t: &Town) -> Vec<Statute> {
         ("right", r#"{"type":"right","name":"assembly","protects":{"kind":"conduct","action":"protest"}}"#.into()),
         ("reserve", r#"{"type":"reserve","ratio":"0.25","who":"is_bank"}"#.into()),
         ("borrow", r#"{"type":"borrow","limit":300,"rate":0.01,"amount":50,"period":"once"}"#.into()),
+        ("suspend", "SUSPEND".into()),
+        ("lapse", r#"{"type":"lapse","days":4}"#.into()),
         ("repeal", "REPEAL".into()),
         ("abolish", r#"{"type":"abolish","name":"Reeve"}"#.into()),
     ];
@@ -220,6 +222,11 @@ fn every_kind(w: &World, t: &Town) -> Vec<Statute> {
         if json == "REPEAL" {
             let id = w.statutes.iter().find(|s| s.is_active()).map(|s| s.id.0).unwrap_or(1);
             return statute("Of repeal", &[&format!(r#"{{"type":"repeal","statutes":[{id}]}}"#)]);
+        }
+        if json == "SUSPEND" {
+            // The night ban on protest, held out of force for three days.
+            let id = w.statutes.iter().rev().find(|s| s.is_active()).map(|s| s.id.0).unwrap_or(1);
+            return statute("Of suspension", &[&format!(r#"{{"type":"suspend","statutes":[{id}],"days":3}}"#)]);
         }
         statute(&format!("Of {kind}"), &[&json])
     }).collect()

@@ -9,12 +9,12 @@ pub const SOVEREIGN: &str = "Sovereign";
 /// The town jurisdiction and its one office.
 pub fn polity(w: &mut World, name: &str) -> JurId {
     let town = crate::gov::create_jurisdiction(w, name, None);
-    let rule = ProcedureDef { constitutional: false, proposers: vec![Proposer::Office { name: SOVEREIGN.into() }], steps: vec![Step::Assent { office: SOVEREIGN.into() }], veto: None };
+    let rule = ProcedureDef { constitutional: false, proposers: vec![Proposer::Office { name: SOVEREIGN.into() }], steps: vec![Step::Assent { office: SOVEREIGN.into() }], veto: None, matters: Vec::new() };
     crate::gov::apply_procedure(w, town, &rule);
     crate::gov::apply_procedure(w, town, &ProcedureDef { constitutional: true, ..rule });
     let def = OfficeDef {
         name: SOVEREIGN.into(), powers: vec![Power::Decree, Power::Command, Power::Pardon, Power::Judge, Power::Appoint], selection: Selection::Fixed, term_days: 0, term_limit: 0, salary: 0.0,
-        eligibility: "is_adult".into(), holder: "player".into(), removal: Vec::new(), removal_by: Vec::new(), may_dissolve: Vec::new(), decree_matters: Vec::new(),
+        eligibility: "is_adult".into(), holder: "player".into(), removal: Vec::new(), removal_by: Vec::new(), may_dissolve: Vec::new(), decree_matters: Vec::new(), regent: String::new(), serves_with: String::new(),
     };
     crate::gov::apply_office(w, town, &def, None);
     if w.polity.next_bill == 0 { w.polity.next_bill = 1; }
