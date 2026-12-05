@@ -73,6 +73,7 @@ fn attempt_world(seed: u64, attempt: u64, opt: GenOptions) -> Gen {
     effects::build(&mut g);
     techs::build(&mut g);
     planner::settle(&mut g);
+    planner::set_renewal(&mut g);
     gloss::write(&mut g);
     g
 }

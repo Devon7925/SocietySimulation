@@ -305,11 +305,42 @@ fn fed_share(w: &World) -> (f32, f32) {
     (fed / n.max(1.0), sum / n.max(1.0))
 }
 
+/// What sold in town yesterday at what it fetched, against what it would cost to make at the founding's reference
+/// wage and input prices (value-weighted at break-even).
+fn price_over_breakeven(w: &World, be: &[f32]) -> f32 {
+    let (mut pv, mut bv) = (0.0f32, 0.0f32);
+    for g in 0..w.codex.goods.len() {
+        let q = w.stats.sold.get(g).copied().unwrap_or(0.0);
+        let b = be.get(g).copied().unwrap_or(0.0);
+        if q <= 0.0 || b <= 0.0 || w.codex.goods[g].class == society::codex::GoodClass::Service { continue; }
+        pv += q * w.stats.price[g];
+        bv += q * b;
+    }
+    if bv > 0.0 { pv / bv } else { 0.0 }
+}
+
 fn calib(args: &[String]) {
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (seed, population, days, every) = (arg(0, 4), arg(1, 600) as u32, arg(2, 56) as u32, arg(3, 7).max(1) as u32);
     let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
     let food = food_goods(&w);
+    // What each good costs to make at the founding's reference wage and input prices (the budget's break-even on
+    // the mean day), for prices to be read against.
+    let budget = society::budget::reckon(&w);
+    let breakeven: Vec<f32> = w.codex.goods.iter().map(|g| budget.prices.iter().find(|b| b.name == g.name).map(|b| b.mean).unwrap_or(g.base_price)).collect();
+    let houses0 = w.buildings.iter().filter(|b| b.standing).count();
+    // CALIB_RECIPES: the town's food chain as the codex has it - each known recipe making a food good, its inputs,
+    // labour, seasons and the firms working it.
+    if std::env::var("CALIB_RECIPES").is_ok() {
+        let food = food_goods(&w);
+        let c = &w.codex;
+        for r in c.recipes.iter().filter(|r| c.recipe_known(r.id) && r.outputs.iter().any(|(g, _)| food[g.ix()] || c.recipes.iter().any(|x| x.outputs.first().is_some_and(|(o, _)| food[o.ix()]) && x.inputs.iter().any(|(i, _)| i == g)))) {
+            let firms: Vec<String> = w.firms.iter().filter(|f| f.open && f.lines.iter().any(|l| l.recipe == r.id)).map(|f| format!("{}st/{}h", f.lines.iter().filter(|l| l.recipe == r.id).map(|l| l.stations).sum::<u16>(), f.staff.len())).collect();
+            println!("  recipe {}: {:?} <- {:?} labour {:?} season {:?} site {:?} firms {:?}", r.name, r.outputs.iter().map(|(g, q)| format!("{}x{:.1}", c.good(*g).name, q)).collect::<Vec<_>>(), r.inputs.iter().map(|(g, q)| format!("{}x{:.2}", c.good(*g).name, q)).collect::<Vec<_>>(), r.labour.iter().map(|(s, h)| format!("{}:{:.1}h", s.0, h)).collect::<Vec<_>>(), r.season, r.site.map(|(x, q)| (c.resources[x.ix()].name.clone(), q)), firms);
+        }
+        println!("  seasons {:?}", c.seasons.iter().map(|s| (s.name.clone(), s.days)).collect::<Vec<_>>());
+    }
+    let mut be_mid = 0.0f32;
     println!("{}: seed {seed}, {} people, {} households, {} firms", w.town_name, w.present().len(), w.households.len(), w.firms.len());
     println!("{:>4} {:>5} {:>6} {:>6} {:>5} {:>6} {:>5} {:>5} {:>6} {:>6} {:>6} {:>5} {:>5} {:>4} {:>6} {:>6} {:>6} {:>5} {:>6}",
         "day", "pop", "fed13", "fed22", "sus", "larder", "ldays", "bare", "price", "pmed", "wage", "wcv", "unemp", "2+", "comf", "wellb", "health", "dead", "us/pd");
@@ -337,6 +368,35 @@ fn calib(args: &[String]) {
             let want: f32 = w.housing.sites.iter().map(|s| s.materials_left.iter().map(|(_, q)| q).sum::<f32>()).sum();
             println!("  traders in day {day}: hold left {:.0} of {:.0}, imported today {:.1}; sites want {:.1}", w.econ.hold_in, w.codex.outside.capacity * w.stats.population as f32 / 100.0, w.econ.imported_today, want);
         }
+        // CALIB_FOOD: a daily line on food in sustenance points against the drain - made (principal outputs of
+        // firms' lines), sold, held by makers, in larders - and on print days the same by good.
+        if std::env::var("CALIB_FOOD").is_ok() {
+            let ng = w.codex.goods.len();
+            let mut pts = vec![0.0f32; ng];
+            for pr in w.codex.practices.iter().filter(|p| w.codex.practice_known(p.id)) {
+                let y: f32 = pr.yields.iter().filter(|(k, _)| *k == Want::Sustenance).map(|(_, y)| *y).sum();
+                if let Some((g, q)) = pr.inputs.first() { if y > 0.0 { pts[g.ix()] = pts[g.ix()].max(y / q.max(1e-3)); } }
+            }
+            let drain = w.present().len() as f32 * 100.0;
+            let (mut made, mut held) = (vec![0.0f32; ng], vec![0.0f32; ng]);
+            for fm in w.firms.iter().filter(|f| f.open) {
+                if let Some((g, _)) = fm.lines.first().and_then(|l| w.codex.recipe(l.recipe).outputs.first()) { made[g.ix()] += fm.yesterday.produced; }
+                for g in 0..ng { if pts[g] > 0.0 { held[g] += fm.has(GoodId(g as u16)); } }
+            }
+            let larder: Vec<f32> = (0..ng).map(|g| if pts[g] > 0.0 { w.households.iter().map(|h| h.has(GoodId(g as u16))).sum() } else { 0.0 }).collect();
+            let sold: Vec<f32> = (0..ng).map(|g| w.stats.sold.get(g).copied().unwrap_or(0.0).max(0.0)).collect();
+            let tot = |v: &[f32]| (0..ng).map(|g| v[g] * pts[g]).sum::<f32>() / drain;
+            let col = w.stats.cost_of_living.max(0.01);
+            let hs: Vec<&society::types::Household> = w.households.iter().filter(|h| h.members.iter().any(|m| w.persons[m.ix()].present)).collect();
+            let poor = hs.iter().filter(|h| h.money < col * h.members.len() as f32).count() as f32 / hs.len().max(1) as f32;
+            let noearn = hs.iter().filter(|h| !h.members.iter().any(|m| !w.persons[m.ix()].jobs.is_empty())).count() as f32 / hs.len().max(1) as f32;
+            println!("  food day {day}: made {:.2} sold {:.2} held {:.1} larders {:.1} (x the day's drain); households under a day's living in coin {poor:.2}, with no one in work {noearn:.2}; col {col:.2}", tot(&made), tot(&sold), tot(&held), tot(&larder));
+            if day % every == 0 {
+                for g in 0..ng { if pts[g] > 0.0 && (made[g] + sold[g] + held[g] + larder[g]) > 0.0 {
+                    println!("    {:12} pts {:5.1} perish {:.2} made {:.2} sold {:.2} held {:.2} larders {:.2} price {:.2}", w.codex.goods[g].name, pts[g], w.codex.goods[g].perish, made[g] * pts[g] / drain, sold[g] * pts[g] / drain, held[g] * pts[g] / drain, larder[g] * pts[g] / drain, w.stats.price[g]);
+                } }
+            }
+        }
         // CALIB_GOOD=<name>: a daily line on one good - made, sold, price, stock with its makers, with firms that
         // use it, and in larders.
         if let Some(g) = std::env::var("CALIB_GOOD").ok().and_then(|n| w.codex.goods.iter().position(|x| x.name == n)) {
@@ -353,13 +413,15 @@ fn calib(args: &[String]) {
                 let mut line = String::new();
                 for fm in w.firms.iter().filter(|f| f.open && f.lines.iter().any(|l| w.codex.recipe(l.recipe).outputs.first().is_some_and(|(x, _)| *x == gid))).take(6) {
                     let b = fm.ext.good_ref(gid).cloned().unwrap_or_default();
-                    line += &format!(" [p{:.2} st{:.0} sales{:.0} lost{:.0} e{:.1}]", fm.price_of(gid).unwrap_or(0.0), fm.has(gid), b.sales, b.lost, b.elast);
+                    let hands = fm.staff.len(); let sk = fm.ext.skills.iter().map(|k| format!("{}:{:.0}/{:.0} {}/{} u{} w{:.2}", k.skill.0, k.mrp, k.cost, k.hands, k.stations, k.unfilled, k.base)).collect::<Vec<_>>().join(","); let hands = format!("{hands} {sk} want{:?} cash{:.0}", fm.wanted, fm.cash);
+                    line += &format!(" [p{:.2} c{:.2} st{:.0} sales{:.0} lost{:.0} rel{:.0} T{:.0} e{:.1} h{}]", fm.price_of(gid).unwrap_or(0.0), b.cost, fm.has(gid), b.sales, b.lost, b.release.unwrap_or(-1.0), society::economy::manage::carry_rate(&w, fm, gid).unwrap_or(-1.0), b.elast, hands);
                 }
                 println!("   {line}");
             }
             println!("  {} day {day}: made {made:.0} sold {:.0} price {:.2} at makers {at_makers:.0} at users {at_users:.0} (their cash {users_cash:.0}) larders {larders:.0}",
                 w.codex.goods[g].name, w.stats.sold.get(g).copied().unwrap_or(0.0), w.stats.price.get(g).copied().unwrap_or(0.0));
         }
+        if day == days / 2 { be_mid = price_over_breakeven(&w, &breakeven); }
         if day % every != 0 && day != days { continue; }
         let s = &w.stats;
         let n = s.population.max(1) as f32;
@@ -459,6 +521,14 @@ fn calib(args: &[String]) {
     }
     let problems = testkit::check(&w);
     println!("firms: {} open; founded {}, premises raised {} (going up {}), stations added {}, shut {}", w.firms.iter().filter(|f| f.open).count(), w.econ.founded, w.econ.raised, w.econ.raising.len(), w.econ.expanded, w.econ.closed);
+    // The run in one line: fed, deaths (of hunger), prices against break-even (half-way and at the end), idle,
+    // two or more engagements, mark-up by sellers, buildings put up, wellbeing at the end.
+    let hunger = w.chronicle.iter().filter(|c| c.kind == "people" && c.text.ends_with("died of hunger.")).count();
+    let multi = w.persons.iter().filter(|p| p.present && p.jobs.len() >= 2).count();
+    let raised = w.buildings.iter().filter(|b| b.standing).count().saturating_sub(houses0);
+    let mk: Vec<String> = groups.iter().map(|(m, _, v, _)| if *v > 0.0 { format!("{:+.2}", m / v) } else { "-".into() }).collect();
+    println!("SUMMARY fed13 {:.2} fed22 {:.2} deaths {deaths} hunger {hunger} p/be {:.2}->{:.2} unemp {:.2} 2+ {multi} markup(1/2-3/4-9/10+) {} raised {raised} (firms' {}) wellb {:.3}",
+        acc13 / k, acc22 / k, be_mid, price_over_breakeven(&w, &breakeven), w.stats.unemployment, mk.join("/"), w.econ.raised, w.stats.mean_wellbeing);
     println!("books: {}", if problems.is_empty() { "sound".to_string() } else { format!("{} problems: {:?}", problems.len(), problems.iter().take(3).collect::<Vec<_>>()) });
 }
 
@@ -640,7 +710,9 @@ fn diag(args: &[String]) {
         let held: f32 = (0..food.len()).filter(|g| food[*g]).map(|g| w.households[per.household.ix()].has(GoodId(g as u16))).sum();
         let e = hungry.entry(format!("{:?}", per.activity).chars().take(14).collect()).or_default();
         e.0 += 1;
-        if held > 2.0 { e.1 += 1; if who.len() < 4 && args.len() <= 4 && !matches!(per.activity, Activity::Work(_)) && life::larder_days(&w, per.household, true) > 1.5 { who.push(p); } }
+        let bare = std::env::var("DIAG_BARE").is_ok();
+        if bare && who.len() < 4 && args.len() <= 4 && matches!(per.activity, Activity::Idle) && life::larder_days(&w, per.household, true) < 0.3 { who.push(p); }
+        if held > 2.0 { e.1 += 1; if !bare && who.len() < 4 && args.len() <= 4 && !matches!(per.activity, Activity::Work(_)) && life::larder_days(&w, per.household, true) > 1.5 { who.push(p); } }
     }
     println!("hungry by activity (all, with food at home): {:?}", hungry);
     // Sustenance by how well stocked the household's larder is, and by age.
