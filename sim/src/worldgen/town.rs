@@ -26,6 +26,9 @@ pub enum What {
     Vacant,
     /// Open country where a resource lies, beyond the built town.
     Wilds(usize),
+    /// Ground holding a resource that the town's land-work could spread to, the town's and on sale from the first
+    /// day: room for a newcomer to take up the work, or a firm to grow.
+    Field,
 }
 
 pub struct Item {
@@ -191,6 +194,25 @@ pub fn lay_out(w: &mut World, f: &mut Founding) {
             };
             let it = Item { what: What::Site(fi, si), want: Want { dims: vec![s.dims], dist, res: s.res.map(|x| x.ix()), res_share: 0.65 }, lot: None };
             if s.res.is_some() { fields.push(it) } else { sites.push(it) }
+        }
+    }
+    // Ground to grow on for each kind of worked ground the founding lays out: about a field for every four the
+    // founders took, at least one, on the same ground and of the size of the smallest of theirs.
+    let mut spare: Vec<(usize, BuildingTypeId, (i32, i32), u32)> = Vec::new();
+    for p in &f.plans {
+        for s in &p.sites {
+            let Some(res) = s.res else { continue };
+            if codex.building(s.kind).class != BuildingClass::Ground { continue; }
+            match spare.iter_mut().find(|x| x.0 == res.ix() && x.1 == s.kind) {
+                Some(x) => { if s.dims.0 * s.dims.1 < x.2 .0 * x.2 .1 { x.2 = s.dims; } x.3 += 1; }
+                None => spare.push((res.ix(), s.kind, s.dims, 1)),
+            }
+        }
+    }
+    for (res, _, dims, n) in spare {
+        for _ in 0..n.div_ceil(4).clamp(1, 6) {
+            let dist = r * (0.8 + 0.5 * w.rng.f32());
+            fields.push(Item { what: What::Field, want: Want { dims: vec![dims], dist, res: Some(res), res_share: 0.65 }, lot: None });
         }
     }
     sites.sort_by_key(|i| -(i.want.dims[0].0 * i.want.dims[0].1));
@@ -542,6 +564,7 @@ pub fn build(w: &mut World, f: &mut Founding) {
             What::Home(k) => f.home_owner.get(k).filter(|h| **h != usize::MAX).map(|h| Owner::Household(f.hh[*h])).unwrap_or(Owner::State(town)),
             What::Vacant => if w.rng.chance(0.3) { let weights: Vec<f32> = f.folk.iter().map(|x| if x.adults() > 0 { x.wealth * x.wealth } else { 0.0 }).collect(); weighted(rng(w), &weights).map(|h| Owner::Household(f.hh[h])).unwrap_or(Owner::State(town)) } else { Owner::State(town) },
             What::Wilds(_) => Owner::None,
+            What::Field => Owner::State(town),
         };
         // A site of a firm that could not be founded stands empty, the town's.
         let owner = if let What::Site(p, _) = what { if f.firm_ids[p].is_none() { Owner::State(town) } else { owner } } else { owner };

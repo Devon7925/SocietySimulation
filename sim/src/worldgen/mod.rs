@@ -146,7 +146,9 @@ pub fn found(codex: Codex, seed: u64, settings: &Settings) -> World {
     let p = planner::plan(&w.codex);
     town::provision(&mut w, &mut f, &p);
 
-    // 7. Finish.
+    // 7. Finish. The town's empty ground is on sale from the first day, for whoever would build on it.
+    let empty: Vec<ParcelId> = w.parcels.iter().filter(|p| p.building.is_none() && matches!(p.owner, Owner::State(_))).map(|p| p.id).collect();
+    for p in empty { crate::housing::offer_for_sale(&mut w, p, 0.0); }
     w.reindex();
     crate::law::rezone(&mut w, None);
     crate::public::rebuild_reach(&mut w);
