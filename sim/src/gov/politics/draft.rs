@@ -279,8 +279,10 @@ impl<'a> Gen<'a> {
     /// A rough day's yield of a levy, from the records as they stand.
     fn revenue(&mut self, l: &Levy) -> f32 {
         let w = self.w;
+        // (A rate written as a plain number is read once, not for every payer.)
+        let lit_rate = lit(&l.rate);
         let rate_of = |amount: f32, who: Option<PersonId>| -> f32 {
-            match (lit(&l.rate), who) {
+            match (lit_rate, who) {
                 (Some(r), _) => r,
                 (None, Some(q)) => scope::person_num_with(w, &l.rate, q, &[("amount", amount)], 0.0),
                 (None, None) => scope::town_num(w, &l.rate, None, 0.0),

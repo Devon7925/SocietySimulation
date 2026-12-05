@@ -377,22 +377,31 @@ pub fn alignment(w: &World, a: PersonId, b: PersonId) -> f32 {
 /// What a voter makes of a candidate's platform: the forecast commissioned for it if it is in, else its
 /// first-order effect on the voter and their household.
 fn platform_reading(w: &mut World, voter: PersonId, cand: PersonId) -> f32 {
-    let Some(pl) = w.politics.platforms.iter().rev().find(|x| x.person == cand).cloned() else { return 0.0 };
-    let Some(pr) = pl.proposal else { return 0.0 };
-    let f = pl.job.and_then(|j| forecast::result(w, j).cloned());
+    // (Read where they lie, not copied: every voter reads every candidate's, and a forecast holds a figure for
+    // everyone in town.)
+    let Some(i) = w.politics.platforms.iter().rposition(|x| x.person == cand) else { return 0.0 };
+    let Some(pr) = w.politics.platforms[i].proposal.as_ref() else { return 0.0 };
     let care = heaviest(&care_set(w, voter), 4);
-    let key = draft::key_of(&pr);
+    let key = draft::key_of(pr);
     let repeal = pr.kind == BillKind::Repeal;
-    if let Some(f) = f.as_ref() {
-        let v: f32 = care.iter().map(|(q, wt)| wt * f.of(*q)).sum();
-        if v != 0.0 { return decide::perceive(w, voter, v) + principle(w, voter, &pr.statute, repeal); }
+    let read = w.politics.platforms[i].job.and_then(|j| forecast::result(w, j)).map(|f| care.iter().map(|(q, wt)| wt * f.of(*q)).sum::<f32>());
+    if let Some(v) = read {
+        if v != 0.0 {
+            // (`principle` reads the world as it stands; `perceive` only draws its noise.)
+            let lean = principle(w, voter, &pr.statute, repeal);
+            return decide::perceive(w, voter, v) + lean;
+        }
     }
+    let pr = w.politics.platforms[i].proposal.clone().expect("found above");
     let s = if repeal { pr.target.and_then(|t| w.statute(t)).cloned().unwrap_or(pr.statute.clone()) } else { pr.statute.clone() };
     let sign = if repeal { -1.0 } else { 1.0 };
     let mut v = 0.0;
     for (q, wt) in &care { v += wt * felt(cached_flow(w, key, *q, &s) / decide::daily_scale(w, *q)); }
     sign * v + principle(w, voter, &s, repeal)
 }
+
+/// How many statutes' first-order flows are kept for the day (`cached_flow`).
+const IMPACTS_KEPT: usize = 32;
 
 /// A person's first-order flow of a statute, reckoned once per statute and day and kept.
 pub(crate) fn cached_flow(w: &mut World, key: u64, q: PersonId, s: &Statute) -> f32 {
@@ -401,7 +410,11 @@ pub(crate) fn cached_flow(w: &mut World, key: u64, q: PersonId, s: &Statute) -> 
     let ix = match w.politics.impacts.iter().position(|c| c.key == key && c.day == day) {
         Some(i) => i,
         None => {
-            if w.politics.impacts.len() >= 8 { w.politics.impacts.remove(0); }
+            // Yesterday's are never read again. Of today's, room for every candidate of a crowded field and the
+            // bills before the town: were it fewer, a voter going down the field would push out the reckoning the
+            // next voter wants, and the whole town would be reckoned again for each of them.
+            w.politics.impacts.retain(|c| c.day == day);
+            if w.politics.impacts.len() >= IMPACTS_KEPT { w.politics.impacts.remove(0); }
             let direct = flows(w, s);
             w.politics.impacts.push(ImpactCache { key, day, vals: vec![None; n], direct });
             w.politics.impacts.len() - 1

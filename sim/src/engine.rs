@@ -15,8 +15,9 @@
 //!     research::start_of_day     what is studied; held recipes released
 //!     economy::start_of_day      firms' plans, gigs posted, traders, loans due; weekly: entry and exit
 //!     housing::start_of_day      the roofless look for a roof, evictions, building sites, land values
-//!     gov::start_of_day          (not in forks) terms, selections, salaries, sessions, bills, drafting, challenges
 //!     life::start_of_day         per-person daily resets
+//! second slot of a day (`GOV_MORNING_SLOT`; kept apart from the first so that neither is one long step):
+//!     gov::start_of_day          (not in forks) terms, selections, salaries, sessions, bills, drafting, challenges
 //! every slot:
 //!     housing::on_slot           at the rising hour: last night's rooms by the night are given up
 //!     those whose activity ends this slot, in id order (the time wheel): life::catch_up, life::next
@@ -56,8 +57,12 @@ pub fn set_probe(f: Option<fn(&'static str)>) { PROBE.with(|p| p.set(f)); }
 #[inline]
 pub fn probe(part: &'static str) { PROBE.with(|p| if let Some(f) = p.get() { f(part) }); }
 
+/// The slot of the day in which the town's government does its morning's work (`gov::start_of_day`: elections
+/// called, bills moved, drafts weighed and begun): the one after the day's own beginning, so that the two are not
+/// one long step. (Nobody is about at a quarter past midnight; polls open and sittings meet hours later.)
+pub const GOV_MORNING_SLOT: u32 = 1;
+
 fn start_of_day(w: &mut World) {
-    let fork = w.is_fork();
     w.refresh_place_roads();
     stats::refresh(w);
     probe("stats::refresh");
@@ -75,8 +80,6 @@ fn start_of_day(w: &mut World) {
     probe("economy::start_of_day");
     housing::start_of_day(w);
     probe("housing::start_of_day");
-    if !fork { gov::start_of_day(w); }
-    probe("gov::start_of_day");
     life::start_of_day(w);
     probe("life::start_of_day");
 }
@@ -129,6 +132,10 @@ pub fn step(w: &mut World) {
     if w.day_begun != day {
         w.day_begun = day;
         start_of_day(w);
+    }
+    if w.slot_of_day() == GOV_MORNING_SLOT && !w.is_fork() {
+        gov::start_of_day(w);
+        probe("gov::start_of_day");
     }
     housing::on_slot(w);
     probe("housing::on_slot");

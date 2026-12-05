@@ -201,7 +201,7 @@ Scholars (people engaged by an agency or a firm in a field's craft) add progress
 `engine::step(w)` advances one slot:
 
 0. The random stream is begun afresh from `World::luck` and the slot's number (`Rng::for_slot`); a forecast due now and still unanswered is computed.
-1. At a day's first slot: stats, demography, law (statuses, levies due, assessments), enforcement's morning, public (agencies' day, hazards, what reaches each place), research, economy's morning (plans, postings), housing's morning, gov's morning (not in forks), life's daily resets.
+1. At a day's first slot: stats, demography, law (statuses, levies due, assessments), enforcement's morning, public (agencies' day, hazards, what reaches each place), research, economy's morning (plans, postings), housing's morning, life's daily resets. Gov's morning (not in forks) comes a slot later (`engine::GOV_MORNING_SLOT`), so that the day's first step is not also its longest.
 2. People whose activity ends this slot (the time wheel, `w.wheel`), in id order, are brought up to date (`life::catch_up`: wants, doses) and choose what next (`life::next`). Nobody else is touched.
 3. Law (scheduled event rules), economy, enforcement and gov do their per-slot work (bounded by events, not by population).
 4. At a day's last slot: research (scholars' hours), economy's close (wages, ledgers, price and wage learning), housing's (rents, decay), public's, law's (flout rates), life's (wellbeing, opinions), gov's, stats.

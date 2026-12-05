@@ -697,7 +697,12 @@ fn norm(s: &str) -> String {
 /// names are; a lookup by name compares against every entry, and scopes look names up as they are evaluated).
 fn is_norm(s: &str, n: &str) -> bool {
     if !s.is_ascii() { return norm(s) == n; }
-    let t = s.trim_matches(|c: char| c.is_whitespace()).as_bytes();
+    // (What `char::is_whitespace` holds to be white among the ASCII characters.)
+    let white = |b: &u8| matches!(*b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r');
+    let b = s.as_bytes();
+    let (Some(i), Some(j)) = (b.iter().position(|x| !white(x)), b.iter().rposition(|x| !white(x))) else { return n.is_empty() };
+    let t = &b[i..=j];
+    if t.len() != n.len() && t.len() != n.len() + 1 { return false; }
     let low = |b: u8| match b.to_ascii_lowercase() { b'_' | b'-' => b' ', x => x };
     let len = if t.last().is_some_and(|b| low(*b) == b's') { t.len() - 1 } else { t.len() };
     len == n.len() && t[..len].iter().zip(n.as_bytes()).all(|(a, b)| low(*a) == *b)
