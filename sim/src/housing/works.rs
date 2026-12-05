@@ -24,10 +24,13 @@ fn builder_wage(w: &World, skill: SkillId) -> f32 {
     (if s > 0.0 { s } else { w.stats.median_wage.max(w.codex.base_wage) }) * 1.05
 }
 
-/// What a unit of a material is reckoned to cost: what it lately sold for, or its base price.
+/// What a unit of a material is reckoned to cost: what it lately sold for, or its base price - or, where nobody in
+/// town sells it, what the traders ask for it.
 fn material_price(w: &World, g: GoodId) -> f32 {
     let p = crate::economy::market_price(w, g);
-    if p > 0.0 { p } else { w.codex.goods.get(g.ix()).map(|x| x.base_price).unwrap_or(0.0) }
+    let p = if p > 0.0 { p } else { w.codex.goods.get(g.ix()).map(|x| x.base_price).unwrap_or(0.0) };
+    let none_here = w.econ.sellers.get(g.ix()).is_none_or(|v| v.is_empty());
+    if none_here { p.max(crate::economy::trade::import_ask(w, g).unwrap_or(0.0)) } else { p }
 }
 
 /// See `housing::build`.
@@ -53,7 +56,7 @@ pub(super) fn build(w: &mut World, owner: Owner, payer: Owner, parcel: ParcelId,
     let cost = build_cost(w, kind, floor);
     let day = w.day();
     let payer = if payer == Owner::None { owner } else { payer };
-    w.housing.sites.push(Site { parcel, kind, storeys: storeys.max(1), name: name.to_string(), owner, hours_left: cost.hours, materials_left: cost.materials, started: day, payer, hours_total: cost.hours });
+    w.housing.sites.push(Site { parcel, kind, storeys: storeys.max(1), name: name.to_string(), owner, hours_left: cost.hours, materials_left: cost.materials, started: day, payer, hours_total: cost.hours, premium: 0.0 });
     Ok(())
 }
 
@@ -79,15 +82,17 @@ fn get_materials(w: &mut World, payer: Owner, want: &mut [(GoodId, f32)]) -> f32
                 *q -= got.max(0.0).min(*q);
                 had += got.max(0.0) * price;
             }
+            // What nobody in town sells is bespoken of the traders for their next call (into the payer's stock).
+            if *q > 1e-3 && matches!(payer, Owner::Household(_) | Owner::Firm(_)) && w.econ.sellers.get(g.ix()).is_none_or(|v| v.is_empty()) { crate::economy::trade::bespeak(w, payer, *g, *q); }
         }
     }
     if total <= 0.0 { 1.0 } else { (had / total).clamp(0.0, 1.0) }
 }
 
 /// Post gigs for up to `hours` builder-hours at a place, as far as the payer can pay for them. Returns the jobs.
-fn post_hours(w: &mut World, payer: Owner, place: PlaceId, parcel: ParcelId, building: Option<BuildingId>, skill: SkillId, hours: f32) -> Vec<Job> {
+fn post_hours(w: &mut World, payer: Owner, place: PlaceId, parcel: ParcelId, building: Option<BuildingId>, skill: SkillId, hours: f32, premium: f32) -> Vec<Job> {
     let day = w.day();
-    let wage = builder_wage(w, skill);
+    let wage = builder_wage(w, skill) * (1.0 + premium.max(0.0));
     let per = GIG_SLOTS as f32 / SLOTS_PER_HOUR as f32;
     let from = (w.work_hours().0 * SLOTS_PER_HOUR as f32).round() as u8;
     let mut out = Vec::new();
@@ -113,9 +118,14 @@ pub(super) fn morning(w: &mut World) {
     // What was worked.
     let jobs = std::mem::take(&mut w.housing.jobs);
     let mut keep = Vec::new();
+    // Each site's hours offered yesterday and worked (bounded by the sites, a handful).
+    let mut offered: Vec<(ParcelId, f32, f32)> = Vec::new();
     for j in jobs {
         if j.day >= day { keep.push(j); continue; }
         let worked = crate::economy::gig_worked(w, j.gig).map(|s| s as f32 / SLOTS_PER_HOUR as f32).unwrap_or(0.0).min(j.hours);
+        if j.building.is_none() && j.day + 1 == day {
+            match offered.iter_mut().find(|o| o.0 == j.parcel) { Some(o) => { o.1 += j.hours; o.2 += worked; } None => offered.push((j.parcel, j.hours, worked)) }
+        }
         if worked <= 0.0 { continue; }
         match j.building {
             Some(b) => {
@@ -127,6 +137,14 @@ pub(super) fn morning(w: &mut World) {
         }
     }
     w.housing.jobs = keep;
+    // A site whose hours went mostly begging offers more for them (a tenth of the going rate more, a morning at a
+    // time, so long as the payer can stand it); one whose hours are taken up eases back. What it comes to is what
+    // draws builders off other work, learners to the craft, and hands from elsewhere.
+    for (parcel, hours, worked) in offered {
+        if let Some(s) = w.housing.sites.iter_mut().find(|s| s.parcel == parcel) {
+            if worked < 0.5 * hours { s.premium = (s.premium + 0.1).min(3.0); } else if worked >= 0.9 * hours { s.premium *= 0.9; }
+        }
+    }
     // Sites.
     let mut i = 0;
     while i < w.housing.sites.len() {
@@ -145,7 +163,7 @@ pub(super) fn morning(w: &mut World) {
         if s.hours_left > 0.05 && !w.housing.jobs.iter().any(|j| j.parcel == s.parcel && j.building.is_none() && j.day == day) {
             let place = w.street_of(w.parcels[s.parcel.ix()].jur);
             let skill = w.codex.building(s.kind).builder;
-            let new = post_hours(w, s.payer, place, s.parcel, None, skill, s.hours_left);
+            let new = post_hours(w, s.payer, place, s.parcel, None, skill, s.hours_left, s.premium);
             w.housing.jobs.extend(new);
         }
         i += 1;
@@ -191,7 +209,7 @@ fn repairs(w: &mut World) {
         let hours = up.hours * days * had.max(if up.materials.is_empty() { 1.0 } else { 0.0 });
         if hours <= 0.0 { continue; }
         let (place, parcel) = (w.buildings[b].place, w.buildings[b].parcel);
-        let new = post_hours(w, owner, place, parcel, Some(bid), up.skill, hours);
+        let new = post_hours(w, owner, place, parcel, Some(bid), up.skill, hours, 0.0);
         w.housing.jobs.extend(new);
         let _ = day;
     }
@@ -214,7 +232,7 @@ pub(super) fn commission(w: &mut World, payer: Owner, building: BuildingId, max_
     let spent = (before - w.purse(payer)).max(0.0);
     let hours = up.hours * days * if up.materials.is_empty() { 1.0 } else { had };
     let (place, parcel) = (w.buildings[building.ix()].place, w.buildings[building.ix()].parcel);
-    let new = post_hours(w, payer, place, parcel, Some(building), up.skill, hours);
+    let new = post_hours(w, payer, place, parcel, Some(building), up.skill, hours, 0.0);
     let wage = builder_wage(w, up.skill);
     let posted: f32 = new.iter().map(|j| j.hours * wage).sum();
     w.housing.jobs.extend(new);

@@ -281,7 +281,45 @@ fn climb(lot: &[Tally], adj: &[Vec<usize>], mut group: Vec<usize>, mut dist: Vec
             if !improved { break; }
         }
     }
-    (score, group)
+    anneal(lot, adj, group, dist, lo, hi, score)
+}
+
+/// Climbing one lot at a time stops at the first drawing no single move betters, which is often a district or two
+/// short of what the lines could give. Annealing goes on from there: a boundary lot is moved at random, a move that
+/// does worse is still taken now and then - less often as it cools - and the best drawing seen is kept. Its dice are
+/// its own, drawn from the lots themselves, so the same town always gets the same lines. Bounded: 400 tries a lot.
+fn anneal(lot: &[Tally], adj: &[Vec<usize>], mut group: Vec<usize>, mut dist: Vec<Tally>, lo: f64, hi: f64, start: f64) -> (f64, Vec<usize>) {
+    let doubt = DOUBTS[DOUBTS.len() - 1];
+    let n = lot.len();
+    if n < 2 { return (start, group); }
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15 ^ (n as u64).wrapping_mul(0x2545_F491_4F6C_DD1D) ^ lot.iter().map(|t| (t.fav * 7.0 + t.other * 13.0) as u64).sum::<u64>();
+    let mut rand = move || { seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15); let mut z = seed; z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9); z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB); z ^ (z >> 31) };
+    let mut score = start;
+    let (mut best, mut best_group) = (start, group.clone());
+    let tries = 400 * n;
+    let (hot, cold) = (0.3f64, 0.002f64);
+    for i in 0..tries {
+        let temp = hot * (cold / hot).powf(i as f64 / tries as f64);
+        let x = (rand() % n as u64) as usize;
+        if adj[x].is_empty() { continue; }
+        let y = adj[x][(rand() % adj[x].len() as u64) as usize];
+        let (g1, g2) = (group[x], group[y]);
+        if g1 == g2 { continue; }
+        let t = lot[x];
+        if t.pop > 0.0 && (dist[g1].pop - t.pop < lo || dist[g2].pop + t.pop > hi) { continue; }
+        let mut trial = dist.clone();
+        trial[g1].fav -= t.fav; trial[g1].other -= t.other; trial[g1].pop -= t.pop;
+        trial[g2].fav += t.fav; trial[g2].other += t.other; trial[g2].pop += t.pop;
+        let s = expected_wins(&trial, doubt);
+        let take = s >= score || ((s - score) / temp).exp() > (rand() >> 11) as f64 / (1u64 << 53) as f64;
+        if take && whole_without(&group, adj, g1, x) {
+            dist = trial;
+            score = s;
+            group[x] = g2;
+            if score > best + 1e-9 { best = score; best_group = group.clone(); }
+        }
+    }
+    (best, best_group)
 }
 
 /// A name for a new district under `under` that no live jurisdiction bears.

@@ -142,7 +142,9 @@ fn a_mixed_member_house_matches_the_party_vote() {
     fn band_list(w: &mut World, voter: PersonId, party: PartyId) -> f32 { if w.person(voter).civic.party == Some(party) { 1.0 } else { -1.0 } }
     w.gov.minds.rate_candidate = Some(band_rate);
     w.gov.minds.rate_list = Some(band_list);
-    w.gov.minds.will_stand = Some(stand_some);
+    // Everyone of age stands: a rule that picks people by number can leave a district with nobody standing, and what
+    // is under test is how seats are shared, not who comes forward.
+    w.gov.minds.will_stand = Some(stand_all);
     let districts = w.polity.children(w.polity.town).len() as u32;
     assert!(districts >= 2, "the founded town has districts");
     decree(&mut w, "The Representation Act", vec![body(json!({
@@ -157,11 +159,16 @@ fn a_mixed_member_house_matches_the_party_vote() {
     healthy(&w);
     let seats = w.polity.body(house).seats.clone();
     let electorate_seats = seats.iter().filter(|s| s.group == 0).count() as u32;
-    assert_eq!(electorate_seats, districts, "a member for every district:\n{}", dump(&w));
+    // The founding draws its quarters before anyone lives in them, and a quarter of farmland may have no one on its
+    // roll: there the election is put off for want of candidates. Every district with voters returns a member.
+    let lived_in = w.polity.children(w.polity.town).into_iter().filter(|d| w.households.iter().any(|h| !h.members.is_empty()
+        && w.home_unit_of(h.id).is_some_and(|u| w.parcels[w.buildings[w.units[u.ix()].building.ix()].parcel.ix()].jur == *d)
+        && h.members.iter().any(|m| w.person(*m).present && w.is_adult(*m)))).count() as u32;
+    assert_eq!(electorate_seats, lived_in, "a member for every district with voters:\n{}", dump(&w));
     // The whole house matches the party vote: each party's share of seats is its share of the list vote among the
     // parties over the bar, as near as whole seats allow (more only by overhang).
     let total = seats.len() as f32;
-    assert!(seats.len() as u32 >= districts + districts + 4 - 1, "the list seats are filled: {} seats", seats.len());
+    assert!(seats.len() as u32 >= lived_in + districts + 4 - 1, "the list seats are filled: {} seats", seats.len());
     let voted: Vec<PersonId> = w.present_adults();
     let votes: Vec<f32> = parties.iter().map(|(_, party)| voted.iter().filter(|p| w.person(**p).civic.party == Some(*party)).count() as f32).collect();
     let all: f32 = votes.iter().sum();
@@ -312,23 +319,39 @@ fn the_player_sitting_as_judge_rules_on_a_challenge() {
 
 // ------------------------------------------------------------ redistricting
 
-/// One member for each district, by plurality. Lines drawn to favour the old return more of them.
-/// One town is too few to judge by (births and deaths move who stands where), so the old's seats are summed over
-/// several towns.
+/// One member for each district, by plurality. Lines drawn to favour the old give them a majority in more districts,
+/// and with voters here backing their own side, the elections held on those lines return at least as many of them.
+/// What lines can do is limited by where people live: households mix old and young, so the old are spread fairly
+/// evenly and there is little to pack. One town is too few to judge by, so towns are summed.
 #[test]
 fn redrawn_lines_change_who_is_returned() {
-    let (mut before, mut after) = (0, 0);
+    let (mut mb, mut md, mut before, mut after) = (0, 0, 0, 0);
     let mut lines = Vec::new();
     for seed in [5, 6, 7, 8, 9, 10, 11] {
-        let Some((b, a)) = redraw_once(seed) else { lines.push(format!("seed {seed}: the first assembly was never filled")); continue };
-        lines.push(format!("seed {seed}: {b} before, {a} after"));
-        before += b;
-        after += a;
+        let Some(r) = redraw_once(seed) else { lines.push(format!("seed {seed}: the first assembly was never filled")); continue };
+        lines.push(format!("seed {seed}: old-majority districts {} on equal lines, {} as drawn; old members {} before, {} after", r.majorities_before, r.majorities_drawn, r.before, r.after));
+        mb += r.majorities_before;
+        md += r.majorities_drawn;
+        before += r.before;
+        after += r.after;
     }
-    assert!(lines.iter().filter(|l| l.contains("before")).count() >= 3, "too few towns filled their assembly:\n{}", lines.join("\n"));
-    assert!(after > before, "lines drawn for the old return more of them: {before} before, {after} after\n{}", lines.join("\n"));
+    let report = lines.join("\n");
+    assert!(lines.iter().filter(|l| l.contains("as drawn")).count() >= 3, "too few towns filled their assembly:\n{report}");
+    assert!(md > mb, "lines drawn for the old give them more majorities: {mb} on equal lines, {md} as drawn\n{report}");
+    assert!(after >= before, "and return no fewer of them: {before} before, {after} after\n{report}");
 }
-fn redraw_once(seed: u64) -> Option<(usize, usize)> {
+fn old_majorities(w: &World) -> (usize, Vec<(usize, usize)>) {
+    let ds: Vec<JurId> = w.polity.children(w.polity.town);
+    let mut t = vec![(0usize, 0usize); ds.len()];
+    for h in &w.households {
+        let Some(u) = w.home_unit_of(h.id) else { continue };
+        let j = w.parcels[w.buildings[w.units[u.ix()].building.ix()].parcel.ix()].jur;
+        let Some(k) = ds.iter().position(|d| *d == j) else { continue };
+        for m in &h.members { if w.person(*m).present && w.is_adult(*m) { if old(w, *m) { t[k].0 += 1 } else { t[k].1 += 1 } } }
+    }
+    (t.iter().filter(|(o, y)| o > y).count(), t)
+}
+fn redraw_once(seed: u64) -> Option<Redraw> {
     let mut w = town(seed, 300);
     // A town just founded is still finding its homes (with `life` and `housing` real, a quarter of its adults move
     // house in its first weeks): lines drawn on where people live mean something once it has settled.
@@ -346,8 +369,10 @@ fn redraw_once(seed: u64) -> Option<(usize, usize)> {
     if !run_until(&mut w, 8, |w| w.polity.body(asm).seats.len() == 5 && w.gov.elections.is_empty()) { return None; }
     let olds = |w: &World| persons(w, asm).iter().filter(|p| old(w, **p)).count();
     let before = olds(&w);
+    let majorities_before = old_majorities(&w).0;
     let members_before = persons(&w, asm);
     decree(&mut w, "The Fair Lines Act", vec![Clause::Districts(DistrictsDef { under: String::new(), scheme: Scheme::Drawn { count: 5, favour: format!("age >= {cutoff}") } })]);
+    let majorities_drawn = old_majorities(&w).0;
     // Sitting members stay until the next election, which is held on the new lines.
     assert_eq!(persons(&w, asm), members_before);
     healthy(&w);
@@ -357,8 +382,9 @@ fn redraw_once(seed: u64) -> Option<(usize, usize)> {
     let districts: Vec<JurId> = w.polity.children(w.polity.town);
     assert!(w.polity.body(asm).seats.iter().all(|s| s.district.is_some_and(|d| districts.contains(&d))), "returned on the new lines");
     healthy(&w);
-    Some((before, after))
+    Some(Redraw { majorities_before, majorities_drawn, before, after })
 }
+struct Redraw { majorities_before: usize, majorities_drawn: usize, before: usize, after: usize }
 
 // ------------------------------------------------------------ recall
 

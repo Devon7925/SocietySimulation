@@ -129,7 +129,11 @@ pub fn draw(w: &World, p: PersonId) -> Vec<Entry> {
         // goods allow are kept in mind too (a few, the most filling first).
         if want == Want::Sustenance {
             let mut n = 0;
-            for &id in ix.by_want.get(want as usize).map(|v| v.as_slice()).unwrap_or(&[]) {
+            // (Bounded by the practices answering hunger, a dozen or two.)
+            let mut ways: Vec<(f32, PracticeId)> = ix.by_want.get(want as usize).map(|v| v.as_slice()).unwrap_or(&[]).iter()
+                .map(|&id| (c.practice(id).yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum::<f32>(), id)).collect();
+            ways.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for (_, id) in ways {
                 if n >= 3 { break; }
                 let pr = c.practice(id);
                 if picked.iter().any(|(x, _)| x.practice == id) || !of_age(pr, age) || pr.inputs.is_empty() || !matches!(pr.venue, Venue::Home | Venue::Anywhere) { continue; }

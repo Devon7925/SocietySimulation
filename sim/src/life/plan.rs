@@ -504,9 +504,16 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
     if f.seasons & (1u64 << (c.season as u64).min(63)) == 0 { return None; }
     if c.age < f.min_age || c.age > f.max_age || !f.known || (f.lesson && c.age < ADULT_AGE) { return None; } // a child's lessons are bound (see `errands::to_lesson`)
     // Its goods must be in the larder (services are bought where it is done).
+    // (And how plentifully: what a house holds more of than it will soon use is worth less to it, a unit at a time.)
+    let mut plenty = 1.0f32;
     if f.n_goods > 0 {
         let hh = &w.households[c.hh.ix()];
-        for (g, q) in f.goods() { if hh.has(*g) < *q - 1e-4 { return None; } }
+        let uses = 2.0 * hh.members.len().max(1) as f32;
+        for (g, q) in f.goods() {
+            let held = hh.has(*g);
+            if held < *q - 1e-4 { return None; }
+            plenty = plenty.min((uses * q.max(1e-3) / held.max(1e-3)).min(1.0));
+        }
     }
     // Where.
     let mut host = None;
@@ -573,8 +580,10 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
     if c.minding && place != c.home.unwrap_or(place) { mult *= 0.3; }
     // A child's outings are a child's: near home.
     if c.age < 12.0 && walk > 3 { mult *= 0.5; }
-    // What it costs: a service bought in full; goods from the larder at half what they would cost to replace.
-    let cost = e.price * c.coin * if matches!(f.venue, Venue::At(_)) { 1.0 } else { 0.5 };
+    // What it costs: a service bought in full; goods from the larder at half what they would cost to replace, and
+    // less where the house holds more of them than it will use in a day (a store eaten down is not bought again
+    // unit for unit, and what lies over spoils).
+    let cost = e.price * c.coin * if matches!(f.venue, Venue::At(_)) { 1.0 } else { 0.5 * plenty };
     let rate = (value * mult - cost) / (slots as f32 + walk as f32 + 0.5 * back as f32);
     Some((Opt::Practice { practice: e.practice, place, firm: e.firm, host, slots }, rate))
 }
