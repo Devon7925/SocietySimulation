@@ -13,7 +13,7 @@
 //! and how big the store must grow.
 use crate::codex::gen::planner;
 use crate::codex::{GoodClass, Venue};
-use crate::economy::book::{batch_hours, hours_a_day, standard_terms, work_slots};
+use crate::economy::book::{batch_hours, hours_a_day, is_service, standard_terms, work_slots};
 use crate::types::*;
 
 /// A season of food: points of sustenance a day the town can make at full use, and of those, what comes of goods
@@ -97,6 +97,9 @@ pub struct Budget {
     pub office_hours: f32,
     pub adult_hours: f32,
     pub engaged: u32,
+    /// Stations of lines that make goods (not services): what a later half-day shift at every one would take on
+    /// (`manage::hire`), hands who may hold it besides a day's engagement.
+    pub later_stations: u32,
     /// Coin: the reference wage and the founded town's median; the subsistence standard a person a day at
     /// reference prices; a household's rent a day, people and engaged earners; hours of a working day.
     pub base_wage: f32,
@@ -320,6 +323,7 @@ pub fn reckon(w: &World) -> Budget {
             let r = c.recipe(l.recipe);
             let h = l.stations.max(1) as f32 * hours_a_day(&standard_terms(w, r, None));
             out.firm_hours += h;
+            if !is_service(w, r) { out.later_stations += l.stations as u32; }
             let (all, _) = batch_hours(r);
             for (s, x) in &r.labour { if let Some(cr) = crafts.get_mut(s.ix()) { cr.demand += h * x / all; } }
         }
@@ -423,6 +427,8 @@ impl std::fmt::Display for Budget {
         }
         if self.free_eating > 0.0 { writeln!(f, "  (a way of eating taking nothing gives {:.1} points)", self.free_eating)?; }
         writeln!(f, "LABOUR (hours a day): lines at full use {:.0}, offices {:.0}; adults offer {:.0} ({:.1} h each); engaged at founding {}", self.firm_hours, self.office_hours, self.adult_hours, self.day_hours, self.engaged)?;
+        writeln!(f, "  idle with every line and office manned through the day: {:.2} of the adults; a later half-day shift at every station making goods would take {} more (or {:.2} of the adults besides a day's work)",
+            (1.0 - (self.firm_hours + self.office_hours) / self.adult_hours.max(1e-3)).max(0.0), self.later_stations, self.later_stations as f32 / self.adults.max(1) as f32)?;
         for cr in self.crafts.iter().take(14) {
             writeln!(f, "  {:<16} demand {:>7.0} h = {:>5.1} hands; qualified {:>4}, engaged {:>4}", cr.name, cr.demand, cr.demand / self.day_hours.max(1e-3), cr.qualified, cr.engaged)?;
         }
