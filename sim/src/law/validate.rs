@@ -919,7 +919,7 @@ impl Check<'_> {
                 for id in statutes {
                     if self.s.id.0 != 0 && *id == self.s.id { self.bad("a statute cannot repeal itself"); continue; }
                     match w.statute(*id) {
-                        Some(t) if t.is_active() => {}
+                        Some(t) if t.is_active() || t.status == StatuteStatus::Suspended => {}
                         Some(t) => self.bad(format!("statute {} (\"{}\") is not in force", id.0, t.title)),
                         None => {
                             let live: Vec<String> = w.statutes.iter().filter(|s| s.is_active()).map(|s| format!("{} \"{}\"", s.id.0, s.title)).collect();

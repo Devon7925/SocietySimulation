@@ -1769,6 +1769,8 @@ mod tests {
             parse(json!({"type": "public_works", "jobs": 3, "project": "housing"})),
             parse(json!({"type": "mint", "amount": 100.0, "period": "week"})),
             parse(json!({"type": "repeal", "statutes": [3, 4]})),
+            parse(json!({"type": "suspend", "statutes": [2], "days": 7})),
+            parse(json!({"type": "lapse", "days": 56})),
             parse(json!({"type": "declaration", "text": "Be it known."})),
             parse(json!({"type": "zone", "name": "Quiet", "where": "district == \"North\"", "allow": ["dwelling"], "max_storeys": 2, "nuisance_max": 0.1})),
             parse(json!({"type": "districts", "under": "", "scheme": {"kind": "assign", "rules": [["x < 20", "West"], ["true", "East"]]}})),

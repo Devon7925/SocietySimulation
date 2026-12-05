@@ -213,6 +213,8 @@ fn every_kind(w: &World, t: &Town) -> Vec<Statute> {
         ("right", r#"{"type":"right","name":"assembly","protects":{"kind":"conduct","action":"protest"}}"#.into()),
         ("reserve", r#"{"type":"reserve","ratio":"0.25","who":"is_bank"}"#.into()),
         ("borrow", r#"{"type":"borrow","limit":300,"rate":0.01,"amount":50,"period":"once"}"#.into()),
+        ("suspend", "SUSPEND".into()),
+        ("lapse", r#"{"type":"lapse","days":4}"#.into()),
         ("repeal", "REPEAL".into()),
         ("abolish", r#"{"type":"abolish","name":"Reeve"}"#.into()),
     ];
@@ -220,6 +222,11 @@ fn every_kind(w: &World, t: &Town) -> Vec<Statute> {
         if json == "REPEAL" {
             let id = w.statutes.iter().find(|s| s.is_active()).map(|s| s.id.0).unwrap_or(1);
             return statute("Of repeal", &[&format!(r#"{{"type":"repeal","statutes":[{id}]}}"#)]);
+        }
+        if json == "SUSPEND" {
+            // The night ban on protest, held out of force for three days.
+            let id = w.statutes.iter().rev().find(|s| s.is_active()).map(|s| s.id.0).unwrap_or(1);
+            return statute("Of suspension", &[&format!(r#"{{"type":"suspend","statutes":[{id}],"days":3}}"#)]);
         }
         statute(&format!("Of {kind}"), &[&json])
     }).collect()
