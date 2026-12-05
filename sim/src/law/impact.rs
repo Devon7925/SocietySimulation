@@ -691,11 +691,13 @@ fn levies_ask(w: &World, jur: JurId, sample: &[PersonId], scale: f32, levies: &[
 }
 
 /// What the treasury of `jur` has lately been paid of what the levies in force ask, as its books show (0.05..=1).
-/// Where none is in force, what the jurisdiction it lies in finds (0.8 at the top, before any levy).
+/// Where none is in force, or its books have no day in them yet, what the jurisdiction it lies in finds (0.8 at the
+/// top, before any record).
 fn yield_factor(w: &World, jur: JurId, sample: &[PersonId], scale: f32) -> f32 {
     let levies: Vec<&Levy> = w.statutes.iter().filter(|s| s.is_active() && s.jur == jur)
         .flat_map(|s| s.clauses.iter().enumerate().filter(|(i, _)| s.clause_binds(*i)).filter_map(|(_, c)| match c { Clause::Levy(l) => Some(l), _ => None })).collect();
-    if levies.is_empty() {
+    let unrecorded = w.polity.jurisdictions.get(jur.ix()).is_none_or(|j| j.books.is_empty());
+    if levies.is_empty() || unrecorded {
         return match w.polity.jurisdictions.get(jur.ix()).and_then(|j| j.parent) { Some(up) if up != jur => levy_yield_factor(w, up), _ => 0.8 };
     }
     let asked = levies_ask(w, jur, sample, scale, &levies);
