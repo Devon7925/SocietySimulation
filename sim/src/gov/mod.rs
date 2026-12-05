@@ -235,6 +235,9 @@ pub struct Civic {
     pub days_out: u32,
     /// The statute they are out against, if it is one in particular.
     pub cause: Option<StatuteId>,
+    /// Days in the square that have come to nothing yet (fading while they stay home; cleared when a change they
+    /// stood out for comes about): what wears down their heart for it (`decide::protest_weighing`).
+    pub vain: f32,
     /// What they have lately done toward changing the law, or keeping it (newest last, at most `MAX_ACTS`): read
     /// by `life` when a change is made, to judge whether what they did counted for anything (`CivicAct`).
     pub acts: Vec<CivicAct>,

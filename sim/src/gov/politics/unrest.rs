@@ -1,9 +1,12 @@
 //! Protest, uprising and what comes after.
 //!
 //! Nobody is a rebel by nature. A person goes to the square when they hold something against the government - a
-//! statute they have found bad to live under, or a life gone worse under a government they do not find rightful -
-//! and it is worth an afternoon to them to say so: it takes nerve, less of it the more people are already out, and
-//! for anyone with work to go to it costs pay, which weighs heaviest on those with least put by.
+//! statute they have found bad to live under, or a government they have lost trust in (for a life gone worse under
+//! it, punishment under rules they reject, promises not kept) - and it is worth an afternoon to them to say so: it
+//! takes nerve, less of it the more people are already out (though one more adds less to a crowd the bigger it is);
+//! it costs the afternoon, and for anyone with work to go to their pay, which weighs heaviest on those with least
+//! put by; and days in the square that come to nothing wear down the heart for it, which comes back only slowly at
+//! home, or at once when a change they stood out for comes about. The weighing is `decide::protest_weighing`; this module gathers what goes into it.
 //!
 //! Going further is a different decision. When a large part of the town has been out for days, each of them weighs
 //! it: what they would gain if the statutes the crowd holds against the government were struck, against the danger
@@ -17,6 +20,7 @@ use super::super::SeatRef;
 use super::*;
 use crate::polity::Actor;
 use crate::statute::*;
+use crate::decide::MIN_GRIEVANCE;
 use crate::{decide, demography, enforce, law, scope};
 use std::cmp::Ordering;
 
@@ -28,18 +32,12 @@ pub const UPRISING_DAYS: u32 = 3;
 pub const RISING_SHARE: f32 = 0.2;
 /// Below this share of adults a rising melts away.
 const FIZZLE_SHARE: f32 = 0.1;
-/// How aggrieved someone must be before they take to the square with no particular statute to blame.
-const MIN_GRIEVANCE: f32 = 0.25;
 /// A view of a statute below minus this is something held against the government.
 pub const GRUDGE: f32 = 0.35;
-/// What an afternoon away from work costs someone with a comfortable sum put by; more for someone with nothing.
-const LOST_PAY: f32 = 0.1;
-/// How much less there is to say each further time one goes out in a day.
-const SAID_ALREADY: f32 = 0.25;
-/// And each further day running that one has stood there.
-const WEARY: f32 = 0.02;
 /// What an unarmed townsperson brings to a confrontation, beside an enforcer's `enforce::force_of`.
 const CROWD_FORCE: f32 = 0.2;
+/// What is left each day at home of the sense that standing out came to nothing (about a fortnight to halve).
+const VAIN_FADE: f32 = 0.95;
 /// Statutes the rebels strike if they win, at most.
 const MAX_STRUCK: usize = 6;
 /// What the day of a rising and the weeks after cost someone who cares wholly for safety or for continuity.
@@ -52,10 +50,7 @@ const HAZARD: f32 = 0.2;
 /// How far they have fallen below the life they were used to (`life::Mind::base`).
 fn fallen(per: &Person) -> f32 { if per.mind.seen { (per.mind.base - per.wellbeing.total).max(0.0) } else { 0.0 } }
 
-pub fn grievance(w: &World, p: PersonId) -> f32 {
-    let Some(per) = w.persons.get(p.ix()) else { return 0.0 };
-    ((0.5 - per.trust) * 1.6).clamp(0.0, 0.8) + (fallen(per) * 2.0).clamp(0.0, 0.6)
-}
+pub fn grievance(w: &World, p: PersonId) -> f32 { decide::grievance(w, p) }
 
 /// A person's view of a statute in force, as far as it can be held against the government: their opinion (`life`),
 /// or failing one the plain record of what it has taken from or given them.
@@ -100,6 +95,26 @@ fn crowd_share(w: &World) -> f32 {
     (w.gov.unrest.out_now as f32 / adults).max(0.7 * w.gov.unrest.share_yesterday).min(1.0)
 }
 
+/// The terms of `wants_to_protest` for a person with no outing yet today, against a crowd of `crowd`, given their
+/// grudges (`grudges`). Reads nothing it would change.
+pub fn weigh(w: &World, p: PersonId, crowd: f32, held: &[(StatuteId, f32)]) -> decide::Protest {
+    decide::protest_weighing(w, p, decide::grievance(w, p), held.first().copied(), stake_in_change(w, p, held), crowd, 0)
+}
+
+/// The share of adults a crowd settles at, from the town's numbers as they stand and without stepping it: each adult
+/// asked once, as on a working day, against the crowd so far (`weigh`). From an empty square (the crowd that
+/// gathers of itself: those who need no company first, then those they embolden) and from a full one (whether a
+/// crowd once out would stay out). Upper bounds: in the day some are at work late, or eat first, or the law stops them.
+pub fn expected_crowd(w: &World) -> (f32, f32) {
+    let adults: Vec<PersonId> = w.present_adults().into_iter().filter(|p| w.person(*p).jailed_until.is_none()).collect();
+    if adults.is_empty() { return (0.0, 0.0); }
+    let held: Vec<Vec<(StatuteId, f32)>> = adults.iter().map(|p| grudges(w, *p)).collect();
+    let n = adults.len() as f32;
+    let share_at = |s: f32| adults.iter().zip(&held).filter(|(p, h)| weigh(w, **p, s, h).goes()).count() as f32 / n;
+    let settle = |mut s: f32| { for _ in 0..60 { let next = share_at(s); if (next - s).abs() < 0.5 / n { return next; } s = next; } s };
+    (settle(0.0), settle(1.0))
+}
+
 pub fn wants_to_protest(w: &mut World, p: PersonId) -> bool {
     let Some(per) = w.persons.get(p.ix()) else { return false };
     if !per.present || per.jailed_until.is_some() || !w.is_adult(p) { return false; }
@@ -109,18 +124,7 @@ pub fn wants_to_protest(w: &mut World, p: PersonId) -> bool {
     }
     if per.civic.rebelling && w.gov.unrest.uprising.is_some() { return true; }
     let m = mood(w, p);
-    // Someone with no statute to blame and no deep quarrel with the government stays home, however large the crowd;
-    // so does someone with more to lose by a change of rules than to gain.
-    if m.cause.is_none() && m.grievance < MIN_GRIEVANCE { return false; }
-    if m.stake < 0.0 { return false; }
-    let per = w.person(p);
-    // It takes less nerve to join a crowd than to start one, and conformists take heart from a crowd soonest.
-    let safety = (crowd_share(w) * (1.2 + 2.4 * per.prefs[Pref::Conformity])).min(0.9);
-    let nerve_needed = (0.9 - 0.7 * per.prefs[Pref::Risk]) * (1.0 - safety);
-    // An afternoon in the square is an afternoon's pay forgone for anyone with work today.
-    let pay = if !per.jobs.is_empty() && !w.is_rest_day() { LOST_PAY * decide::dearness(w, p) } else { 0.0 };
-    let said = SAID_ALREADY * m.stints as f32 + WEARY * per.civic.days_out.min(14) as f32;
-    let goes = m.grievance + 0.3 * m.cause_weight > nerve_needed + pay + said;
+    let goes = decide::protest_weighing(w, p, m.grievance, m.cause.map(|s| (s, m.cause_weight)), m.stake, crowd_share(w), m.stints).goes();
     if goes {
         let first = m.stints == 0;
         let e = mood_mut(w, p);
@@ -183,12 +187,14 @@ fn tally(w: &mut World) -> Vec<PersonId> {
             let c = &mut w.person_mut(*p).civic;
             outs.push(*p);
             c.days_out += 1;
+            c.vain += 1.0;
             c.cause = c.cause.or(held);
             if let Some(s) = c.cause { match causes.iter_mut().find(|(x, _)| *x == s) { Some(e) => e.1 += 1.0 / n, None => causes.push((s, 1.0 / n)) } }
         } else {
             let c = &mut w.person_mut(*p).civic;
             c.days_out = 0;
             c.cause = None;
+            c.vain *= VAIN_FADE;
         }
     }
     causes.retain(|(s, _)| w.statute(*s).is_some_and(|x| x.is_active()));
@@ -258,16 +264,20 @@ fn strengths(w: &World, crowd: &[PersonId], programme: &[StatuteId]) -> (f32, f3
 /// What going through with it would be worth to one of the crowd: what striking the statutes the crowd holds
 /// against the government would do for them (as they have lived them), and, as far as they hold the government to
 /// blame, a way back to the life they were used to.
-fn gain_from_rising(w: &World, p: PersonId, programme: &[StatuteId]) -> f32 {
+fn gain_from_rising(w: &World, p: PersonId, programme: &[StatuteId]) -> f32 { let (a, b) = gain_terms(w, p, programme); a + b }
+/// The two parts of `gain_from_rising`: the statutes struck, and a way back to the life they were used to.
+fn gain_terms(w: &World, p: PersonId, programme: &[StatuteId]) -> (f32, f32) {
     let lived: f32 = programme.iter().filter_map(|s| w.statute(*s)).filter_map(|s| held_view(w, p, s)).filter(|v| *v < 0.0).map(|v| decide::felt_change(-v)).sum();
     let per = w.person(p);
-    lived + 0.5 * fallen(per) * (1.0 - per.trust)
+    (lived, 0.5 * fallen(per) * (1.0 - per.trust))
 }
 
 /// What it would cost them: the danger of the day itself - slight if the crowd is overwhelming or nobody will stand
 /// against it, grave if the watch is likely to win - the upheaval, as far as they care for safety and for things
 /// staying as they are, and the hazard of whatever government comes next, as far as they find this one rightful.
-fn cost_of_rising(w: &World, p: PersonId, for_change: f32, for_regime: f32) -> f32 {
+fn cost_of_rising(w: &World, p: PersonId, for_change: f32, for_regime: f32) -> f32 { let (a, b, c) = cost_terms(w, p, for_change, for_regime); a + b + c }
+/// The three parts of `cost_of_rising`: the danger of the day, the upheaval, the hazard of what comes next.
+fn cost_terms(w: &World, p: PersonId, for_change: f32, for_regime: f32) -> (f32, f32, f32) {
     let per = w.person(p);
     let wary = 1.7 - 1.3 * per.prefs[Pref::Risk];
     let danger = if for_regime <= 0.0 { 0.0 } else {
@@ -275,7 +285,21 @@ fn cost_of_rising(w: &World, p: PersonId, for_change: f32, for_regime: f32) -> f
         let killed_losing = (0.05 * for_regime / for_change.max(0.1)).clamp(0.02, 0.3);
         (p_win * 0.02 + (1.0 - p_win) * killed_losing) * (1.0 + per.wellbeing.total.max(-1.0)) * wary
     };
-    danger + UPHEAVAL * (per.prefs[Pref::Security] + per.prefs[Pref::Continuity]) + HAZARD * per.trust * wary
+    (danger, UPHEAVAL * (per.prefs[Pref::Security] + per.prefs[Pref::Continuity]), HAZARD * per.trust * wary)
+}
+
+/// Were those out today asked to go further (as `consider` asks them, on the footing that all of them would): for
+/// each, the statutes the crowd would strike, what striking them and a way back to the life they were used to
+/// would be worth to them, and the danger, upheaval and hazard it would cost them. Reads nothing it would change.
+pub fn rising_terms(w: &World, crowd: &[PersonId]) -> (Vec<StatuteId>, Vec<[f32; 5]>) {
+    let programme = opposed_statutes(w, crowd);
+    let (for_change, for_regime) = strengths(w, crowd, &programme);
+    let terms = crowd.iter().map(|p| {
+        let (g1, g2) = gain_terms(w, *p, &programme);
+        let (c1, c2, c3) = cost_terms(w, *p, for_change, for_regime);
+        [g1, g2, c1, c2, c3]
+    }).collect();
+    (programme, terms)
 }
 
 /// The square has been full for days. Each of those in it asks whether to go further; if enough would, it rises.

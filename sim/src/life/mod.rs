@@ -168,6 +168,9 @@ pub struct Lived {
     /// Things it stopped them doing or made them do, in days of income (fades).
     pub hit: f32,
     pub known: bool,
+    /// It was in force before their first night here: they have known no life without it to set the life since
+    /// against.
+    pub before: bool,
 }
 
 /// Per-person planner state and the history wellbeing and trust are judged against. Extend freely.
@@ -185,6 +188,8 @@ pub struct Mind {
     pub seen: bool,
     /// Their usual wellbeing: a slow average, what "how they used to fare" means.
     pub base: f32,
+    /// Nights whose wellbeing has gone into `base` (counted up to the month it averages over).
+    pub nights: u16,
     /// How unsettled their own circumstances have lately been (fades).
     pub upheaval: f32,
     pub lived: Vec<Lived>,

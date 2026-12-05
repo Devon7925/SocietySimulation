@@ -672,3 +672,75 @@ mod tests {
         assert!((perceive(&mut w, t.tenant, 0.2) - 0.12).abs() < 1e-6);
     }
 }
+
+// ------------------------------------------------------------ protest
+
+/// What an afternoon in the square costs someone with work today, with a comfortable sum put by (more with less).
+const LOST_PAY: f32 = 0.1;
+/// What an afternoon of their own costs anyone, besides pay: the hours are not spent at home, with their own, on
+/// their own affairs; more for those who prize their free time.
+const OWN_TIME: f32 = 0.1;
+/// How much less there is to say each further time one goes out in a day.
+const SAID_ALREADY: f32 = 0.25;
+/// And each further day running that one has stood there.
+const WEARY: f32 = 0.02;
+/// Days in the square that came to nothing after which someone has half the heart for it they had.
+const VAIN_DAYS: f32 = 5.0;
+/// The part of what draws someone to the square that is what their being there adds to what the crowd can get
+/// done (the rest is saying it, and standing with others): one more adds less the more are out already.
+const INSTRUMENTAL: f32 = 0.5;
+
+/// One person's going to the square, term by term. What draws them: their quarrel with the government (distrust:
+/// what they have come to hold against it - a life gone worse under it, punishment under rules they reject,
+/// promises not kept) and their worst grudge against a statute, as far as they still believe standing there gets
+/// anywhere (days that came to nothing wear it down), and as far as their being there adds anything (in a crowd
+/// most of the town has joined, one more adds little but their voice). What holds them back: nerve against the
+/// crowd already out, pay forgone, the afternoon itself, having said it already.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Protest {
+    pub distrust: f32,
+    pub cause: Option<StatuteId>,
+    pub cause_weight: f32,
+    pub stake: f32,
+    /// Their heart for it, 0..=1: how far they still think it worth standing out.
+    pub heart: f32,
+    /// What their being there adds, 0..=1: all of it in an empty square, their voice alone in a full one.
+    pub adds: f32,
+    pub nerve: f32,
+    pub pay: f32,
+    pub time: f32,
+    pub said: f32,
+}
+/// How aggrieved someone must be before they take to the square with no particular statute to blame.
+pub const MIN_GRIEVANCE: f32 = 0.25;
+impl Protest {
+    /// Someone with no statute to blame and no deep quarrel with the government stays home, however large the
+    /// crowd; so does someone with more to lose by a change of rules than to gain.
+    pub fn barred(&self) -> bool { (self.cause.is_none() && self.distrust < MIN_GRIEVANCE) || self.stake < 0.0 }
+    pub fn draw(&self) -> f32 { self.heart * self.adds * (self.distrust + 0.3 * self.cause_weight) }
+    pub fn hold(&self) -> f32 { self.nerve + self.pay + self.time + self.said }
+    pub fn goes(&self) -> bool { !self.barred() && self.draw() > self.hold() }
+}
+
+/// A person's quarrel with the government as such: how far they have lost trust in it. (Trust already answers to
+/// how they fare against the life they were used to, so that fall is not counted twice.)
+pub fn grievance(w: &World, pid: PersonId) -> f32 {
+    w.persons.get(pid.ix()).map(|per| ((0.5 - per.trust) * 1.6).clamp(0.0, 0.8)).unwrap_or(0.0)
+}
+
+/// The terms on which `pid` would go to the square now: with their quarrel (`grievance`), their worst grudge and
+/// stake in change (from `gov`), against a crowd of `crowd` (share of adults) with `stints` outings today.
+pub fn protest_weighing(w: &World, pid: PersonId, distrust: f32, cause: Option<(StatuteId, f32)>, stake: f32, crowd: f32, stints: u8) -> Protest {
+    let per = w.person(pid);
+    // It takes less nerve to join a crowd than to start one, and conformists take heart from a crowd soonest.
+    let safety = (crowd * (1.2 + 2.4 * per.prefs[Pref::Conformity])).min(0.9);
+    let nerve = (0.9 - 0.7 * per.prefs[Pref::Risk]) * (1.0 - safety);
+    // An afternoon in the square is an afternoon's pay forgone for anyone with work today, and the afternoon itself.
+    let pay = if !per.jobs.is_empty() && !w.is_rest_day() { LOST_PAY * dearness(w, pid) } else { 0.0 };
+    let time = OWN_TIME * (0.5 + per.prefs[Pref::Leisure]);
+    let said = SAID_ALREADY * stints as f32 + WEARY * per.civic.days_out.min(14) as f32;
+    let heart = 1.0 / (1.0 + per.civic.vain.max(0.0) / VAIN_DAYS);
+    let adds = 1.0 - INSTRUMENTAL * crowd.clamp(0.0, 1.0);
+    let (cause, cause_weight) = cause.map(|(s, x)| (Some(s), x)).unwrap_or((None, 0.0));
+    Protest { distrust, cause, cause_weight, stake, heart, adds, nerve, pay, time, said }
+}

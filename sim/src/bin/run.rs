@@ -228,6 +228,10 @@ fn soak(args: &[String]) {
     if args.get(3).is_some_and(|a| a == "council") { self_government(&mut w); }
     let coin = w.coin();
     println!("{}: seed {seed}, {} people in {} households, {} firms; coin {coin:.1}", w.town_name, w.present().len(), w.households.len(), w.firms.len());
+    let (from_empty, from_full) = society::gov::politics::expected_crowd(&w);
+    println!("unrest expected from the founding: a crowd of {:.1}% of adults gathers of itself, {:.1}% once the square is full", from_empty * 100.0, from_full * 100.0);
+    let mut unrest_base: Vec<Option<[f32; N_PARTS]>> = Vec::new();
+    let mut trust_was: Vec<Option<f32>> = Vec::new();
     let (mut worst, mut slowest) = (0.0f64, 0.0f64);
     let started = Instant::now();
     for day in 1..=days {
@@ -256,6 +260,8 @@ fn soak(args: &[String]) {
         // acquitted, cases waiting.
         let e = &w.enforce.yesterday;
         println!("         chain: offences {}, noticed {}, reported {}, stopped {}, ignored {}, bought off {}, acquitted {}, punished {}, adjourned {}, losses found {}, unsolved {}, pending {}, docket {}, enforcers {}, clerks {}", e.offences, e.noticed, e.reports, e.stopped, e.ignored, e.bribes, e.acquitted, e.punished, e.adjourned, e.discovered, e.unsolved, w.enforce.pending.len(), w.enforce.docket.len(), s.enforcers, society::enforce::clerks_of(&w, w.polity.town).len());
+        unrest_line(&w, &mut unrest_base);
+        trust_line(&w, &mut trust_was);
     }
     println!("{days} days in {:.1} s (slowest day {slowest:.0} ms); coin {coin:.1} -> {:.1}, {:+.1} through the gates; worst unaccounted {worst:.6}", started.elapsed().as_secs_f64(), w.coin(), w.flows.net());
     // Each statute anyone has broken: how often, how often reported, let pass, punished, and how far flouted.
@@ -277,6 +283,103 @@ fn soak(args: &[String]) {
     causes.sort_by(|a, b| b.1.cmp(&a.1));
     println!("born {born}; died {} ({})", causes.iter().map(|x| x.1).sum::<usize>(), causes.iter().map(|(c, n)| format!("{c} {n}")).collect::<Vec<_>>().join(", "));
     for c in w.chronicle.iter().filter(|c| c.kind != "people") { println!("  day {:>3} [{}] {}", c.slot / SLOTS_PER_DAY + 1, c.kind, c.text); }
+}
+
+/// The day's protest by cause (read the next morning: those out are those the night's tally counted, `days_out`): who was out and what drew them (`gov::politics::weigh`, term by term), against what
+/// holds them back; the crowd the town's numbers would settle at (`expected_crowd`); and how far those out have
+/// fallen below the life they were used to, part by part of wellbeing (each part against its own month's average,
+/// kept here by the same rule as `life::Mind::base`, so the parts sum to the whole).
+fn unrest_line(w: &World, base: &mut Vec<Option<[f32; N_PARTS]>>) {
+    use society::gov::politics::{grudges_weighed, weigh, expected_crowd};
+    if base.len() < w.persons.len() { base.resize(w.persons.len(), None); }
+    let adults = w.present_adults();
+    let crowd = w.gov.unrest.share_yesterday;
+    let (mut out, mut sums, mut rest) = (0u32, [0.0f32; 9], [0.0f32; 9]);
+    let mut fell_by = [0.0f32; N_PARTS];
+    let mut hungry_home = 0u32;
+    let (mut barred, mut alone, mut rested, mut hungry_out, mut jobless_out, mut convicted_out) = (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
+    let mut causes: Vec<(Option<StatuteId>, u32)> = Vec::new();
+    for p in &adults {
+        let per = w.person(*p);
+        let held = grudges_weighed(w, *p);
+        let k = weigh(w, *p, crowd, &held);
+        let terms = [k.distrust, k.time, 0.3 * k.cause_weight, k.nerve, k.pay, k.said, per.trust, (per.mind.base - per.wellbeing.total), k.heart];
+        if k.barred() { barred += 1; }
+        if weigh(w, *p, 0.0, &held).goes() { alone += 1; }
+        if per.civic.days_out > 0 {
+            out += 1;
+            for i in 0..9 { sums[i] += terms[i]; }
+            let cause = per.civic.cause;
+            match causes.iter_mut().find(|(c, _)| *c == cause) { Some(x) => x.1 += 1, None => causes.push((cause, 1)) }
+            if let Some(b) = base[p.ix()] {
+                let wt: f32 = (0..N_PARTS).map(|i| per.prefs.0[i].max(0.0)).sum::<f32>().max(1e-6);
+                for i in 0..N_PARTS { fell_by[i] += per.prefs.0[i].max(0.0) * (b[i] - per.wellbeing.parts[i]) / wt; }
+            }
+            if life::want_now(w, *p, Want::Sustenance) < HUNGRY { hungry_out += 1; }
+            if per.jobs.is_empty() { jobless_out += 1; }
+            if per.convictions > 0 { convicted_out += 1; }
+        } else {
+            rested += 1;
+            for i in 0..9 { rest[i] += terms[i]; }
+            if life::want_now(w, *p, Want::Sustenance) < HUNGRY { hungry_home += 1; }
+        }
+    }
+    // Each part's month average, by `life`'s rule (a newcomer's first night is their start).
+    for per in w.persons.iter().filter(|x| x.present && x.mind.seen) {
+        let b = base[per.id.ix()].get_or_insert(per.wellbeing.parts);
+        let rate = (1.0 / per.mind.nights.max(1) as f32).max(1.0 / 28.0);
+        for i in 0..N_PARTS { b[i] += (per.wellbeing.parts[i] - b[i]) * rate; }
+    }
+    let n = adults.len().max(1) as f32;
+    let (o, r) = (out.max(1) as f32, rested.max(1) as f32);
+    let (from_empty, from_full) = expected_crowd(w);
+    causes.sort_by(|a, b| b.1.cmp(&a.1));
+    let named: Vec<String> = causes.iter().take(4).map(|(c, k)| format!("{} {k}", c.and_then(|s| w.statute(s)).map(|s| format!("{:?}", s.title.chars().take(28).collect::<String>())).unwrap_or_else(|| "no statute".into()))).collect();
+    println!("         unrest: out {out} ({:.1}% of adults), against {}; settles at {:.1}% from empty, {:.1}% from full; barred {:.1}%, would start alone {:.1}%", 100.0 * out as f32 / n, named.join(", "), 100.0 * from_empty, 100.0 * from_full, 100.0 * barred as f32 / n, 100.0 * alone as f32 / n);
+    println!("           out vs home: distrust {:.2}/{:.2}, grudge {:.2}/{:.2} | nerve {:.2}/{:.2}, pay {:.2}/{:.2}, time {:.2}/{:.2}, said {:.2}/{:.2} | trust {:.2}/{:.2}, below usual {:.3}/{:.3}, heart {:.2}/{:.2}; of those out: hungry {hungry_out} (at home {:.0}%), no work {jobless_out}, ever convicted {convicted_out}",
+        sums[0] / o, rest[0] / r, sums[2] / o, rest[2] / r, sums[3] / o, rest[3] / r, sums[4] / o, rest[4] / r, sums[1] / o, rest[1] / r, sums[5] / o, rest[5] / r, sums[6] / o, rest[6] / r, sums[7] / o, rest[7] / r, sums[8] / o, rest[8] / r, 100.0 * hungry_home as f32 / r);
+    let parts: Vec<String> = (0..N_PARTS).map(|i| format!("{} {:+.3}", ALL_PREFS[i].name(), fell_by[i] / o)).collect();
+    println!("           fallen by part (those out): {}", parts.join(", "));
+    // Were those out asked to go further: what it would be worth to them and cost them (`gov::politics::rising_terms`).
+    let crowd: Vec<PersonId> = adults.iter().copied().filter(|p| w.person(*p).civic.days_out > 0).collect();
+    if !crowd.is_empty() {
+        let (programme, terms) = society::gov::politics::rising_terms(w, &crowd);
+        let m = |k: usize| terms.iter().map(|t| t[k]).sum::<f32>() / terms.len() as f32;
+        let ready = terms.iter().filter(|t| t[0] + t[1] > t[2] + t[3] + t[4]).count();
+        println!("           rising: {} statutes to strike; gain from striking {:.3}, from a way back {:.3} | danger {:.3}, upheaval {:.3}, hazard {:.3}; ready {ready} ({:.1}% of adults; {:.0}% needed, after {} days at {:.0}%)",
+            programme.len(), m(0), m(1), m(2), m(3), m(4), 100.0 * ready as f32 / n, 100.0 * society::gov::politics::RISING_SHARE, society::gov::politics::UPRISING_DAYS, 100.0 * society::gov::politics::UPRISING_SHARE);
+    }
+}
+
+/// Where the day's change in trust came from (adults here both nights): the drift toward how they fare (the target
+/// `life` sets nightly from how they fare against their usual and how well they fare at all, approached an eighth a
+/// night; read against tonight's numbers, so approximate), and the rest - punishment, payments promised and not
+/// made, public pay owed, a part in a change of law that came about (`life::efficacy`), a rising.
+fn trust_line(w: &World, was: &mut Vec<Option<f32>>) {
+    if was.len() < w.persons.len() { was.resize(w.persons.len(), None); }
+    let (mut n, mut change, mut drift, mut faring, mut level) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let mut fell = 0u32;
+    let (mut owed_n, mut owed_rest) = (0.0f32, 0.0f32);
+    for p in w.present_adults() {
+        let per = w.person(p);
+        if let Some(t0) = was[p.ix()] {
+            let f = per.wellbeing.total - per.mind.base;
+            let target = (0.5 + 2.5 * f + 0.3 * per.wellbeing.total).clamp(0.0, 1.0);
+            n += 1.0;
+            change += per.trust - t0;
+            drift += 0.08 * (target - t0);
+            faring += 0.08 * 2.5 * f;
+            level += 0.08 * (0.5 + 0.3 * per.wellbeing.total - t0);
+            if per.trust < t0 - 0.001 { fell += 1; }
+            // Those used to a stipend (whom a payment not made costs trust).
+            if per.mind.transfer_base > 0.2 { owed_n += 1.0; owed_rest += per.trust - t0 - 0.08 * (target - t0); }
+        }
+    }
+    for per in w.persons.iter() { if per.present { was[per.id.ix()] = Some(per.trust); } }
+    if n == 0.0 { return; }
+    println!("           trust: change {:+.4} a night, toward how they fare {:+.4} (fall below their usual {:+.4}, the level they fare at and where trust stands {:+.4}), the rest (punishment, promises not kept, pay owed, causes won) {:+.4}, of it among the {:.0}% used to a stipend {:+.4}; {:.0}% saw it fall",
+        change / n, drift / n, faring / n, level / n, (change - drift) / n, 100.0 * owed_n / n, owed_rest / n, 100.0 * fell as f32 / n);
+
 }
 
 /// Hungry: sustenance below this.
@@ -719,6 +822,9 @@ fn budget(args: &[String]) {
     let w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
     println!("{}: seed {seed}", w.town_name);
     print!("{}", society::budget::reckon(&w));
+    // And the crowd its people would make in the square as founded (`gov::politics::expected_crowd`).
+    let (from_empty, from_full) = society::gov::politics::expected_crowd(&w);
+    println!("unrest: a crowd of {:.1}% of adults gathers of itself; {:.1}% would stay once the square is full", 100.0 * from_empty, 100.0 * from_full);
     if std::env::var("BUDGET_DEBUG").is_ok() {
         let plan = society::codex::gen::planner::plan(&w.codex);
         let c = &w.codex;
