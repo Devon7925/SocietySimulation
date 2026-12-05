@@ -102,8 +102,9 @@ fn post_hours(w: &mut World, payer: Owner, place: PlaceId, parcel: ParcelId, bui
     let mut purse = w.purse(payer);
     while left > 0.05 && out.len() < CREW {
         // (The last of a site's hours is still a stint worth walking to: an hour at least, paid as such - a
-        // quarter-hour's pay is no one's errand, and the site would stand a few minutes short of done for ever.)
-        let h = left.min(per).max(MIN_STINT.min(per));
+        // quarter-hour's pay is no one's errand, and the site would stand a few minutes short of done for ever. Not
+        // so a repair, which is let by the wear it makes good, a little at a time.)
+        let h = if building.is_none() { left.min(per).max(MIN_STINT.min(per)) } else { left.min(per) };
         let pay = h * wage;
         if purse < pay { break; }
         purse -= pay;
