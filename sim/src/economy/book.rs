@@ -78,6 +78,14 @@ pub struct SkillBook {
     pub cost: f32,
     pub hands: u16,
     pub stations: u16,
+    /// What one more hand would add a day over the year (the season's yield taken at its year's mean): what a
+    /// seasonal line weighs growing by, since ground taken now is worked through the next harvest, not only today.
+    pub mrp_year: f32,
+}
+
+impl SkillBook {
+    /// What one more hand would add a day, reckoned over the year (this morning's reckoning where none is kept).
+    pub fn year_worth(&self) -> f32 { if self.mrp_year != 0.0 { self.mrp_year } else { self.mrp } }
 }
 
 /// The state of one line's work today.

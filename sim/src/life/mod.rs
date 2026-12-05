@@ -205,6 +205,8 @@ pub struct Mind {
     pub blocked: Vec<PracticeId>,
     /// A gig they have taken, and the slot it begins: it binds them like a stint.
     pub gig: Option<(GigId, u32)>,
+    /// The part of a helping the meal now begun was (0: a whole one), credited when it ends (`plan::LEAST_HELPING`).
+    pub portion: f32,
 
     // ---- the day as lived, for wellbeing
     /// Want levels summed over the slots since the morning, and the slots summed.

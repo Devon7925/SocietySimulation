@@ -498,7 +498,7 @@ fn hire(w: &mut World, firm: FirmId) {
         // The wage: raised while a place stands empty; lowered when hands come readily; the trial either side.
         let f = &mut w.firms[firm.ix()];
         let sb = f.ext.skill(s);
-        (sb.mrp, sb.cost, sb.hands, sb.stations) = (next, mlc, hands, stations);
+        (sb.mrp, sb.cost, sb.hands, sb.stations, sb.mrp_year) = (next, mlc, hands, stations, mean_next);
         if sb.base <= 0.0 { sb.base = wage; }
         // Read yesterday's trial.
         let salt = firm.0.wrapping_mul(13).wrapping_add(s.0 as u32);
@@ -797,7 +797,14 @@ pub fn post_firm_gigs(w: &mut World, firm: FirmId) {
             let Some(sb) = f.ext.skills.iter().find(|x| x.skill == s) else { continue };
             let (from, slots) = work_slots(w);
             let pay = f.wage_of(s).unwrap_or(w.codex.base_wage) * slots as f32 / SLOTS_PER_HOUR as f32 * 1.3;
-            if sb.mrp < pay * (1.0 + crate::law::payroll_tax_rate(w, firm, s).max(0.0)) { continue; }
+            // What the day's hand adds: a whole day's making (not the average day of a hand on the week's terms),
+            // all of it sold at the asking - the shelf is short, so it goes to custom that would be turned away.
+            let (all, _) = batch_hours(r);
+            let made = slots as f32 / SLOTS_PER_HOUR as f32 * yield_per_batch(w, r, season_now(w, r)) / all.max(1e-3) * efficiency(w, s, 0.67);
+            let mat = materials_per_batch(w, f, r) / yield_per_batch(w, r, season_now(w, r)).max(1e-6);
+            let sells = f.price_of(g).unwrap_or(b.base).max(0.0) * (1.0 - crate::law::sale_tax_rate(w, firm, g).clamp(0.0, 0.95));
+            let adds = (made * (sells - mat)).max(sb.mrp);
+            if adds < pay * (1.0 + crate::law::payroll_tax_rate(w, firm, s).max(0.0)) { continue; }
             let n = (l.stations.min(sb.hands.max(1)) as usize).min(3);
             if f.cash < 3.0 * pay * n as f32 { continue; }
             let place = w.buildings[l.site.ix()].place;
