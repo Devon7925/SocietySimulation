@@ -3,10 +3,10 @@
 //! Nobody is a rebel by nature. A person goes to the square when they hold something against the government - a
 //! statute they have found bad to live under, or a government they have lost trust in (for a life gone worse under
 //! it, punishment under rules they reject, promises not kept) - and it is worth an afternoon to them to say so: it
-//! takes nerve, less of it the more people are already out; it costs the afternoon, and for anyone with work to go
-//! to their pay, which weighs heaviest on those with least put by; and days in the square that come to nothing wear
-//! down the heart for it, which comes back only slowly at home, or at once when a change they stood out for comes
-//! about. The weighing is `decide::protest_weighing`; this module gathers what goes into it.
+//! takes nerve, less of it the more people are already out (though one more adds less to a crowd the bigger it is);
+//! it costs the afternoon, and for anyone with work to go to their pay, which weighs heaviest on those with least
+//! put by; and days in the square that come to nothing wear down the heart for it, which comes back only slowly at
+//! home, or at once when a change they stood out for comes about. The weighing is `decide::protest_weighing`; this module gathers what goes into it.
 //!
 //! Going further is a different decision. When a large part of the town has been out for days, each of them weighs
 //! it: what they would gain if the statutes the crowd holds against the government were struck, against the danger

@@ -231,6 +231,7 @@ fn soak(args: &[String]) {
     let (from_empty, from_full) = society::gov::politics::expected_crowd(&w);
     println!("unrest expected from the founding: a crowd of {:.1}% of adults gathers of itself, {:.1}% once the square is full", from_empty * 100.0, from_full * 100.0);
     let mut unrest_base: Vec<Option<[f32; N_PARTS]>> = Vec::new();
+    let mut trust_was: Vec<Option<f32>> = Vec::new();
     let (mut worst, mut slowest) = (0.0f64, 0.0f64);
     let started = Instant::now();
     for day in 1..=days {
@@ -260,6 +261,7 @@ fn soak(args: &[String]) {
         let e = &w.enforce.yesterday;
         println!("         chain: offences {}, noticed {}, reported {}, stopped {}, ignored {}, bought off {}, acquitted {}, punished {}, adjourned {}, losses found {}, unsolved {}, pending {}, docket {}, enforcers {}, clerks {}", e.offences, e.noticed, e.reports, e.stopped, e.ignored, e.bribes, e.acquitted, e.punished, e.adjourned, e.discovered, e.unsolved, w.enforce.pending.len(), w.enforce.docket.len(), s.enforcers, society::enforce::clerks_of(&w, w.polity.town).len());
         unrest_line(&w, &mut unrest_base);
+        trust_line(&w, &mut trust_was);
     }
     println!("{days} days in {:.1} s (slowest day {slowest:.0} ms); coin {coin:.1} -> {:.1}, {:+.1} through the gates; worst unaccounted {worst:.6}", started.elapsed().as_secs_f64(), w.coin(), w.flows.net());
     // Each statute anyone has broken: how often, how often reported, let pass, punished, and how far flouted.
@@ -347,6 +349,37 @@ fn unrest_line(w: &World, base: &mut Vec<Option<[f32; N_PARTS]>>) {
         println!("           rising: {} statutes to strike; gain from striking {:.3}, from a way back {:.3} | danger {:.3}, upheaval {:.3}, hazard {:.3}; ready {ready} ({:.1}% of adults; {:.0}% needed, after {} days at {:.0}%)",
             programme.len(), m(0), m(1), m(2), m(3), m(4), 100.0 * ready as f32 / n, 100.0 * society::gov::politics::RISING_SHARE, society::gov::politics::UPRISING_DAYS, 100.0 * society::gov::politics::UPRISING_SHARE);
     }
+}
+
+/// Where the day's change in trust came from (adults here both nights): the drift toward how they fare (the target
+/// `life` sets nightly from how they fare against their usual and how well they fare at all, approached an eighth a
+/// night; read against tonight's numbers, so approximate), and the rest - punishment, payments promised and not
+/// made, public pay owed, a part in a change of law that came about (`life::efficacy`), a rising.
+fn trust_line(w: &World, was: &mut Vec<Option<f32>>) {
+    if was.len() < w.persons.len() { was.resize(w.persons.len(), None); }
+    let (mut n, mut change, mut drift, mut faring, mut level) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let mut fell = 0u32;
+    let (mut owed_n, mut owed_rest) = (0.0f32, 0.0f32);
+    for p in w.present_adults() {
+        let per = w.person(p);
+        if let Some(t0) = was[p.ix()] {
+            let f = per.wellbeing.total - per.mind.base;
+            let target = (0.5 + 2.5 * f + 0.3 * per.wellbeing.total).clamp(0.0, 1.0);
+            n += 1.0;
+            change += per.trust - t0;
+            drift += 0.08 * (target - t0);
+            faring += 0.08 * 2.5 * f;
+            level += 0.08 * (0.5 + 0.3 * per.wellbeing.total - t0);
+            if per.trust < t0 - 0.001 { fell += 1; }
+            // Those used to a stipend (whom a payment not made costs trust).
+            if per.mind.transfer_base > 0.2 { owed_n += 1.0; owed_rest += per.trust - t0 - 0.08 * (target - t0); }
+        }
+    }
+    for per in w.persons.iter() { if per.present { was[per.id.ix()] = Some(per.trust); } }
+    if n == 0.0 { return; }
+    println!("           trust: change {:+.4} a night, toward how they fare {:+.4} (fall below their usual {:+.4}, the level they fare at and where trust stands {:+.4}), the rest (punishment, promises not kept, pay owed, causes won) {:+.4}, of it among the {:.0}% used to a stipend {:+.4}; {:.0}% saw it fall",
+        change / n, drift / n, faring / n, level / n, (change - drift) / n, 100.0 * owed_n / n, owed_rest / n, 100.0 * fell as f32 / n);
+
 }
 
 /// Hungry: sustenance below this.
