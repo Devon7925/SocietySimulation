@@ -161,39 +161,67 @@ pub fn margin_value(w: &World, f: &Firm, g: GoodId) -> f32 {
         let cap: f32 = f.ext.capacity.iter().filter(|(k, _)| *k == g).map(|(_, c)| *c).sum();
         if b.lost < 0.05 * b.sales.max(0.5) && cap > 0.0 && b.sales < 0.85 * cap { v *= (b.sales / cap).clamp(0.05, 1.0); }
     }
-    if let Some(bid) = super::trade::export_bid(w, g) {
+    if let Some(bid) = bid_for_spare(w, f, g) {
         let days = super::trade::days_to_call(w) as f32;
         v = v.max(bid * (1.0 - w.codex.good(g).perish).powf(days));
     }
     v
 }
 
-/// What a maker of a good whose making has its seasons can sell a day and still have some to sell until the end of
-/// the next lean stretch of its making (`book::carry_stretch`): what it holds and what its hands will make meanwhile
-/// (at the seasons' multipliers, the hands it has and those it is taking on), less what perishes while it waits,
-/// spread over the days to the end of that stretch. None where the making knows no lean stretch, the firm does not
-/// make the good as a line's principal output, or the good keeps too poorly to be carried (more than half of it
-/// lost over the stretch). The store is the maker's own reckoning of what the year will bring, not a guess at
-/// what the price will do: it sells no faster than that, whatever the harvest brings in at once, and no slower.
+/// What the traders bid for a good, where their holds could take what the firm holds beyond its custom: the room
+/// of a call (what is left of it while they are in), shared among the good's sellers. A store that would swamp the
+/// holds is worth no more to the firm than its custom at home will pay; the bid holds only for what can go.
+fn bid_for_spare(w: &World, f: &Firm, g: GoodId) -> Option<f32> {
+    let bid = super::trade::export_bid(w, g)?;
+    let keep = f.ext.good_ref(g).map(|b| (b.sales + b.lost) * cover_days(w, f, g)).unwrap_or(0.0);
+    let room = if super::traders_in(w) { w.econ.hold_out } else { w.codex.outside.capacity * w.stats.population as f32 / 100.0 };
+    let sellers = w.econ.sellers.get(g.ix()).map(|v| v.len()).unwrap_or(1).max(1) as f32;
+    (room / w.codex.good(g).bulk.max(0.01) / sellers >= f.has(g) - keep).then_some(bid)
+}
+
+/// What a maker of a good whose making has its seasons can sell a day, the same every day, and still have some to
+/// sell every day until the end of the next lean stretch of its making (`book::carry_stretch`): the most such a
+/// day's release that what it holds and what its hands will make meanwhile (at the seasons' multipliers, the hands
+/// it has and those it is taking on), less what perishes each night while it waits, covers - the same steady
+/// yield the founding planned its land and lines for (`planner::kept_season`), reckoned from the firm's own store.
+/// What keeps poorly is carried as far as it pays to: the more of it a night takes, the nearer the release stays
+/// to the day's making (a store that would rot is sold, not kept). None where the making knows no lean stretch or
+/// the firm does not make the good as a line's principal output. The store is the maker's own reckoning of what the
+/// year will bring, not a guess at what the price will do. Bounded by the stretch (a year at most) and the halvings.
 pub fn carry_rate(w: &World, f: &Firm, g: GoodId) -> Option<f32> {
     let l = f.lines.iter().find(|l| w.codex.recipe(l.recipe).outputs.first().is_some_and(|o| o.0 == g))?;
     let r = w.codex.recipe(l.recipe);
     if is_service(w, r) { return None; }
-    let (days, msum) = carry_stretch(w, r)?;
+    let (days, _) = carry_stretch(w, r)?;
     if days < 2.0 { return None; }
     let perish = w.codex.good(g).perish.clamp(0.0, 1.0) / (1.0 + 0.3 * w.codex.level(crate::codex::Capability::Storage) as f32);
-    let keep = (1.0 - perish).powf(days * 0.5);
-    if keep < 0.5 { return None; }
     // Its hands in the line's craft, and those it is taking on, as far as its stations in the recipe go.
     let s = r.labour[0].0;
     let stations: f32 = f.lines.iter().filter(|x| x.recipe == l.recipe).map(|x| x.stations as f32).sum();
-    let hands = f.staff.iter().filter(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == f.id && e.skill == s)).count() as f32;
+    let hours: f32 = f.staff.iter().flat_map(|p| w.persons[p.ix()].jobs.iter()).filter(|e| e.firm == f.id && e.skill == s && !e.terms.lapsed(w.day())).map(|e| hours_a_day(&e.terms)).sum();
     let coming = f.wanted.iter().filter(|(k, _)| *k == s).map(|(_, n)| *n as f32).sum::<f32>();
-    let hands = (hands + coming).min(stations.max(1.0));
+    let day = hours_a_day(&standard_terms(w, r, None));
+    let hours = (hours + coming * day).min(stations.max(1.0) * day * 1.5);
     let (all, _) = batch_hours(r);
-    let per_day = ((hands * hours_a_day(&standard_terms(w, r, None)) - r.overhead_hours).max(0.0)) / all * yield_per_batch(w, r, 1.0) * 0.9;
-    let have = f.has(g) * keep + per_day * msum * (1.0 - perish).powf(days * 0.25);
-    Some(have / days)
+    let per_day = ((hours - r.overhead_hours).max(0.0)) / all * yield_per_batch(w, r, 1.0);
+    let today = w.day_of_year();
+    let n = days as u32;
+    let stock = f.has(g);
+    let made = |k: u32| per_day * season_on(w, r, today + k);
+    let total: f32 = stock + (0..n).map(made).sum::<f32>();
+    let feasible = |t: f32| {
+        let mut store = stock;
+        for k in 0..n {
+            store += made(k) - t;
+            if store < -1e-3 { return false; }
+            store *= 1.0 - perish;
+        }
+        true
+    };
+    let (mut lo, mut hi) = (0.0f32, total / days);
+    if feasible(hi) { return Some(hi); }
+    for _ in 0..14 { let mid = 0.5 * (lo + hi); if feasible(mid) { lo = mid; } else { hi = mid; } }
+    Some(lo)
 }
 
 /// What a unit of a good costs the firm, as it reckons to price it: what it pays for it if it buys it to sell
@@ -237,7 +265,7 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
     let cost = reckon_cost(w, &w.firms[firm.ix()], g, carry.is_some());
     let stock = w.firms[firm.ix()].has(g);
     let cover = cover_days(w, &w.firms[firm.ix()], g);
-    let bid = super::trade::export_bid(w, g).unwrap_or(0.0);
+    let bid = bid_for_spare(w, &w.firms[firm.ix()], g).unwrap_or(0.0);
     let order_price = w.firms[firm.ix()].ext.orders.iter().find(|o| o.good == g && o.comply).and_then(|o| o.price);
     let f = &mut w.firms[firm.ix()];
     let b = f.ext.good(g);
@@ -335,7 +363,8 @@ fn mandate_openings(w: &mut World, firm: FirmId, lined: &[SkillId]) {
 /// add to the takings (at the margin, as above) beats what they would cost - their wage, the payroll levy, and
 /// for a firm whose hands are hard to come by, what raising the wage to draw one more would add to the wages of
 /// those it draws anyway (as its trials of the wage have shown). The last hand is let go when for some days they
-/// have not paid half their wage.
+/// have not paid half their wage. Once every station is manned through the day, a later, shorter shift is
+/// offered while a hand on it would pay (see below): work someone who holds a day's engagement may take besides.
 fn hire(w: &mut World, firm: FirmId) {
     let day = w.day();
     let f = &w.firms[firm.ix()];
@@ -384,12 +413,32 @@ fn hire(w: &mut World, firm: FirmId) {
         let seasonal = !service && next > mlc && mean_next < mlc && season > 1.2 * season_mean(w, &r);
         // Nobody is taken on whom the till could not keep, with the rest, for half a week.
         let can_pay = f.cash >= (hands as f32 + 1.0) * wage * h * 3.5;
-        let open = hands < stations && can_pay && (next > mlc || new_firm || (agency && next > 0.0));
+        // Hands on a later shift (below) leave the day's stations to be manned.
+        let lt = later_terms(w, &r, None);
+        let late = f.staff.iter().filter(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == firm && e.skill == s && e.terms.hours() == lt.hours())).count() as u16;
+        let day_hands = hands.saturating_sub(late);
+        let open = day_hands < stations && can_pay && (next > mlc || new_firm || (agency && next > 0.0));
         if open {
-            let n = (stations - hands).min(1 + (stations - hands) / 3);
+            let n = (stations - day_hands).min(1 + (stations - day_hands) / 3);
             wanted.push((s, n));
             let until = if seasonal { Some(season_end(w)) } else { None };
             terms.push((s, standard_terms(w, &r, until)));
+        }
+        // A later shift: every station manned through the day, and a hand for the hours after it (half a day,
+        // which someone who works the day may hold besides) would still add more than they cost - all year, or for
+        // the season that makes it pay. Never more such hands than stations; not for a venue, whose hours are its
+        // custom's.
+        if !open && !service && !agency && day_hands >= stations {
+            let hl = hours_a_day(&lt);
+            let add = hl * per_hour * (v - mat);
+            let add_mean = add / season.max(1e-3) * season_mean(w, &r);
+            let lc = wage * hl * (1.0 + tax) * if coop { 1.0 } else { 1.0 + 1.0 / sb.supply.max(0.5) };
+            let can_pay = f.cash >= (hands as f32 * h + hl) * wage * 3.5;
+            if late < stations && can_pay && add > lc {
+                let until = if add_mean < lc && season > 1.2 * season_mean(w, &r) { Some(season_end(w)) } else { None };
+                wanted.push((s, 1));
+                terms.push((s, later_terms(w, &r, until)));
+            }
         }
         if hands > 0 && !new_firm && last < 0.5 * wage * h && !agency { layoffs.push(s); }
         // The wage: raised while a place stands empty; lowered when hands come readily; the trial either side.
@@ -399,7 +448,7 @@ fn hire(w: &mut World, firm: FirmId) {
         if sb.base <= 0.0 { sb.base = wage; }
         // Read yesterday's trial.
         let salt = firm.0.wrapping_mul(13).wrapping_add(s.0 as u32);
-        if sb.posted > 0.0 && open {
+        if sb.posted > 0.0 && (open || wanted.iter().any(|(k, _)| *k == s)) {
             if trial(day - 1, salt) > 0.0 { sb.a_up += sb.applied_yesterday as f32; sb.w_up += sb.posted; sb.n_up += 1; } else { sb.a_dn += sb.applied_yesterday as f32; sb.w_dn += sb.posted; sb.n_dn += 1; }
         }
         if (day + salt as i32).rem_euclid(14) == 0 {
@@ -413,6 +462,7 @@ fn hire(w: &mut World, firm: FirmId) {
             }
             sb.a_up = 0.0; sb.a_dn = 0.0; sb.w_up = 0.0; sb.w_dn = 0.0; sb.n_up = 0; sb.n_dn = 0;
         }
+        let open = open || wanted.iter().any(|(k, _)| *k == s);
         if open {
             if sb.applied_yesterday == 0 { sb.unfilled = sb.unfilled.saturating_add(1); }
             if sb.unfilled >= 2 && (agency || sb.base * h * 1.03 < next.max(0.0)) { sb.base *= 1.03; }
@@ -509,6 +559,19 @@ fn counter_hours(w: &mut World, firm: FirmId) {
                 if let Terms::Standing { days, slots: n, .. } = *t { if n == slots { *t = Terms::Standing { days, from: late, slots }; } }
             }
         }
+    }
+}
+
+/// The terms of a later shift at a line: the working days of its standard terms, from the end of the standard day
+/// for half its length (all year, or until the end of a season).
+fn later_terms(w: &World, r: &crate::codex::Recipe, until: Option<i32>) -> Terms {
+    let t = standard_terms(w, r, until);
+    let (from, slots) = t.hours();
+    let (from, slots) = (((from as u32 + slots as u32) % SLOTS_PER_DAY) as u8, (slots / 2).max(4));
+    match t {
+        Terms::Seasonal { until_day, days, .. } => Terms::Seasonal { until_day, days, from, slots },
+        Terms::Standing { days, .. } => Terms::Standing { days, from, slots },
+        Terms::Casual { .. } => t,
     }
 }
 

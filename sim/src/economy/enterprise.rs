@@ -438,11 +438,8 @@ fn raise(w: &mut World, firm: FirmId, recipe: RecipeId, taken: &mut Vec<ParcelId
     let cash = w.firms[firm.ix()].cash;
     let keep = sb.cost * (14.0 + 3.5 * sb.hands as f32);
     let g = ground(w, recipe, Owner::Firm(firm), taken, cash < keep);
-    let dbg = std::env::var("DBG_RAISE").is_ok();
-    if dbg && g.is_none() { eprintln!("d{} raise {} {}: no ground (for sale {})", w.day(), w.firms[firm.ix()].name, w.codex.recipe(recipe).name, w.housing.for_sale.len()); }
     let Some((parcel, land, cost, units)) = g else { return };
     let clear = (sb.mrp - sb.cost).max(0.0) * 0.6 * units.min(3) as f32 * (HORIZON - RAISING_DAYS);
-    if dbg { eprintln!("d{} raise {} {}: land {land:.0} cost {cost:.0} units {units} clear {clear:.0} cash {cash:.0} keep {keep:.0}", w.day(), w.firms[firm.ix()].name, w.codex.recipe(recipe).name); }
     if clear < land + cost { return; }
     if cash < land + cost + keep { w.firms[firm.ix()].ext.saving_for = land + cost; return; }
     let Some(p) = w.firms[firm.ix()].manager.or_else(|| w.firms[firm.ix()].staff.first().copied()) else { return };
