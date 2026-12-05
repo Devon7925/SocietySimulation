@@ -185,12 +185,31 @@ pub fn regard(w: &World, a: PersonId, b: PersonId) -> f32 {
 /// what informing pays, in coins; `severity` is what the offender stands to
 /// lose, in coins.
 pub fn report_score(w: &World, witness: PersonId, offender: PersonId, sid: StatuteId, reward: f32, severity: f32) -> f32 {
+    report_score_caring(w, witness, regard(w, witness, offender), sid, reward, severity)
+}
+/// How much anyone cares what happens to a stranger: the floor of `regard`.
+fn stranger_regard(w: &World, a: PersonId) -> f32 { 0.12 * w.person(a).prefs[Pref::Community] }
+/// `report_score` for someone who knows a rule was broken - they were robbed - but not by whom: they can care for
+/// the one who would be punished no more than for any stranger.
+pub fn report_score_unknown(w: &World, witness: PersonId, sid: StatuteId, reward: f32, severity: f32) -> f32 {
+    report_score_caring(w, witness, stranger_regard(w, witness), sid, reward, severity)
+}
+/// As `would_report`, for an offender they do not know (`report_score_unknown`).
+pub fn would_report_unknown(w: &mut World, witness: PersonId, sid: StatuteId, reward: f32, severity: f32) -> bool {
+    report_score_unknown(w, witness, sid, reward, severity) > REPORT_BAR + w.rng.range(-REPORT_WOBBLE, REPORT_WOBBLE)
+}
+/// As `report_propensity`, for an offender they do not know.
+pub fn report_propensity_unknown(w: &World, witness: PersonId, sid: StatuteId, reward: f32, severity: f32) -> f32 {
+    ((report_score_unknown(w, witness, sid, reward, severity) - (REPORT_BAR - REPORT_WOBBLE)) / (2.0 * REPORT_WOBBLE)).clamp(0.0, 1.0)
+}
+/// The one score, given how much the witness cares for whoever would bear the punishment (`care`, 0..=1).
+fn report_score_caring(w: &World, witness: PersonId, care: f32, sid: StatuteId, reward: f32, severity: f32) -> f32 {
     let p = w.person(witness);
     let daily = daily_scale(w, witness);
     let op = opinion(w, witness, sid);
     // What the witness takes the town to think of the rule: informing under one it dislikes costs esteem.
     let town_view = perceived_approval(w, witness, sid);
-    let harm = regard(w, witness, offender) * (severity / daily).min(6.0);
+    let harm = care * (severity / daily).min(6.0);
     (reward / daily) * (0.5 + p.prefs[Pref::Wealth]) + 0.6 * op.max(0.0) + 0.5 * p.prefs[Pref::Conformity] * p.trust + 0.25 * p.prefs[Pref::Security]
         - 1.2 * harm
         - 0.7 * (-op).max(0.0)

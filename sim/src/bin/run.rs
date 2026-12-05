@@ -251,7 +251,7 @@ fn soak(args: &[String]) {
         // The chain of enforcement today: offences, noticed, reported, stopped in the act, let pass, punished,
         // acquitted, cases waiting.
         let e = &w.enforce.yesterday;
-        println!("         chain: offences {}, noticed {}, reported {}, stopped {}, ignored {}, bought off {}, acquitted {}, punished {}, pending {}, enforcers {}, clerks {}", e.offences, e.noticed, e.reports, e.stopped, e.ignored, e.bribes, e.acquitted, e.punished, w.enforce.pending.len(), s.enforcers, society::enforce::clerks_of(&w, w.polity.town).len());
+        println!("         chain: offences {}, noticed {}, reported {}, stopped {}, ignored {}, bought off {}, acquitted {}, punished {}, adjourned {}, losses found {}, unsolved {}, pending {}, docket {}, enforcers {}, clerks {}", e.offences, e.noticed, e.reports, e.stopped, e.ignored, e.bribes, e.acquitted, e.punished, e.adjourned, e.discovered, e.unsolved, w.enforce.pending.len(), w.enforce.docket.len(), s.enforcers, society::enforce::clerks_of(&w, w.polity.town).len());
     }
     println!("{days} days in {:.1} s (slowest day {slowest:.0} ms); coin {coin:.1} -> {:.1}, {:+.1} through the gates; worst unaccounted {worst:.6}", started.elapsed().as_secs_f64(), w.coin(), w.flows.net());
     // Each statute anyone has broken: how often, how often reported, let pass, punished, and how far flouted.

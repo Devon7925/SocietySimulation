@@ -400,6 +400,11 @@ pub fn redistrict(w: &mut World, under: JurId, def: &DistrictsDef, source: Optio
     for (i, p) in ps.iter().enumerate() {
         if w.parcels[p.ix()].jur != target[i] { w.assign_district(*p, target[i]); changed += 1; }
     }
+    // What once stood on land that moved (fallen, pulled down: no longer the parcel's building) is where its land is.
+    for b in 0..w.buildings.len() {
+        let (pl, pc) = (w.buildings[b].place, w.buildings[b].parcel);
+        if let (Some(j), true) = (w.parcels.get(pc.ix()).map(|p| p.jur), pl.ix() < w.places.len()) { w.places[pl.ix()].jur = j; }
+    }
     // Places that are not buildings (squares, gates, the wilds) follow the land they stand on.
     let others: Vec<PlaceId> = w.places.iter().filter(|pl| !matches!(pl.kind, PlaceKind::Building(_) | PlaceKind::Street) && within(w, pl.jur, under)).map(|pl| pl.id).collect();
     for pl in others {
