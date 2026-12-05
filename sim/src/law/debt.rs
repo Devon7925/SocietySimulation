@@ -181,7 +181,7 @@ pub(crate) fn issue(w: &mut World, jur: JurId, sid: StatuteId, clause: u32, b: &
             raised += got;
             lenders += 1;
             interest += got * o.rate;
-            w.polity.jur_mut(jur).debts.push(PublicDebt { loan: id, statute: sid, clause });
+            w.polity.jur_mut(jur).debts.push(PublicDebt { loan: id, statute: sid, clause, overdue: 0.0 });
         }
         if raised >= want - 0.5 { break; }
     }
@@ -231,7 +231,8 @@ pub(crate) fn service(w: &mut World, when: DebtService) {
             if l.closed || day <= l.since || (day - l.since) % DAYS_PER_WEEK as i32 != 0 { continue; }
             let terms = terms_of(w, &d);
             if terms.service != when { continue; }
-            let owe = (l.weekly_due * (1.0 + l.missed as f32)).max(l.accrued).min(l.principal + l.accrued);
+            // This week's part and whatever is overdue from before (once: what is paid of it is no longer owed).
+            let owe = (l.weekly_due + d.overdue).max(l.accrued).min(l.principal + l.accrued);
             if owe > 0.0 { due.push((d, terms, owe)); }
         }
         if due.is_empty() { continue; }
@@ -260,6 +261,8 @@ pub(crate) fn service(w: &mut World, when: DebtService) {
                     if terms.on_default != DebtDefault::Partial { f.deferred_today += unpaid; }
                 }
             }
+            let overdue = if broken && terms.on_default == DebtDefault::Arrears { unpaid } else { 0.0 };
+            if let Some(x) = w.polity.jur_mut(jur).debts.iter_mut().find(|x| x.loan == d.loan) { x.overdue = overdue; }
             if !broken { w.loans[d.loan.ix()].missed = 0; continue; }
             failed += unpaid;
             let share = unpaid / total;

@@ -913,9 +913,11 @@ fn disburse_with_arrears(w: &mut World, dues: Vec<(Ref, PersonId, f32)>, fresh: 
     for (sid, owed, paid) in books {
         // What goes unpaid in arrears is paid later: its record is what of all it has owed so far is still unpaid.
         let in_arrears = w.statute(sid).is_some_and(|s| s.clauses.iter().any(|c| matches!(c, Clause::Transfer(t) if t.shortfall == Shortfall::Arrears && t.period != Period::Once)));
+        let days = w.statute(sid).and_then(|s| s.clauses.iter().find_map(|c| match c { Clause::Transfer(t) if t.period != Period::Once => Some(t.period), _ => None })).map(|p| match p { Period::Week => DAYS_PER_WEEK as f32, Period::Year => DAYS_PER_YEAR as f32, _ => 1.0 });
         if let Some(s) = w.statute_mut(sid) {
             s.stats.owed += owed;
             s.stats.transfers_paid += paid;
+            if let Some(d) = days { s.stats.owed_day += UNPAID_SMOOTH * (owed / d - s.stats.owed_day); }
             if in_arrears {
                 if s.stats.owed > 0.0 { s.stats.unpaid = (1.0 - s.stats.transfers_paid / s.stats.owed).clamp(0.0, 1.0); }
             } else if owed > 0.0 { s.stats.unpaid += UNPAID_SMOOTH * ((1.0 - paid / owed).clamp(0.0, 1.0) - s.stats.unpaid); }
