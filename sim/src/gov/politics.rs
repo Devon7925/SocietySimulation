@@ -51,7 +51,7 @@ mod parties;
 mod unrest;
 mod voters;
 
-pub use draft::{candidates, draft_for, platform, survey};
+pub use draft::{bother, candidates, change_of, draft_for, platform, shortlist, survey};
 pub use unrest::{expected_crowd, opposed_statutes, protest_against, rising_terms, weigh, RISING_SHARE, UPRISING_DAYS, UPRISING_SHARE};
 /// The statutes a person holds against the government, with how strongly, worst first (`unrest::grudges`).
 pub fn grudges_weighed(w: &World, p: PersonId) -> Vec<(StatuteId, f32)> { unrest::grudges(w, p) }

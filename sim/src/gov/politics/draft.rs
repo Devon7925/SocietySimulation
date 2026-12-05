@@ -10,9 +10,10 @@
 //!
 //! Drafts are screened cheaply (what each relieves of what weighs on the drafter's people, what they hold to on
 //! principle), the most promising are reckoned first-order on the few people who weigh most with them, and the
-//! best few - finalists - are put to forecast, commissioned as jobs one morning and read the next. Of those the
-//! drafter introduces the one they judge best, and only if they judge it worth the bother of carrying: nobody
-//! introduces a bill that by their own reading leaves them and theirs no better off.
+//! best - the finalist (`FINALISTS`) - is put to forecast, commissioned as a job one morning and read the next (a
+//! morning whose forecasts are spent, nobody sits down to draft). The drafter introduces it only if they judge it
+//! worth the bother of carrying: nobody introduces a bill that by their own reading leaves them and theirs no
+//! better off. One found wanting is not weighed again for a while, so the next draft gets its turn.
 use super::super::{Proposal, SeatRef};
 use super::voters::{blind_flow, care_set, felt, flows_of, hash2, heaviest, principle, reading, spend_on};
 use super::*;
@@ -27,8 +28,9 @@ use std::cmp::Ordering;
 pub const DRAFTS_A_DAY: usize = 2;
 /// Days a drafter waits between drafts (and that much longer again for each bill of theirs lately fallen).
 const DRAFT_EVERY: i32 = 14;
-/// Drafts put to forecast by one drafter.
-const FINALISTS: usize = 2;
+/// Drafts put to forecast by one drafter: the one the screen likes best. (Two cost a further fork of the town
+/// each; the second changed the drafter's choice less often than the forecast's own luck does.)
+const FINALISTS: usize = 1;
 /// How far down their list of promising drafts a drafter will look for finalists.
 const SHORTLIST: usize = 6;
 /// Days a draft weighed and found wanting is not weighed again by the same person, and a fallen bill is held against its sponsor.
@@ -67,7 +69,7 @@ pub(crate) fn key_of(pr: &Proposal) -> u64 {
 }
 
 /// The change a proposal would make, for forecasting.
-pub(crate) fn change_of(pr: &Proposal) -> Change {
+pub fn change_of(pr: &Proposal) -> Change {
     match pr.kind {
         BillKind::Enact => Change::Enact(pr.statute.clone()),
         BillKind::Repeal => Change::Repeal(pr.target.unwrap_or(pr.statute.id)),
@@ -1035,6 +1037,12 @@ fn finalists(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional:
     offered
 }
 
+/// The finalists this person would put to forecast were they to sit down to draft in `jur` now. For tools.
+pub fn shortlist(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bool) -> Vec<Proposal> {
+    let care = care_set(w, p);
+    finalists(w, p, jur, ordinary, constitutional, &care)
+}
+
 /// What, if anything, this person would introduce in `jur` now: the search, the finalists, each weighed - by a
 /// forecast had now (`forecast::now`) if `foresee`, else by first reckoning - and the best of them, if it is worth
 /// the bother. Rights are not checked (`ordinary` and `constitutional` say what they could propose). For tests and
@@ -1118,6 +1126,9 @@ pub(super) fn morning(w: &mut World) {
         if w.politics.drafted.iter().any(|(q, d)| *q == p && day - *d < every) { continue; }
         if w.politics.drafting.iter().any(|d| d.person == p) { continue; }
         if w.polity.bills.iter().any(|b| b.sponsor == Actor::Person(p) && !matches!(b.state, BillState::Passed | BillState::Failed { .. })) { continue; }
+        // With the day's forecasts spent, drafting waits for another day (judged by first reckoning alone, a draft
+        // looks better than its forecast would find it, and nearly every one would be brought).
+        if !forecast::can_request(w) { break; }
         let ordinary = super::super::can_propose(w, Actor::Person(p), jur, false);
         let constitutional = super::super::can_propose(w, Actor::Person(p), jur, true);
         if !ordinary && !constitutional { continue; }
