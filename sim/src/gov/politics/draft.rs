@@ -841,10 +841,11 @@ fn search(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bo
     let pending = w.polity.bills.iter().filter(|b| b.kind == BillKind::Enact && b.jur == jur && !matches!(b.state, BillState::Passed | BillState::Failed { .. })).map(|b| &b.statute);
     let treated: Vec<String> = w.statutes.iter().filter(|s| s.is_active() && s.jur == jur).chain(pending).flat_map(|s| s.clauses.iter().filter_map(subject)).collect();
     cands.retain(|c| c.pr.kind != BillKind::Enact || c.amends.is_some() || !c.pr.statute.clauses.iter().filter_map(subject).any(|s| treated.contains(&s)));
-    // What was tried not long ago and struck is remembered as the town thought of it at the end.
+    // What was tried not long ago and struck is remembered as the drafter took the town to think of it at the end
+    // (`decide::perceived_approval`: their own view and what they heard around them).
     let day = w.day();
     let tried: Vec<(String, f32)> = w.statutes.iter().filter(|s| !s.is_active() && s.jur == jur && s.repealed_day.is_some_and(|d| day - d < TRIED))
-        .flat_map(|s| s.clauses.iter().filter_map(subject).map(move |x| (x, s.stats.approval))).collect();
+        .flat_map(|s| { let seen = decide::perceived_approval(w, p, s.id); s.clauses.iter().filter_map(subject).map(move |x| (x, seen)) }).collect();
     if !tried.is_empty() {
         for c in cands.iter_mut().filter(|c| c.pr.kind == BillKind::Enact && c.amends.is_none()) {
             let was: f32 = c.pr.statute.clauses.iter().filter_map(subject).filter_map(|s| tried.iter().rev().find(|(t, _)| *t == s).map(|(_, a)| *a)).fold(0.0, f32::min);

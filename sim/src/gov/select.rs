@@ -842,6 +842,8 @@ pub(super) fn cast(w: &mut World, p: PersonId) {
             let e = &w.gov.elections[ix];
             if e.college.is_some() { let h = home_jur(w, p); e.areas.iter().position(|d| w.polity.within(h, *d)).unwrap_or(0) as u16 } else { 0 }
         };
+        let seat = w.gov.elections[ix].seat;
+        super::note_act(w, p, super::ActKind::Elected, StatuteId(0), false, true, Some(seat));
         let e = &mut w.gov.elections[ix];
         if let Err(i) = e.voted.binary_search(&p) { e.voted.insert(i, p); }
         if e.college.is_some() { e.ballot_area.push(area); }
