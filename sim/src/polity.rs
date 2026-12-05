@@ -79,6 +79,9 @@ pub struct PublicDebt {
     pub loan: LoanId,
     pub statute: StatuteId,
     pub clause: u32,
+    /// What fell due on it and was not paid, carried in arrears: it falls due again once, with the next payment.
+    #[serde(default)]
+    pub overdue: f32,
 }
 
 /// A treasury's standing with lenders, and the day's borrowing.

@@ -69,6 +69,9 @@ pub struct StatuteStats {
     pub owed: f32,
     /// Coins its transfers have paid since enactment, arrears included: against `owed`, what was kept.
     pub transfers_paid: f32,
+    /// What its transfers owe a day, lately (smoothed over its last few payments; a weekly one's spread over the
+    /// week): its claim on what the treasury pays out, when that is shared pro rata.
+    pub owed_day: f32,
     /// The share of what its transfers promise that goes unpaid for want of funds (0..=1): for a bill, what was
     /// reckoned when it was introduced from the treasury's books (`law::expected_unpaid`); once in force, what
     /// has gone unpaid lately (smoothed over about a week of payments), or for transfers whose shortfall is owed
