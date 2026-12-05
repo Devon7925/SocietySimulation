@@ -87,8 +87,8 @@ pub fn office_worth(w: &World, p: PersonId, seat: SeatRef) -> f32 {
     worth
 }
 
-/// Reckon (or recall) what this person would carry in a seat of `jur`, and commission a forecast of it for
-/// the voters to read on polling day. Bounded by `SEARCHES_A_DAY` searches a day.
+/// Reckon (or recall) what this person would carry in a seat of `jur`. Bounded by `SEARCHES_A_DAY` searches a day.
+/// (Its forecast is commissioned only if they stand: `commission`.)
 fn platform_for(w: &mut World, p: PersonId, info: &SeatInfo) -> f32 {
     let (ordinary, constitutional) = seat_legislates(w, info);
     if !ordinary && !constitutional { return 0.0; }
@@ -99,13 +99,23 @@ fn platform_for(w: &mut World, p: PersonId, info: &SeatInfo) -> f32 {
     w.politics.searches.1 += 1;
     let found = draft::platform(w, p, info.jur, ordinary, constitutional);
     let (proposal, value) = match found { Some((pr, v)) => (Some(pr), v), None => (None, 0.0) };
-    let job = proposal.as_ref().and_then(|pr| {
-        let due = (day as u32 + 1) * SLOTS_PER_DAY;
-        forecast::try_request(w, draft::change_of(pr), due)
-    });
     w.politics.platforms.retain(|x| !(x.person == p && x.jur == info.jur) && day - x.day < 4 * PLATFORM_DAYS);
-    w.politics.platforms.push(Platform { person: p, jur: info.jur, day, proposal, value, job });
+    w.politics.platforms.push(Platform { person: p, jur: info.jur, day, proposal, value, job: None });
     value
+}
+
+/// One who stands has their platform forecast for the voters to read on polling day (if it has none yet and the
+/// day's forecasts are not all spent). Only the platforms of those who stand are ever read: forecasting those of
+/// everyone who thought of standing spent the day's forecasts on futures nobody would weigh.
+fn commission(w: &mut World, p: PersonId, jur: JurId) {
+    let day = w.day();
+    let Some(i) = w.politics.platforms.iter().rposition(|x| x.person == p && x.jur == jur && day - x.day < PLATFORM_DAYS) else { return };
+    let pl = &w.politics.platforms[i];
+    if pl.job.is_some() { return; }
+    let Some(change) = pl.proposal.as_ref().map(draft::change_of) else { return };
+    let due = (day as u32 + 1) * SLOTS_PER_DAY;
+    let job = forecast::try_request(w, change, due);
+    w.politics.platforms[i].job = job;
 }
 
 /// How many stand behind a person: their household's other adults, their friends, and, if they belong to one,
@@ -145,6 +155,9 @@ pub fn will_stand(w: &mut World, p: PersonId, seat: SeatRef) -> bool {
     if odds * (base + PLATFORM_CAP) <= campaign { return false; }
     let worth = base + (PLATFORM_WEIGHT * platform_for(w, p, &info)).clamp(0.0, PLATFORM_CAP);
     let stands = odds * worth > campaign;
-    if stands { w.politics.tally.stood += 1; }
+    if stands {
+        w.politics.tally.stood += 1;
+        if seat_legislates(w, &info) != (false, false) { commission(w, p, info.jur); }
+    }
     stands
 }

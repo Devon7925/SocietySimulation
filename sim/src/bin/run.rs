@@ -75,6 +75,10 @@ fn main() {
         Some("clonecost") => return clonecost(&args[1..]),
         Some("platforms") => return platforms(&args[1..]),
         Some("budget") => return budget(&args[1..]),
+        Some("trend") => return trend(&args[1..]),
+        Some("forkday") => return forkday(&args[1..]),
+        Some("draftacc") => return draftacc(&args[1..]),
+        Some("platacc") => return platacc(&args[1..]),
         _ => {}
     }
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
@@ -251,7 +255,7 @@ fn soak(args: &[String]) {
         // The chain of enforcement today: offences, noticed, reported, stopped in the act, let pass, punished,
         // acquitted, cases waiting.
         let e = &w.enforce.yesterday;
-        println!("         chain: offences {}, noticed {}, reported {}, stopped {}, ignored {}, bought off {}, acquitted {}, punished {}, pending {}, enforcers {}, clerks {}", e.offences, e.noticed, e.reports, e.stopped, e.ignored, e.bribes, e.acquitted, e.punished, w.enforce.pending.len(), s.enforcers, society::enforce::clerks_of(&w, w.polity.town).len());
+        println!("         chain: offences {}, noticed {}, reported {}, stopped {}, ignored {}, bought off {}, acquitted {}, punished {}, adjourned {}, losses found {}, unsolved {}, pending {}, docket {}, enforcers {}, clerks {}", e.offences, e.noticed, e.reports, e.stopped, e.ignored, e.bribes, e.acquitted, e.punished, e.adjourned, e.discovered, e.unsolved, w.enforce.pending.len(), w.enforce.docket.len(), s.enforcers, society::enforce::clerks_of(&w, w.polity.town).len());
     }
     println!("{days} days in {:.1} s (slowest day {slowest:.0} ms); coin {coin:.1} -> {:.1}, {:+.1} through the gates; worst unaccounted {worst:.6}", started.elapsed().as_secs_f64(), w.coin(), w.flows.net());
     // Each statute anyone has broken: how often, how often reported, let pass, punished, and how far flouted.
@@ -1047,4 +1051,237 @@ fn platforms(args: &[String]) {
         println!("{:>6}: {:7.2} ms  {}", p.0, t.elapsed().as_secs_f64() * 1000.0, found.map(|(pr, v)| format!("{v:+.3} {}", pr.statute.title)).unwrap_or_default());
     }
     println!("{n} platforms in {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
+}
+
+/// Per day of a run: processor time of the town's own steps and of its forecasts apart (the forecasts computed as a
+/// host would, right after the step that asked for them, with the same answers), forks run, jobs by kind, and what
+/// a fork has to copy. `trend seed days population [council]`.
+fn trend(args: &[String]) {
+    use society::forecast::{self, Change};
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, days, population) = (arg(0, 1), arg(1, 56) as u32, arg(2, 600) as u32);
+    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    if args.get(3).is_some_and(|a| a == "council") { self_government(&mut w); }
+    forecast::set_hosted(&mut w, true);
+    println!("{}: seed {seed}, {} people", w.town_name, w.present().len());
+    println!("{:>4} {:>8} {:>9} {:>5} {:>7} {:>5} {:>17} {:>7} {:>8} {:>6} {:>6}", "day", "main ms", "fcast ms", "forks", "ms/fork", "jobs", "enact/rep/seat/many", "clone", "statutes", "bills", "people");
+    let (mut main_all, mut fc_all) = (0u64, 0u64);
+    let mut tally0 = (0u32, 0u32, 0u32, 0u32);
+    for day in 1..=days {
+        let (mut main, mut fc, mut forks) = (0u64, 0u64, 0u32);
+        let mut kinds = [0u32; 4];
+        let jobs_before = w.forecast.next_job;
+        for _ in 0..SLOTS_PER_DAY {
+            let c0 = cpu_ns().unwrap_or(0);
+            engine::step(&mut w);
+            let c1 = cpu_ns().unwrap_or(0);
+            main += c1 - c0;
+            let pending = forecast::pending(&w);
+            if pending.is_empty() { continue; }
+            // As `compute_inline`: the town's records are set aside, not copied into every fork.
+            let chronicle = std::mem::take(&mut w.chronicle);
+            let history = std::mem::take(&mut w.history);
+            let diaries: Vec<_> = w.persons.iter_mut().map(|p| std::mem::take(&mut p.diary)).collect();
+            let snaps = std::mem::take(&mut w.forecast.snaps);
+            let c2 = cpu_ns().unwrap_or(0);
+            for (id, _) in pending {
+                let bases = w.forecast.base.len();
+                let f = forecast::compute_keeping(&mut w, id).unwrap_or_default();
+                forks += 1 + (w.forecast.base.len() - bases) as u32;
+                forecast::deliver(&mut w, id, f);
+            }
+            fc += cpu_ns().unwrap_or(0) - c2;
+            w.forecast.snaps = snaps;
+            w.chronicle = chronicle;
+            w.history = history;
+            for (p, d) in w.persons.iter_mut().zip(diaries) { p.diary = d; }
+        }
+        for j in w.forecast.jobs.iter().filter(|j| j.id.0 >= jobs_before) {
+            kinds[match j.change { Change::Enact(_) => 0, Change::Repeal(_) => 1, Change::Seat(..) => 2, Change::Many(_) => 3 }] += 1;
+        }
+        // What one fork copies: the world without its records.
+        let chronicle = std::mem::take(&mut w.chronicle);
+        let history = std::mem::take(&mut w.history);
+        let c0 = cpu_ns().unwrap_or(0);
+        let copy = w.clone();
+        let clone_ms = (cpu_ns().unwrap_or(0) - c0) as f64 / 1e6;
+        drop(copy);
+        w.chronicle = chronicle;
+        w.history = history;
+        main_all += main;
+        fc_all += fc;
+        let open = w.polity.bills.iter().filter(|b| !matches!(b.state, society::polity::BillState::Passed | society::polity::BillState::Failed { .. })).count();
+        let today = w.day() - 1;
+        let (pf, pn) = w.politics.platforms.iter().filter(|x| x.day == today && x.proposal.is_some()).fold((0, 0), |(a, b), x| if x.job.is_some() { (a + 1, b) } else { (a, b + 1) });
+        let t = &w.politics.tally;
+        let tally = format!("drafts {} forecast {} introduced {} nothing {}; platforms {pf}+{pn}", t.drafts_begun - tally0.0, t.forecasts_asked - tally0.1, t.introduced + t.repeals_introduced - tally0.2, t.nothing_worth_it - tally0.3);
+        tally0 = (t.drafts_begun, t.forecasts_asked, t.introduced + t.repeals_introduced, t.nothing_worth_it);
+        println!("{day:>4} {:>8.1} {:>9.1} {forks:>5} {:>7.1} {:>5} {:>17} {clone_ms:>7.2} {:>8} {:>6} {:>6}  {tally}", main as f64 / 1e6, fc as f64 / 1e6, if forks > 0 { fc as f64 / 1e6 / forks as f64 } else { 0.0 }, w.forecast.next_job - jobs_before, format!("{}/{}/{}/{}", kinds[0], kinds[1], kinds[2], kinds[3]), w.statutes.len(), open, w.present().len());
+    }
+    let t = &w.politics.tally;
+    println!("tally: drafts begun {}, forecasts asked {}, introduced {}, repeals introduced {}, refused {}, nothing worth it {}, stood {}", t.drafts_begun, t.forecasts_asked, t.introduced, t.repeals_introduced, t.refused, t.nothing_worth_it, t.stood);
+    let n = w.present().len().max(1) as f64;
+    println!("{days} days: main {:.1} s, forecasts {:.1} s; {:.0} us per person-day in all", main_all as f64 / 1e9, fc_all as f64 / 1e9, (main_all + fc_all) as f64 / 1e3 / days as f64 / n);
+}
+
+/// `forkday seed population warm [council] [real]`: run `warm` days (forecasts answered with nothing unless `real`),
+/// then a day of the town and a forecast with a horizon of three days of a change that does nothing, each timed
+/// (for a profiler: `forecast_from` holds the forecast, `engine::run_days` the town's day).
+fn forkday(args: &[String]) {
+    use society::forecast::{self, Change};
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population, warm) = (arg(0, 1), arg(1, 600) as u32, arg(2, 3) as u32);
+    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    if args.iter().any(|a| a == "council") { self_government(&mut w); }
+    let real = args.iter().any(|a| a == "real");
+    if !real { forecast::set_hosted(&mut w, true); }
+    for _ in 0..warm * SLOTS_PER_DAY {
+        engine::step(&mut w);
+        if !real { for (id, _) in forecast::pending(&w) { forecast::deliver(&mut w, id, forecast::Forecast::default()); } }
+    }
+    // (Not inlined: a profiler can count this day alone, `--toggle-collect='run::forkday::forkday_day'`.)
+    #[inline(never)]
+    fn forkday_day(w: &mut World) { engine::run_days(w, 1); }
+    let c0 = cpu_ns().unwrap_or(0);
+    forkday_day(&mut w);
+    let c1 = cpu_ns().unwrap_or(0);
+    if !real { for (id, _) in forecast::pending(&w) { forecast::deliver(&mut w, id, forecast::Forecast::default()); } }
+    w.settings.forecast = ForecastMode::Fork { horizon_days: 3, samples: 1 };
+    let f = forecast::now(&w, &Change::Many(Vec::new()));
+    let c2 = cpu_ns().unwrap_or(0);
+    println!("{}: day {}, {} people, {} statutes; a day {:.1} ms, two forks of three days {:.1} ms ({:.1} ms a fork-day); mean {:+.4}",
+        w.town_name, w.day(), w.present().len(), w.statutes.len(), (c1 - c0) as f64 / 1e6, (c2 - c1) as f64 / 1e6, (c2 - c1) as f64 / 6e6, f.summary.mean_delta);
+}
+
+/// `draftacc seed population drafters [council] days...`: at each of the given days (reached with forecasts answered
+/// with nothing), some adults sit down to draft, and what they would introduce is decided as the town decides it
+/// (each finalist forecast) and in cheaper ways, to see how often the cheaper ways come to the same.
+fn draftacc(args: &[String]) {
+    use society::forecast;
+    use society::gov::politics::{bother, care_set, change_of, reading, shortlist};
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population, k) = (arg(0, 1), arg(1, 600) as u32, arg(2, 8) as usize);
+    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    if args.iter().any(|a| a == "council") { self_government(&mut w); }
+    let days: Vec<i32> = args.iter().skip(3).filter_map(|s| s.parse().ok()).collect();
+    forecast::set_hosted(&mut w, true);
+    let names = ["forecast, other luck", "horizon 7", "horizon 10", "first finalist only", "first forecast, second first-order", "first-order only"];
+    let mut agree = vec![0u32; names.len()];
+    let mut introduced = vec![0u32; names.len() + 1];
+    let mut cases = 0u32;
+    let pick = |r: &[Option<f32>], least: f32| -> Option<usize> {
+        let mut best: Option<(usize, f32)> = None;
+        for (i, v) in r.iter().enumerate() { if let Some(v) = v { if *v > least && best.is_none_or(|(_, b)| *v > b) { best = Some((i, *v)); } } }
+        best.map(|b| b.0)
+    };
+    for day in days {
+        while w.day() < day {
+            engine::step(&mut w);
+            for (id, _) in forecast::pending(&w) { forecast::deliver(&mut w, id, forecast::Forecast::default()); }
+        }
+        let town = w.polity.town;
+        let mut other = w.clone();
+        other.seed ^= 0x5EED_0F_07E5;
+        let with = |h: u32| { let mut v = w.clone(); v.settings.forecast = match v.settings.forecast { ForecastMode::Blend { samples, .. } => ForecastMode::Blend { horizon_days: h, samples }, m => m }; v };
+        let (h7, h10) = (with(7), with(10));
+        let n = w.persons.len() as u64;
+        let mut found = 0;
+        for i in 0..n * 4 {
+            if found >= k { break; }
+            let p = PersonId(((i * 7919 + seed + day as u64 * 31) % n) as u32);
+            if !w.persons[p.ix()].present || !w.is_adult(p) { continue; }
+            let constitutional = society::gov::can_propose(&w, society::polity::Actor::Person(p), town, true);
+            let list = shortlist(&w, p, town, true, constitutional);
+            if list.is_empty() { continue; }
+            found += 1;
+            cases += 1;
+            let care = care_set(&w, p);
+            let least = bother(&w, p);
+            let read = |v: &World, w: &mut World, pr| { let f = forecast::now(v, &change_of(pr)); reading(w, p, &care, pr, Some(&f)) };
+            let r_ref: Vec<Option<f32>> = list.iter().map(|pr| Some(read(&w.clone(), &mut w, pr))).collect();
+            let r_other: Vec<Option<f32>> = list.iter().map(|pr| Some(read(&other, &mut w, pr))).collect();
+            let r_h7: Vec<Option<f32>> = list.iter().map(|pr| Some(read(&h7, &mut w, pr))).collect();
+            let r_h10: Vec<Option<f32>> = list.iter().map(|pr| Some(read(&h10, &mut w, pr))).collect();
+            let r_fo: Vec<Option<f32>> = list.iter().map(|pr| Some(reading(&mut w, p, &care, pr, None))).collect();
+            let r_one: Vec<Option<f32>> = (0..list.len()).map(|i| if i == 0 { r_ref[0] } else { None }).collect();
+            let r_mix: Vec<Option<f32>> = (0..list.len()).map(|i| if i == 0 { r_ref[0] } else { r_fo[i] }).collect();
+            let reference = pick(&r_ref, least);
+            let picks = [pick(&r_other, least), pick(&r_h7, least), pick(&r_h10, least), pick(&r_one, least), pick(&r_mix, least), pick(&r_fo, least)];
+            if reference.is_some() { introduced[0] += 1; }
+            for (j, x) in picks.iter().enumerate() { if *x == reference { agree[j] += 1; } if x.is_some() { introduced[j + 1] += 1; } }
+            let show = |r: &[Option<f32>]| r.iter().map(|x| x.map(|v| format!("{v:+.4}")).unwrap_or("-".into())).collect::<Vec<_>>().join(" ");
+            println!("day {day} {:?} (bother {least:.4}): {} finalists; forecast [{}] other [{}] h7 [{}] h10 [{}] first-order [{}] -> {:?} / {:?}", w.persons[p.ix()].name, list.len(), show(&r_ref), show(&r_other), show(&r_h7), show(&r_h10), show(&r_fo), reference, picks);
+        }
+    }
+    println!("{cases} drafters; the town's way introduces {}", introduced[0]);
+    for (j, name) in names.iter().enumerate() { println!("  {name:<36} same choice {}/{cases} ({:.0}%), introduces {}", agree[j], 100.0 * agree[j] as f32 / cases.max(1) as f32, introduced[j + 1]); }
+}
+
+/// `platacc seed population candidates voters [council] days...`: some adults' platforms, each read by some voters
+/// by its forecast, by a forecast with other luck, and by first reckoning; how often two platforms are put in the
+/// same order by each (a voter's reading counts as in `rate_candidate`: ten times, within half again of one).
+fn platacc(args: &[String]) {
+    use society::forecast;
+    use society::gov::politics::{care_set, change_of, platform, reading};
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population, k, m) = (arg(0, 1), arg(1, 600) as u32, arg(2, 8) as usize, arg(3, 60) as usize);
+    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    if args.iter().any(|a| a == "council") { self_government(&mut w); }
+    let days: Vec<i32> = args.iter().skip(4).filter_map(|s| s.parse().ok()).collect();
+    forecast::set_hosted(&mut w, true);
+    let (mut pairs, mut same_other, mut same_first, mut same_mixed) = (0u32, 0u32, 0u32, 0u32);
+    let (mut sign_n, mut sign_other, mut sign_first) = (0u32, 0u32, 0u32);
+    for day in days {
+        while w.day() < day {
+            engine::step(&mut w);
+            for (id, _) in forecast::pending(&w) { forecast::deliver(&mut w, id, forecast::Forecast::default()); }
+        }
+        let town = w.polity.town;
+        let mut other = w.clone();
+        other.seed ^= 0x5EED_0F_07E5;
+        let n = w.persons.len() as u64;
+        let mut plats = Vec::new();
+        for i in 0..n * 4 {
+            if plats.len() >= k { break; }
+            let p = PersonId(((i * 7919 + seed + day as u64 * 31) % n) as u32);
+            if !w.persons[p.ix()].present || !w.is_adult(p) { continue; }
+            if let Some((pr, _)) = platform(&w, p, town, true, false) {
+                let c = change_of(&pr);
+                let f = forecast::now(&w, &c);
+                let g = forecast::now(&other, &c);
+                plats.push((pr, f, g));
+            }
+        }
+        let voters: Vec<PersonId> = (0..n * 4).map(|i| PersonId(((i * 104_729 + 17 + day as u64) % n) as u32)).filter(|p| w.persons[p.ix()].present && w.is_adult(*p)).take(m).collect();
+        for v in voters {
+            let mut care = care_set(&w, v);
+            care.sort_by(|a, b| b.1.total_cmp(&a.1));
+            care.truncate(4);
+            let score = |x: f32| (x * 10.0).clamp(-1.5, 1.5);
+            let rf: Vec<f32> = plats.iter().map(|(pr, f, _)| score(reading(&mut w, v, &care, pr, Some(f)))).collect();
+            let ro: Vec<f32> = plats.iter().map(|(pr, _, g)| score(reading(&mut w, v, &care, pr, Some(g)))).collect();
+            let r1: Vec<f32> = plats.iter().map(|(pr, ..)| score(reading(&mut w, v, &care, pr, None))).collect();
+            // The day's budget lets the first half be forecast; the rest are read by first reckoning.
+            let half = plats.len() / 2;
+            let rm: Vec<f32> = (0..plats.len()).map(|i| if i < half { rf[i] } else { r1[i] }).collect();
+            for i in 0..plats.len() {
+                if rf[i].abs() > 0.05 { sign_n += 1; if (ro[i] > 0.0) == (rf[i] > 0.0) { sign_other += 1; } if (r1[i] > 0.0) == (rf[i] > 0.0) { sign_first += 1; } }
+                for j in i + 1..plats.len() {
+                    if (rf[i] - rf[j]).abs() < 0.05 { continue; }
+                    pairs += 1;
+                    let o = rf[i] > rf[j];
+                    if (ro[i] > ro[j]) == o { same_other += 1; }
+                    if (r1[i] > r1[j]) == o { same_first += 1; }
+                    if (rm[i] > rm[j]) == o { same_mixed += 1; }
+                }
+            }
+        }
+        println!("day {day}: {} platforms", plats.len());
+    }
+    let pc = |a: u32, b: u32| 100.0 * a as f32 / b.max(1) as f32;
+    println!("pairs of platforms a voter tells apart by their forecasts: {pairs}");
+    println!("  same order by a forecast with other luck: {:.0}%", pc(same_other, pairs));
+    println!("  same order by first reckoning: {:.0}%", pc(same_first, pairs));
+    println!("  same order with half forecast, half by first reckoning: {:.0}%", pc(same_mixed, pairs));
+    println!("readings for or against ({sign_n}): same side with other luck {:.0}%, by first reckoning {:.0}%", pc(sign_other, sign_n), pc(sign_first, sign_n));
 }

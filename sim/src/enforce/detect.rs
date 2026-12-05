@@ -90,6 +90,35 @@ pub(super) fn eyes(w: &World, offender: PersonId, place: PlaceId, trail: Trail, 
     eyes_upto(w, offender, place, trail, victim, offset, MAX_SEEN, MAX_PASSING)
 }
 
+/// How likely someone passing in the street is to have marked a figure coming or going at a house nearby (not the
+/// act, which was behind its doors: only that someone was about), before the crowd hides them.
+const MARKED_NEAR: f32 = 0.25;
+
+/// Those who may have seen the offender about the place when a wrong done there unseen comes to light later (a
+/// house found robbed): at most `MAX_PASSING` of those passing in the district's street at the time, each with the
+/// chance they marked whoever came and went - what the watch can learn by asking around. Not the offender's own
+/// household, nor the watch on duty (who would have acted then).
+pub(super) fn seen_near(w: &World, offender: PersonId, place: PlaceId, offset: usize) -> Vec<(PersonId, f32)> {
+    let mut out = Vec::new();
+    let (Some(pl), Some(o)) = (w.get_place(place), w.get_person(offender)) else { return out };
+    let street = w.street_of(pl.jur);
+    let by = w.people_at(street);
+    let ns = by.len();
+    if ns == 0 { return out; }
+    let m = scene(w, offender, street, None);
+    let d = HIDE / (HIDE + ns as f32);
+    let start = offset % ns;
+    let mut k = 0;
+    while k < ns && out.len() < MAX_PASSING {
+        let q = by[(start + k) % ns];
+        k += 1;
+        let Some(per) = w.get_person(q) else { continue };
+        if q == offender || per.household == o.household || !looking(w, per) || units::duty_squad(w, q).is_some() { continue; }
+        out.push((q, (MARKED_NEAR * d.max(0.3) * m).clamp(0.0, 0.9)));
+    }
+    out
+}
+
 /// A reckoning asks fewer of those about than the event itself does (the rest are counted by weight).
 const RECKON_SEEN: usize = 5;
 const RECKON_PASSING: usize = 3;
@@ -251,7 +280,7 @@ fn reach(w: &World, offender: PersonId, sid: StatuteId, place: PlaceId, fine: f3
 }
 
 /// See `enforce::detection_chance`.
-pub(super) fn detection_chance(w: &World, offender: PersonId, sid: StatuteId, place: PlaceId, trail: Trail) -> f32 {
+pub(super) fn detection_chance(w: &World, offender: PersonId, sid: StatuteId, place: PlaceId, trail: Trail, wronged: Option<(PersonId, f32)>) -> f32 {
     if offender.ix() >= w.persons.len() || place.ix() >= w.places.len() { return 0.0; }
     let Some(st) = w.statute(sid) else { return 0.0 };
     if !st.is_active() || st.jur.ix() >= w.polity.jurisdictions.len() { return 0.0; }
@@ -290,6 +319,18 @@ pub(super) fn detection_chance(w: &World, offender: PersonId, sid: StatuteId, pl
         }
         if trail == Trail::Seen && instruments::marked(w, place, WATCHPOST) { silent *= 1.0 - instruments::post_notices(w) * scene(w, offender, place, None).min(1.0); }
         miss *= 1.0 - (1.0 - silent) * told;
+        // The one wronged finds it out later and goes to the watch, who ask about: those who saw it (asked again)
+        // and those who may have marked the offender about the place.
+        if let Some((v, loss)) = wronged.filter(|(v, _)| *v != offender && v.ix() < w.persons.len()) {
+            let goes = decide::report_propensity_unknown(w, v, sid, reward + loss.max(0.0), severity);
+            if goes > 0.0 {
+                let mut unnamed = silent;
+                for (q, p) in seen_near(w, offender, place, offender.ix()) {
+                    unnamed *= 1.0 - p * decide::report_propensity(w, q, offender, sid, reward + decide::regard(w, q, v) * loss.max(0.0), severity);
+                }
+                miss *= 1.0 - goes * (1.0 - unnamed) * told;
+            }
+        }
         // Searches of the home, for what is done behind its doors.
         if trail == Trail::Private {
             if let Some(home) = w.home_of(offender) {

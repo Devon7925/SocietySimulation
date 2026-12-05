@@ -322,15 +322,16 @@ fn the_player_sitting_as_judge_rules_on_a_challenge() {
 /// One member for each district, by plurality. Lines drawn to favour the old give them a majority in more districts,
 /// and with voters here backing their own side, the elections held on those lines return at least as many of them.
 /// What lines can do is limited by where people live: households mix old and young, so the old are spread fairly
-/// evenly and there is little to pack. One town is too few to judge by, so towns are summed (fourteen: in any one,
-/// a district or two either way is down to where a few households happen to have settled).
+/// evenly and there is little to pack. One town is too few to judge by, so towns are summed (thirty-six: in any one,
+/// a district or two either way is down to where a few households happen to have settled, and over fourteen the
+/// sum of members could still come out two short of where it began while the drawn majorities stood well ahead).
 #[test]
 fn redrawn_lines_change_who_is_returned() {
     let (mut mb, mut md, mut before, mut after) = (0, 0, 0, 0);
     let mut lines = Vec::new();
-    // (Fourteen towns: in one, people have moved off the old lines so far that no drawing within the bounds on
+    // (Many towns: in one, people have moved off the old lines so far that no drawing within the bounds on
     // people does as well by the old as those lines did, and over seven towns that one could tie the count.)
-    for seed in [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18] {
+    for seed in 5..=40u64 {
         let Some(r) = redraw_once(seed) else { lines.push(format!("seed {seed}: the first assembly was never filled")); continue };
         lines.push(format!("seed {seed}: old-majority districts {} on equal lines, {} as drawn; old members {} before, {} after", r.majorities_before, r.majorities_drawn, r.before, r.after));
         mb += r.majorities_before;

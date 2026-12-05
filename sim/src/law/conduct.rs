@@ -148,6 +148,13 @@ struct Hit {
     singled: bool,
 }
 
+/// Whom an act wrongs, and what they lose by it: for a theft, the one stolen from (or the manager of the firm).
+fn wronged(w: &World, act: &Act) -> Option<(PersonId, f32)> {
+    if act.action != Action::Steal { return None; }
+    let v = act.other.or_else(|| act.firm.and_then(|f| w.firms.get(f.ix())).and_then(|f| f.manager))?;
+    Some((v, act.value.max(stake_of(w, act))))
+}
+
 /// The ban the person has most to fear from, among those that bind.
 fn find_ban(w: &World, ix: &Index, p: PersonId, act: &Act) -> Option<Hit> {
     let mut best: Option<(f32, Hit)> = None;
@@ -156,7 +163,7 @@ fn find_ban(w: &World, ix: &Index, p: PersonId, act: &Act) -> Option<Hit> {
         let fine = scope::act_num(w, &c.sanction.fine, p, act, 0.0).max(0.0);
         let trail = trail_for(w, act);
         let cost = decide::sanction_cost(w, p, &c.sanction, fine) + if c.sanction.confiscate { stake_of(w, act) } else { 0.0 };
-        let p_detect = enforce::detection_chance(w, p, f.r.statute, act.place, trail).clamp(0.0, 1.0);
+        let p_detect = enforce::detection_chance_wronging(w, p, f.r.statute, act.place, trail, wronged(w, act)).clamp(0.0, 1.0);
         let expected = p_detect * cost + 1e-6 * cost;
         if best.as_ref().map(|(e, _)| expected > *e).unwrap_or(true) {
             best = Some((expected, Hit { r: f.r, fine, cost, p_detect, trail, singled: !is_everyone(&c.who) }));
@@ -206,10 +213,7 @@ pub fn attempt(w: &mut World, p: PersonId, act: &Act) -> Verdict {
         return Verdict::Refrained(sid);
     }
     let sanction = hit.r.conduct(w).map(|c| c.sanction.clone()).unwrap_or_default();
-    let victim = match act.action {
-        Action::Steal => act.other.or_else(|| act.firm.and_then(|f| w.firms.get(f.ix())).and_then(|f| f.manager)),
-        _ => None,
-    };
+    let victim = wronged(w, act).map(|(v, _)| v);
     let off = Offence {
         offender: p, statute: sid, clause: hit.r.clause as usize, place: act.place, trail: hit.trail, gain: act.value.max(0.0), stake: stake_of(w, act),
         what: act_words(w, act), sanction, fine: hit.fine, victim, exposure: 1.0,

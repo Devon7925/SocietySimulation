@@ -168,17 +168,18 @@ pub fn apply_for(w: &mut World, p: PersonId, o: &Opening) -> bool {
     true
 }
 
-/// The day's open gigs as they stood when a slot began: by their hours (a few, the same for most), and in each,
-/// best paid an hour first.
+/// The day's open gigs as they stood when a slot began: by their hours and craft, and in each, best paid an hour
+/// first.
 #[derive(Clone, Debug, Default)]
 pub struct GigBoard {
     /// The slot it was drawn up in, plus one (nought: never).
     slot: u32,
     /// The gigs posted by then are those up to this one.
     upto: Option<GigId>,
-    /// For each (from, slots): (pay an hour, gig, where it stood in `World::gigs`), best first, the earlier posted
-    /// first among equals.
-    hours: Vec<((u8, u8), Vec<(f32, GigId, u32)>)>,
+    /// For each (from, slots) and craft: (pay an hour, gig, where it stood in `World::gigs`), best first, the
+    /// earlier posted first among equals. (By craft, so that one who lacks it passes over a gig that starts too
+    /// late for a learner without weighing each.)
+    hours: Vec<((u8, u8), SkillId, Vec<(f32, GigId, u32)>)>,
 }
 
 /// Draw up the board for this slot (`World::gig_board`): before anyone wakes in it. Bounded by the gigs up.
@@ -187,13 +188,23 @@ pub fn board_gigs(w: &mut World) {
     let (day, now) = (w.day(), w.slot_of_day());
     b.slot = w.slot + 1;
     b.upto = w.gigs.last().map(|g| g.id);
-    for (_, v) in b.hours.iter_mut() { v.clear(); }
-    for (i, g) in w.gigs.iter().enumerate().filter(|(_, g)| g.day == day && g.taker.is_none() && g.from as u32 >= now) {
-        let k = match b.hours.iter().position(|(h, _)| *h == (g.from, g.slots)) { Some(k) => k, None => { b.hours.push(((g.from, g.slots), Vec::new())); b.hours.len() - 1 } };
-        b.hours[k].1.push((gross_rate(g), g.id, i as u32));
+    let mut open: Vec<((u8, u8), SkillId, f32, GigId, u32)> = w.gigs.iter().enumerate()
+        .filter(|(_, g)| g.day == day && g.taker.is_none() && g.from as u32 >= now)
+        .map(|(i, g)| ((g.from, g.slots), g.skill, gross_rate(g), g.id, i as u32)).collect();
+    open.sort_unstable_by(|x, y| x.0.cmp(&y.0).then(x.1.cmp(&y.1)).then(y.2.total_cmp(&x.2)).then(x.3.cmp(&y.3)));
+    // (The lists are kept from slot to slot, emptied, so that their room is not asked for again each time.)
+    let mut lists = std::mem::take(&mut b.hours);
+    for (_, _, v) in lists.iter_mut() { v.clear(); }
+    let mut k = 0;
+    for (hours, skill, rate, id, at) in open {
+        if !(k > 0 && b.hours[k - 1].0 == hours && b.hours[k - 1].1 == skill) {
+            let mut v = lists.pop().map(|x| x.2).unwrap_or_default();
+            v.clear();
+            b.hours.push((hours, skill, v));
+            k += 1;
+        }
+        b.hours[k - 1].2.push((rate, id, at));
     }
-    b.hours.retain(|(_, v)| !v.is_empty());
-    for (_, v) in b.hours.iter_mut() { v.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1))); }
     w.gig_board = b;
 }
 
@@ -210,18 +221,20 @@ pub fn best_gig(w: &World, p: PersonId) -> Option<GigId> {
     // (Reckoned at the first gig that could be theirs: most wakings find none open.)
     let mut reserve: Option<f32> = None;
     let mut best: Option<(f32, GigId)> = None;
-    // (Gigs keep a few hours between them: whether those clash with their engagements is reckoned once each.)
-    let clashes: std::cell::RefCell<Vec<((u8, u8), bool)>> = Default::default();
-    let clash = |(from, slots): (u8, u8)| -> bool {
-        let mut m = clashes.borrow_mut();
-        match m.iter().find(|(h, _)| *h == (from, slots)) {
+    // Whether gig hours clash with their engagements. (A gig's few slots today are all it covers, so asking of
+    // each of them whether an engagement covers it - its stint begun yesterday included - finds every clash; walking
+    // the engagement's fortnight of stints, as `Terms::clashes` the other way about would, finds no more.)
+    let clashes = |(from, slots): (u8, u8)| -> bool {
+        let t = Terms::Casual { day, from, slots };
+        per.jobs.iter().any(|e| t.clashes(&e.terms, day))
+    };
+    // (Off the board, gigs keep a few hours between them: whether those clash is reckoned once each.)
+    let seen: std::cell::RefCell<Vec<((u8, u8), bool)>> = Default::default();
+    let clash = |h: (u8, u8)| -> bool {
+        let mut m = seen.borrow_mut();
+        match m.iter().find(|(x, _)| *x == h) {
             Some((_, c)) => *c,
-            None => {
-                let t = Terms::Casual { day, from, slots };
-                let c = per.jobs.iter().any(|e| e.terms.clashes(&t, day) || t.clashes(&e.terms, day));
-                m.push(((from, slots), c));
-                c
-            }
+            None => { let c = clashes(h); m.push((h, c)); c }
         }
     };
     // What a gig comes to for them an hour, if it is one they would take.
@@ -235,8 +248,6 @@ pub fn best_gig(w: &World, p: PersonId) -> Option<GigId> {
         let k = if g.skill == w.codex.common { 1.0 } else { w.skill_of(p, g.skill) };
         let learner = k < 0.25;
         if learner && now + SLOTS_PER_HOUR / 2 < g.from as u32 { return None; }
-        // (Gigs keep a few hours between them: whether those clash with their engagements is reckoned once each.)
-        if clash((g.from, g.slots)) { return None; }
         let walk = w.travel_slots(per.loc, g.place) as f32 / SLOTS_PER_HOUR as f32;
         let share = if learner { learner_share(w, g.skill, k) } else { 1.0 };
         let wage = share * g.pay / hours.max(0.25);
@@ -250,14 +261,22 @@ pub fn best_gig(w: &World, p: PersonId) -> Option<GigId> {
     let better = |v: f32, id: GigId, best: Option<(f32, GigId)>| best.is_none_or(|b| v > b.0 || (v == b.0 && id < b.1));
     let board = &w.gig_board;
     if board.slot == w.slot + 1 {
-        for (hours, list) in &board.hours {
-            if clash(*hours) { continue; }
+        // (The lists of the same hours stand together: whether those clash is asked once.)
+        let mut last: Option<((u8, u8), bool)> = None;
+        for (hours, skill, list) in &board.hours {
             // Best paid first: once what one pays before tax and the walk cannot come to the best so far (or to
-            // what they would work for), nor can any after it.
+            // what they would work for), nor can any after it - and if the best paid cannot, the list is passed
+            // over without asking whether its hours clash.
+            let Some(&(top, ..)) = list.first() else { continue };
+            let reserve = *reserve.get_or_insert_with(|| reservation_wage(w, p));
+            if margin(top) < reserve || best.is_some_and(|b| margin(top) < b.0) { continue; }
+            // A craft they lack, in hours that start too late for a learner to be taken on: none of these is theirs.
+            if now + SLOTS_PER_HOUR / 2 < hours.0 as u32 && *skill != w.codex.common && w.skill_of(p, *skill) < 0.25 { continue; }
+            let c = match last { Some((h, c)) if h == *hours => c, _ => { let c = clashes(*hours); last = Some((*hours, c)); c } };
+            if c { continue; }
             for &(rate, id, at) in list {
                 let g = match w.gigs.get(at as usize) { Some(g) if g.id == id => g, _ => match w.gig(id) { Some(g) => g, None => continue } };
                 if g.taker.is_some() { continue; }
-                let reserve = *reserve.get_or_insert_with(|| reservation_wage(w, p));
                 let most = margin(rate);
                 if most < reserve || best.is_some_and(|b| most < b.0) { break; }
                 if let Some(v) = weigh(g, reserve, best) { if better(v, id, best) { best = Some((v, id)); } }
@@ -267,6 +286,7 @@ pub fn best_gig(w: &World, p: PersonId) -> Option<GigId> {
         let from = match board.upto { Some(u) => w.gigs.partition_point(|g| g.id <= u), None => 0 };
         for g in w.gigs[from..].iter().filter(|g| g.day == day && g.taker.is_none() && g.from as u32 >= now) {
             let reserve = *reserve.get_or_insert_with(|| reservation_wage(w, p));
+            if clash((g.from, g.slots)) { continue; }
             if let Some(v) = weigh(g, reserve, best) { if better(v, g.id, best) { best = Some((v, g.id)); } }
         }
         return best.map(|b| b.1);
@@ -274,6 +294,7 @@ pub fn best_gig(w: &World, p: PersonId) -> Option<GigId> {
     // No board for this slot (a world just loaded, or asked from outside a step): all of the day's postings.
     for g in w.gigs.iter().filter(|g| g.day == day && g.taker.is_none() && g.from as u32 >= now) {
         let reserve = *reserve.get_or_insert_with(|| reservation_wage(w, p));
+        if clash((g.from, g.slots)) { continue; }
         if let Some(v) = weigh(g, reserve, best) { if better(v, g.id, best) { best = Some((v, g.id)); } }
     }
     best.map(|b| b.1)

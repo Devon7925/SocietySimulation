@@ -29,13 +29,54 @@ pub struct Case {
     /// The firm whose conduct it was, if a firm's (its till, stock and premises answer first).
     #[serde(default)]
     pub firm: Option<FirmId>,
+    /// Reported by the one wronged, who does not know who did it: the watch must first find out, by asking those
+    /// who may have seen the offender about (these). None for a case brought against a known offender.
+    #[serde(default)]
+    pub inquiry: Option<Vec<PersonId>>,
 }
 impl Case {
-    pub fn new(offence: Offence, slot: u32) -> Case { Case { offence, informer: None, slot, due: slot, baseless: false, declined: Vec::new(), firm: None } }
+    pub fn new(offence: Offence, slot: u32) -> Case { Case { offence, informer: None, slot, due: slot, baseless: false, declined: Vec::new(), firm: None, inquiry: None } }
+}
+
+/// A charge waiting for a court that cannot sit yet (`court::can_sit`): the accused held meanwhile if the law lets
+/// them be, else free until called.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Docketed {
+    pub case: Case,
+    /// The enforcer who brought it.
+    pub enforcer: PersonId,
+    /// When it was put off.
+    pub since: u32,
+    /// Held in the lock-up until it is heard (or `REMAND_DAYS` pass).
+    pub remanded: bool,
+}
+
+/// A wrong done to a household (or a firm) behind its back, which nobody told the watch of then: the household
+/// finds out when one of it next comes to where it was done (home, for a house or a purse; the premises, for a
+/// shop), and then decides whether to go to the watch.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Loss {
+    pub case: Case,
+    /// The household that bears it, and where they will find it out.
+    pub household: HouseholdId,
+    pub at: PlaceId,
+    /// Those who may have seen the offender about, with no one asking them yet.
+    #[serde(default)]
+    pub seen: Vec<PersonId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Outcome { Ignored, Bribed, Acquitted, Convicted }
+pub(super) enum Outcome { Ignored, Bribed, Acquitted, Convicted, Adjourned }
+
+/// The most days someone may be held for a court that cannot sit; after that they go free until called.
+const REMAND_DAYS: f32 = 7.0;
+/// Days a case may wait for a court before it lapses.
+const DOCKET_DAYS: u32 = 28;
+/// The most charges waiting at once, and losses waiting to be found.
+const DOCKET_CAP: usize = 400;
+const LOSSES_CAP: usize = 300;
+/// Days a loss can lie unfound before nobody can say when it happened.
+const LOSS_DAYS: u32 = 3;
 
 /// How deep the chain may call itself (a bribe reported inside a case, a duty to inform kept or broken).
 const MAX_DEPTH: u8 = 3;
@@ -133,7 +174,7 @@ fn run(w: &mut World, mut case: Case, noticed: Vec<detect::Eye>, post_saw: bool)
         match act_on(w, e, &case) {
             Outcome::Ignored => case.declined.push(e),
             Outcome::Bribed => return false,
-            Outcome::Acquitted | Outcome::Convicted => {
+            Outcome::Acquitted | Outcome::Convicted | Outcome::Adjourned => {
                 heat(w, place);
                 w.enforce.today.stopped += 1;
                 return true;
@@ -170,8 +211,107 @@ fn run(w: &mut World, mut case: Case, noticed: Vec<detect::Eye>, post_saw: bool)
         }
         None => {
             let _ = offender;
+            unseen_loss(w, &case, &noticed);
             instruments::remember(w, case);
         }
+    }
+    false
+}
+
+/// Nobody told of a wrong with a victim: if the victim did not see it done, the loss waits to be found
+/// (`discover`). Bounded by `LOSSES_CAP`.
+fn unseen_loss(w: &mut World, case: &Case, noticed: &[detect::Eye]) {
+    let o = &case.offence;
+    let Some(v) = o.victim.filter(|v| *v != o.offender && v.ix() < w.persons.len()) else { return };
+    if noticed.iter().any(|e| e.who == v) || o.stake.max(o.gain) <= 0.0 { return; }
+    let household = w.person(v).household;
+    // A house robbed is found so at home, a shop's stock short on its premises; a purse lifted in a crowd is missed
+    // at home.
+    let home = w.home_place_of(household);
+    let premises = w.firms.iter().any(|f| f.open && f.manager == Some(v) && f.sites.iter().any(|b| w.buildings.get(b.ix()).is_some_and(|x| x.place == o.place)));
+    let at = if home == Some(o.place) || premises { o.place } else { home.unwrap_or(o.place) };
+    // Who could tell the watch something, if asked: those who noticed it and said nothing then, and those who may
+    // have marked the offender about.
+    let mut seen: Vec<PersonId> = noticed.iter().filter(|e| e.duty.is_none() && e.who != o.offender).map(|e| e.who).collect();
+    let offset = w.rng.index(1 << 16);
+    for (q, p) in detect::seen_near(w, o.offender, o.place, offset) {
+        if !seen.contains(&q) && w.rng.chance(p) { seen.push(q); }
+    }
+    seen.truncate(8);
+    if w.enforce.losses.len() >= LOSSES_CAP { w.enforce.losses.remove(0); }
+    w.enforce.losses.push(Loss { case: case.clone(), household, at, seen });
+}
+
+/// Each slot: losses found by whoever of the household (or the one wronged) is now where it was done. Each who
+/// finds one decides, as any witness does, whether to go to the watch - with what was lost counted for them and,
+/// not knowing who did it, caring for the offender as for any stranger (`decide::would_report_unknown`). Told, the
+/// watch has an inquiry on its hands (`resolve_pending`). Bounded by the losses waiting and eight of each household.
+pub(super) fn discover(w: &mut World) {
+    let now = w.slot;
+    let losses = std::mem::take(&mut w.enforce.losses);
+    let mut keep = Vec::new();
+    for loss in losses {
+        if now.saturating_sub(loss.case.slot) > LOSS_DAYS * SLOTS_PER_DAY { continue; }
+        let victim = loss.case.offence.victim;
+        let finder = w.get_household(loss.household).and_then(|h| h.members.iter().take(8).copied().find(|m| {
+            w.get_person(*m).is_some_and(|p| p.present && p.loc == loss.at && p.jailed_until.is_none() && (Some(*m) == victim || p.age_on(w.day()) >= ADULT_AGE))
+        }));
+        let Some(d) = finder else { keep.push(loss); continue };
+        found_loss(w, d, loss);
+    }
+    keep.append(&mut w.enforce.losses);
+    w.enforce.losses = keep;
+}
+
+fn found_loss(w: &mut World, d: PersonId, loss: Loss) {
+    let o = &loss.case.offence;
+    let (sid, place) = (o.statute, o.place);
+    w.enforce.today.discovered += 1;
+    let lost = o.stake.max(o.gain).max(0.0);
+    let severity = severity_of(w, o);
+    let reward = instruments::informer_reward(w, place, o.fine);
+    let what = if loss.at == place { "we had been robbed" } else { "a purse had been lifted" };
+    // Nobody whose business it is: nobody to tell.
+    let tells = units::anyone_enforces(w, sid, place) && decide::would_report_unknown(w, d, sid, reward + lost, severity);
+    if !tells {
+        w.note(d, "crime", format!("Found that {what} ({lost:.1} coins' worth). Did not go to the watch."));
+        return;
+    }
+    w.note(d, "crime", format!("Found that {what} ({lost:.1} coins' worth), and went to the watch."));
+    if let Some(st) = w.statute_mut(sid) { st.stats.reported += 1; }
+    w.enforce.today.reports += 1;
+    let mut case = loss.case;
+    case.informer = Some(d);
+    case.inquiry = Some(loss.seen);
+    // The inquiry is the watch's: they come when they can (as for any report), a day from now at most.
+    case.slot = w.slot;
+    case.due = w.slot + delay(w, place);
+    heat(w, place);
+    w.enforce.pending.push(case);
+}
+
+/// The watch asks after a loss reported by the one who bore it: those who may have seen the offender are asked in
+/// turn, each deciding as any witness does whether to name them. True if someone does (the case then stands
+/// against the offender, with them as the informer); else the inquiry comes to nothing.
+fn inquire(w: &mut World, case: &mut Case) -> bool {
+    let Some(seen) = case.inquiry.take() else { return true };
+    let o = &case.offence;
+    let (offender, sid) = (o.offender, o.statute);
+    let severity = severity_of(w, o);
+    let reward = instruments::informer_reward(w, o.place, o.fine);
+    let loss = o.stake.max(o.gain).max(0.0);
+    let victim = o.victim;
+    for q in seen {
+        if !w.get_person(q).is_some_and(|p| p.present) || q == offender { continue; }
+        let for_victim = victim.map_or(0.0, |v| decide::regard(w, q, v) * loss);
+        if decide::would_report(w, q, offender, sid, reward + for_victim, severity) {
+            case.informer = Some(q);
+            return true;
+        }
+    }
+    w.enforce.today.unsolved += 1;
+    if let Some(v) = victim.filter(|v| w.get_person(*v).is_some_and(|p| p.present)) {
+        w.note(v, "crime", "The watch asked about; nobody could say who robbed us.".to_string());
     }
     false
 }
@@ -233,7 +373,7 @@ fn summon(w: &mut World, mut case: Case) -> bool {
         let e = desk[w.rng.index(desk.len())];
         match act_on(w, e, &case) {
             Outcome::Convicted => return true,
-            Outcome::Acquitted | Outcome::Bribed => return false,
+            Outcome::Acquitted | Outcome::Bribed | Outcome::Adjourned => return false,
             Outcome::Ignored => case.declined.push(e),
         }
     }
@@ -245,7 +385,7 @@ fn silence_cost(w: &World, q: PersonId, place: PlaceId) -> (Option<law::Duty>, f
     let Some(d) = law::duty(w, q, Action::Inform) else { return (None, 0.0) };
     let Some(Clause::Conduct(c)) = w.statute(d.statute).and_then(|s| s.clauses.get(d.clause)) else { return (Some(d), 0.0) };
     let fine = scope::person_num(w, &c.sanction.fine, q, 0.0).max(0.0);
-    (Some(d), decide::sanction_cost(w, q, &c.sanction, fine) * detect::detection_chance(w, q, d.statute, place, Trail::Private))
+    (Some(d), decide::sanction_cost(w, q, &c.sanction, fine) * detect::detection_chance(w, q, d.statute, place, Trail::Private, None))
 }
 
 /// Does anyone who noticed tell the watch? `Some(Some(p))` if townsperson `p` does. The one wronged has their own
@@ -318,6 +458,20 @@ pub(super) fn act_on(w: &mut World, enforcer: PersonId, case: &Case) -> Outcome 
         w.note(offender, "crime", format!("Caught {} - and paid to have it forgotten.", o.what));
         return Outcome::Bribed;
     }
+    if !court::can_sit(w, jur, offender) {
+        adjourn(w, case, enforcer, jur);
+        return Outcome::Adjourned;
+    }
+    try_case(w, case, enforcer, jur, severity, 0.0)
+}
+
+/// The court hears a charge an enforcer has brought, and the sentence is carried out (less `served` days already
+/// held for it).
+fn try_case(w: &mut World, case: &Case, enforcer: PersonId, jur: JurId, severity: f32, served: f32) -> Outcome {
+    let o = &case.offence;
+    let offender = o.offender;
+    let sid = o.statute;
+    let name = w.person(offender).full_name();
     if !court::hear(w, case, enforcer, severity) {
         w.enforce.today.acquitted += 1;
         let by = w.person(enforcer).full_name();
@@ -327,10 +481,67 @@ pub(super) fn act_on(w: &mut World, enforcer: PersonId, case: &Case) -> Outcome 
         return Outcome::Acquitted;
     }
     let mode = w.polity.jur(jur).court.mode.clone();
-    let (sanction, fine) = court::within_rights(w, jur, &mode, &o.sanction, o.fine);
+    let (mut sanction, fine) = court::within_rights(w, jur, &mode, &o.sanction, o.fine);
+    if served > 0.0 && sanction.jail_days > 0.0 { sanction.jail_days = (sanction.jail_days - served).max(0.0); }
     let paid = punish::carry_out(w, offender, sid, &sanction, fine, &o.what, Some(enforcer), o.stake, case.baseless, case.firm);
     if let Some(i) = case.informer { pay_informer(w, i, case, paid); }
     Outcome::Convicted
+}
+
+/// The court cannot sit (its judge is yet to be appointed, its bench empty): the charge waits for it. The accused is
+/// held meanwhile only where the law would let a court give more than a fine for it - the watch may not hold
+/// someone untried for what could only cost them a fine, nor where a right in force forbids more than a fine
+/// without a court (`court::within_rights` as for no court at all) - and then for `REMAND_DAYS` at most.
+fn adjourn(w: &mut World, case: &Case, enforcer: PersonId, jur: JurId) {
+    let o = &case.offence;
+    w.enforce.today.adjourned += 1;
+    let (held, _) = court::within_rights(w, jur, &CourtMode::Summary, &o.sanction, o.fine);
+    let remanded = held.jail_days > 0.0 || held.exile || held.execute;
+    let name = w.person(o.offender).full_name();
+    if remanded {
+        super::jail(w, o.offender, REMAND_DAYS, jur);
+        w.note(o.offender, "law", format!("Charged with {}, and held until the court can sit.", o.what));
+    } else {
+        w.note(o.offender, "law", format!("Charged with {}; to answer it when the court can sit.", o.what));
+    }
+    w.note(enforcer, "work", format!("Charged {name} with {}; it waits for the court.", o.what));
+    if w.enforce.docket.len() >= DOCKET_CAP {
+        let old = w.enforce.docket.remove(0);
+        if old.remanded { super::release(w, old.case.offence.offender, "the charge was let drop"); }
+    }
+    let since = w.slot;
+    w.enforce.docket.push(Docketed { case: case.clone(), enforcer, since, remanded });
+}
+
+/// Every hour while charges wait: those whose court can now sit are heard (the remanded brought from the lock-up,
+/// their days held counted against any jail given); those that have waited `DOCKET_DAYS` lapse. Bounded by the
+/// docket.
+pub(super) fn sit(w: &mut World) {
+    let now = w.slot;
+    let cases = std::mem::take(&mut w.enforce.docket);
+    let mut keep = Vec::new();
+    for d in cases {
+        let off = d.case.offence.offender;
+        let jur = w.statute(d.case.offence.statute).map(|s| s.jur);
+        let here = w.get_person(off).is_some_and(|p| p.present);
+        let lapsed = now.saturating_sub(d.since) > DOCKET_DAYS * SLOTS_PER_DAY;
+        let Some(jur) = jur.filter(|_| here && !lapsed) else {
+            if here && d.remanded && w.person(off).jailed_until.is_some() { super::release(w, off, "the charge was let drop"); }
+            continue;
+        };
+        if !court::can_sit(w, jur, off) { keep.push(d); continue; }
+        let served = if d.remanded && w.person(off).jailed_until.is_some() {
+            let days = now.saturating_sub(w.person(off).legal.jailed_since.unwrap_or(now)) as f32 / SLOTS_PER_DAY as f32;
+            super::release(w, off, "brought before the court");
+            days
+        } else { 0.0 };
+        let severity = severity_of(w, &d.case.offence);
+        w.enforce.depth += 1;
+        try_case(w, &d.case, d.enforcer, jur, severity, served);
+        w.enforce.depth -= 1;
+    }
+    keep.append(&mut w.enforce.docket);
+    w.enforce.docket = keep;
 }
 
 /// The informer's reward: a share of the fine actually paid plus any flat sum, from the treasury that took the fine.
@@ -382,6 +593,8 @@ pub(super) fn resolve_pending(w: &mut World) {
         match best {
             None => keep.push(case),
             Some((_, e)) => {
+                // A loss reported by the one who bore it: first, who did it?
+                if case.inquiry.is_some() && !inquire(w, &mut case) { continue; }
                 w.enforce.depth += 1;
                 let out = act_on(w, e, &case);
                 w.enforce.depth -= 1;
