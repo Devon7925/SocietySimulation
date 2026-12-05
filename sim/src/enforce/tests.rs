@@ -776,6 +776,25 @@ fn supervision_makes_the_indifferent_act_and_inspectors_catch_bribes() {
 }
 
 #[test]
+fn a_watch_whose_commander_is_abolished_answers_to_whoever_holds_command() {
+    // A watch commanded by the Sovereign: an indifferent watchman acts now and then because he may be seen not to.
+    let (mut w, t, sid, _) = town(10.0, r#"{"name":"Watch","staff":3,"commander":"Sovereign"}"#, 1.0);
+    w.person_mut(t.idle).set_opinion(sid, 0.0);
+    prefs(&mut w, t.idle, &[(Pref::Diligence, 0.2), (Pref::Conformity, 0.3)]);
+    let commanded = supervision(&w, t.idle, TOWN);
+    assert!(commanded > 0.0);
+    // The Sovereign is abolished and nobody holds command: nobody is watching the watch.
+    assert!(crate::gov::abolish(&mut w, TOWN, "Sovereign"));
+    assert_eq!(supervision(&w, t.idle, TOWN), 0.0);
+    // A mayor who holds command is seated: the watch answers to them, though it still names the Sovereign.
+    let def: OfficeDef = serde_json::from_value(serde_json::json!({"name": "Mayor", "powers": ["command"], "selection": {"by": "fixed"}})).unwrap();
+    let mayor = crate::gov::apply_office(&mut w, TOWN, &def, None);
+    crate::gov::seat(&mut w, mayor, Some(Actor::Person(t.keeper)), "named");
+    assert!(supervision(&w, t.idle, TOWN) >= commanded, "{} {commanded}", supervision(&w, t.idle, TOWN));
+    assert_eq!(crate::public::head_of(&w, t.agency), Some(t.keeper));
+}
+
+#[test]
 fn propensities_agree_with_the_decisions_they_forecast() {
     let (mut w, t, sid, _) = town(10.0, PLAIN, 1.0);
     patrol(&mut w, t.idle, t.heart);

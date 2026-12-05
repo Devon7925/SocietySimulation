@@ -231,11 +231,11 @@ pub fn pricing_of(w: &World, firm: FirmId, good: GoodId) -> Option<Pricing> {
     })
 }
 
-/// The office holder who directs an agency (its `head`), if the office exists and is filled by a townsperson.
+/// The office holder who directs an agency (its `head`), if the office exists and is filled by a townsperson. Once
+/// the office named is abolished, whoever holds command in its stead (`Polity::commanding_office`).
 pub fn head_of(w: &World, firm: FirmId) -> Option<PersonId> {
     let a = w.polity.agency_of(firm)?;
-    if a.def.head.trim().is_empty() { return None; }
-    let o = w.polity.office_by_name(a.jur, &a.def.head)?;
+    let o = w.polity.commanding_office(a.jur, &a.def.head)?;
     match w.polity.office(o).holder { Some(crate::polity::Actor::Person(p)) => Some(p), _ => None }
 }
 
