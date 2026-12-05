@@ -330,8 +330,10 @@ fn redrawn_lines_change_who_is_returned() {
     let (mut mb, mut md, mut before, mut after) = (0, 0, 0, 0);
     let mut lines = Vec::new();
     // (Many towns: in one, people have moved off the old lines so far that no drawing within the bounds on
-    // people does as well by the old as those lines did, and over seven towns that one could tie the count.)
-    for seed in 5..=40u64 {
+    // people does as well by the old as those lines did, and over seven towns that one could tie the count. The
+    // members returned move far less than the majorities - over 36 towns 28 old-majority districts became 42 while
+    // old members went 37 to 36 - so the count is taken over sixty towns.)
+    for seed in 5..=64u64 {
         let Some(r) = redraw_once(seed) else { lines.push(format!("seed {seed}: the first assembly was never filled")); continue };
         lines.push(format!("seed {seed}: old-majority districts {} on equal lines, {} as drawn; old members {} before, {} after", r.majorities_before, r.majorities_drawn, r.before, r.after));
         mb += r.majorities_before;

@@ -51,6 +51,8 @@ fn ground(w: &mut World, recipe: RecipeId, holder: Owner, skip: &[ParcelId], rec
     let r = w.codex.recipe(recipe);
     let (kind, site) = (r.building, r.site);
     if !w.codex.building_known(kind) { return None; }
+    // A building whose materials can be had neither in town nor of the traders would stand half-raised for ever.
+    if !materials_to_be_had(w, kind) { return None; }
     let t = w.codex.building(kind);
     let (min_w, min_h, per10) = (t.min_size.0 as i32, t.min_size.1 as i32, t.units_per_10);
     let mut cands: Vec<(ParcelId, f32)> = Vec::new();
@@ -77,6 +79,12 @@ fn ground(w: &mut World, recipe: RecipeId, holder: Owner, skip: &[ParcelId], rec
         if best.as_ref().is_none_or(|b| per < b.0) { best = Some((per, p, land, cost, units)); }
     }
     best.map(|(_, p, l, c, u)| (p, l, c, u))
+}
+
+/// Whether every material a building of this type is built of is to be had: someone in town sells it, or the
+/// traders carry it.
+fn materials_to_be_had(w: &World, kind: BuildingTypeId) -> bool {
+    w.codex.building(kind).materials.iter().all(|(g, _)| w.econ.sellers.get(g.ix()).is_some_and(|v| !v.is_empty()) || super::trade::import_ask(w, *g).is_some())
 }
 
 /// The week's board: every recipe known to the town that yields something people buy, with its going terms.
@@ -391,7 +399,7 @@ pub fn expand(w: &mut World) {
     }
     let mut taken: Vec<ParcelId> = Vec::new();
     for fi in 0..w.firms.len() {
-        w.firms[fi].ext.saving_for = 0.0;
+        let was_saving = std::mem::take(&mut w.firms[fi].ext.saving_for);
         let f = &w.firms[fi];
         if !f.open || f.is_agency() || f.ext.suspended || f.lines.is_empty() || day - f.founded_day < 14 { continue; }
         let firm = f.id;
@@ -400,6 +408,13 @@ pub fn expand(w: &mut World) {
             let r = w.codex.recipe(l.recipe);
             let s = r.labour[0].0;
             let Some(sb) = f.ext.skills.iter().find(|b| b.skill == s) else { continue };
+            // Out of its season a seasonal line has let its hands go and its books say little of the next: a firm
+            // that was saving toward a building for it goes on saving until the season tells it again (else the
+            // till pays out in the lean months what the harvest put by, and it never gets there).
+            if was_saving > 0.0 && season_now(w, r) < 0.7 * season_mean(w, r) {
+                w.firms[fi].ext.saving_for = was_saving;
+                break;
+            }
             // (A seasonal line weighs a hand over its year: the ground is worked through the next harvest.)
             if sb.hands < sb.stations || sb.year_worth() <= 1.2 * sb.cost || sb.cost <= 0.0 { continue; }
             let can_keep = f.cash >= sb.cost * (14.0 + 3.5 * sb.hands as f32);
@@ -442,7 +457,9 @@ fn raise(w: &mut World, firm: FirmId, recipe: RecipeId, taken: &mut Vec<ParcelId
     let Some((parcel, land, cost, units)) = g else { return };
     let clear = (sb.year_worth() - sb.cost).max(0.0) * 0.6 * units.min(3) as f32 * (HORIZON - RAISING_DAYS);
     if clear < land + cost { return; }
-    if cash < land + cost + keep { w.firms[firm.ix()].ext.saving_for = land + cost; return; }
+    // (What it keeps back is all it must hold before it builds: the land, the raising and the hands' keep - else the
+    // till pays out what lies beyond the land and the raising, and the firm never gets there.)
+    if cash < land + cost + keep { w.firms[firm.ix()].ext.saving_for = land + cost + keep; return; }
     let Some(p) = w.firms[firm.ix()].manager.or_else(|| w.firms[firm.ix()].staff.first().copied()) else { return };
     if land > 0.0 {
         let place = w.street_of(w.parcels[parcel.ix()].jur);
