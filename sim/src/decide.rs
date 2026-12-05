@@ -103,14 +103,14 @@ pub fn blend(own: f32, heard: f32, weight: f32) -> f32 {
 /// know their own view, and what they hear from those they deal with (`circle`) - their household, kin, friends
 /// as close as they are, and those they work beside - and take the town to be like that, leaning on their own
 /// view the fewer people they know. Read from what they last heard (`life::Mind::sense`, refreshed every few
-/// nights), or worked out from their circle now if the statute is new to them.
+/// nights, and the first night a statute is in force); a statute they have heard nothing of yet, they take the
+/// town to see as they do.
 pub fn perceived_approval(w: &World, pid: PersonId, sid: StatuteId) -> f32 {
     let Some(p) = w.persons.get(pid.ix()) else { return 0.0 };
-    if let Some(s) = p.mind.sense.iter().find(|s| s.sid == sid) {
-        return blend(p.opinion(sid).unwrap_or(s.own), s.heard, s.weight);
+    match p.mind.sense.iter().find(|s| s.sid == sid) {
+        Some(s) => blend(p.opinion(sid).unwrap_or(s.own), s.heard, s.weight),
+        None => opinion(w, pid, sid).clamp(-1.0, 1.0),
     }
-    let (h, k) = heard(w, pid, sid);
-    blend(opinion(w, pid, sid), h, k)
 }
 
 /// How strongly a person feels bound to keep a rule for its own sake (0..~1.7).
@@ -496,19 +496,25 @@ mod tests {
         for (q, _) in &circle_of { w.person_mut(*q).set_opinion(sid, -1.0); }
         w.person_mut(me).set_opinion(sid, 0.0);
         w.statutes.iter_mut().find(|s| s.id == sid).unwrap().stats.approval = 0.8;
+        // Until they have heard anyone on it, they take the town to think as they do.
+        assert_eq!(perceived_approval(&w, me, sid), 0.0);
+        crate::life::hear(&mut w, me);
         let against = perceived_approval(&w, me, sid);
         assert!(against < -0.5, "{against}");
         let held_down = duty(&w, me, sid);
         // The same town, the same statistics, but a circle that is for it: they feel the rule has the town behind it.
         for (q, _) in &circle_of { w.person_mut(*q).set_opinion(sid, 1.0); }
+        crate::life::hear(&mut w, me);
         assert!(perceived_approval(&w, me, sid) > 0.5);
         assert!(duty(&w, me, sid) > held_down * 1.3, "{} vs {held_down}", duty(&w, me, sid));
         // Someone who hears no view from anyone takes the town to think as they do.
         for (q, _) in &circle_of { w.person_mut(*q).opinions.clear(); }
         w.person_mut(me).set_opinion(sid, -0.6);
+        crate::life::hear(&mut w, me);
         assert!((perceived_approval(&w, me, sid) + 0.6).abs() < 1e-5);
         // With few voices their own view weighs most; with many, what they hear.
         w.person_mut(t.two_jobs).set_opinion(sid, 1.0);
+        crate::life::hear(&mut w, me);
         let one = perceived_approval(&w, me, sid);
         assert!(one > -0.6 && one < 0.2, "{one}");
     }

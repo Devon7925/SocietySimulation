@@ -70,6 +70,7 @@ pub use errands::larder_days;
 pub use plan::explain;
 pub use trace::trace;
 pub use wellbeing::{comfort_at, comfort_part, parts_now, shield, ward};
+pub use sense::hear;
 
 /// Points a day each want falls by of itself on a world that does not say otherwise (the test fixture's rates).
 /// A generated world carries its own in `Codex::want_fall`, and that is what `level_at` reads.
