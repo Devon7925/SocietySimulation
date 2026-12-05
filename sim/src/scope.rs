@@ -336,7 +336,8 @@ fn firm_var(w: &World, fid: FirmId, path: &[String]) -> Option<Value> {
 fn firm_call(w: &World, fid: FirmId, name: &str, args: &[Value]) -> Option<Value> {
     let arg = arg0(args);
     let f = w.firms.get(fid.ix())?;
-    let good = w.codex.good_named(arg);
+    // (The good is looked up only for the calls that name one.)
+    let good = if matches!(name, "makes" | "sells" | "share_of_market" | "stock") { w.codex.good_named(arg) } else { None };
     match name {
         "makes" => Some(good.map(|g| f.lines.iter().any(|l| w.codex.recipes.get(l.recipe.ix()).is_some_and(|r| r.outputs.iter().any(|(o, _)| *o == g)))).unwrap_or(false).into()),
         "sells" => Some(good.map(|g| f.price_of(g).is_some()).unwrap_or(false).into()),

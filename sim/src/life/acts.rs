@@ -63,9 +63,7 @@ pub fn on_begin(w: &mut World, p: PersonId) {
         }
         (Activity::Vote, _) => {
             crate::gov::cast_ballots(w, p);
-            let per = &mut w.persons[p.ix()];
-            per.trust = (per.trust + 0.01).min(1.0);
-            per.mind.flags |= super::plan::flag::VOTED;
+            w.persons[p.ix()].mind.flags |= super::plan::flag::VOTED;
         }
         (Activity::Protest, _) => { let c = &mut w.persons[p.ix()].civic; c.protesting = true; c.out_today = true; }
         (Activity::Rebel, _) => w.persons[p.ix()].civic.out_today = true,

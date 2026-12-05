@@ -139,7 +139,14 @@ pub struct ForecastState {
     /// True while `engine::step` is running: a request made now is as of the end of this step.
     #[serde(skip)]
     pub in_step: bool,
+    /// Answers lately read (`take`), by what was forecast (`key_of`) and the moment it was forecast from: a bill
+    /// brought the morning after its drafter weighed it is read by that same forecast (`request_or_recall`)
+    /// rather than forecast again a day on. Kept for `RECALL_SLOTS`.
+    pub recent: Vec<(u64, u32, Forecast)>,
 }
+
+/// How long an answer read is kept for a bill brought on the strength of it (`request_or_recall`): a day.
+pub const RECALL_SLOTS: u32 = SLOTS_PER_DAY;
 
 /// Forecasts the townspeople may commission in one day between them (`try_request`). The player's own are not counted.
 pub const DAILY_JOB_BUDGET: u32 = 8;
@@ -192,6 +199,24 @@ pub fn try_request(w: &mut World, change: Change, due_slot: u32) -> Option<JobId
     Some(request(w, change, due_slot))
 }
 
+/// As `request`, for a bill brought on the strength of a forecast lately read: the same change forecast from a
+/// moment at most `RECALL_SLOTS` ago is not forecast again; its answer stands, ready from `due_slot` as any other.
+/// (A trade of exactness for speed: the answer is as of the drafter's morning, not the bill's.)
+pub fn request_or_recall(w: &mut World, change: Change, due_slot: u32) -> JobId {
+    let as_of = if w.forecast.in_step { w.slot + 1 } else { w.slot };
+    if let Some(key) = key_of(&change) {
+        let known = w.forecast.jobs.iter().any(|j| j.as_of == as_of && j.key == Some(key));
+        let recalled = if known { None } else { w.forecast.recent.iter().find(|(k, at, _)| *k == key && at + RECALL_SLOTS >= as_of).map(|(_, _, f)| f.clone()) };
+        if let Some(f) = recalled {
+            let id = JobId(w.forecast.next_job);
+            w.forecast.next_job += 1;
+            w.forecast.jobs.push(Job { id, change, as_of, due: due_slot.max(as_of), result: Some(f), key: Some(key) });
+            return id;
+        }
+    }
+    request(w, change, due_slot)
+}
+
 /// Does a forecast under the present settings fork the world at all?
 fn costs_forks(w: &World) -> bool { !matches!(w.settings.forecast, ForecastMode::Experience) }
 
@@ -217,6 +242,20 @@ pub fn compute(w: &World, id: JobId) -> Option<Forecast> {
     Some(forecast_from(base, &job.change, &w.forecast.base).0)
 }
 
+/// As `compute`, keeping in this copy of the world the baselines it had to run, so that the next job of the same
+/// moment computed in it does not run them again (a host's worker handed several jobs at once). The answer is the
+/// same either way.
+pub fn compute_keeping(w: &mut World, id: JobId) -> Option<Forecast> {
+    let job = w.forecast.jobs.iter().find(|j| j.id == id)?;
+    if let Some(r) = &job.result { return Some(r.clone()); }
+    let (f, bases) = {
+        let base: &World = if w.slot == job.as_of { w } else { &w.forecast.snaps.iter().find(|s| s.as_of == job.as_of)?.world };
+        forecast_from(base, &job.change, &w.forecast.base)
+    };
+    for b in bases { if !w.forecast.base.iter().any(|x| x.as_of == b.as_of && x.horizon == b.horizon && x.sample == b.sample) { w.forecast.base.push(b); } }
+    Some(f)
+}
+
 /// A host hands in a job's result. False if there is no such job or it already has one.
 pub fn deliver(w: &mut World, id: JobId, f: Forecast) -> bool {
     let Some(j) = w.forecast.jobs.iter_mut().find(|j| j.id == id) else { return false };
@@ -236,6 +275,9 @@ pub fn result(w: &World, id: JobId) -> Option<&Forecast> { w.forecast.jobs.iter(
 pub fn take(w: &mut World, id: JobId) -> Option<Forecast> {
     let i = w.forecast.jobs.iter().position(|j| j.id == id && j.due <= w.slot && j.result.is_some())?;
     let j = w.forecast.jobs.remove(i);
+    if let (Some(key), Some(f)) = (j.key, &j.result) {
+        if !w.is_fork() && !w.forecast.recent.iter().any(|(k, at, _)| *k == key && *at == j.as_of) { w.forecast.recent.push((key, j.as_of, f.clone())); }
+    }
     prune(w);
     j.result
 }
@@ -267,7 +309,19 @@ fn settle(w: &mut World) {
     let slot = w.slot;
     if w.is_fork() || !w.forecast.jobs.iter().any(|j| j.as_of == slot && j.result.is_none()) { prune(w); return; }
     if w.forecast.hosted {
-        if !w.forecast.snaps.iter().any(|s| s.as_of == slot) { let snap = snapshot(w); w.forecast.snaps.push(Snap { as_of: slot, world: Box::new(snap) }); }
+        if !w.forecast.snaps.iter().any(|s| s.as_of == slot) {
+            // The records a snapshot does without are set aside first, not copied only to be cleared.
+            let chronicle = std::mem::take(&mut w.chronicle);
+            let history = std::mem::take(&mut w.history);
+            let diaries: Vec<_> = w.persons.iter_mut().map(|p| std::mem::take(&mut p.diary)).collect();
+            let forecast = std::mem::take(&mut w.forecast);
+            let snap = snapshot(w);
+            w.forecast = forecast;
+            w.chronicle = chronicle;
+            w.history = history;
+            for (p, d) in w.persons.iter_mut().zip(diaries) { p.diary = d; }
+            w.forecast.snaps.push(Snap { as_of: slot, world: Box::new(snap) });
+        }
     } else {
         compute_inline(w, |j| j.as_of == slot);
     }
@@ -308,6 +362,7 @@ fn prune(w: &mut World) {
     let waiting: Vec<u32> = f.jobs.iter().filter(|j| j.result.is_none()).map(|j| j.as_of).collect();
     f.snaps.retain(|s| waiting.contains(&s.as_of));
     f.base.retain(|b| waiting.contains(&b.as_of) || b.as_of == slot);
+    f.recent.retain(|(_, at, _)| at + RECALL_SLOTS + 1 >= slot);
 }
 
 /// Keep a forecast so that opinions about `sid` can be formed from it (`life::form_opinions` reads `stored`).

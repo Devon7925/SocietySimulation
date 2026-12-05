@@ -75,6 +75,11 @@ pub(super) fn meta_mut(w: &mut World, id: BillId) -> &mut BillMeta {
     w.gov.bills.push(BillMeta { bill: id, opens_day: i32::MIN, ..Default::default() });
     w.gov.bills.last_mut().expect("just pushed")
 }
+/// Remember a person's part in the change a bill would make (`note_act`), if it would make one.
+fn took_part(w: &mut World, p: PersonId, id: BillId, kind: ActKind, for_it: bool) {
+    let Some((sid, repeal)) = w.polity.bills.iter().find(|b| b.id == id).and_then(change_of) else { return };
+    note_act(w, p, kind, sid, repeal, for_it, None);
+}
 fn hist(w: &mut World, id: BillId, line: String) { if let Some(ix) = bill_ix(w, id) { w.polity.bills[ix].history.push(line); } }
 fn num(x: f32) -> String { if (x - x.round()).abs() < 0.005 { format!("{x:.0}") } else { format!("{x:.1}") } }
 fn what(b: &Bill) -> String {
@@ -166,7 +171,7 @@ pub(super) fn begin(w: &mut World, id: BillId, remove: Option<(SeatRef, Option<A
         (BillKind::Remove, Some((SeatRef::Office(o), _))) => Some(Change::Seat(o, None)),
         _ => None,
     };
-    let job = change.map(|c| crate::forecast::request(w, c, due));
+    let job = change.map(|c| crate::forecast::request_or_recall(w, c, due));
     {
         let m = meta_mut(w, id);
         m.job = job;
@@ -185,7 +190,10 @@ pub(super) fn signatures(w: &mut World, id: BillId, franchise: &str, share: f32)
     let sponsor = w.polity.bills.iter().find(|b| b.id == id).map(|b| b.sponsor);
     let mut signed = 0;
     for p in electors {
-        if sponsor == Some(Actor::Person(p)) || super::leans(w, p, id) > INDIFFERENT { signed += 1; }
+        if sponsor == Some(Actor::Person(p)) || super::leans(w, p, id) > INDIFFERENT {
+            signed += 1;
+            if sponsor != Some(Actor::Person(p)) { took_part(w, p, id, ActKind::Signed, true); }
+        }
         if signed >= need { return Ok(()); }
     }
     if signed >= need { Ok(()) } else { Err(format!("only {signed} would sign; {need} signatures are needed")) }
@@ -291,7 +299,9 @@ pub(super) fn advance(w: &mut World, id: BillId) {
                         }
                     },
                     Some(Actor::Person(p)) => {
-                        if says(w, p, id) == Some(false) { fail(w, id, format!("{}, {oname}, refused assent", w.person(p).full_name())); return; }
+                        let no = says(w, p, id) == Some(false);
+                        took_part(w, p, id, ActKind::Member, !no);
+                        if no { fail(w, id, format!("{}, {oname}, refused assent", w.person(p).full_name())); return; }
                         step_passed(w, id, format!("{}, {oname}, assents.", w.person(p).full_name()), format!("assent of the {oname}"));
                     }
                     _ => {
@@ -362,7 +372,11 @@ fn begin_veto(w: &mut World, id: BillId, pjur: JurId, veto: Option<VetoDef>) {
                 hist(w, id, format!("It lies before the {oname}, who may forbid it."));
             }
         },
-        Some(Actor::Person(p)) => { if says(w, p, id) == Some(false) { vetoed(w, id, pjur, &v, Actor::Person(p)); } else { hist(w, id, format!("The {oname} lets it pass.")); pass(w, id); } }
+        Some(Actor::Person(p)) => {
+            let no = says(w, p, id) == Some(false);
+            took_part(w, p, id, ActKind::Member, !no);
+            if no { vetoed(w, id, pjur, &v, Actor::Person(p)); } else { hist(w, id, format!("The {oname} lets it pass.")); pass(w, id); }
+        }
         Some(Actor::Player) => pass(w, id),
     }
 }
@@ -551,6 +565,7 @@ fn body_votes(w: &mut World, body: BodyId, id: BillId, share: f32) -> (f32, f32,
         }
     }
     let (yes, no) = tally(&votes);
+    for (m, v) in &votes { if let (Actor::Person(p), Some(v)) = (m, v) { took_part(w, *p, id, ActKind::Member, *v); } }
     let voted = votes.iter().filter(|x| x.1.is_some()).filter_map(|x| match x.0 { Actor::Person(p) => Some(p), _ => None }).collect();
     (yes, no, voted)
 }
@@ -669,6 +684,7 @@ fn answer(w: &mut World, id: BillId, approve: bool) {
     let oname = w.polity.office(office).def.name.clone();
     let holder = w.polity.office(office).holder;
     let who = holder.map(|h| actor_name(w, h)).unwrap_or_else(|| "nobody".to_string());
+    if let Some(Actor::Person(p)) = holder { took_part(w, p, id, ActKind::Member, approve); }
     match meta(w, id).stage {
         Stage::Veto => {
             if approve { hist(w, id, format!("{who}, {oname}, let it pass.")); pass(w, id); return; }
@@ -721,6 +737,7 @@ pub(super) fn cast(w: &mut World, p: PersonId) {
         if let Some(a) = area {
             if let Some(r) = meta_mut(w, id).ratifiers.get_mut(a as usize) { match said { Some(true) => r.yes += weight, Some(false) => r.no += weight, None => {} } }
         }
+        if let Some(v) = said { took_part(w, p, id, ActKind::Ballot, v); }
         let t = what(&b);
         w.note(p, "politics", match said { Some(true) => format!("Voted for {t}."), Some(false) => format!("Voted against {t}."), None => format!("Went to the vote on {t} and could not make up my mind.") });
     }

@@ -214,7 +214,6 @@ pub fn tend_friendships(w: &mut World) {
 
 /// Night: fold the day into everyone's wellbeing and trust, clear `felt`. Walks everyone (a few times).
 pub fn nightly(w: &mut World) {
-    let day = w.day();
     let n = w.persons.len();
     // (The day's sums were run to its end by `end_of_day`, without catching anyone up.)
     // What changed in each person's own circumstances today.
@@ -241,14 +240,11 @@ pub fn nightly(w: &mut World) {
         m.snap_household = hh;
         m.snap_size = size;
     }
-    // Which rules people were punished under today, and whether anything was decided by a vote.
+    // Which rules people were punished under today.
     let mut punishing: Vec<StatuteId> = Vec::new();
-    let mut voted_on = false;
     for s in &w.statutes {
         let seen = w.life.punished_seen.iter().find(|(id, _)| *id == s.id).map(|x| x.1).unwrap_or(0);
         if s.stats.punished > seen { punishing.push(s.id); }
-        let by_vote = !s.passed_by.is_empty() && !s.passed_by.contains("decree") && !s.passed_by.contains("uprising") && !s.passed_by.contains("founding");
-        if by_vote && (s.enacted_day == Some(day) || s.repealed_day == Some(day)) { voted_on = true; }
     }
     w.life.punished_seen = w.statutes.iter().filter(|s| s.stats.punished > 0).map(|s| (s.id, s.stats.punished)).collect();
     let shortfall = w.polity.jurisdictions.iter().any(|j| j.shortfall_today > 0.01);
@@ -271,7 +267,6 @@ pub fn nightly(w: &mut World) {
         if !w.persons[i].present { continue; }
         let pid = PersonId(i as u32);
         let daily = decide::daily_scale(w, pid);
-        let sits = w.polity.holds_any(Actor::Person(pid));
         let public_pay_owed = { let p = &w.persons[i]; p.work.unpaid_days > 0 && p.jobs.iter().any(|e| w.firms.get(e.firm.ix()).is_some_and(|f| f.is_agency())) };
         let reject = if punishing.is_empty() { 0.3 } else { let p = &w.persons[i]; punishing.iter().map(|s| (-p.opinion(*s).unwrap_or(0.0)).max(0.0)).sum::<f32>() / punishing.len() as f32 };
         let p = &mut w.persons[i];
@@ -290,8 +285,7 @@ pub fn nightly(w: &mut World) {
         let got = p.income.transfer;
         if shortfall && p.mind.transfer_base > 0.2 && got < 0.9 * p.mind.transfer_base { trust -= 0.05 * (1.0 - got / p.mind.transfer_base); }
         if public_pay_owed { trust -= 0.03; }
-        // ...and rises when things are decided by a process they have a part in.
-        if (p.mind.day == day && p.mind.flags & super::plan::flag::VOTED != 0) || (sits && voted_on) { trust += 0.02; }
+        // (It rises when something they did helped change the law for what they think the better: `efficacy`.)
         p.trust = trust.clamp(0.0, 1.0);
         let m = &mut p.mind;
         m.base += BASELINE * (total - m.base);

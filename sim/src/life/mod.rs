@@ -57,6 +57,8 @@ mod index;
 mod menu;
 mod opinion;
 mod plan;
+mod sense;
+mod efficacy;
 pub mod standin;
 mod trace;
 mod voice;
@@ -68,6 +70,7 @@ pub use errands::larder_days;
 pub use plan::explain;
 pub use trace::trace;
 pub use wellbeing::{comfort_at, comfort_part, parts_now, shield, ward};
+pub use sense::hear;
 
 /// Points a day each want falls by of itself on a world that does not say otherwise (the test fixture's rates).
 /// A generated world carries its own in `Codex::want_fall`, and that is what `level_at` reads.
@@ -109,6 +112,9 @@ pub struct LifeState {
     /// morning and whenever the town's buildings change in number. Not saved: rebuilt on first use after a load.
     #[serde(skip)]
     pub index: Index,
+    /// Changes to the law already settled for what people did toward them (`efficacy`): the statute, whether it
+    /// was a repeal, and the night it was settled (kept two nights).
+    pub settled: Vec<(StatuteId, bool, i32)>,
 }
 
 /// What a household's members settle among themselves without a word: who is out buying, what the house is
@@ -231,6 +237,25 @@ pub struct Mind {
     pub income_base: f32,
     pub transfer_base: f32,
     pub last_pay: f32,
+
+    // ---- what they take the town to think
+    /// What the people they deal with think of each statute, as they last heard it (`decide::perceived_approval`
+    /// reads it; `sense::nightly` refreshes it every few nights, staggered, and at once for a statute new to them).
+    /// Kept a while after a statute is struck: what was thought of it at the end is remembered.
+    pub sense: Vec<Sensed>,
+}
+
+/// What someone has gathered of how the people they deal with see one statute.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sensed {
+    pub sid: StatuteId,
+    /// The weighted mean of the views they have heard (household, kin, friends by affinity, workmates)...
+    pub heard: f32,
+    /// ...and the weight of those voices together (0: they know nobody with a view).
+    pub weight: f32,
+    /// Their own view when they last heard (stands in for it once their own view is gone with the statute).
+    pub own: f32,
 }
 
 /// What someone set out to do: bought, served or taken when they arrive, credited when it is done.
@@ -276,6 +301,24 @@ fn level_at(per: &Person, want: Want, slot: u32, fall: &[f32; N_WANT]) -> f32 {
     let days = slot.saturating_sub(per.wants_at) as f32 / SLOTS_PER_DAY as f32;
     (per.wants[i] - fall[i] * per.want_rate(want, slot) * days).clamp(0.0, 100.0)
 }
+/// Every want's rate at once (`Person::want_rate` for each, in one pass over the doses: the same products).
+#[inline]
+fn rates_at(per: &Person, slot: u32) -> [f32; N_WANT] {
+    let mut r = [1.0f32; N_WANT];
+    for d in per.doses.iter().filter(|d| d.until > slot) {
+        if let crate::codex::Effect::WantRate { want, factor, .. } = d.effect { r[want as usize] *= factor; }
+    }
+    r
+}
+/// Every want's level at a slot (`level_at` for each, the rates read once).
+#[inline]
+fn levels_at(per: &Person, slot: u32, fall: &[f32; N_WANT]) -> [f32; N_WANT] {
+    let rate = rates_at(per, slot);
+    let days = slot.saturating_sub(per.wants_at) as f32 / SLOTS_PER_DAY as f32;
+    let mut l = [0.0f32; N_WANT];
+    for i in 0..N_WANT { l[i] = (per.wants[i] - fall[i] * rate[i] * days).clamp(0.0, 100.0); }
+    l
+}
 
 /// Add to the day's sums the stretch since they were last written, reading each want where it stands (it falls in
 /// a straight line from `wants_at`) without bringing the person up to date. The night's tally calls this for
@@ -283,12 +326,8 @@ fn level_at(per: &Person, want: Want, slot: u32, fall: &[f32; N_WANT]) -> f32 {
 pub(crate) fn tally(per: &mut Person, slot: u32, fall: &[f32; N_WANT]) {
     let from = per.wants_at.max(per.mind.summed_to);
     if slot <= from { return; }
-    let mut add = [0.0f32; N_WANT];
-    for want in ALL_WANTS {
-        let i = want as usize;
-        add[i] = 0.5 * (level_at(per, want, from, fall) + level_at(per, want, slot, fall)) * (slot - from) as f32;
-    }
-    for i in 0..N_WANT { per.mind.sums[i] += add[i]; }
+    let (a, b) = (levels_at(per, from, fall), levels_at(per, slot, fall));
+    for i in 0..N_WANT { per.mind.sums[i] += 0.5 * (a[i] + b[i]) * (slot - from) as f32; }
     per.mind.ticks += slot - from;
     per.mind.summed_to = slot;
 }
@@ -302,10 +341,7 @@ pub fn catch_up(w: &mut World, p: PersonId) {
     if per.wants_at >= slot && per.doses.iter().all(|d| d.until > slot) { return; }
     // The day as lived: each want's mean over the interval (it falls in a straight line) goes into the day's sums.
     tally(per, slot, &fall);
-    for want in ALL_WANTS {
-        let i = want as usize;
-        per.wants[i] = level_at(per, want, slot, &fall);
-    }
+    per.wants = levels_at(per, slot, &fall);
     per.wants_at = slot;
     per.doses.retain(|d| d.until > slot);
 }
@@ -515,10 +551,12 @@ pub fn next(w: &mut World, p: PersonId) {
     let slot = w.slot;
     let Some(per) = w.get_person(p) else { return };
     if !per.present { return; }
-    if per.travel.is_some() { arrive(w, p); return; }
+    if per.travel.is_some() { arrive(w, p); crate::engine::probe("life: arrive"); return; }
     if let Some(u) = per.jailed_until { if slot < u { hold(w, p, Activity::Jailed, u, ""); return; } }
     acts::finish(w, p, false);
+    crate::engine::probe("life: finish");
     plan::choose(w, p);
+    crate::engine::probe("life: choose");
 }
 
 // ------------------------------------------------------------ wellbeing and opinions
@@ -586,8 +624,13 @@ pub fn end_of_day(w: &mut World) {
     let (slot, fall) = (w.slot, w.codex.want_fall);
     for per in w.persons.iter_mut().filter(|p| p.present) { tally(per, slot, &fall); }
     voice::evening_notes(w);
+    // What people did toward the statutes struck lately, while their views of them are still held.
+    efficacy::settle(w, true);
     wellbeing::nightly(w);
     opinion::nightly(w);
+    // ...and toward those enacted, now that everyone has a first view of them.
+    efficacy::settle(w, false);
+    sense::nightly(w);
     if w.weekday() == wellbeing::friendship_day(w) { wellbeing::tend_friendships(w); }
 }
 

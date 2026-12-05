@@ -235,6 +235,67 @@ pub struct Civic {
     pub days_out: u32,
     /// The statute they are out against, if it is one in particular.
     pub cause: Option<StatuteId>,
+    /// What they have lately done toward changing the law, or keeping it (newest last, at most `MAX_ACTS`): read
+    /// by `life` when a change is made, to judge whether what they did counted for anything (`CivicAct`).
+    pub acts: Vec<CivicAct>,
+}
+
+/// The most civic acts a person keeps in mind.
+pub const MAX_ACTS: usize = 16;
+/// Days a part taken is remembered: toward a change that has not (yet) come about, or in an election (whose seat's
+/// lawmaking counts for the voter while the term lasts, and no longer than this).
+pub const ACT_DAYS: i32 = 3 * DAYS_PER_YEAR as i32;
+
+/// How someone took part in the making of law.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActKind {
+    /// Cast a ballot on a bill in a vote of the people.
+    #[default]
+    Ballot,
+    /// Voted on a bill as a member of a body, or gave or refused assent to it as an office holder.
+    Member,
+    /// Signed the petition that put a bill forward.
+    Signed,
+    /// Drafted and introduced it (or decreed it).
+    Drafted,
+    /// Stood in the square against a statute.
+    Protested,
+    /// Rose against the government over a statute.
+    Rose,
+    /// Voted in the election that filled a seat (`CivicAct::seat`); counts toward what that seat's holders make law.
+    Elected,
+}
+
+/// One thing a person did toward a change in the law: the change (enacting `sid`, or repealing it), whether they
+/// were for it, and when. An election names the seat instead (`sid` unused).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CivicAct {
+    pub kind: ActKind,
+    pub sid: StatuteId,
+    pub repeal: bool,
+    pub for_it: bool,
+    pub seat: Option<SeatRef>,
+    pub day: i32,
+}
+
+/// Remember that `p` took part in a change of the law (or an election). The same part in the same change is
+/// remembered once, as last taken; the oldest is forgotten past `MAX_ACTS`. Nothing is remembered inside a forecast.
+pub fn note_act(w: &mut World, p: PersonId, kind: ActKind, sid: StatuteId, repeal: bool, for_it: bool, seat: Option<SeatRef>) {
+    if w.is_fork() { return; }
+    let day = w.day();
+    let Some(per) = w.persons.get_mut(p.ix()) else { return };
+    let acts = &mut per.civic.acts;
+    // The same part in the same change once; whatever came to nothing is forgotten in time.
+    acts.retain(|a| !(a.kind == kind && if kind == ActKind::Elected { a.seat == seat } else { a.sid == sid && a.repeal == repeal }) && day - a.day <= ACT_DAYS);
+    if acts.len() >= MAX_ACTS { acts.remove(0); }
+    acts.push(CivicAct { kind, sid, repeal, for_it, seat, day });
+}
+
+/// The change to the law a bill would make: the statute enacted or repealed, and which (None for a removal).
+pub fn change_of(b: &Bill) -> Option<(StatuteId, bool)> {
+    match b.kind { BillKind::Enact => Some((b.statute.id, false)), BillKind::Repeal => b.target.map(|t| (t, true)), BillKind::Remove => None }
 }
 
 // ------------------------------------------------------------ constitution
@@ -480,6 +541,7 @@ pub fn introduce(w: &mut World, mut s: Statute, sponsor: Actor, kind: BillKind, 
     let id = BillId(w.polity.next_bill.max(1));
     w.polity.next_bill = id.0 + 1;
     let mut bill = Bill { id, kind, statute: s.clone(), target, sponsor, jur: s.jur, constitutional, step: 0, state: BillState::Queued, introduced_day: w.day(), history: Vec::new(), forecast: None };
+    if let (Actor::Person(p), Some((sid, repeal))) = (sponsor, change_of(&bill)) { note_act(w, p, ActKind::Drafted, sid, repeal, true, None); }
     if may_decree(w, sponsor, &s) {
         match kind {
             BillKind::Enact => { law::enact(w, s, "decree"); }
@@ -672,10 +734,15 @@ fn pay_salaries(w: &mut World) {
 pub fn start_of_day(w: &mut World) {
     if w.is_fork() { return; }
     release_the_departed(w);
+    crate::engine::probe("gov: release_the_departed");
     pay_salaries(w);
+    crate::engine::probe("gov: pay_salaries");
     select::morning(w);
+    crate::engine::probe("gov: select::morning");
     procedure::morning(w);
+    crate::engine::probe("gov: procedure::morning");
     review::morning(w);
+    crate::engine::probe("gov: review::morning");
     politics::morning(w);
     procedure::prune(w);
     recompute_due(w);

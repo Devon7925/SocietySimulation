@@ -327,7 +327,9 @@ fn the_player_sitting_as_judge_rules_on_a_challenge() {
 fn redrawn_lines_change_who_is_returned() {
     let (mut mb, mut md, mut before, mut after) = (0, 0, 0, 0);
     let mut lines = Vec::new();
-    for seed in [5, 6, 7, 8, 9, 10, 11] {
+    // (Fourteen towns: in one, people have moved off the old lines so far that no drawing within the bounds on
+    // people does as well by the old as those lines did, and over seven towns that one could tie the count.)
+    for seed in [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18] {
         let Some(r) = redraw_once(seed) else { lines.push(format!("seed {seed}: the first assembly was never filled")); continue };
         lines.push(format!("seed {seed}: old-majority districts {} on equal lines, {} as drawn; old members {} before, {} after", r.majorities_before, r.majorities_drawn, r.before, r.after));
         mb += r.majorities_before;
@@ -640,6 +642,84 @@ fn a_month_with_real_minds() {
     for _ in 0..4 { run_until(&mut w, 7, |_| false); healthy(&w); }
     assert!(chronicle_has(&w, "An election for the Council") || chronicle_has(&w, "Nobody stood"), "{}", dump(&w));
     if std::env::var("GOV_DUMP").is_ok() { eprintln!("bills: {:#?}", w.polity.bills.iter().map(|b| (b.statute.title.clone(), b.state.clone())).collect::<Vec<_>>()); }
+}
+
+// ------------------------------------------------------------ trust from what one did
+
+/// Live the rest of the day twice: as it is, and with nobody remembering any part they took in making law. What
+/// each person's trust comes to the next morning, in the one and the other.
+fn night_with_and_without_acts(w: &mut World) -> (Vec<f32>, Vec<f32>) {
+    let mut twin = w.clone();
+    for p in twin.persons.iter_mut() { p.civic.acts.clear(); }
+    for x in [&mut *w, &mut twin] { let day = x.day(); while x.day() == day { engine::step(x); vote_all(x); } }
+    (w.persons.iter().map(|p| p.trust).collect(), twin.persons.iter().map(|p| p.trust).collect())
+}
+/// Those old enough to vote in these tests (the rest have no ballot, and so do nothing).
+const VOTERS: &str = "age >= 35";
+
+/// Trust comes from having helped bring about a change one thinks good, not from voting as such: those whose
+/// ballot carried a law they like gain trust the night it takes effect, and those who did nothing do not.
+#[test]
+fn a_ballot_that_carries_a_law_one_likes_builds_trust() {
+    let mut w = town(5, 200);
+    decree(&mut w, "Laws by the people", vec![procedure(json!({"proposers": [{"who": "initiative", "signatures": 0.0}], "steps": [{"step": "referendum", "franchise": VOTERS, "threshold": 0.5, "turnout": 0.2}]}))]);
+    let sponsor = w.present_adults()[0];
+    let id = propose(&mut w, sponsor, "Quiet in the square", vec![testkit::ban(Action::Protest, "true", 1.0).clauses[0].clone()]).expect("the people may propose");
+    assert!(run_until(&mut w, 6, |w| finished(w, id)), "{}", dump(&w));
+    assert_eq!(bill(&w, id).state, BillState::Passed, "{:#?}", bill(&w, id).history);
+    let sid = bill(&w, id).statute.id;
+    assert!(w.statute(sid).is_some_and(|s| s.is_active()));
+    // Everyone thinks well of it (their minds here are scripted).
+    let adults = w.present_adults();
+    for p in &adults { w.person_mut(*p).set_opinion(sid, 0.8); }
+    let voted: Vec<bool> = w.persons.iter().map(|p| p.civic.acts.iter().any(|a| a.kind == gov::ActKind::Ballot && a.sid == sid && a.for_it)).collect();
+    let acted: Vec<bool> = w.persons.iter().map(|p| !p.civic.acts.is_empty()).collect();
+    let (with, without) = night_with_and_without_acts(&mut w);
+    let (mut voters, mut idle) = (0, 0);
+    for p in adults.iter().filter(|p| **p != sponsor && w.persons[p.ix()].present) {
+        let d = with[p.ix()] - without[p.ix()];
+        if voted[p.ix()] {
+            voters += 1;
+            assert!(d > 0.02 && d < 0.04 + 1e-4, "{} voted for a law they like: trust {d:+}", w.person(*p).full_name());
+        } else if !acted[p.ix()] {
+            idle += 1;
+            assert!(d.abs() < 1e-6, "{} did nothing, yet trust moved {d:+}", w.person(*p).full_name());
+        }
+    }
+    assert!(voters > 20 && idle > 20, "{voters} voters, {idle} who did nothing");
+    healthy(&w);
+}
+
+/// A member who votes a bill through that they think well of gains trust; so, a little, do those who voted them in.
+#[test]
+fn a_member_who_votes_through_a_law_they_like_gains_trust() {
+    let mut w = town(9, 200);
+    decree(&mut w, "The Council Act", vec![
+        body(json!({"name": "Council", "seats": 3, "selection": {"by": "election", "method": "plurality", "franchise": VOTERS}, "term_days": 28})),
+        procedure(json!({"proposers": [{"who": "body", "name": "Council"}], "steps": [{"step": "body", "name": "Council"}]})),
+    ]);
+    let council = w.polity.body_by_name(w.polity.town, "Council").unwrap();
+    assert!(run_until(&mut w, 8, |w| w.polity.body(council).seats.len() == 3 && w.gov.elections.is_empty()), "{}", dump(&w));
+    let members = persons(&w, council);
+    let id = propose(&mut w, members[0], "Quiet in the square", vec![testkit::ban(Action::Protest, "true", 1.0).clauses[0].clone()]).expect("a member may propose");
+    assert!(run_until(&mut w, 8, |w| finished(w, id)), "{}", dump(&w));
+    assert_eq!(bill(&w, id).state, BillState::Passed, "{:#?}", bill(&w, id).history);
+    let sid = bill(&w, id).statute.id;
+    let adults = w.present_adults();
+    for p in &adults { w.person_mut(*p).set_opinion(sid, 0.8); }
+    let elected: Vec<bool> = w.persons.iter().map(|p| p.civic.acts.iter().any(|a| a.kind == gov::ActKind::Elected)).collect();
+    let acted: Vec<bool> = w.persons.iter().map(|p| !p.civic.acts.is_empty()).collect();
+    let (with, without) = night_with_and_without_acts(&mut w);
+    let d = |p: PersonId| with[p.ix()] - without[p.ix()];
+    for m in &members[1..] { assert!(d(*m) > 0.03, "member {} voted it through: trust {:+}", w.person(*m).full_name(), d(*m)); }
+    assert!(d(members[0]) > d(members[1]), "the one who drafted it gains most");
+    let (mut voters, mut idle) = (0, 0);
+    for p in adults.iter().filter(|p| !members.contains(p) && w.persons[p.ix()].present) {
+        if elected[p.ix()] { voters += 1; assert!(d(*p) > 0.005 && d(*p) < 0.02, "{:+}", d(*p)); }
+        else if !acted[p.ix()] { idle += 1; assert!(d(*p).abs() < 1e-6); }
+    }
+    assert!(voters > 20 && idle > 20, "{voters} voters, {idle} who did nothing");
+    healthy(&w);
 }
 
 // ------------------------------------------------------------ force

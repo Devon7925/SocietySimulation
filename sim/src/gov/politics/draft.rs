@@ -14,7 +14,7 @@
 //! drafter introduces the one they judge best, and only if they judge it worth the bother of carrying: nobody
 //! introduces a bill that by their own reading leaves them and theirs no better off.
 use super::super::{Proposal, SeatRef};
-use super::voters::{blind_flow, care_set, felt, flow, hash2, heaviest, principle, reading, spend_on};
+use super::voters::{blind_flow, care_set, felt, flows_of, hash2, heaviest, principle, reading, spend_on};
 use super::*;
 use crate::codex::{BuildingClass, GoodClass, GoodId};
 use crate::forecast::{self, Change};
@@ -208,6 +208,9 @@ struct Gen<'a> {
     day_wage: f32,
     /// The goods most traded, by value, most first (at most eight), with what they fetch.
     traded: Vec<(GoodId, f32)>,
+    /// Each sampled person's base for a levy, by base, as reckoned (`base_of`): the same for every payer group
+    /// and rate tried.
+    bases: Vec<(LevyBase, Vec<f32>)>,
 }
 
 impl<'a> Gen<'a> {
@@ -228,7 +231,7 @@ impl<'a> Gen<'a> {
         let salt = hash2(p.0 as u64, w.day() as u64);
         Gen {
             w, p, jur, jname, out: Vec::new(), s: sample(w, jur, salt), people_in: Vec::new(), firms_in: Vec::new(), comply: compliance(w, jur),
-            col: w.stats.cost_of_living.max(0.5), hour: w.stats.median_wage.max(w.codex.base_wage).max(0.1), day_wage: w.day_wage().max(1.0), traded,
+            col: w.stats.cost_of_living.max(0.5), hour: w.stats.median_wage.max(w.codex.base_wage).max(0.1), day_wage: w.day_wage().max(1.0), traded, bases: Vec::new(),
         }
     }
     fn good_name(&self, g: GoodId) -> String { self.w.codex.good(g).name.clone() }
@@ -279,8 +282,10 @@ impl<'a> Gen<'a> {
     /// A rough day's yield of a levy, from the records as they stand.
     fn revenue(&mut self, l: &Levy) -> f32 {
         let w = self.w;
+        // (A rate written as a plain number is read once, not for every payer.)
+        let lit_rate = lit(&l.rate);
         let rate_of = |amount: f32, who: Option<PersonId>| -> f32 {
-            match (lit(&l.rate), who) {
+            match (lit_rate, who) {
                 (Some(r), _) => r,
                 (None, Some(q)) => scope::person_num_with(w, &l.rate, q, &[("amount", amount)], 0.0),
                 (None, None) => scope::town_num(w, &l.rate, None, 0.0),
@@ -291,11 +296,16 @@ impl<'a> Gen<'a> {
             LevyBase::Income | LevyBase::Wage | LevyBase::Profit | LevyBase::RentIncome | LevyBase::Interest | LevyBase::Wealth | LevyBase::LandValue | LevyBase::BuildingValue | LevyBase::Inheritance | LevyBase::Head => {
                 let m = self.members(&l.who);
                 let per_week = matches!(l.base, LevyBase::Wealth | LevyBase::LandValue | LevyBase::BuildingValue | LevyBase::Head);
+                if l.base != LevyBase::Head && !self.bases.iter().any(|(b, _)| *b == l.base) {
+                    let v = self.s.people.iter().map(|q| self.base_of(l.base, *q)).collect();
+                    self.bases.push((l.base, v));
+                }
+                let base = self.bases.iter().find(|(b, _)| *b == l.base).map(|(_, v)| v.as_slice()).unwrap_or(&[]);
                 let mut sum = 0.0;
-                for (i, q) in self.s.people.clone().into_iter().enumerate() {
+                for (i, &q) in self.s.people.iter().enumerate() {
                     if !m[i] { continue; }
                     if l.base == LevyBase::Head { if w.is_adult(q) { sum += rate_of(0.0, Some(q)); } continue; }
-                    let a = self.base_of(l.base, q);
+                    let a = base[i];
                     sum += rate_of(a, Some(q)) * a;
                 }
                 let k = if per_week { 1.0 / DAYS_PER_WEEK as f32 } else if l.base == LevyBase::Inheritance { 1.0 / (40.0 * DAYS_PER_YEAR as f32) } else { 1.0 };
@@ -304,7 +314,7 @@ impl<'a> Gen<'a> {
             LevyBase::Sale | LevyBase::Import | LevyBase::Export | LevyBase::Payroll | LevyBase::Nuisance | LevyBase::FirmProfit => {
                 let m = self.firm_members(&l.who);
                 let mut sum = 0.0;
-                for (i, f) in self.s.firms.clone().into_iter().enumerate() {
+                for (i, &f) in self.s.firms.iter().enumerate() {
                     if !m[i] { continue; }
                     let firm = &w.firms[f.ix()];
                     let sales: f32 = firm.sold_yesterday.iter().filter(|(g, _)| good.is_none_or(|x| x == *g)).map(|(g, n)| n * crate::economy::market_price(w, *g)).sum();
@@ -831,10 +841,11 @@ fn search(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bo
     let pending = w.polity.bills.iter().filter(|b| b.kind == BillKind::Enact && b.jur == jur && !matches!(b.state, BillState::Passed | BillState::Failed { .. })).map(|b| &b.statute);
     let treated: Vec<String> = w.statutes.iter().filter(|s| s.is_active() && s.jur == jur).chain(pending).flat_map(|s| s.clauses.iter().filter_map(subject)).collect();
     cands.retain(|c| c.pr.kind != BillKind::Enact || c.amends.is_some() || !c.pr.statute.clauses.iter().filter_map(subject).any(|s| treated.contains(&s)));
-    // What was tried not long ago and struck is remembered as the town thought of it at the end.
+    // What was tried not long ago and struck is remembered as the drafter took the town to think of it at the end
+    // (`decide::perceived_approval`: their own view and what they heard around them).
     let day = w.day();
     let tried: Vec<(String, f32)> = w.statutes.iter().filter(|s| !s.is_active() && s.jur == jur && s.repealed_day.is_some_and(|d| day - d < TRIED))
-        .flat_map(|s| s.clauses.iter().filter_map(subject).map(move |x| (x, s.stats.approval))).collect();
+        .flat_map(|s| { let seen = decide::perceived_approval(w, p, s.id); s.clauses.iter().filter_map(subject).map(move |x| (x, seen)) }).collect();
     if !tried.is_empty() {
         for c in cands.iter_mut().filter(|c| c.pr.kind == BillKind::Enact && c.amends.is_none()) {
             let was: f32 = c.pr.statute.clauses.iter().filter_map(subject).filter_map(|s| tried.iter().rev().find(|(t, _)| *t == s).map(|(_, a)| *a)).fold(0.0, f32::min);
@@ -852,6 +863,7 @@ fn search(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bo
     // same thing, and the screen would otherwise rank them by the order they were thought of). Each condition is read
     // once for those few.
     let few = heaviest(care, SCREEN_CARE);
+    let few_ids: Vec<PersonId> = few.iter().map(|(q, _)| *q).collect();
     let mut touched: Vec<(String, f32)> = Vec::new();
     let mut nears: Vec<f32> = Vec::with_capacity(cands.len());
     for c in cands.iter_mut() {
@@ -893,7 +905,8 @@ fn search(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bo
         let repeal = c.pr.kind == BillKind::Repeal;
         let sign = if repeal { -1.0 } else { 1.0 };
         let s = if repeal { c.pr.target.and_then(|t| w.statute(t)).unwrap_or(&c.pr.statute) } else { &c.pr.statute };
-        sign * few.iter().map(|(q, wt)| wt * felt((flow(w, *q, s) + blind_flow(w, *q, s)) / decide::daily_scale(w, *q))).sum::<f32>()
+        let flows = flows_of(w, s, &few_ids);
+        sign * few.iter().zip(flows).map(|((q, wt), f)| wt * felt((f + blind_flow(w, *q, s)) / decide::daily_scale(w, *q))).sum::<f32>()
     };
     let is_levy = |c: &Cand| c.cost < 0.0 && c.amends.is_none() && c.pr.kind == BillKind::Enact && c.pr.statute.clauses.len() == 1 && matches!(c.pr.statute.clauses[0], Clause::Levy(_));
     let mut kept: Vec<Cand> = Vec::new();
@@ -1087,6 +1100,7 @@ pub(super) fn morning(w: &mut World) {
     let (due, waiting): (Vec<Drafting>, Vec<Drafting>) = std::mem::take(&mut w.politics.drafting).into_iter().partition(|d| d.due <= slot);
     w.politics.drafting = waiting;
     for d in due { weigh(w, d); }
+    crate::engine::probe("gov: draft weigh");
     w.politics.drafted.retain(|(p, d)| day - *d < DRAFT_EVERY * 4 && w.persons.get(p.ix()).is_some_and(|x| x.present));
     w.politics.weighed.retain(|(_, _, d)| day - *d < REMEMBERED);
     let mut cands = legislators(w);

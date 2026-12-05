@@ -116,6 +116,8 @@ enum Housing { Unit(UnitId) /* owned or leased: see the unit's tenure */, Guest 
 
 * **Housing is a state, not a fact.** A household may own its dwelling, lease it, lodge by the night, stay as guests of kin or friends for as long as the hosts will have them (their regard, their crowding, how long it has been), or sleep rough. Each has its consequences for rest, comfort, safety and health through the same practices and wants as everything else. Households move when it suits them - to be near work, to a district whose rules they prefer, to something they can afford.
 * **Work is a set of engagements**, not a job.
+* **Nobody knows the town's mind.** A statute's approval (`Statute::stats.approval`, the mean adult opinion) is a statistic for the player and forecasts, never an input to anyone's decision. Where a person needs a sense of what the town thinks (how bound they feel to a rule, the esteem it costs to inform, a judge's sense of the statute's backing, an offender's guess at a jury, a drafter's memory of what was tried), they read their own model of it (`decide::perceived_approval`): what the people they deal with think - household, kin, friends by affinity, those they work beside - with their own view as a prior that weighs most when they know few people. It is kept per person (`life::Mind::sense`) and refreshed every few nights.
+* **Trust comes from efficacy, not from taking part.** It rises when something a person did - a ballot, a vote or assent in a body, a signature, a bill drafted, a protest or a rising, a vote that seated those who then made the law - helped bring about a change in the law they think good, in proportion to how good (`gov::Civic::acts`, settled by `life` when a statute is enacted or repealed). Working for a change that disappoints, or against one that comes anyway, costs a little. How a law was made counts only through these acts.
 
 ```rust
 Engagement { firm: FirmId, skill: SkillId, terms: Terms, wage: f32 /* per hour */, since: i32, owner: bool }
@@ -201,7 +203,7 @@ Scholars (people engaged by an agency or a firm in a field's craft) add progress
 `engine::step(w)` advances one slot:
 
 0. The random stream is begun afresh from `World::luck` and the slot's number (`Rng::for_slot`); a forecast due now and still unanswered is computed.
-1. At a day's first slot: stats, demography, law (statuses, levies due, assessments), enforcement's morning, public (agencies' day, hazards, what reaches each place), research, economy's morning (plans, postings), housing's morning, gov's morning (not in forks), life's daily resets.
+1. At a day's first slot: stats, demography, law (statuses, levies due, assessments), enforcement's morning, public (agencies' day, hazards, what reaches each place), research, economy's morning (plans, postings), housing's morning, life's daily resets. Gov's morning (not in forks) comes a slot later (`engine::GOV_MORNING_SLOT`), so that the day's first step is not also its longest.
 2. People whose activity ends this slot (the time wheel, `w.wheel`), in id order, are brought up to date (`life::catch_up`: wants, doses) and choose what next (`life::next`). Nobody else is touched.
 3. Law (scheduled event rules), economy, enforcement and gov do their per-slot work (bounded by events, not by population).
 4. At a day's last slot: research (scholars' hours), economy's close (wages, ledgers, price and wage learning), housing's (rents, decay), public's, law's (flout rates), life's (wellbeing, opinions), gov's, stats.
