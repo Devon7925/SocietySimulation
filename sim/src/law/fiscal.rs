@@ -111,13 +111,19 @@ pub(crate) fn record_impact(w: &mut World, p: PersonId, sid: StatuteId, coins: f
     }
 }
 
-/// Morning: fold yesterday's impacts and income by kind into their weekly averages.
+/// Morning: fold yesterday's impacts and income by kind into their weekly averages. Arrears under a statute no
+/// longer in force are owed by nobody.
 pub(crate) fn fold_day(w: &mut World) {
+    let gone: Vec<StatuteId> = w.persons.iter().flat_map(|p| p.fiscal.arrears.iter().map(|a| a.0)).filter(|sid| !w.statute(*sid).is_some_and(|s| s.is_active())).collect();
     for p in w.persons.iter_mut() {
         let f = &mut p.fiscal;
+        if !gone.is_empty() { f.arrears.retain(|a| !gone.contains(&a.0)); }
         f.short_today = 0.0;
+        f.owed_today = 0.0;
+        f.deferred_today = 0.0;
         for k in 0..4 {
             f.avg_kind[k] = f.avg_kind[k] * (6.0 / 7.0) + f.today_kind[k] / 7.0;
+            f.recent_kind[k] = 0.5 * f.recent_kind[k] + 0.5 * f.today_kind[k];
             f.today_kind[k] = 0.0;
         }
         if f.impact.is_empty() { continue; }
@@ -567,6 +573,14 @@ pub fn subsidy(w: &mut World, who: PersonId, target: Priced, gross: f32, to: Own
 
 // -------------------------------------------------- the weekly reckoning
 
+/// See `law::taxable_income`.
+pub(crate) fn books_income(w: &World, p: PersonId) -> [f32; 4] {
+    let f = &w.person(p).fiscal;
+    let mut out = income_record(w, p);
+    for k in 0..4 { if f.avg_kind[k] > 0.0 { out[k] = out[k].min(f.recent_kind[k]); } }
+    out
+}
+
 /// A day's worth of each kind of taxable income, from a person's record: (wage, profit, rent, interest).
 pub(crate) fn income_record(w: &World, p: PersonId) -> [f32; 4] {
     let per = w.person(p);
@@ -746,6 +760,7 @@ fn holdings_dues(w: &World, ix: &Index, owner: Owner, person: Option<PersonId>, 
 /// Wealth, land, building, head, vacancy and nuisance levies fall due.
 fn weekly_levies(w: &mut World) {
     let bases = [LevyBase::Wealth, LevyBase::LandValue, LevyBase::BuildingValue, LevyBase::Head, LevyBase::Vacancy, LevyBase::Nuisance];
+    debug_assert!(bases.iter().all(|b| super::collected_weekly(*b)));
     if !w.law.index.has_levies(&bases) { return; }
     let mut dues: Vec<WeeklyDue> = Vec::new();
     {
@@ -825,20 +840,31 @@ pub(crate) fn weekly(w: &mut World) {
 /// Pay out what treasuries owe people. The state's own servants come first: what its agencies (the watch, the
 /// clerks) will ask this morning to make up their day's budgets is set aside (`public::agencies_due`), so that
 /// benefits voted beyond the town's means are cut rather than the watch going unpaid and walking off. Each
-/// jurisdiction pays pro rata out of the rest if it is short; the shortfall is recorded on the jurisdiction and on
-/// each person left short.
+/// jurisdiction pays everyone the same share out of the rest if it is short. What is left unpaid is, as each
+/// transfer's law says (`Shortfall`), either cut for good or carried as arrears to be paid with later payments; it
+/// is recorded on the jurisdiction, on the statute (`StatuteStats::owed`, `unpaid`) and on each person left short.
 pub(crate) fn disburse(w: &mut World, dues: Vec<(Ref, PersonId, f32)>) {
+    let fresh = dues.len();
+    disburse_with_arrears(w, dues, fresh);
+}
+
+/// `disburse`, where the dues from `fresh` on are arrears falling due again: paid with the rest (pro rata), but
+/// not owed afresh, and what of them goes unpaid again stays owed without being felt as a new broken promise.
+fn disburse_with_arrears(w: &mut World, dues: Vec<(Ref, PersonId, f32)>, fresh: usize) {
     if dues.is_empty() { return; }
     let mut jurs: Vec<JurId> = dues.iter().map(|(r, _, _)| r.jur).collect();
     jurs.sort_unstable();
     jurs.dedup();
+    // Per statute: owed and paid today.
+    let mut books: Vec<(StatuteId, f32, f32)> = Vec::new();
     for jur in jurs {
         let total: f32 = dues.iter().filter(|(r, _, _)| r.jur == jur).map(|(_, _, a)| *a).sum();
         if total <= 0.0 { continue; }
         let free = w.purse(Owner::State(jur)) - crate::public::agencies_due(w, jur);
         let scale = (free.max(0.0) / total).min(1.0);
         let short = scale < 0.98;
-        for (r, p, amount) in dues.iter().filter(|(r, _, _)| r.jur == jur) {
+        for (i, (r, p, amount)) in dues.iter().enumerate().filter(|(_, (r, _, _))| r.jur == jur) {
+            let late = i >= fresh;
             let to = payee_for(w, *p);
             let gross = amount * scale;
             let before = w.purse(Owner::State(jur));
@@ -848,7 +874,27 @@ pub(crate) fn disburse(w: &mut World, dues: Vec<(Ref, PersonId, f32)>) {
                 if let Some(s) = w.statute_mut(r.statute) { s.stats.paid_out += paid; }
                 record_impact(w, to, r.statute, net);
             }
-            if short { w.persons[to.ix()].fiscal.short_today += amount - paid; }
+            let owed = if late { 0.0 } else { *amount };
+            match books.iter_mut().find(|b| b.0 == r.statute) { Some(b) => { b.1 += owed; b.2 += paid; } None => books.push((r.statute, owed, paid)) }
+            if late {
+                let unpaid = (amount - paid).max(0.0);
+                if unpaid > 0.0 {
+                    let f = &mut w.persons[to.ix()].fiscal;
+                    match f.arrears.iter_mut().find(|a| a.0 == r.statute) { Some(a) => a.1 += unpaid, None => f.arrears.push((r.statute, unpaid)) }
+                }
+                continue;
+            }
+            w.persons[to.ix()].fiscal.owed_today += amount;
+            if short {
+                let unpaid = (amount - paid).max(0.0);
+                let carried = r.transfer(w).is_some_and(|t| t.shortfall == Shortfall::Arrears && t.period != Period::Once);
+                let f = &mut w.persons[to.ix()].fiscal;
+                f.short_today += unpaid;
+                if carried && unpaid > 0.0 {
+                    f.deferred_today += unpaid;
+                    match f.arrears.iter_mut().find(|a| a.0 == r.statute) { Some(a) => a.1 += unpaid, None => f.arrears.push((r.statute, unpaid)) }
+                }
+            }
         }
         if short {
             super::treasury_shortfall(w, jur, total * (1.0 - scale));
@@ -860,7 +906,21 @@ pub(crate) fn disburse(w: &mut World, dues: Vec<(Ref, PersonId, f32)>) {
             }
         }
     }
+    for (sid, owed, paid) in books {
+        // What goes unpaid in arrears is paid later: its record is what of all it has owed so far is still unpaid.
+        let in_arrears = w.statute(sid).is_some_and(|s| s.clauses.iter().any(|c| matches!(c, Clause::Transfer(t) if t.shortfall == Shortfall::Arrears && t.period != Period::Once)));
+        if let Some(s) = w.statute_mut(sid) {
+            s.stats.owed += owed;
+            s.stats.transfers_paid += paid;
+            if in_arrears {
+                if s.stats.owed > 0.0 { s.stats.unpaid = (1.0 - s.stats.transfers_paid / s.stats.owed).clamp(0.0, 1.0); }
+            } else if owed > 0.0 { s.stats.unpaid += UNPAID_SMOOTH * ((1.0 - paid / owed).clamp(0.0, 1.0) - s.stats.unpaid); }
+        }
+    }
 }
+
+/// How fast a statute's record of what it leaves unpaid follows each day's payments (about a week).
+const UNPAID_SMOOTH: f32 = 0.25;
 
 fn transfer_dues(w: &World, r: &Ref, out: &mut Vec<(Ref, PersonId, f32)>) {
     let Some(t) = r.transfer(w) else { return };
@@ -871,17 +931,35 @@ fn transfer_dues(w: &World, r: &Ref, out: &mut Vec<(Ref, PersonId, f32)>) {
     }
 }
 
-/// The morning's transfers: daily ones every day, weekly ones on the first day of the week, yearly ones on the first of the year.
+/// The morning's transfers: daily ones every day, weekly ones on the first day of the week, yearly ones on the
+/// first of the year. Arrears owed under a transfer fall due with its payments (and are owed afresh whatever of
+/// them goes unpaid again).
 pub(crate) fn pay_transfers(w: &mut World) {
     if w.law.index.transfers.is_empty() { return; }
     let mut dues = Vec::new();
+    let mut deferred: Vec<StatuteId> = Vec::new();
     {
         let w0: &World = w;
         for r in &w0.law.index.transfers {
-            if r.transfer(w0).map(|t| period_due(w0, t.period)).unwrap_or(false) { transfer_dues(w0, r, &mut dues); }
+            let Some(t) = r.transfer(w0) else { continue };
+            if !period_due(w0, t.period) { continue; }
+            transfer_dues(w0, r, &mut dues);
+            if t.shortfall == Shortfall::Arrears && !deferred.contains(&r.statute) { deferred.push(r.statute); }
         }
     }
-    disburse(w, dues);
+    let fresh = dues.len();
+    if !deferred.is_empty() {
+        let refs: Vec<Ref> = w.law.index.transfers.iter().filter(|r| deferred.contains(&r.statute)).copied().collect();
+        for per in w.persons.iter_mut().filter(|p| !p.fiscal.arrears.is_empty()) {
+            let id = per.id;
+            per.fiscal.arrears.retain(|(sid, owed)| {
+                if !deferred.contains(sid) { return true; }
+                if let Some(r) = refs.iter().find(|r| r.statute == *sid) { dues.push((*r, id, *owed)); }
+                false
+            });
+        }
+    }
+    disburse_with_arrears(w, dues, fresh);
 }
 
 /// A one-off transfer, paid when its statute takes effect.

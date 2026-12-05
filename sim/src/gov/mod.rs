@@ -539,6 +539,9 @@ pub fn introduce(w: &mut World, mut s: Statute, sponsor: Actor, kind: BillKind, 
     if !can_propose(w, sponsor, s.jur, constitutional) { return Err(format!("you have no right to propose {} in {}", if constitutional { "changes to the constitution" } else { "laws" }, w.polity.jur_name(s.jur))); }
     if kind == BillKind::Repeal && !target.and_then(|t| w.statute(t)).is_some_and(|x| x.is_active()) { return Err("there is no such statute in force".into()); }
     if kind == BillKind::Enact { s.id = law::next_id(w); }
+    // What its transfers can be expected to leave unpaid, as the treasury's books show today: read with it by all
+    // who weigh it, and carried into force as its record until payments show otherwise.
+    if kind == BillKind::Enact { s.stats.unpaid = law::expected_unpaid(w, &s); }
     s.sponsor = Some(sponsor);
     s.proposed_day = w.day();
     let id = BillId(w.polity.next_bill.max(1));
