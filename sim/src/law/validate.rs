@@ -416,6 +416,15 @@ impl Check<'_> {
                     if !(*threshold >= 0.0 && *threshold < 1.0) { self.bad(format!("{f}.threshold must be at least 0 and less than 1: it passes with MORE than this share of votes cast (got {threshold})")); }
                     self.range(&format!("{f}.turnout"), *turnout, 0.0, 1.0, "");
                 }
+                Step::Chamber { name, threshold, blocs, overrides } => {
+                    self.body(&format!("{f}.name"), name);
+                    if !(*threshold >= 0.0 && *threshold < 1.0) { self.bad(format!("{f}.threshold must be at least 0 and less than 1: it passes with MORE than this share of votes cast (got {threshold})")); }
+                    for (j, e) in blocs.iter().enumerate() { self.expr(&format!("{f}.blocs[{j}]"), e, Sc::Person, true); }
+                    for (b, share) in overrides {
+                        self.body(&format!("{f}.overrides"), b);
+                        if !(*share > 0.0 && *share < 1.0) { self.bad(format!("{f}.overrides: the share {b} needs to overrule must be more than 0 and less than 1 (got {share})")); }
+                    }
+                }
                 Step::Districts { under, share, by } => {
                     self.jurisdiction(&format!("{f}.under"), under);
                     if !(*share > 0.0 && *share <= 1.0) { self.bad(format!("{f}.share is the share of districts that must say yes: more than 0, at most 1 (got {share})")); }
@@ -687,6 +696,12 @@ impl Check<'_> {
         if !o.removal.is_empty() && o.removal_by.is_empty() { self.bad("removal has steps but removal_by names nobody who may set it going"); }
         for b in &o.may_dissolve { self.body("may_dissolve", b); }
         for (i, m) in o.decree_matters.iter().enumerate() { self.matter(&format!("decree_matters[{i}]"), m); }
+        let regent = o.regent.trim();
+        if !regent.is_empty() {
+            if o.selection != Selection::Heredity { self.bad("regent applies only to a hereditary office (selection by heredity); remove it or make the office hereditary"); }
+            if !regent.eq_ignore_ascii_case("kin") { self.office("regent", regent); }
+        }
+        if !o.serves_with.trim().is_empty() { self.body("serves_with", &o.serves_with); }
         if !o.decree_matters.is_empty() && !o.powers.contains(&Power::Decree) { self.bad("decree_matters confines a decree power the office does not have; add \"decree\" to powers or remove it"); }
     }
 
@@ -804,6 +819,7 @@ impl Check<'_> {
                 if p.proposers.is_empty() && !p.steps.is_empty() { self.bad("there are steps but no proposers, so no bill could ever be introduced; name who may propose (leave both empty to have no legislature here)"); }
                 self.proposers("proposers", &p.proposers);
                 self.steps("steps", &p.steps);
+                for (i, m) in p.matters.iter().enumerate() { self.matter(&format!("matters[{i}]"), m); }
                 if let Some(v) = &p.veto {
                     self.office("veto.office", &v.office);
                     for (b, share) in v.required() {
@@ -882,6 +898,22 @@ impl Check<'_> {
                 self.expr("who", &p.who, Sc::Person, true);
             }
             Clause::Mint { amount, .. } => { if !(*amount > 0.0 && *amount <= 1_000_000.0) { self.bad(format!("amount must be more than 0 and at most 1000000 coins (got {amount})")); } }
+            Clause::Suspend { statutes, days } => {
+                if statutes.is_empty() { self.bad("statutes is empty; list the ids of the statutes to suspend"); }
+                if *days > 2800 { self.bad(format!("days must be at most 2800 (0 = while this statute stands; got {days})")); }
+                for id in statutes {
+                    if self.s.id.0 != 0 && *id == self.s.id { self.bad("a statute cannot suspend itself"); continue; }
+                    match w.statute(*id) {
+                        Some(t) if t.is_active() || t.status == StatuteStatus::Suspended => {}
+                        Some(t) => self.bad(format!("statute {} (\"{}\") is not in force", id.0, t.title)),
+                        None => {
+                            let live: Vec<String> = w.statutes.iter().filter(|s| s.is_active()).map(|s| format!("{} \"{}\"", s.id.0, s.title)).collect();
+                            self.bad(format!("there is no statute with id {}; statutes in force: {}", id.0, if live.is_empty() { "none".to_string() } else { live.join(", ") }));
+                        }
+                    }
+                }
+            }
+            Clause::Lapse { days } => { if *days == 0 || *days > 2800 { self.bad(format!("days must be between 1 and 2800: the days after enactment that it lapses (got {days})")); } }
             Clause::Repeal { statutes } => {
                 if statutes.is_empty() { self.bad("statutes is empty; list the ids of the statutes to strike"); }
                 for id in statutes {

@@ -127,6 +127,10 @@ pub struct LawState {
     pub shortfall_noted: i32,
     /// What each jurisdiction's court was before a statute changed it: (statute, jurisdiction, court).
     pub prior_courts: Vec<(StatuteId, JurId, CourtDef)>,
+    // constitution:
+    /// Statutes suspended (`Clause::Suspend`): (the statute suspended, the statute suspending it, the day the
+    /// suspension runs out - `i32::MAX` while the suspending statute stands).
+    pub suspended: Vec<(StatuteId, StatuteId, i32)>,
 }
 
 /// What a statute has cost (negative) or paid (positive) one person.
@@ -713,6 +717,7 @@ pub fn error_sd(w: &World, cost: f32) -> f32 {
 /// REAL.
 pub fn start_of_day(w: &mut World) {
     index::ensure(w);
+    enact::lapses(w);
     w.law.books_day = w.day();
     for s in w.statutes.iter_mut() {
         s.stats.today_offences = 0;

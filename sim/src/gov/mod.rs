@@ -158,6 +158,9 @@ pub struct GovState {
     /// Challenges to statutes waiting to be heard, and courts sitting today.
     pub challenges: Vec<review::Challenge>,
     pub hearings: Vec<review::Hearing>,
+    // constitution:
+    /// Hereditary offices held by a regent (`OfficeDef::regent`) for a child heir: (office, heir).
+    pub regencies: Vec<(OfficeId, PersonId)>,
     /// Stand-ins for the deciding functions of `politics` (tests, and any caller that wants to steer people's
     /// minds). Not saved.
     #[serde(skip)]
@@ -367,7 +370,18 @@ pub fn apply_body(w: &mut World, jur: JurId, def: &BodyDef, source: Option<Statu
 /// Set how laws are made in `jur`: the ordinary procedure, or (if `def.constitutional`) the amending one. REAL.
 pub fn apply_procedure(w: &mut World, jur: JurId, def: &ProcedureDef) {
     let Some(j) = w.polity.jurisdictions.get_mut(jur.ix()) else { return };
-    if def.constitutional { j.amend = def.clone(); } else { j.procedure = def.clone(); }
+    if !def.matters.is_empty() {
+        // A procedure for particular matters: it replaces the one for the same matters, or (with no proposers and
+        // no steps) takes it away.
+        let same = |p: &ProcedureDef| p.constitutional == def.constitutional && p.matters == def.matters;
+        let empty = def.proposers.is_empty() && def.steps.is_empty();
+        match j.by_matter.iter().position(same) {
+            Some(i) if empty => { j.by_matter.remove(i); }
+            Some(i) => j.by_matter[i] = def.clone(),
+            None if empty => {}
+            None => j.by_matter.push(def.clone()),
+        }
+    } else if def.constitutional { j.amend = def.clone(); } else { j.procedure = def.clone(); }
     // Bills on their way under the old procedure begin again under the new.
     procedure::restart_bills(w, jur, def.constitutional);
 }
@@ -500,6 +514,19 @@ pub fn can_propose(w: &World, a: Actor, jur: JurId, constitutional: bool) -> boo
     })
 }
 
+/// May this actor introduce a bill of these clauses in `jur`? As `can_propose`, under the procedure that would
+/// govern it (`ProcedureDef::matters`): a procedure for money bills, say, may let fewer propose. REAL.
+pub fn can_propose_clauses(w: &World, a: Actor, jur: JurId, constitutional: bool, clauses: &[Clause]) -> bool {
+    if w.polity.jurisdictions.get(jur.ix()).is_none() { return false; }
+    if w.polity.has_power(a, jur, Power::Decree) { return true; }
+    let Some((_, proc)) = procedure::procedure_for(w, jur, constitutional, clauses) else { return false };
+    proc.proposers.iter().any(|p| match p {
+        Proposer::Office { name } => w.polity.office_by_name(jur, name).is_some_and(|o| w.polity.office(o).holder == Some(a)),
+        Proposer::Body { name } => w.polity.body_by_name(jur, name).is_some_and(|b| w.polity.body(b).has_member(a)),
+        Proposer::Initiative { franchise, .. } => match a { Actor::Person(p) => crate::scope::person_bool(w, franchise, p, false), Actor::Player => false },
+    })
+}
+
 /// May this actor decree this statute alone? They hold `Power::Decree` over its jurisdiction in an office whose
 /// `decree_matters` (if it names any) cover every clause. REAL.
 pub fn may_decree(w: &World, a: Actor, s: &Statute) -> bool {
@@ -536,7 +563,9 @@ pub fn introduce(w: &mut World, mut s: Statute, sponsor: Actor, kind: BillKind, 
     if kind == BillKind::Remove { return Err("a removal is moved with move_removal, naming the seat".into()); }
     s.jur = w.polity.jur_by_name(&s.jurisdiction).ok_or_else(|| format!("there is no jurisdiction called \"{}\"", s.jurisdiction))?;
     let constitutional = s.is_constitutional();
-    if !can_propose(w, sponsor, s.jur, constitutional) { return Err(format!("you have no right to propose {} in {}", if constitutional { "changes to the constitution" } else { "laws" }, w.polity.jur_name(s.jur))); }
+    // What the bill is about, for the procedure it follows: the statute, or for a repeal the one it would strike.
+    let about: Vec<Clause> = match (kind, target.and_then(|t| w.statute(t))) { (BillKind::Repeal, Some(t)) => t.clauses.clone(), _ => s.clauses.clone() };
+    if !can_propose_clauses(w, sponsor, s.jur, constitutional, &about) { return Err(format!("you have no right to propose {} in {}", if constitutional { "changes to the constitution" } else { "laws" }, w.polity.jur_name(s.jur))); }
     if kind == BillKind::Repeal && !target.and_then(|t| w.statute(t)).is_some_and(|x| x.is_active()) { return Err("there is no such statute in force".into()); }
     if kind == BillKind::Enact { s.id = law::next_id(w); }
     // What its transfers can be expected to leave unpaid, as the treasury's books show today: read with it by all
@@ -558,12 +587,12 @@ pub fn introduce(w: &mut World, mut s: Statute, sponsor: Actor, kind: BillKind, 
         w.polity.bills.push(bill);
         return Ok(id);
     }
-    if procedure::effective_procedure(w, s.jur, constitutional).is_none() { return Err(format!("there is no way to make laws in {}", w.polity.jur_name(s.jur))); }
+    if procedure::procedure_for(w, s.jur, constitutional, &about).is_none() { return Err(format!("there is no way to make laws in {}", w.polity.jur_name(s.jur))); }
     bill.history.push("Introduced.".to_string());
     w.polity.bills.push(bill);
     // One whose only right to propose is an initiative must first find enough who would sign it.
     let (by_seat, initiative) = {
-        let proc = procedure::effective_procedure(w, s.jur, constitutional).map(|(_, p)| p).unwrap_or_default();
+        let proc = procedure::procedure_for(w, s.jur, constitutional, &about).map(|(_, p)| p).unwrap_or_default();
         let seat = proc.proposers.iter().any(|p| match p {
             Proposer::Office { name } => w.polity.office_by_name(s.jur, name).is_some_and(|o| w.polity.office(o).holder == Some(sponsor)),
             Proposer::Body { name } => w.polity.body_by_name(s.jur, name).is_some_and(|b| w.polity.body(b).has_member(sponsor)),

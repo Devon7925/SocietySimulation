@@ -118,7 +118,13 @@ pub(crate) fn exprs_of(c: &Clause) -> Vec<&str> {
         Clause::Body(b) => { v.push(&b.eligibility); selection(&mut v, &b.selection); for g in &b.groups { v.push(&g.roll); selection(&mut v, &g.selection); } }
         Clause::Procedure(p) => {
             for pr in &p.proposers { if let Proposer::Initiative { franchise, .. } = pr { v.push(franchise); } }
-            for st in &p.steps { if let Step::Referendum { franchise, weight, .. } = st { v.push(franchise); v.push(weight); } }
+            for st in &p.steps {
+                match st {
+                    Step::Referendum { franchise, weight, .. } => { v.push(franchise); v.push(weight); }
+                    Step::Chamber { blocs, .. } => { for e in blocs { v.push(e); } }
+                    _ => {}
+                }
+            }
         }
         Clause::Unit(u) => { v.push(&u.posts); v.push(&u.eligibility); }
         Clause::Assessment(a) => { v.push(&a.who); sanction(&mut v, &a.sanction); }

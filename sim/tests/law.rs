@@ -60,8 +60,8 @@ fn town_on(codex: Codex, seed: u64, cols: i32, rows: i32) -> (World, Town) {
     let north = gov::create_jurisdiction(&mut w, "North", Some(town));
     let south = gov::create_jurisdiction(&mut w, "South", Some(town));
     let all = vec![Power::Decree, Power::Command, Power::Pardon, Power::Judge, Power::Appoint];
-    gov::apply_office(&mut w, town, &OfficeDef { name: "Sovereign".into(), powers: all, selection: Selection::Fixed, term_days: 0, term_limit: 0, salary: 0.0, eligibility: "is_adult".into(), holder: "player".into(), removal: vec![], removal_by: vec![], may_dissolve: vec![], decree_matters: vec![] }, None);
-    let proc = ProcedureDef { constitutional: false, proposers: vec![Proposer::Office { name: "Sovereign".into() }], steps: vec![Step::Assent { office: "Sovereign".into() }], veto: None };
+    gov::apply_office(&mut w, town, &OfficeDef { name: "Sovereign".into(), powers: all, selection: Selection::Fixed, term_days: 0, term_limit: 0, salary: 0.0, eligibility: "is_adult".into(), holder: "player".into(), removal: vec![], removal_by: vec![], may_dissolve: vec![], decree_matters: vec![], regent: String::new(), serves_with: String::new() }, None);
+    let proc = ProcedureDef { constitutional: false, proposers: vec![Proposer::Office { name: "Sovereign".into() }], steps: vec![Step::Assent { office: "Sovereign".into() }], veto: None, matters: Vec::new() };
     gov::apply_procedure(&mut w, town, &proc);
     gov::apply_procedure(&mut w, town, &ProcedureDef { constitutional: true, ..proc });
     let (wd, ht) = (cols * 7 + 4, rows * 7 + 4);
