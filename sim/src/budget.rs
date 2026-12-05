@@ -13,7 +13,7 @@
 //! and how big the store must grow.
 use crate::codex::gen::planner;
 use crate::codex::{GoodClass, Venue};
-use crate::economy::book::{batch_hours, hours_a_day, standard_terms, work_slots};
+use crate::economy::book::{batch_hours, hours_a_day, is_service, standard_terms, work_slots};
 use crate::types::*;
 
 /// A season of food: points of sustenance a day the town can make at full use, and of those, what comes of goods
@@ -58,6 +58,9 @@ pub struct LandUse {
     /// Parcels on sale, empty, with the deposit and room for its building; and the stations they would hold.
     pub free_parcels: u32,
     pub free_stations: u32,
+    /// Tiles of the worked parcels that hold the resource, and of the parcels in all.
+    pub tiles: f32,
+    pub area: f32,
 }
 
 /// A year of food at full use.
@@ -94,6 +97,9 @@ pub struct Budget {
     pub office_hours: f32,
     pub adult_hours: f32,
     pub engaged: u32,
+    /// Stations of lines that make goods (not services): what a later half-day shift at every one would take on
+    /// (`manage::hire`), hands who may hold it besides a day's engagement.
+    pub later_stations: u32,
     /// Coin: the reference wage and the founded town's median; the subsistence standard a person a day at
     /// reference prices; a household's rent a day, people and engaged earners; hours of a working day.
     pub base_wage: f32,
@@ -126,8 +132,8 @@ fn line_cap(w: &World, l: &crate::firm::Line, rg: &Regime) -> (f32, f32) {
     let land = match r.site {
         Some((res, per)) if per > 0.0 => {
             let pc = &w.parcels[w.buildings[l.site.ix()].parcel.ix()];
-            let renew = w.codex.resources.get(res.ix()).map(|x| x.renewal).unwrap_or(0.0);
             let d = pc.resources.iter().find(|d| d.res == res);
+            let renew = d.map(|d| crate::economy::produce::renewal_of(w, d)).unwrap_or(0.0);
             let span = 2.0 * DAYS_PER_YEAR as f32;
             match d { Some(d) if stock => (d.amount / span + renew) / per, Some(d) if renew > 0.0 => renew.min(d.cap.max(renew)) / per, Some(d) => d.amount / per / span, None => 0.0 }
         }
@@ -317,6 +323,7 @@ pub fn reckon(w: &World) -> Budget {
             let r = c.recipe(l.recipe);
             let h = l.stations.max(1) as f32 * hours_a_day(&standard_terms(w, r, None));
             out.firm_hours += h;
+            if !is_service(w, r) { out.later_stations += l.stations as u32; }
             let (all, _) = batch_hours(r);
             for (s, x) in &r.labour { if let Some(cr) = crafts.get_mut(s.ix()) { cr.demand += h * x / all; } }
         }
@@ -384,6 +391,9 @@ pub fn reckon(w: &World) -> Budget {
             uses[k].stations += l.stations as u32;
             uses[k].by_hands += h;
             uses[k].by_land += d.min(1e6);
+            let pc = &w.parcels[w.buildings[l.site.ix()].parcel.ix()];
+            if let (Some((res, _)), Some(dep)) = (r.site, r.site.and_then(|(res, _)| pc.resources.iter().find(|d| d.res == res))) { uses[k].tiles += planner::deposit_tiles(c, res, dep.cap); }
+            uses[k].area += pc.rect.area() as f32;
         }
     }
     for (k, rid) in ids.iter().enumerate() {
@@ -417,6 +427,8 @@ impl std::fmt::Display for Budget {
         }
         if self.free_eating > 0.0 { writeln!(f, "  (a way of eating taking nothing gives {:.1} points)", self.free_eating)?; }
         writeln!(f, "LABOUR (hours a day): lines at full use {:.0}, offices {:.0}; adults offer {:.0} ({:.1} h each); engaged at founding {}", self.firm_hours, self.office_hours, self.adult_hours, self.day_hours, self.engaged)?;
+        writeln!(f, "  idle with every line and office manned through the day: {:.2} of the adults; a later half-day shift at every station making goods would take {} more (or {:.2} of the adults besides a day's work)",
+            (1.0 - (self.firm_hours + self.office_hours) / self.adult_hours.max(1e-3)).max(0.0), self.later_stations, self.later_stations as f32 / self.adults.max(1) as f32)?;
         for cr in self.crafts.iter().take(14) {
             writeln!(f, "  {:<16} demand {:>7.0} h = {:>5.1} hands; qualified {:>4}, engaged {:>4}", cr.name, cr.demand, cr.demand / self.day_hours.max(1e-3), cr.qualified, cr.engaged)?;
         }
@@ -431,7 +443,7 @@ impl std::fmt::Display for Budget {
         if !r.is_empty() { writeln!(f, "  median break-even on the mean day {:.2}x reference over {} goods", r[r.len() / 2], r.len())?; }
         writeln!(f, "LAND: {} empty parcels on sale; {} vacant stations", self.for_sale, self.vacant_stations)?;
         for u in &self.land {
-            writeln!(f, "  {:<18} stations {:>3}: batches a day by hands {:>7.1}, by land {:>7.1}; free parcels {:>3} holding {:>4} stations", u.recipe, u.stations, u.by_hands, u.by_land, u.free_parcels, u.free_stations)?;
+            writeln!(f, "  {:<18} stations {:>3} on {:>4.0} tiles holding it of {:>4.0}: batches a day by hands {:>7.1}, by land {:>7.1}; free parcels {:>3} holding {:>4} stations", u.recipe, u.stations, u.tiles, u.area, u.by_hands, u.by_land, u.free_parcels, u.free_stations)?;
         }
         Ok(())
     }

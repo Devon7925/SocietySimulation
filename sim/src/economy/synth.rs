@@ -409,12 +409,45 @@ fn shop(w: &mut World, s: &mut Synth) {
             if w.households[hi].money < cap * 3.0 { continue; }
             if let Some(o) = super::offer(w, buyer, g) { super::buy(w, buyer, o.firm, g, 1.0 - w.households[hi].has(g), cap); }
         }
+        // What could not be had for one practice is made up with another answering the same want, as `life`
+        // turns to whatever on its shortlist the larder allows: the shortfall (in what it would have given of the
+        // want) shared among the other practices of that want the household does, whose goods it then buys too.
+        let home: Vec<bool> = (0..want.len()).map(|pi| !matches!(w.codex.practices[pi].venue, Venue::At(_))).collect();
+        let at_home = |pi: usize| home[pi];
+        let gives = |w: &World, pi: usize, c: Want| w.codex.practices[pi].yields.iter().find(|y| y.0 == c).map(|y| y.1).unwrap_or(0.0).max(1e-3);
+        let mut miss = [0.0f32; N_WANT];
+        let mut short = vec![false; want.len()];
+        for (pi, x) in want.iter().enumerate() {
+            let Some(c) = s.chief[pi] else { continue };
+            if *x <= 0.0 || !at_home(pi) { continue; }
+            let full = x * people;
+            let can = w.codex.practices[pi].inputs.iter().filter(|(_, q)| *q > 0.0).map(|(g, q)| w.households[hi].has(*g) / q).fold(full, f32::min);
+            if can < 0.95 * full { miss[c as usize] += (full - can) * gives(w, pi, c); short[pi] = true; }
+        }
+        let mut extra = vec![0.0f32; want.len()];
+        for c in 0..N_WANT {
+            if miss[c] <= 0.0 { continue; }
+            let alts: Vec<usize> = (0..want.len()).filter(|&pj| !short[pj] && want[pj] > 0.0 && at_home(pj) && s.chief[pj].is_some_and(|k| k as usize == c)).collect();
+            let sum: f32 = alts.iter().map(|&pj| want[pj]).sum();
+            if sum <= 0.0 { continue; }
+            for pj in alts {
+                let k = s.chief[pj].unwrap();
+                let more = miss[c] * want[pj] / sum / gives(w, pj, k);
+                extra[pj] = more;
+                for (g, q) in w.codex.practices[pj].inputs.clone() {
+                    let left = (want[pj] * people + more) * q - w.households[hi].has(g);
+                    if left <= 0.01 { continue; }
+                    let cap = w.codex.good(g).base_price.max(0.01) * 6.0;
+                    if let Some(o) = super::offer(w, buyer, g) { super::buy(w, buyer, o.firm, g, left, cap); }
+                }
+            }
+        }
         { let e = t.elapsed().as_nanos(); s.econ_ns += e; s.parts[4] += e; }
         // Use up a day of each practice as far as the larder allows.
         for (pi, x) in want.iter().enumerate() {
             if *x <= 0.0 || matches!(w.codex.practices[pi].venue, Venue::At(_)) { continue; }
             let inputs = w.codex.practices[pi].inputs.clone();
-            let mut can = x * people;
+            let mut can = x * people + extra[pi];
             for (g, q) in &inputs { if *q > 0.0 { can = can.min(w.households[hi].has(*g) / q); } }
             for (g, q) in &inputs { super::take_stock(w, h, *g, q * can); }
             feed(w, h, pi, can);

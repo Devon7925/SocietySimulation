@@ -21,7 +21,7 @@ pub struct GoodBook {
     /// Today's tallies: units asked for at the counter (sold or not for want of stock or room), units turned away.
     pub asked_today: f32,
     pub lost_today: f32,
-    /// The trial: asked-for units and prices summed over the days priced above (`up`) and below (`dn`) the base
+    /// The trial: asked-for units and prices (as a share of the day's base) summed over the days priced above (`up`) and below (`dn`) the base
     /// in the present fortnight, and how many such days.
     pub q_up: f32,
     pub q_dn: f32,
@@ -31,13 +31,24 @@ pub struct GoodBook {
     pub n_dn: u8,
     /// How sharply its custom answers its price, as the trials have shown it (the elasticity of its own demand).
     pub elast: f32,
+    /// Fortnights' trials read so far (to six): the first readings weigh more, the guess it began with less.
+    pub reads: u8,
     /// What a unit costs it to make, as it last reckoned (over the year's seasons), and units made a day (slow).
     pub cost: f32,
     pub made: f32,
+    /// What the units it holds cost to make, on the mean (each day's making mixed in at that day's reckoning): a
+    /// store's cost is what it cost when it was made, not what making more would cost now.
+    pub held_cost: f32,
     /// What it asked today, units made today, units sent out with the traders since yesterday.
     pub posted: f32,
     pub made_today: f32,
     pub exported: f32,
+    /// A store made to last (`manage::carry_rate`): what it will still sell today before holding the rest back
+    /// for the lean days ahead. None where it sells whatever it has.
+    pub release: Option<f32>,
+    /// Whether today's custom at the counter was turned away for want of stock (or of the day's release): a
+    /// day whose trial says nothing of how custom answers the price.
+    pub short_today: bool,
 }
 
 /// What a firm knows about one craft it engages.
@@ -114,6 +125,17 @@ pub fn hash01(a: u64, b: u64, c: u64) -> f32 {
 /// The day's trial: +1 on days the price (or wage) is set a step above its base, -1 below. Day by day in turn,
 /// so that over a fortnight each weekday is tried once each way (custom has its weekly round).
 pub fn trial(day: i32, salt: u32) -> f32 { if (day + salt as i32).rem_euclid(2) == 0 { 1.0 } else { -1.0 } }
+/// The day's trial of a price: a week a step above its base and a week below (each weekday tried each way), read
+/// when the fortnight closes - the dearer week first in one fortnight and second in the next, so that custom
+/// growing or waning over the weeks (as a price still on the move, or a town filling, would make it) tells one way
+/// in one reading and the other way in the next, and the first two readings together (`manage::price`) are clear of
+/// it. Not day by day: a household with a few days' food in hand buys on the cheaper day, and custom that only
+/// moves between days says nothing of what a lasting price would bring - read day by day it passes for custom that
+/// flees the dearer asking. The first days of each week, while households run down or make up what they hold, are
+/// not counted (`price_trial_counts`).
+pub fn price_trial(day: i32, salt: u32) -> f32 { let k = (day + salt as i32).rem_euclid(28); if !(7..21).contains(&k) { 1.0 } else { -1.0 } }
+/// Whether the day's custom counts toward the price trial: past the first two days of the trial's week.
+pub fn price_trial_counts(day: i32, salt: u32) -> bool { (day + salt as i32).rem_euclid(7) >= 2 }
 /// The size of a trial step.
 pub const TRIAL: f32 = 0.03;
 
@@ -150,6 +172,36 @@ pub fn season_mean(w: &World, r: &Recipe) -> f32 {
 pub fn season_on(w: &World, r: &Recipe, day_of_year: u32) -> f32 {
     let s = w.codex.season_on(day_of_year % DAYS_PER_YEAR).ix();
     if r.season.len() == w.codex.seasons.len() { r.season.get(s).copied().unwrap_or(1.0) } else { 1.0 }
+}
+
+/// The stretch a store of a recipe's output must be made to last: from today to the end of the next lean
+/// stretch of its making (days under seven tenths of its mean, as `manage::lean_ahead` reckons them; the present
+/// one if today is lean), in days, and the season multipliers summed over those days (what the making will add
+/// meanwhile, per unit of a day's making at a multiplier of one). None for making that knows no lean stretch.
+/// Bounded by the year's days.
+pub fn carry_stretch(w: &World, r: &Recipe) -> Option<(f32, f32)> {
+    if r.season.len() != w.codex.seasons.len() || r.season.is_empty() { return None; }
+    let mean = season_mean(w, r).max(1e-3);
+    let today = w.day_of_year();
+    let (mut seen, mut sum) = (false, 0.0f32);
+    for k in 0..DAYS_PER_YEAR {
+        let m = season_on(w, r, today + k).max(0.0);
+        if m / mean < 0.7 { seen = true; } else if seen { return Some((k as f32, sum)); }
+        sum += m;
+    }
+    None
+}
+
+/// What a firm has to sell of a good just now: its stock, or what is left of the day's release of a store it is
+/// making last.
+pub fn on_offer(f: &Firm, g: GoodId) -> f32 {
+    let have = f.has(g);
+    match f.ext.good_ref(g).and_then(|b| b.release) { Some(r) => have.min(r.max(0.0)), None => have }
+}
+
+/// A sale out of a store made to last comes off the day's release.
+pub fn released(f: &mut Firm, g: GoodId, q: f32) {
+    if let Some(b) = f.ext.goods.iter_mut().find(|b| b.good == g) { if let Some(r) = b.release.as_mut() { *r = (*r - q).max(0.0); } }
 }
 
 /// Hours of all crafts in a batch, and of its principal craft.

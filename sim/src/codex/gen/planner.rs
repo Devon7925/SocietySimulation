@@ -98,6 +98,75 @@ pub fn kept_season(c: &Codex, r: &Recipe) -> f32 {
     lo
 }
 
+/// What a tile of ground holding a resource gives up in a working day to the stations on it at full use: the most
+/// any recipe working it draws, at the stations its building puts on a tile, for a station's hours. (A seam's or a
+/// soil's worth is reckoned in tiles because that is how the land lies: a parcel holds as much as it has tiles of it.)
+pub fn tile_draw(c: &Codex, res: ResourceId) -> f32 {
+    let mut most = 0.0f32;
+    for r in &c.recipes {
+        let Some((x, q)) = r.site else { continue };
+        if x != res || q <= 0.0 { continue; }
+        let Some(t) = c.buildings.get(r.building.ix()) else { continue };
+        most = most.max(q * STATION_HOURS / batch_hours(r).max(0.1) * t.units_per_10 / 10.0);
+    }
+    most
+}
+
+/// What a tile holding a resource holds at the founding: two years' working of it at full use for what comes back
+/// (`ResourceDef::renewal` > 0), six for a seam; a nominal four where nothing works it.
+pub fn tile_stock(c: &Codex, res: ResourceId) -> f32 {
+    let draw = tile_draw(c, res);
+    if draw <= 0.0 { return 4.0; }
+    let days = if c.resources.get(res.ix()).is_some_and(|d| d.renewal > 0.0) { 2.0 * 28.0 } else { 6.0 * 28.0 };
+    (draw * days).max(4.0)
+}
+
+/// Tiles a deposit of a resource covers, reckoned from what it holds at most.
+pub fn deposit_tiles(c: &Codex, res: ResourceId, cap: f32) -> f32 { cap / tile_stock(c, res).max(1e-3) }
+
+/// The land's renewal, set once the recipes' hours are settled: what a tile of each resource that comes back
+/// regains a day, enough that the stations on ground that holds it (most of it, as the founding sites them) can
+/// work it every working day without wearing it out, and something over - more or less over by the resource's own
+/// fertility as it was drawn (`ResourceDef::renewal` holds that draw, within its kind's range, until now).
+pub(crate) fn set_renewal(g: &mut Gen) {
+    let wd = (7.0 - g.c.culture.rest_days.iter().filter(|d| **d < 7).count() as f32).max(1.0) / 7.0;
+    for i in 0..g.c.resources.len() {
+        let r0 = g.c.resources[i].renewal;
+        if r0 <= 0.0 { continue; }
+        let (lo, hi) = match g.res_kind.get(i) {
+            Some(ResKind::Soil) => (0.5, 2.0),
+            Some(ResKind::Stand) => (0.2, 1.0),
+            Some(ResKind::Water) => (1.0, 3.0),
+            Some(ResKind::Run) => (0.3, 1.0),
+            _ => (0.0, 1.0),
+        };
+        let fertile = ((r0 - lo) / (hi - lo)).clamp(0.0, 1.0);
+        let draw = tile_draw(&g.c, ResourceId(i as u16));
+        if draw <= 0.0 { continue; }
+        let per_tile = draw * wd * (1.3 + 0.6 * fertile);
+        g.c.resources[i].renewal = round_to(per_tile, 3).max(0.001);
+    }
+}
+
+/// What a store of a seasonal recipe's chief output holds at the start of a day of the year, kept as
+/// `kept_season` keeps it (drawn on evenly at its steady rate, losing what perishes each night), as days of making
+/// at a multiplier of one: what a town that has lived some years by its seasons has put by on that day. 0 for a
+/// recipe with no seasons. Bounded by the halvings and three years of days.
+pub fn kept_store(c: &Codex, r: &Recipe, day_of_year: u32) -> f32 {
+    if r.season.len() != c.seasons.len() || r.season.is_empty() { return 0.0; }
+    let p = r.outputs.first().map(|(g, _)| c.goods.get(g.ix()).map(|x| x.perish).unwrap_or(0.0).clamp(0.0, 1.0)).unwrap_or(0.0);
+    let rate = kept_season(c, r);
+    let prof: Vec<f32> = (0..28u32).map(|d| r.season.get(c.season_on(d).ix()).copied().unwrap_or(1.0).max(0.0)).collect();
+    let mut store = 0.0f32;
+    for year in 0..3 {
+        for (d, m) in prof.iter().enumerate() {
+            if year == 2 && d as u32 == day_of_year % 28 { return store; }
+            store = (store + m - rate).max(0.0) * (1.0 - p);
+        }
+    }
+    store
+}
+
 /// What a batch uses of an input, with what thrift is known.
 pub fn input_need(c: &Codex, r: &Recipe, good: GoodId, qty: f32) -> f32 {
     qty * c.thrift_of.iter().filter(|t| t.0 == r.id && t.1 == good).map(|t| t.2).product::<f32>()

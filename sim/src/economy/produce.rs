@@ -146,16 +146,29 @@ pub fn perish(w: &mut World) {
     }
 }
 
-/// The land comes back: each deposit that has been drawn on regains its resource's renewal, up to what it holds.
-/// Bounded by the parcels drawn on (a seam that never renews is dropped from the list once worked out).
+/// What a deposit regains a day: its resource's renewal for each tile of ground it covers.
+pub fn renewal_of(w: &World, d: &Deposit) -> f32 {
+    let r = w.codex.resources.get(d.res.ix()).map(|r| r.renewal).unwrap_or(0.0);
+    if r <= 0.0 { return 0.0; }
+    r * crate::codex::gen::planner::deposit_tiles(&w.codex, d.res, d.cap)
+}
+
+/// The land comes back: each deposit that has been drawn on regains its resource's renewal for each tile it
+/// covers, up to what it holds. Bounded by the parcels drawn on (a seam that never renews is dropped from the
+/// list once worked out) and the resources (what a tile holds is reckoned once a night for each).
 pub fn renew(w: &mut World) {
+    if w.econ.drawn.is_empty() { return; }
+    let per_tile: Vec<(f32, f32)> = (0..w.codex.resources.len()).map(|r| {
+        let id = ResourceId(r as u16);
+        (w.codex.resources[r].renewal, crate::codex::gen::planner::tile_stock(&w.codex, id))
+    }).collect();
     let mut keep = Vec::with_capacity(w.econ.drawn.len());
     for p in std::mem::take(&mut w.econ.drawn) {
         let Some(pc) = w.parcels.get_mut(p.ix()) else { continue };
         let mut more = false;
         for d in pc.resources.iter_mut() {
-            let r = w.codex.resources.get(d.res.ix()).map(|r| r.renewal).unwrap_or(0.0);
-            if d.amount < d.cap && r > 0.0 { d.amount = (d.amount + r).min(d.cap); more |= d.amount < d.cap; }
+            let (r, stock) = per_tile.get(d.res.ix()).copied().unwrap_or((0.0, 1.0));
+            if d.amount < d.cap && r > 0.0 { d.amount = (d.amount + r * d.cap / stock.max(1e-3)).min(d.cap); more |= d.amount < d.cap; }
         }
         if more { keep.push(p); }
     }

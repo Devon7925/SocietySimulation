@@ -158,7 +158,8 @@ pub struct ResourceDef {
     pub patchiness: f32,
     /// -1 wet lowland .. +1 high dry ground; where it is most often found.
     pub ground: f32,
-    /// Does working it use it up (a seam) or does it come back (a soil, a spring)? Units a parcel regains per day, 0 for never.
+    /// Does working it use it up (a seam) or does it come back (a soil, a spring)? Units a tile of ground holding it
+    /// regains per day (a parcel as many times over as it has tiles of it: `planner::deposit_tiles`), 0 for never.
     pub renewal: f32,
     pub glyph: Glyph,
 }

@@ -426,9 +426,9 @@ pub fn convey(w: &mut World, parcel: ParcelId, to: Owner, price: f32) -> bool {
 }
 
 /// The most storeys the town knows how to raise for a building type: the type's own limit plus what
-/// `Capability::Storeys` has added. REAL.
+/// `Capability::Storeys` has added; open ground that is worked is one storey whatever the town knows. REAL.
 pub fn storey_limit(w: &World, kind: BuildingTypeId) -> u8 {
-    w.codex.buildings.get(kind.ix()).map(|t| t.max_storeys.max(1).saturating_add(w.codex.level(crate::codex::Capability::Storeys))).unwrap_or(1)
+    w.codex.buildings.get(kind.ix()).map(|t| if t.class == crate::codex::BuildingClass::Ground { 1 } else { t.max_storeys.max(1).saturating_add(w.codex.level(crate::codex::Capability::Storeys)) }).unwrap_or(1)
 }
 
 /// What it takes to put up `floor` tiles (footprint times storeys) of a building type: its materials and
