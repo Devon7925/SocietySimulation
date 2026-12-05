@@ -118,6 +118,20 @@ pub fn flows(w: &World, s: &Statute) -> Vec<f32> {
     v
 }
 
+/// `flow` for a few at once, in their order: what is reckoned over the whole town for one (who else wants to
+/// steal, who else is out of work) is reckoned once for them all (`law::direct_impacts_of`).
+pub fn flows_of(w: &World, s: &Statute, who: &[PersonId]) -> Vec<f32> {
+    let struck = struck_of(s);
+    if struck.is_empty() { return law::direct_impacts_of(w, s, who); }
+    let mut t = s.clone();
+    t.clauses.retain(|c| !matches!(c, Clause::Repeal { .. }));
+    let mut v = law::direct_impacts_of(w, &t, who);
+    for old in struck.iter().filter_map(|id| w.statute(*id)).filter(|o| o.is_active()) {
+        for (x, y) in v.iter_mut().zip(law::direct_impacts_of(w, old, who)) { *x -= y; }
+    }
+    v
+}
+
 /// The first-order effect of a statute on those someone cares about, in wellbeing.
 pub fn first_order(w: &World, care: &[(PersonId, f32)], s: &Statute) -> f32 {
     care.iter().map(|(q, wt)| wt * felt(flow(w, *q, s) / decide::daily_scale(w, *q))).sum()

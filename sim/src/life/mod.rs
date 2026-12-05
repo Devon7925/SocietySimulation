@@ -526,10 +526,12 @@ pub fn next(w: &mut World, p: PersonId) {
     let slot = w.slot;
     let Some(per) = w.get_person(p) else { return };
     if !per.present { return; }
-    if per.travel.is_some() { arrive(w, p); return; }
+    if per.travel.is_some() { arrive(w, p); crate::engine::probe("life: arrive"); return; }
     if let Some(u) = per.jailed_until { if slot < u { hold(w, p, Activity::Jailed, u, ""); return; } }
     acts::finish(w, p, false);
+    crate::engine::probe("life: finish");
     plan::choose(w, p);
+    crate::engine::probe("life: choose");
 }
 
 // ------------------------------------------------------------ wellbeing and opinions

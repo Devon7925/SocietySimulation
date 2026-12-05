@@ -64,16 +64,21 @@ pub fn options(w: &World, c: &Ctx, avail: u32) -> Few {
     if c.age >= 12.0 {
         if let Some((e, r)) = shop_option(w, c, avail, need) { out.push((e, r)); }
     }
+    crate::engine::probe("errand: shop");
     if c.age >= ADULT_AGE {
         if flags & flag::SOUGHT_WORK == 0 { if let Some(x) = work_option(w, c, avail) { out.push(x); } }
+        crate::engine::probe("errand: work");
         if flags & flag::SOUGHT_HOME == 0 { if let Some(x) = home_option(w, c, avail) { out.push(x); } }
+        crate::engine::probe("errand: home");
     }
     if c.age >= 10.0 && flags & flag::ASKED == 0 && hunger < 35.0 && !c.in_bed_hours && !can_eat(w, c) {
         if let Some(x) = ask_option(w, c, avail) { out.push(x); }
     }
+    crate::engine::probe("errand: ask");
     if c.age >= 12.0 && flags & flag::STOLE == 0 {
         if let Some(x) = theft_option(w, c, avail, need) { out.push(x); }
     }
+    crate::engine::probe("errand: theft");
     out
 }
 

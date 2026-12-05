@@ -551,6 +551,8 @@ pub enum ForecastMode {
 pub struct Settings {
     /// Share of a child's preferences set by inheritance (the rest by upbringing, lessons, peers and chance).
     pub heritability: f32,
+    /// How townspeople and the player foresee a change. By default a blend over 14 days: as close to a 21-day run
+    /// as two 21-day runs of other luck are to each other many times over, for two thirds of the cost (`run fcast`).
     pub forecast: ForecastMode,
     /// Spread of individual error in reading a forecast (shrinks with education).
     pub forecast_noise: f32,
@@ -564,7 +566,7 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { heritability: 0.5, forecast: ForecastMode::Blend { horizon_days: 21, samples: 1 }, forecast_noise: 0.35, npc_legislation: true, immigration: true, population: 2000, gen: Default::default() }
+        Settings { heritability: 0.5, forecast: ForecastMode::Blend { horizon_days: 14, samples: 1 }, forecast_noise: 0.35, npc_legislation: true, immigration: true, population: 2000, gen: Default::default() }
     }
 }
 

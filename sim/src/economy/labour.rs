@@ -173,11 +173,18 @@ pub fn best_gig(w: &World, p: PersonId) -> Option<GigId> {
     let per = w.get_person(p)?;
     if !per.present || !w.is_adult(p) { return None; }
     let day = w.day();
-    let reserve = reservation_wage(w, p);
+    // (Reckoned at the first gig that could be theirs: most wakings find none open.)
+    let mut reserve: Option<f32> = None;
     let mut best: Option<(f32, GigId)> = None;
+    // The gig before: one posted just like it (a firm posts its empty places as so many gigs alike) comes to the
+    // same for them, and so can do no better than it did.
+    let mut before: Option<(PlaceId, SkillId, u8, u8, u32)> = None;
     // Bounded by the day's postings.
     let now = w.slot_of_day();
     for g in w.gigs.iter().filter(|g| g.day == day && g.taker.is_none() && g.from as u32 >= now) {
+        let alike = (g.place, g.skill, g.from, g.slots, g.pay.to_bits());
+        if before.replace(alike) == Some(alike) { continue; }
+        let reserve = *reserve.get_or_insert_with(|| reservation_wage(w, p));
         let hours = g.slots as f32 / SLOTS_PER_HOUR as f32;
         // (What it pays before tax and the walk is the most it could come to: below the reservation, passed over.)
         if g.pay / hours.max(0.25) < reserve || best.is_some_and(|b| g.pay / hours.max(0.25) <= b.0) { continue; }
@@ -190,7 +197,14 @@ pub fn best_gig(w: &World, p: PersonId) -> Option<GigId> {
         if per.jobs.iter().any(|e| e.terms.clashes(&t, day) || t.clashes(&e.terms, day)) { continue; }
         let walk = w.travel_slots(per.loc, g.place) as f32 / SLOTS_PER_HOUR as f32;
         let share = if learner { learner_share(w, g.skill, k) } else { 1.0 };
-        let per_hour = net(w, p, share * g.pay / hours.max(0.25), hours) * hours / (hours + walk);
+        let wage = share * g.pay / hours.max(0.25);
+        // Tax takes nothing back (no levy's rate is below nothing): the wage over the walk is the most it comes
+        // to, and the tax need not be reckoned for a gig that could not be the best even untaxed. (A hair of room
+        // for the rounding of `net`.)
+        let most = wage * hours / (hours + walk);
+        let most = most + most.abs() * 1e-5 + 1e-6;
+        if most < reserve || best.is_some_and(|b| most <= b.0) { continue; }
+        let per_hour = net(w, p, wage, hours) * hours / (hours + walk);
         if per_hour < reserve { continue; }
         if best.is_none_or(|b| per_hour > b.0) { best = Some((per_hour, g.id)); }
     }

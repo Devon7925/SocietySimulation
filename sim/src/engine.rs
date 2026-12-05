@@ -115,6 +115,7 @@ fn wake(w: &mut World) {
         let Some(per) = w.persons.get(p.ix()) else { continue };
         if !per.present || per.until > slot { continue; }
         life::catch_up(w, p);
+        probe("life: catch_up");
         life::next(w, p);
         // Whatever happened, nobody is left with nothing to do and no appointment to do it at.
         let per = &w.persons[p.ix()];
