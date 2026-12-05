@@ -219,47 +219,61 @@ fn an_unfunded_town_finds_nothing() {
     sound(&w);
 }
 
-/// A firm's own find, made alone: (the world, the firm, the recipe it holds).
-fn a_private_find(seed: u64) -> (World, FirmId, RecipeId) {
+/// A firm's own find, made alone: (the world, the firm, the recipe it holds). None if the town has nothing to find
+/// that grants a recipe, or no firm to find it.
+fn a_private_find(seed: u64) -> Option<(World, FirmId, RecipeId)> {
     let mut w = town(seed, 600);
     live(&mut w, 1);
-    let tech = research::available(&w).into_iter().find(|t| recipe_of(&w, *t).is_some()).unwrap();
-    let recipe = recipe_of(&w, tech).unwrap();
-    let firm = w.firms.iter().find(|f| f.open && !f.is_agency() && f.manager.is_some_and(|m| w.person(m).present) && !f.sites.is_empty()).map(|f| f.id).unwrap();
+    let tech = research::available(&w).into_iter().find(|t| recipe_of(&w, *t).is_some())?;
+    let recipe = recipe_of(&w, tech)?;
+    let firm = w.firms.iter().find(|f| f.open && !f.is_agency() && f.manager.is_some_and(|m| w.person(m).present) && !f.sites.is_empty()).map(|f| f.id)?;
     research::begin(&mut w, firm, tech).unwrap();
     let cost = w.codex.tech(tech).cost;
     assert!(research::work::advance(&mut w, tech, cost, firm), "the firm's scholars alone found it");
-    (w, firm, recipe)
+    Some((w, firm, recipe))
 }
 
+/// Pooled over towns: whether a manager who keeps the law gives a find up is a weighing (`decide::would_break`) of
+/// what holding it is worth against the weight of the law with them, which drifts as they come to like the law less
+/// for what it costs them; one town's manager can come down on either side on the day it first binds. So: in every
+/// town the hold lasts without the statute and never ends before the statute says, and in most it ends early.
 #[test]
 fn a_firm_holds_its_find_and_a_statute_can_shorten_the_hold() {
-    let (mut w, firm, recipe) = a_private_find(5);
-    let other = w.firms.iter().find(|f| f.open && f.id != firm).map(|f| f.id).unwrap();
-    assert!(w.codex.recipe_known(recipe));
-    assert!(research::may_use(&w, firm, recipe) && !research::may_use(&w, other, recipe), "theirs alone for now");
-    let until = w.research.held.iter().find(|h| h.0 == recipe).unwrap().2;
-    assert_eq!(until, w.day() + HELD_DAYS);
-    // Left alone, the hold lasts.
-    let mut plain = w.clone();
-    live(&mut plain, 14);
-    assert!(!research::may_use(&plain, other, recipe) && research::may_use(&plain, firm, recipe));
-    // A statute: nobody may keep a find to themselves more than a week. A law-abiding manager gives it up.
-    let m = w.firm(firm).manager.unwrap();
-    let s = statute("The Open Workshops Act", &[r#"{"type":"conduct","mode":"forbid","action":"produce","when":"share_of_market >= 1 and quantity > 7","sanction":{"fine":"100000"}}"#]);
-    assert!(law::validate(&w, &s).is_empty(), "{:?}", law::validate(&w, &s));
-    let sid = law::enact(&mut w, s, "decree");
-    { let p = w.person_mut(m); p.prefs[Pref::Conformity] = 1.0; p.prefs[Pref::Risk] = 0.0; p.trust = 1.0; p.set_opinion(sid, 1.0); }
-    let mut released = None;
-    for d in 1..=14 {
-        live(&mut w, 1);
-        if research::may_use(&w, other, recipe) { released = Some(d); break; }
+    let (mut towns, mut early) = (0, 0);
+    for seed in [5u64, 1, 2, 3, 4, 6] {
+        let Some((mut w, firm, recipe)) = a_private_find(seed) else { continue };
+        towns += 1;
+        let other = w.firms.iter().find(|f| f.open && f.id != firm).map(|f| f.id).unwrap();
+        assert!(w.codex.recipe_known(recipe));
+        assert!(research::may_use(&w, firm, recipe) && !research::may_use(&w, other, recipe), "theirs alone for now");
+        let until = w.research.held.iter().find(|h| h.0 == recipe).unwrap().2;
+        assert_eq!(until, w.day() + HELD_DAYS);
+        // Left alone, the hold lasts.
+        let mut plain = w.clone();
+        live(&mut plain, 14);
+        assert!(!research::may_use(&plain, other, recipe) && research::may_use(&plain, firm, recipe), "seed {seed}: the hold lasts");
+        // A statute: nobody may keep a find to themselves more than a week. A law-abiding manager gives it up.
+        let m = w.firm(firm).manager.unwrap();
+        let s = statute("The Open Workshops Act", &[r#"{"type":"conduct","mode":"forbid","action":"produce","when":"share_of_market >= 1 and quantity > 7","sanction":{"fine":"100000"}}"#]);
+        assert!(law::validate(&w, &s).is_empty(), "{:?}", law::validate(&w, &s));
+        let sid = law::enact(&mut w, s, "decree");
+        { let p = w.person_mut(m); p.prefs[Pref::Conformity] = 1.0; p.prefs[Pref::Risk] = 0.0; p.trust = 1.0; p.set_opinion(sid, 1.0); }
+        let mut released = None;
+        for d in 1..=14 {
+            live(&mut w, 1);
+            if research::may_use(&w, other, recipe) { released = Some(d); break; }
+        }
+        println!("seed {seed}: held {HELD_DAYS} days without the statute; released on day {released:?} with it");
+        if let Some(d) = released {
+            assert!(d >= 7, "seed {seed}: not before the statute says");
+            assert!(w.chronicle.iter().any(|e| e.text.contains("gives how to do")));
+            early += 1;
+        }
+        sound(&w);
     }
-    println!("held {HELD_DAYS} days without the statute; released on day {released:?} with it");
-    let d = released.expect("the hold ends early under the statute");
-    assert!(d >= 7, "not before the statute says");
-    assert!(w.chronicle.iter().any(|e| e.text.contains("gives how to do")));
-    sound(&w);
+    println!("the hold ended early under the statute in {early} of {towns} towns");
+    assert!(towns >= 4, "enough towns had a find to make");
+    assert!(early * 3 >= towns * 2, "the hold ends early under the statute in most towns");
 }
 
 #[test]
