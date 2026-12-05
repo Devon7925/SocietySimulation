@@ -115,9 +115,10 @@ fn burden(w: &World, p: PersonId, care: &[(PersonId, f32)]) -> [f32; N_PARTS] {
     b
 }
 
-/// The share of what levies ask that is in fact paid in `jur`, going by how the levies in force are kept.
-fn compliance(w: &World, jur: JurId) -> f32 {
-    let kept: Vec<f32> = w.statutes.iter().filter(|s| s.is_active() && s.jur == jur && s.clauses.iter().any(|c| matches!(c, Clause::Levy(_)))).map(|s| 1.0 - s.stats.flout_rate.clamp(0.0, 1.0)).collect();
+/// The share of what levies ask that the drafter takes to be paid in `jur`, going by how they see the levies in
+/// force kept by those around them (`decide::perceived_flout`).
+fn compliance(w: &World, p: PersonId, jur: JurId) -> f32 {
+    let kept: Vec<f32> = w.statutes.iter().filter(|s| s.is_active() && s.jur == jur && s.clauses.iter().any(|c| matches!(c, Clause::Levy(_)))).map(|s| 1.0 - decide::perceived_flout(w, p, s.id)).collect();
     if kept.is_empty() { 0.8 } else { kept.iter().sum::<f32>() / kept.len() as f32 }
 }
 
@@ -230,7 +231,7 @@ impl<'a> Gen<'a> {
         }
         let salt = hash2(p.0 as u64, w.day() as u64);
         Gen {
-            w, p, jur, jname, out: Vec::new(), s: sample(w, jur, salt), people_in: Vec::new(), firms_in: Vec::new(), comply: compliance(w, jur),
+            w, p, jur, jname, out: Vec::new(), s: sample(w, jur, salt), people_in: Vec::new(), firms_in: Vec::new(), comply: compliance(w, p, jur),
             col: w.stats.cost_of_living.max(0.5), hour: w.stats.median_wage.max(w.codex.base_wage).max(0.1), day_wage: w.day_wage().max(1.0), traded, bases: Vec::new(),
         }
     }

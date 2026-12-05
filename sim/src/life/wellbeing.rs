@@ -7,10 +7,10 @@
 //! | leisure | company and diversion levels over the day, and the hours that were their own |
 //! | wealth | household coin, deposits and property per adult against two months' living (`wealth_part`) |
 //! | family | mean `own` wellbeing of the household and close kin |
-//! | community | mean `own` wellbeing of friends (by affinity) and of the town |
+//! | community | mean `own` wellbeing of friends (by affinity), those they work beside and neighbours under their roof, as last heard (`Mind::fellows`); their own as a prior |
 //! | autonomy | minus what rules stopped them doing or made them do (`Felt::constrained`) and being watched |
 //! | fairness | minus inequality (gini) and being singled out by a rule (`Felt::slighted`) |
-//! | security | the safety level over the day, minus theft suffered lately, disorder seen, punishment, the town's offence rate |
+//! | security | the safety level over the day, minus theft suffered lately, disorder seen, punishment, offences in their district and those the people they deal with tell of |
 //! | continuity | minus how much the rules and their own circumstances have lately changed; plus custom kept (rites) |
 //! | esteem | the standing level, `Felt::honored`, office, a place of work, wealth rank, friends, minus convictions |
 //!
@@ -21,6 +21,8 @@ use crate::polity::Actor;
 use crate::public::PlaceEffect;
 use crate::types::*;
 
+/// How much a person's own wellbeing counts in how they take those they deal with to fare, beside a close friend.
+const OWN_PRIOR: f32 = 0.5;
 /// Nightly smoothing: parts settle over about a week.
 const SMOOTH: f32 = 1.0 / 6.0;
 /// "How they used to fare" is an average over about a month.
@@ -55,10 +57,9 @@ pub fn comfort_at(w: &World, p: PersonId, home: Option<f32>, income: f32) -> f32
     comfort_part(&lv, home)
 }
 
-/// What everyone in town shares (taken nightly; read by every person's wellbeing without walking the town).
+/// What everyone in town shares - how much the law has lately changed, which is proclaimed (taken nightly; read
+/// by every person's wellbeing without walking the town).
 fn take_town(w: &mut World) {
-    let (mut sum, mut n) = (0.0f32, 0u32);
-    for p in w.persons.iter().filter(|p| p.present) { sum += p.wellbeing.own; n += 1; }
     let today = w.day();
     let mut churn = 0.0;
     for s in &w.statutes {
@@ -68,11 +69,7 @@ fn take_town(w: &mut World) {
             if (0..14).contains(&age) { churn += (1.0 - age as f32 / 14.0) * if s.is_constitutional() { 2.0 } else { 1.0 }; }
         }
     }
-    let offences = (w.stats.offences + w.stats.thefts) as f32 / n.max(1) as f32;
-    let t = &mut w.life.town;
-    t.mean_own = if n > 0 { sum / n as f32 } else { 0.0 };
-    t.churn = churn;
-    t.offence += 0.25 * (offences - t.offence);
+    w.life.town.churn = churn;
 }
 
 /// The ten parts for one person as things stand: from the day's average want levels (`day`, if given) or the
@@ -116,13 +113,10 @@ fn parts(w: &World, pid: PersonId, day_levels: Option<[f32; N_WANT]>) -> [f32; N
     }
     out[Pref::Family as usize] = if fam_w > 0.0 { (fam / fam_w).clamp(-1.0, 1.0) } else { 0.0 };
 
-    // community: friends by closeness, and the town at large.
-    let (mut fr, mut fr_w) = (0.0f32, 0.0f32);
-    for f in p.friends.iter().take(24) {
-        let Some(o) = w.persons.get(f.id.ix()) else { continue };
-        if o.present && f.affinity > 0.0 { fr += f.affinity * o.wellbeing.own; fr_w += f.affinity; }
-    }
-    out[Pref::Community as usize] = (if fr_w > 0.0 { 0.6 * fr / fr_w + 0.4 * t.mean_own } else { t.mean_own }).clamp(-1.0, 1.0);
+    // community: how those they deal with beyond household and kin fare - friends by closeness, those they work
+    // beside, neighbours under their roof - as last heard; they take others to fare as they do, the fewer they know.
+    let fl = &p.mind.fellows;
+    out[Pref::Community as usize] = ((OWN_PRIOR * p.wellbeing.own + fl.weight.max(0.0) * fl.wellbeing) / (OWN_PRIOR + fl.weight.max(0.0))).clamp(-1.0, 1.0);
 
     // autonomy
     let f = &p.felt;
@@ -132,12 +126,13 @@ fn parts(w: &World, pid: PersonId, day_levels: Option<[f32; N_WANT]>) -> [f32; N
     out[Pref::Fairness as usize] = (0.6 - 1.6 * w.stats.gini - sat(f.slighted / daily)).clamp(-1.0, 1.0);
 
     // security: the safety they feel, theft suffered lately, disorder seen, punishment, the lawlessness of the
-    // district they live in (`enforce::disorder_at`) and of the town, a watch seen about the district.
+    // district they live in (`enforce::disorder_at`), what the people they deal with tell of (offences they saw or
+    // suffered: `Mind::fellows`), a watch seen about the district.
     let here = w.home_of(p.id).unwrap_or(p.loc);
     let district = crate::enforce::disorder_at(w, here);
     let watch = crate::enforce::watch_in(w, w.jur_of_place(here)).min(5) as f32;
     out[Pref::Security as usize] = (0.25 + 0.45 * lvl(levels[Want::Safety as usize]) - 0.8 * sat(p.mind.robbed + f.victimized / daily) - 0.8 * sat(f.punished / daily)
-        - (0.1 * f.disorder).min(0.5) - 0.6 * district - (1.5 * t.offence).min(0.3) + 0.03 * watch * (0.5 + district)).clamp(-1.0, 1.0);
+        - (0.1 * f.disorder).min(0.5) - 0.6 * district - (0.15 * fl.trouble).min(0.3) + 0.03 * watch * (0.5 + district)).clamp(-1.0, 1.0);
 
     // continuity: rules and circumstances changing; custom kept.
     out[Pref::Continuity as usize] = (0.4 - 0.3 * t.churn - p.mind.upheaval + 0.15 * p.mind.custom.min(2.0)).clamp(-1.0, 1.0);

@@ -84,6 +84,9 @@ pub(super) fn report_offence(w: &mut World, off: Offence, firm: Option<FirmId>) 
     let wronged = off.victim.filter(|v| v.ix() < w.persons.len() && *v != off.offender);
     if let Some(l) = detect::local_mut(w, jur_here) { l.offences += 1; l.thefts += wronged.is_some() as u32; }
     if let Some(v) = wronged { w.person_mut(v).felt.victimized += off.stake.max(off.gain).max(0.0); }
+    // The offender knows what they did; the one wronged knows it was done to them.
+    crate::life::broke(w, off.offender, off.statute);
+    if let Some(v) = wronged { crate::life::saw(w, v, off.statute); }
     if w.enforce.depth >= MAX_DEPTH { return false; }
     let (offender, sid, place, trail, victim) = (off.offender, off.statute, off.place, off.trail, off.victim);
     let mut case = Case::new(off, w.slot);
@@ -95,6 +98,9 @@ pub(super) fn report_offence(w: &mut World, off: Offence, firm: Option<FirmId>) 
     let mut noticed: Vec<detect::Eye> = Vec::new();
     for e in eyes { if w.rng.chance(e.p) { noticed.push(e); } }
     let post_saw = trail == Trail::Seen && instruments::marked(w, place, instruments::WATCHPOST) && w.rng.chance(instruments::post_notices(w) * detect::scene(w, offender, place, victim).min(1.0));
+    // Townspeople who saw it know it was done (a watchman on duty sees offences because his post takes him to them:
+    // what he sees there is the job's, not the town's).
+    for e in &noticed { if Some(e.who) != wronged && e.duty.is_none() { crate::life::saw(w, e.who, sid); } }
     if !noticed.is_empty() || post_saw {
         w.enforce.today.noticed += 1;
         if let Some(l) = detect::local_mut(w, jur_here) { l.noticed += 1; }
@@ -210,15 +216,21 @@ fn find_in_books(w: &mut World, case: &Case) -> bool {
 fn summon(w: &mut World, mut case: Case) -> bool {
     let (off, sid, place) = (case.offence.offender, case.offence.statute, case.offence.place);
     for _ in 0..2 {
-        let mut pick: Option<PersonId> = None;
+        // Whoever of them is on duty just now, if any is; otherwise any of them. Not always the same hands: the
+        // desk it lands on is a matter of chance.
+        let mut desk: Vec<PersonId> = Vec::new();
+        let mut on_duty = false;
         for si in units::squads_at(w, place) {
             if !units::covers(w, &w.polity.squads[si], sid) { continue; }
             for e in units::staff(w, si) {
-                if e == off || case.declined.contains(&e) { continue; }
-                if pick.is_none_or(|b| e < b) { pick = Some(e); }
+                if e == off || case.declined.contains(&e) || desk.contains(&e) { continue; }
+                let duty = units::duty_squad(w, e).is_some();
+                if duty && !on_duty { desk.clear(); on_duty = true; }
+                if duty == on_duty { desk.push(e); }
             }
         }
-        let Some(e) = pick else { return false };
+        if desk.is_empty() { return false; }
+        let e = desk[w.rng.index(desk.len())];
         match act_on(w, e, &case) {
             Outcome::Convicted => return true,
             Outcome::Acquitted | Outcome::Bribed => return false,
@@ -243,8 +255,14 @@ fn find_reporter(w: &mut World, case: &Case, noticed: &[detect::Eye]) -> Option<
     let (offender, sid) = (o.offender, o.statute);
     let severity = severity_of(w, o);
     let reward = instruments::informer_reward(w, o.place, o.fine);
-    if let Some(v) = o.victim.filter(|v| *v != offender && noticed.iter().any(|e| e.who == *v)) {
-        if decide::would_report(w, v, offender, sid, reward + o.stake.max(o.gain).max(0.0), severity) { return Some(Some(v)); }
+    // What was taken from the one wronged: theirs to want back, and their household's, friends' and kin's to want
+    // back for them, as far as each cares for them - as a witness weighs the punishment by their care for the one
+    // who would bear it.
+    let victim = o.victim.filter(|v| *v != offender && v.ix() < w.persons.len());
+    let loss = o.stake.max(o.gain).max(0.0);
+    let for_victim = |w: &World, q: PersonId| victim.map_or(0.0, |v| decide::regard(w, q, v) * loss);
+    if let Some(v) = victim.filter(|v| noticed.iter().any(|e| e.who == *v)) {
+        if decide::would_report(w, v, offender, sid, reward + loss, severity) { return Some(Some(v)); }
     }
     let others: Vec<PersonId> = noticed.iter().filter(|e| Some(e.who) != o.victim).map(|e| e.who).collect();
     let n = others.len();
@@ -253,7 +271,7 @@ fn find_reporter(w: &mut World, case: &Case, noticed: &[detect::Eye]) -> Option<
     for k in 0..n.min(12) {
         let q = others[(start + k) % n];
         let (duty, at_risk) = if w.enforce.depth <= 1 { silence_cost(w, q, o.place) } else { (None, 0.0) };
-        let tells = decide::would_report(w, q, offender, sid, reward + at_risk, severity);
+        let tells = decide::would_report(w, q, offender, sid, reward + at_risk + for_victim(w, q), severity);
         if let Some(d) = duty {
             // A duty to inform was either kept or broken here.
             let cost = decide::regard(w, q, offender) * severity;

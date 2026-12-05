@@ -822,8 +822,11 @@ pub(crate) fn weekly(w: &mut World) {
 
 // ------------------------------------------------------ transfers and mint
 
-/// Pay out what treasuries owe people. Each jurisdiction pays pro rata if it is short; the shortfall is recorded
-/// on the jurisdiction and on each person left short.
+/// Pay out what treasuries owe people. The state's own servants come first: what its agencies (the watch, the
+/// clerks) will ask this morning to make up their day's budgets is set aside (`public::agencies_due`), so that
+/// benefits voted beyond the town's means are cut rather than the watch going unpaid and walking off. Each
+/// jurisdiction pays pro rata out of the rest if it is short; the shortfall is recorded on the jurisdiction and on
+/// each person left short.
 pub(crate) fn disburse(w: &mut World, dues: Vec<(Ref, PersonId, f32)>) {
     if dues.is_empty() { return; }
     let mut jurs: Vec<JurId> = dues.iter().map(|(r, _, _)| r.jur).collect();
@@ -832,7 +835,8 @@ pub(crate) fn disburse(w: &mut World, dues: Vec<(Ref, PersonId, f32)>) {
     for jur in jurs {
         let total: f32 = dues.iter().filter(|(r, _, _)| r.jur == jur).map(|(_, _, a)| *a).sum();
         if total <= 0.0 { continue; }
-        let scale = (w.purse(Owner::State(jur)).max(0.0) / total).min(1.0);
+        let free = w.purse(Owner::State(jur)) - crate::public::agencies_due(w, jur);
+        let scale = (free.max(0.0) / total).min(1.0);
         let short = scale < 0.98;
         for (r, p, amount) in dues.iter().filter(|(r, _, _)| r.jur == jur) {
             let to = payee_for(w, *p);
