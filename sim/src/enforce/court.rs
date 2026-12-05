@@ -42,10 +42,29 @@ fn bench(w: &World, jur: JurId, body: &str, seats: u32) -> Vec<PersonId> {
     (0..n).map(|k| members[(turn + k) % members.len()]).collect()
 }
 
-/// The chance, as an offender would reckon it, that the court of `jur` convicts on a true charge.
+/// Can the court of `jur` sit to hear a charge against `accused` now? Not while the office whose holder judges is
+/// empty (as when a charter creates it and its holder is yet to be appointed) or held by the accused, nor while the
+/// body whose members sit on the bench has none present. A summary court and a jury (drawn on the day) always can.
+pub(super) fn can_sit(w: &World, jur: JurId, accused: PersonId) -> bool {
+    let Some(j) = w.polity.jurisdictions.get(jur.ix()) else { return false };
+    match &j.court.mode {
+        CourtMode::Summary | CourtMode::Jury { .. } => true,
+        CourtMode::Judge { office } => match seated(w, jur, office) {
+            Some(Actor::Player) => true,
+            Some(Actor::Person(jd)) => jd != accused && w.get_person(jd).is_some_and(|p| p.present),
+            None => false,
+        },
+        CourtMode::Bench { body } => bench(w, jur, body, j.court.seats).iter().any(|x| *x != accused),
+    }
+}
+
+/// The chance, as an offender would reckon it, that the court of `jur` convicts on a true charge. A court that
+/// cannot sit just now will (a case waits for it: `chain`); who will sit then is unknown, and is reckoned as a jury
+/// is - by what they take the town to think of the statute.
 pub(super) fn estimate(w: &World, jur: JurId, accused: PersonId, sid: StatuteId, severity: f32) -> f32 {
     let Some(j) = w.polity.jurisdictions.get(jur.ix()) else { return 0.0 };
     let proof = 1.0 - DOUBT * candour(w, jur);
+    if !can_sit(w, jur, accused) { return proof * (0.75 + decide::perceived_approval(w, accused, sid)).clamp(0.03, 0.97); }
     match &j.court.mode {
         CourtMode::Summary => 1.0,
         CourtMode::Judge { office } => match seated(w, jur, office) {

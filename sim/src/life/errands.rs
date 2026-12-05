@@ -564,6 +564,8 @@ pub fn steal_now(w: &mut World, p: PersonId, from: Mark, good: Option<GoodId>, v
     let mut act = Act::new(Action::Steal, loc, value);
     if let Some(g) = good { act = act.good(g, economy::market_price(w, g), 2.0); }
     if let Mark::Person(o) = from { act = act.other(o); }
+    // A house robbed is robbed of its people: the law knows whom it wronged (whoever heads it).
+    if let Mark::Household(h) = from { if let Some(o) = w.head_of(h) { act = act.other(o); } }
     if let Mark::Firm(f) = from { act = act.firm(f); }
     // The law first (a forbidden theft that goes ahead is enforcement's to notice, count and follow up).
     let verdict = crate::law::attempt(w, p, &act);
