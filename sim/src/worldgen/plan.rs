@@ -56,12 +56,19 @@ pub fn units_of(t: &BuildingType, dims: (i32, i32), storeys: u8) -> u32 {
     ((t.units_per_10 * (dims.0 * dims.1) as f32 * storeys.max(1) as f32 / 10.0).round() as u32).max(1)
 }
 
-/// The most storeys a type may have with what is known (as `housing::storey_limit`).
-pub fn storey_limit(c: &Codex, t: &BuildingType) -> u8 { t.max_storeys.max(1).saturating_add(c.level(Capability::Storeys)) }
+/// The most storeys a type may have with what is known (as `housing::storey_limit`); worked ground has one.
+pub fn storey_limit(c: &Codex, t: &BuildingType) -> u8 { if t.class == BuildingClass::Ground { return 1; } t.max_storeys.max(1).saturating_add(c.level(Capability::Storeys)) }
 
 /// The smallest footprint (and storeys) of a type that holds `units` units, a little varied; None if even the
 /// largest will not.
 pub fn footprint(c: &Codex, t: &BuildingType, units: u32, rng: &mut Rng) -> Option<((i32, i32), u8)> {
+    // Ground worked by its stations is laid out as its type divides it, a station to so many tiles, not squeezed
+    // onto the smallest plot that rounds up to one station (the land under each station is what it works).
+    if t.class == BuildingClass::Ground { if let Some(x) = fit(c, t, units, rng, true) { return Some(x); } }
+    fit(c, t, units, rng, false)
+}
+
+fn fit(c: &Codex, t: &BuildingType, units: u32, rng: &mut Rng, whole: bool) -> Option<((i32, i32), u8)> {
     let (lo, hi) = ((t.min_size.0.max(1) as i32, t.min_size.1.max(1) as i32), (t.max_size.0.max(t.min_size.0).max(1) as i32, t.max_size.1.max(t.min_size.1).max(1) as i32));
     let limit = storey_limit(c, t);
     for storeys in 1..=limit {
@@ -69,6 +76,7 @@ pub fn footprint(c: &Codex, t: &BuildingType, units: u32, rng: &mut Rng) -> Opti
         for w in lo.0..=hi.0 {
             for h in lo.1..=hi.1 {
                 if units_of(t, (w, h), storeys) < units { continue; }
+                if whole && t.units_per_10 * (w * h) as f32 * storeys as f32 / 10.0 < units as f32 - 0.25 { continue; }
                 // Smallest that will do, squarer preferred, with chance between near equals.
                 let score = w * h * 10 + (w - h).abs() * 3 + rng.int(0, 8);
                 if best.is_none_or(|b| score < b.1) { best = Some(((w, h), score)); }
@@ -89,11 +97,36 @@ pub fn any_footprint(t: &BuildingType, rng: &mut Rng, lean: f32) -> (i32, i32) {
     (pick(rng, t.min_size.0, t.max_size.0), pick(rng, t.min_size.1, t.max_size.1))
 }
 
+/// What the founders lay in over the plan's bare standard of eating: the plan feeds the town exactly what hunger
+/// drains, and a town that has nothing over goes hungry at the first slip (a hand short, a dish nobody near sells,
+/// a day's custom gone to the far side of town); so whatever goes to feeding it is planned a sixth over.
+pub const FOOD_MARGIN: f32 = 1.15;
+
+/// Goods that go to feeding the town: what any way of eating uses up (fuel for the pot included), and what goes
+/// into making those, all the way down. Bounded by the recipes and the depth of the codex's chains.
+pub fn food_chain(c: &Codex) -> Vec<bool> {
+    let mut food = vec![false; c.goods.len()];
+    for p in &c.practices {
+        if !p.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 0.0) { continue; }
+        for (g, _) in &p.inputs { if c.goods.get(g.ix()).is_some_and(|d| d.class != GoodClass::Service) { food[g.ix()] = true; } }
+    }
+    for _ in 0..8 {
+        let mut more = false;
+        for r in &c.recipes {
+            if !r.outputs.first().is_some_and(|(g, _)| food.get(g.ix()).copied().unwrap_or(false)) { continue; }
+            for (g, _) in &r.inputs { if let Some(x) = food.get_mut(g.ix()) { if !*x { *x = true; more = true; } } }
+        }
+        if !more { break; }
+    }
+    food
+}
+
 /// The firms of the founding plan for a town of `pop`, and what each recipe was asked for and given.
 pub fn firms(c: &Codex, pop: u32, rng: &mut Rng) -> (Vec<FirmPlan>, Vec<Target>) {
     let wd = working_days(c) as f32;
     let mut out: Vec<FirmPlan> = Vec::new();
     let mut targets = Vec::new();
+    let food = food_chain(c);
     for &(rid, per_thousand) in &c.founding {
         let Some(r) = c.recipes.get(rid.ix()) else { continue };
         let Some(t) = c.buildings.get(r.building.ix()) else { continue };
@@ -103,7 +136,8 @@ pub fn firms(c: &Codex, pop: u32, rng: &mut Rng) -> (Vec<FirmPlan>, Vec<Target>)
         // good (`planner::kept_season` against the mean).
         let mean = if r.season.len() == c.seasons.len() && !r.season.is_empty() { r.season.iter().zip(&c.seasons).map(|(m, s)| m * s.days as f32).sum::<f32>() / 28.0 } else { 1.0 };
         let carry = (mean / planner::kept_season(c, r).max(1e-3)).clamp(1.0, 2.0);
-        let hands = per_thousand * pop as f32 / 1000.0 * 7.0 / wd * carry;
+        let margin = if r.outputs.first().is_some_and(|(g, _)| food.get(g.ix()).copied().unwrap_or(false)) { FOOD_MARGIN } else { 1.0 };
+        let hands = per_thousand * pop as f32 / 1000.0 * 7.0 / wd * carry * margin;
         // Under a third of a pair of hands: nobody here takes it up yet (what it would make comes from elsewhere).
         if hands < 0.34 { targets.push(Target { recipe: rid, hands, stations: 0 }); continue; }
         let total = (hands.round() as u32).max(1);

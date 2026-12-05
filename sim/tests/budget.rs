@@ -18,3 +18,20 @@ fn founded_towns_can_feed_themselves_with_keeping() {
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// The land renews in proportion to the ground that holds it, enough that a town's land, living on what comes
+/// back alone (the founding's deposits spent), feeds a town of its founded size with ordinary farming: the
+/// founded lines at full use, the crops kept from their good seasons for their lean ones.
+#[test]
+fn founded_land_feeds_the_town_on_its_renewal_alone() {
+    let mut bad = Vec::new();
+    for seed in 1..=8u64 {
+        let w = worldgen::generate(seed, &Settings { population: 600, ..Settings::default() });
+        let b = society::budget::reckon(&w);
+        let renewal = b.sustained.kept / b.drain;
+        let founded = b.founded.kept / b.drain;
+        println!("seed {seed}: on renewal alone {renewal:.2}x the drain (with the founding's deposits {founded:.2}x)");
+        if renewal < 1.0 { bad.push(format!("seed {seed}: on what it renews the land feeds {renewal:.2}x the drain")); }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}

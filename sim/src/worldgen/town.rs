@@ -189,7 +189,7 @@ pub fn lay_out(w: &mut World, f: &mut Founding) {
                 BuildingClass::Infra => r * u,
                 _ => r * 0.55 * u.sqrt(),
             };
-            let it = Item { what: What::Site(fi, si), want: Want { dims: vec![s.dims], dist, res: s.res.map(|x| x.ix()), res_share: 0.4 }, lot: None };
+            let it = Item { what: What::Site(fi, si), want: Want { dims: vec![s.dims], dist, res: s.res.map(|x| x.ix()), res_share: 0.65 }, lot: None };
             if s.res.is_some() { fields.push(it) } else { sites.push(it) }
         }
     }
@@ -525,14 +525,7 @@ pub fn build(w: &mut World, f: &mut Founding) {
     }
     // Resources: how much of each a tile of ground holds - two years' working of it at the founding plan's pace
     // for what comes back, six for a seam.
-    let mut density = vec![4.0f32; codex.resources.len()];
-    for r in &codex.recipes {
-        let Some((res, q)) = r.site else { continue };
-        let t = codex.building(r.building);
-        let per_tile_day = q * 8.0 / planner::batch_hours(r).max(0.1) * t.units_per_10 / 10.0;
-        let days = if codex.resources.get(res.ix()).is_some_and(|d| d.renewal > 0.0) { 56.0 } else { 168.0 };
-        if let Some(d) = density.get_mut(res.ix()) { *d = d.max(per_tile_day * days); }
-    }
+    let density: Vec<f32> = (0..codex.resources.len()).map(|r| planner::tile_stock(&codex, ResourceId(r as u16))).collect();
     let town = f.town;
     let town_name = w.town_name.clone();
     f.lot_parcel = vec![None; f.layout.lots.len()];
