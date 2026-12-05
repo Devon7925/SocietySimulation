@@ -8,9 +8,10 @@
 //!     the random stream is begun afresh from the world's luck and the slot's number
 //! first slot of a day (or the first step of a new world, whatever the hour):
 //!     stats::refresh             medians, ranks, head-counts for the day's decisions
+//!     enforce::turn_over         the day's tally of offences and punishments begins
 //!     demography::start_of_day   deaths, births, marriages, comings and goings
 //!     law::start_of_day          books, statuses, transfers, mint, assessments; weekly: audits, levies
-//!     enforce::start_of_day      tallies turned over, squads' pay extras, searches
+//!     enforce::start_of_day      squads' pay extras, searches
 //!     public::start_of_day       agencies funded and set about their mandates; hazards; what reaches each place
 //!     research::start_of_day     what is studied; held recipes released
 //!     economy::start_of_day      firms' plans, gigs posted, traders, loans due; weekly: entry and exit
@@ -66,6 +67,7 @@ fn start_of_day(w: &mut World) {
     w.refresh_place_roads();
     stats::refresh(w);
     probe("stats::refresh");
+    enforce::turn_over(w);
     demography::start_of_day(w);
     probe("demography::start_of_day");
     law::start_of_day(w);

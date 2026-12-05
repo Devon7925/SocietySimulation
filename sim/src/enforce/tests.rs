@@ -328,8 +328,132 @@ fn a_judge_decides_by_their_own_view_can_be_bought_and_an_empty_bench_hears_noth
     assert!(n <= 8, "a judge for sale: {n}");
     let (n, _) = case(Some(true), 0.0, false);
     assert!(n >= 15);
+    // No judge yet: nobody is convicted - the charge waits for one (`a_charge_waits_for_a_court_that_cannot_sit`) -
+    // and an offender reckons on whoever will sit as on a jury of the town.
     let (n, est) = case(None, 0.0, false);
-    assert!(n == 0 && est == 0.0);
+    assert!(n == 0 && est > 0.0, "{n} {est}");
+}
+
+#[test]
+fn a_charge_waits_for_a_court_that_cannot_sit() {
+    // A judge's office created and not yet filled (as a charter leaves it until the appointment is made).
+    let run = |jail_days: f32| {
+        let (mut w, t, sid, _) = town(30.0, PLAIN, 1.0);
+        let def: OfficeDef = serde_json::from_value(serde_json::json!({"name": "Magistrate", "powers": ["judge"], "selection": {"by": "fixed"}})).unwrap();
+        w.polity.offices.push(Office { id: OfficeId(1), jur: TOWN, def, holder: None, since_day: 0, term_ends: None, abolished: false, created_by: None, served: vec![] });
+        w.polity.jur_mut(TOWN).court = CourtDef { mode: CourtMode::Judge { office: "Magistrate".into() }, review: false, seats: 0 };
+        prefs(&mut w, t.idle, &[(Pref::Wealth, 0.0), (Pref::Conformity, 1.0), (Pref::Fairness, 1.0), (Pref::Diligence, 1.0)]);
+        w.person_mut(t.idle).trust = 1.0;
+        patrol(&mut w, t.idle, t.heart);
+        stand(&mut w, t.tenant, t.heart);
+        // Able to pay the fine: any jail is the sentence's own.
+        let hh = w.person(t.tenant).household;
+        w.households[hh.ix()].money = 1000.0;
+        let mut off = offence(&w, t.tenant, sid, t.heart, Trail::Seen);
+        off.sanction.jail_days = jail_days;
+        let case = Case::new(off, w.slot);
+        let mut held = 0;
+        let n = count(&w, 20, |v| {
+            if chain::act_on(v, t.idle, &case) != chain::Outcome::Adjourned { return false; }
+            assert_eq!(v.person(t.tenant).convictions, 0, "not acquitted, not convicted: put off");
+            assert_eq!(v.enforce.docket.len(), 1);
+            let jailed = v.person(t.tenant).jailed_until.is_some();
+            assert_eq!(jailed, jail_days > 0.0, "held only for what could cost more than a fine");
+            held += jailed as u32;
+            // Still no judge an hour on: it waits.
+            v.slot += SLOTS_PER_HOUR;
+            chain::sit(v);
+            assert_eq!(v.enforce.docket.len(), 1);
+            // The office is filled: the case is heard, the time held counted against the sentence.
+            v.slot += SLOTS_PER_DAY;
+            v.polity.offices.iter_mut().find(|o| o.def.name == "Magistrate").unwrap().holder = Some(Actor::Player);
+            chain::sit(v);
+            assert!(v.enforce.docket.is_empty());
+            if jail_days > 0.0 { assert!(v.person(t.tenant).jailed_until.is_none_or(|u| u <= v.slot + 2 * SLOTS_PER_DAY + 1), "a day held of three"); }
+            v.person(t.tenant).convictions == 1
+        });
+        (n, held)
+    };
+    let (n, held) = run(0.0);
+    assert!(n >= 15 && held == 0, "{n} {held}");
+    // (A sentence of jail weighs more with the watchman: fewer are charged at all.)
+    let (n, held) = run(3.0);
+    assert!(held >= 5 && n + 1 >= held, "{n} {held}");
+}
+
+#[test]
+fn a_house_robbed_behind_its_back_is_found_at_home_and_the_watch_asks_who_was_about() {
+    let (mut w, t) = tiny_world();
+    let sid = enact(&mut w, ban(Action::Steal, "true", 20.0));
+    watch(&mut w, PLAIN, &[t.idle], 1.0);
+    prefs(&mut w, t.idle, &[(Pref::Wealth, 0.0), (Pref::Conformity, 1.0), (Pref::Fairness, 1.0), (Pref::Diligence, 1.0), (Pref::Community, 0.0)]);
+    w.person_mut(t.idle).trust = 1.0;
+    w.person_mut(t.idle).set_opinion(sid, 1.0);
+    patrol(&mut w, t.idle, t.heart);
+    // The tenants are out; the owner robs their house.
+    let hh = w.person(t.tenant).household;
+    let home = w.home_place_of(hh).unwrap();
+    let head = w.head_of(hh).unwrap();
+    for p in w.members(hh) { stand(&mut w, p, t.heart); }
+    for p in w.members(hh) {
+        prefs(&mut w, p, &[(Pref::Conformity, 1.0), (Pref::Security, 1.0), (Pref::Autonomy, 0.0), (Pref::Esteem, 0.0)]);
+        w.person_mut(p).trust = 1.0;
+        w.person_mut(p).set_opinion(sid, 1.0);
+    }
+    // The owner's own household would not give him away.
+    for p in w.members(w.person(t.owner).household) { prefs(&mut w, p, &[(Pref::Family, 1.0)]); w.person_mut(p).set_opinion(sid, -1.0); }
+    stand(&mut w, t.owner, home);
+    let off = Offence { offender: t.owner, statute: sid, clause: 0, place: home, trail: Trail::Private, gain: 20.0, stake: 20.0, what: "theft".into(), sanction: Sanction { fine: "20".into(), ..Default::default() }, fine: 20.0, victim: Some(head), exposure: 1.0 };
+    // A keen neighbour in the street, who would name a thief she saw about.
+    let street = w.street_of(w.jur_of_place(home));
+    stand(&mut w, t.keeper, street);
+    prefs(&mut w, t.keeper, &[(Pref::Conformity, 1.0), (Pref::Security, 1.0), (Pref::Autonomy, 0.0), (Pref::Esteem, 0.0), (Pref::Community, 0.0)]);
+    w.person_mut(t.keeper).trust = 1.0;
+    w.person_mut(t.keeper).set_opinion(sid, 1.0);
+    // What the thief must reckon with: the household finding it out and the watch asking about.
+    let plain = detection_chance(&w, t.owner, sid, home, Trail::Private);
+    let wronging = detection_chance_wronging(&w, t.owner, sid, home, Trail::Private, Some((head, 20.0)));
+    assert!(wronging > plain, "{wronging} {plain}");
+
+    let (mut found, mut told, mut solved, mut unsolved) = (0, 0, 0, 0);
+    for seed in 0..20u64 {
+        let mut v = w.clone();
+        v.rng = Rng::new(1 + seed * 7919);
+        report_offence(&mut v, off.clone());
+        if v.enforce.losses.len() != 1 { continue; }
+        // Nobody is home yet: nothing is found.
+        chain::discover(&mut v);
+        assert_eq!(v.enforce.losses.len(), 1);
+        // They come home.
+        stand(&mut v, head, home);
+        chain::discover(&mut v);
+        assert!(v.enforce.losses.is_empty());
+        found += 1;
+        let Some(c) = v.enforce.pending.first_mut() else { continue };
+        told += 1;
+        assert!(c.inquiry.is_some() && c.informer == Some(head));
+        c.due = v.slot;
+        let seen = c.inquiry.as_ref().unwrap().contains(&t.keeper);
+        chain::resolve_pending(&mut v);
+        if v.person(t.owner).convictions == 1 { solved += 1; assert!(seen, "named only by one who saw him about"); } else { unsolved += 1; }
+    }
+    assert!(found >= 15 && told >= 12, "found {found}, went to the watch {told}");
+    assert!(solved >= 1 && unsolved >= 1, "solved {solved}, unsolved {unsolved}: as the street happened to see");
+    assert!(check(&w).is_empty());
+}
+
+#[test]
+fn the_days_tally_begins_before_the_morning_counts_anything() {
+    let (mut w, t, sid, _) = town(10.0, PLAIN, 1.0);
+    w.enforce.today.offences = 5;
+    w.slot = SLOTS_PER_DAY;
+    turn_over(&mut w);
+    assert_eq!((w.enforce.yesterday.offences, w.enforce.today.offences), (5, 0));
+    // Found in the morning before the watch's own morning (as the law's audits are): today's.
+    let off = offence(&w, t.tenant, sid, t.heart, Trail::Paper);
+    report_offence(&mut w, off);
+    start_of_day(&mut w);
+    assert_eq!((w.enforce.yesterday.offences, w.enforce.today.offences), (5, 1), "the morning does not turn the tally twice");
 }
 
 #[test]

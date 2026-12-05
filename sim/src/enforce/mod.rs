@@ -41,6 +41,15 @@
 //!    offender expects, and `report_offence` when the thing is done. `chance_seen` is the plainer question
 //!    ("would anyone see me here, now?") for acts no statute forbids, and `disorder_at` / `disorder_of` is the
 //!    measure of local crime that `life`'s security part and `housing`'s choice of district read.
+//!  * **A wrong found out later.** A theft nobody told of at the time waits to be found by the one wronged (or
+//!    their household) when they next come to where it was done (`chain::discover`). They go to the watch or not as
+//!    any witness decides (`decide::would_report_unknown`: their loss counted, the unknown thief cared for as a
+//!    stranger); the watch then asks those who saw it and those who may have marked the offender about
+//!    (`detect::seen_near`). Nobody names them: the inquiry comes to nothing. A thief reckons with this route too
+//!    (`detection_chance_wronging`).
+//!  * **A court that cannot sit** (its judge's office unfilled, its bench empty) acquits nobody: the charge waits on
+//!    the docket (`chain::sit`, hourly), the accused held meanwhile only where more than a fine could follow and no
+//!    right forbids it, and then for a week at most; days held count against the sentence.
 //!  * **Punishment** moves coin only through `law::treasury_collect` (fines) and `law::pay_income` (shares,
 //!    rewards); jail is `jail` here plus `life::hold`; exile and execution are `demography::depart` / `die`;
 //!    confiscation of goods is `economy::take_stock` / `take_firm_stock`, of land `housing::convey`; a firm whose
@@ -72,7 +81,7 @@ mod punish;
 mod tests;
 mod units;
 
-pub use chain::Case;
+pub use chain::{Case, Docketed, Loss};
 pub use instruments::Cache;
 
 /// What enforcement did in one day.
@@ -107,6 +116,12 @@ pub struct Tally {
     pub refused: u32,
     /// Officials found out in taking a bribe, a false charge or looking away.
     pub exposed: u32,
+    /// Charges put off because the court could not sit.
+    pub adjourned: u32,
+    /// Losses found by those who bore them (whether or not they went to the watch).
+    pub discovered: u32,
+    /// Losses reported whose offender the watch could not find out.
+    pub unsolved: u32,
 }
 
 /// A commander's order to a squad: stand here until further notice.
@@ -160,6 +175,12 @@ pub struct EnforceState {
     pub next_release: u32,
     /// Whose turn it is to sit on a bench, by body.
     pub bench_turn: Vec<(BodyId, u32)>,
+    /// The day whose tally `today` holds (`turn_over`).
+    pub turned: Option<i32>,
+    /// Charges waiting for a court that cannot sit yet (`chain::sit`).
+    pub docket: Vec<chain::Docketed>,
+    /// Wrongs done behind their victims' backs that nobody told of, waiting to be found (`chain::discover`).
+    pub losses: Vec<chain::Loss>,
     /// A bribe is being negotiated: no other is opened inside it. Never true between calls.
     #[serde(skip)]
     pub bribing: bool,
@@ -261,7 +282,11 @@ impl Bribe {
 /// it, watch-posts, checkpoints, searches, registers and clerks for paper offences, what the place is served by,
 /// the court's readiness to convict), with the dice replaced by their odds (`decide::*_propensity`). Bounded:
 /// at most `detect::MAX_SEEN + detect::MAX_PASSING` witnesses and a handful of enforcers are asked. REAL.
-pub fn detection_chance(w: &World, offender: PersonId, sid: StatuteId, place: PlaceId, trail: Trail) -> f32 { detect::detection_chance(w, offender, sid, place, trail) }
+pub fn detection_chance(w: &World, offender: PersonId, sid: StatuteId, place: PlaceId, trail: Trail) -> f32 { detect::detection_chance(w, offender, sid, place, trail, None) }
+/// As `detection_chance`, for a wrong done to someone (`wronged`: who, and what they would lose): also the chance
+/// that they find it out afterwards, go to the watch, and that someone the watch asks can name the offender - the
+/// route by which a theft nobody saw comes home to its thief (`chain::discover`). REAL.
+pub fn detection_chance_wronging(w: &World, offender: PersonId, sid: StatuteId, place: PlaceId, trail: Trail, wronged: Option<(PersonId, f32)>) -> f32 { detect::detection_chance(w, offender, sid, place, trail, wronged) }
 
 /// The chance that anyone at all notices an act here and now, whatever they would then do about it: the plain
 /// question for an act no statute forbids (a theft where theft is no crime, a quiet word in a corner). `victim`
@@ -480,11 +505,22 @@ pub fn paper_chance(w: &World, jur: JurId, register: Option<Register>) -> f32 { 
 
 // ------------------------------------------------------------ time
 
-/// Morning: yesterday's tally is set aside; the look-up tables are refreshed; prisoners are fed and those due go
+/// The day's tally begins: yesterday's is set aside. First thing in the day, before anything the morning does can
+/// be counted (the law's weekly audits find offences before `start_of_day` runs), so that each day's tally holds
+/// all of that day and `stats::count_day` reads it whole. Once a day: `start_of_day` calls it too, and it does
+/// nothing if the day's tally has already begun.
+pub fn turn_over(w: &mut World) {
+    let day = w.day();
+    if w.enforce.turned == Some(day) { return; }
+    w.enforce.turned = Some(day);
+    w.enforce.yesterday = std::mem::take(&mut w.enforce.today);
+}
+
+/// Morning: yesterday's tally is set aside (if `turn_over` has not already); the look-up tables are refreshed; prisoners are fed and those due go
 /// free; squads' pay extras are settled (quotas weekly); those no longer eligible are let go; homes are searched;
 /// what can no longer be found is forgotten; districts' disorder is reckoned. May walk households once.
 pub fn start_of_day(w: &mut World) {
-    w.enforce.yesterday = std::mem::take(&mut w.enforce.today);
+    turn_over(w);
     let slot = w.slot;
     w.enforce.directed.retain(|d| d.until > slot);
     instruments::refresh(w, true);
@@ -500,7 +536,9 @@ pub fn start_of_day(w: &mut World) {
 pub fn on_slot(w: &mut World) {
     instruments::refresh(w, false);
     if w.enforce.next_release != 0 && w.slot >= w.enforce.next_release { punish::releases(w); }
+    if !w.enforce.losses.is_empty() { chain::discover(w); }
     if !w.enforce.pending.is_empty() { chain::resolve_pending(w); }
+    if !w.enforce.docket.is_empty() && w.slot.is_multiple_of(SLOTS_PER_HOUR) { chain::sit(w); }
     if w.polity.squads.iter().all(|s| s.disbanded) { return; }
     if w.enforce.cache.any_checkpoint { instruments::man_checkpoints(w); }
     if w.slot.is_multiple_of(SLOTS_PER_HOUR) { units::hourly(w); }
