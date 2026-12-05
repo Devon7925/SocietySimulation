@@ -127,7 +127,7 @@ pub fn plan(w: &mut World, pop: u32, town: JurId) -> Founding {
 
 /// Where the first crossing was: dry, open, near the middle of the map, and - where there is water - near it but
 /// not on its brink.
-fn crossing(t: &Terrain, rng: &mut Rng) -> (i32, i32) {
+pub(super) fn crossing(t: &Terrain, rng: &mut Rng) -> (i32, i32) {
     let (cx, cy) = (t.w / 2, t.h / 2);
     let mut best = ((cx, cy), f32::MIN);
     for _ in 0..600 {
@@ -1039,7 +1039,13 @@ pub fn provision(w: &mut World, f: &mut Founding, plan: &planner::Plan) {
     // Kit: one of each piece of kit to as many households as the plan supposes hold it, the better-off likelier.
     let mut share = plan.basket.kit.clone();
     share.resize(codex.goods.len(), 0.0);
-    for p in &codex.practices { if codex.practice_known(p.id) { for k in &p.kit { share[k.ix()] = share[k.ix()].max(planner::COMFORT_KITS); } } }
+    // (What a household cooks its meals in, every household has: the pot for the ways of eating at home.)
+    let meal = 100.0 / codex.culture.meals.max(1) as f32;
+    for p in &codex.practices {
+        if !codex.practice_known(p.id) { continue; }
+        let cooks = p.venue == Venue::Home && p.yields.iter().any(|(x, y)| *x == crate::types::Want::Sustenance && *y >= 0.5 * meal);
+        for k in &p.kit { share[k.ix()] = share[k.ix()].max(if cooks { 1.0 } else { planner::COMFORT_KITS }); }
+    }
     let mut order: Vec<(usize, f32)> = (0..n).map(|h| (h, 0.0)).collect();
     for (g, s) in share.iter().enumerate() {
         if *s <= 0.0 { continue; }

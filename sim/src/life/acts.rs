@@ -96,6 +96,11 @@ fn begin_practice(w: &mut World, p: PersonId, practice: PracticeId, firm: Option
         if !lawful(w, p, &act) { w.persons[p.ix()].mind.blocked.push(practice); return fizzle(w, p, "Turning back at the door"); }
     }
     let hh = w.persons[p.ix()].household;
+    // A part of a helping left in the larder is eaten as a smaller meal (`plan::LEAST_HELPING`): its goods taken
+    // in that part, and what it gives credited so when it ends.
+    let part = match w.life.index.facts.get(practice.ix()) { Some(f) if f.n_goods > 0 && reps == 1 => super::plan::helping(w, hh, f), _ => 1.0 };
+    w.persons[p.ix()].mind.portion = if part > 0.0 && part < 1.0 { part } else { 0.0 };
+    let part = if part > 0.0 { part } else { 1.0 };
     for (g, q) in &inputs[..ni] {
         let class = w.codex.good(*g).class;
         let price = crate::economy::market_price(w, *g);
@@ -108,7 +113,7 @@ fn begin_practice(w: &mut World, p: PersonId, practice: PracticeId, firm: Option
                 return fizzle(w, p, "Turned away");
             }
         } else {
-            let q = &(q * reps as f32);
+            let q = &(q * reps as f32 * if class == GoodClass::Service { 1.0 } else { part });
             if !lawful(w, p, &Act::new(Action::Consume, loc, price * q).good(*g, price, *q).practice(practice)) {
                 w.persons[p.ix()].mind.blocked.push(practice);
                 super::voice::barred(w, p);
@@ -246,7 +251,8 @@ fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<P
     let goods_act = pr.inputs.iter().any(|(g, _)| !w.codex.good(*g).effects.is_empty());
     let long = slots >= 12;
     if cut && !long { return; }
-    let share = if long { (done as f32 / slots.max(1) as f32).min(planned.max(1) as f32 / slots.max(1) as f32).min(1.0) } else { repeats(slots as u32, planned) as f32 };
+    let portion = std::mem::take(&mut w.persons[p.ix()].mind.portion);
+    let share = if long { (done as f32 / slots.max(1) as f32).min(planned.max(1) as f32 / slots.max(1) as f32).min(1.0) } else if portion > 0.0 { portion } else { repeats(slots as u32, planned) as f32 };
     let (loc, hh) = (w.persons[p.ix()].loc, w.persons[p.ix()].household);
     let q_home = if venue == Venue::Home { home_factor(w, hh, loc) } else { 1.0 };
     let q_company = company_factor(w, p, company, loc, host, hh);
@@ -256,6 +262,7 @@ fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<P
         if matches!(want, Want::Rest | Want::Comfort) { y *= q_home; }
         if *want == Want::Company { y *= q_company; }
         if matches!(want, Want::Diversion | Want::Company | Want::Comfort) { y *= liked; }
+        if *want == Want::Sustenance && y > 0.0 { let room = (100.0 - super::want_now(w, p, Want::Sustenance)).max(0.0); w.life.eaten += y.min(room); }
         super::add_want(w, p, *want, y);
     }
     // A night's sleep mends the body, as far as the sleeper is fed.

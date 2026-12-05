@@ -166,15 +166,23 @@ fn feel(w: &mut World, h: HouseholdId, coins: f32) {
     for m in members { w.persons[m.ix()].felt.stricken += coins / n; }
 }
 
+/// Salt for the sky's own stream (see `morning`).
+const SKY: u64 = 0x5EA5_0E5B_1A57_C10D;
+
 /// Morning: hazards in progress do their day's harm; then each hazard not already in progress rolls for today.
+/// The rolls are the sky's, drawn from a stream of their own (the run's luck and the day), not from the slot's
+/// common stream: whether a flood comes does not hang on how many dice the town threw before dawn, so that two
+/// towns alike but for what their people did meet the same weather.
 pub(super) fn morning(w: &mut World) {
     let day = w.day();
     let season = w.season();
+    let mut sky = crate::rng::Rng::for_slot(w.luck ^ SKY, day.max(0) as u32);
     for i in 0..w.codex.hazards.len() {
         let hz = HazardId(i as u16);
+        let roll = sky.f32();
         if w.public.strikes.iter().any(|s| s.hazard == hz) { continue; }
         let p = w.codex.hazards[i].chance.get(season.ix()).copied().unwrap_or(0.0);
-        if p <= 0.0 || !w.rng.chance(p) { continue; }
+        if p <= 0.0 || roll >= p { continue; }
         begin(w, hz);
     }
     // Overrun ground follows the inundations now in progress.

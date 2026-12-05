@@ -85,6 +85,26 @@ fn explore() {
     }
 }
 
+/// How high the buildings of founded towns stand (what `synth` lays its stand-in ground after).
+#[test]
+#[ignore]
+fn heights() {
+    for seed in 1..=12u64 {
+        let w = society::worldgen::generate(seed, &Settings { population: 600, ..Settings::default() });
+        let mut h: Vec<f32> = w.buildings.iter().filter(|b| b.standing).map(|b| { let p = w.places[b.place.ix()].pos; w.map.height_at(p.0, p.1) }).collect();
+        h.sort_by(|a, b| a.total_cmp(b));
+        let q = |f: f32| h[((h.len() - 1) as f32 * f) as usize];
+        let below = |x: f32| h.iter().filter(|v| **v < x).count() as f32 / h.len() as f32;
+        println!("seed {seed:>2} {} buildings: p0 {:.3} p10 {:.3} p25 {:.3} p50 {:.3} p75 {:.3} p90 {:.3} p100 {:.3}; below .04 {:.2} .10 {:.2} .15 {:.2}", h.len(), q(0.0), q(0.1), q(0.25), q(0.5), q(0.75), q(0.9), q(1.0), below(0.04), below(0.10), below(0.15));
+        let (w, _) = synth::build(seed, 2000);
+        let mut h: Vec<f32> = w.buildings.iter().filter(|b| b.standing).map(|b| { let p = w.places[b.place.ix()].pos; w.map.height_at(p.0, p.1) }).collect();
+        h.sort_by(|a, b| a.total_cmp(b));
+        let q = |f: f32| h[((h.len() - 1) as f32 * f) as usize];
+        let below = |x: f32| h.iter().filter(|v| **v < x).count() as f32 / h.len() as f32;
+        println!("  synth {} buildings: p0 {:.3} p10 {:.3} p25 {:.3} p50 {:.3} p75 {:.3} p90 {:.3} p100 {:.3}; below .04 {:.2} .10 {:.2} .15 {:.2}", h.len(), q(0.0), q(0.1), q(0.25), q(0.5), q(0.75), q(0.9), q(1.0), below(0.04), below(0.10), below(0.15));
+    }
+}
+
 /// Day by day, for the goods the basket's food takes: stock in firms and larders, sales, price over base, hands.
 #[test]
 #[ignore]
@@ -97,17 +117,52 @@ fn food() {
     }
     // And what they are made from.
     for g in goods.clone() { if let Some(r) = w.codex.recipes.iter().find(|r| w.codex.recipe_known(r.id) && r.outputs[0].0 == g) { for (i, _) in &r.inputs { if !goods.contains(i) { goods.push(*i); } } } }
+    for (pi, p) in w.codex.practices.iter().enumerate() {
+        if s.sessions[pi] <= 0.0 || s.chief[pi] != Some(Want::Sustenance) { continue; }
+        let y = p.yields.iter().find(|y| y.0 == Want::Sustenance).map(|y| y.1).unwrap_or(0.0);
+        println!("PRACTICE {} sessions {:.3} gives {:.0} venue {:?} inputs {:?}", p.name, s.sessions[pi], y, p.venue, p.inputs.iter().map(|(g, q)| (w.codex.good(*g).name.clone(), *q)).collect::<Vec<_>>());
+    }
+    for g in &goods {
+        let d = w.codex.good(*g);
+        let rs: Vec<String> = w.codex.recipes.iter().filter(|r| w.codex.recipe_known(r.id) && r.outputs[0].0 == *g).map(|r| format!("{} out{:.1} in{:?} season{:?}", r.name, r.outputs[0].1, r.inputs.iter().map(|(i, q)| (w.codex.good(*i).name.clone(), *q)).collect::<Vec<_>>(), r.season)).collect();
+        println!("GOOD {} {:?} perish {:.3} base {:.2} | {}", d.name, d.class, d.perish, d.base_price, rs.join(" / "));
+    }
+    // NOHAZ=1: a town no hazard visits.
+    if std::env::var("NOHAZ").is_ok() { for h in w.codex.hazards.iter_mut() { for c in h.chance.iter_mut() { *c = 0.0; } } }
+    let crops = harvests(&w);
+    let mut halved: Vec<(usize, Vec<(GoodId, f32)>)> = Vec::new();
     for d in 0..56 {
+        // HALVE=1: the harvest short a fortnight from the turn of the year, as `stability_over_seeds_and_shocks`.
+        if std::env::var("HALVE").is_ok() {
+            if w.day() == SHOCK_DAY { for &i in &crops { let r = &mut w.codex.recipes[i]; halved.push((i, r.outputs.clone())); for o in r.outputs.iter_mut() { o.1 *= 0.5; } } }
+            if w.day() == SHOCK_DAY + 14 { for (i, o) in halved.drain(..) { w.codex.recipes[i].outputs = o; } }
+        }
         synth::day(&mut w, &mut s);
-        let mut line = format!("d{d:>2} fed {:.2} |", s.fed);
+        let mut line = format!("d{d:>2} fed {:.2} asked {:.2} open {} |", s.fed, synth::asked_share(&w, &s), w.firms.iter().filter(|f| f.open).count());
         for g in &goods {
             let fs: f32 = w.firms.iter().filter(|f| f.open).map(|f| f.has(*g)).sum();
             let hs: f32 = w.households.iter().map(|h| h.has(*g)).sum();
             let hands: usize = w.firms.iter().filter(|f| f.open && f.lines.iter().any(|l| w.codex.recipe(l.recipe).outputs[0].0 == *g)).map(|f| f.staff.len()).sum();
             let want: u16 = w.firms.iter().filter(|f| f.open && f.lines.iter().any(|l| w.codex.recipe(l.recipe).outputs[0].0 == *g)).map(|f| f.wanted.iter().map(|x| x.1).sum::<u16>()).sum();
-            line += &format!(" {} st{:.0}/{:.0} sold{:.0} p{:.2} h{} w{} |", &w.codex.good(*g).name[..4.min(w.codex.good(*g).name.len())], fs, hs, w.stats.sold[g.ix()], w.stats.price[g.ix()] / w.codex.good(*g).base_price.max(1e-3), hands, want);
+            let st: u32 = w.firms.iter().filter(|f| f.open).flat_map(|f| f.lines.iter()).filter(|l| w.codex.recipe(l.recipe).outputs[0].0 == *g).map(|l| l.stations as u32).sum();
+            let made: f32 = w.firms.iter().filter(|f| f.open).flat_map(|f| f.ext.goods.iter()).filter(|b| b.good == *g).map(|b| b.made).sum();
+            line += &format!(" {} st{:.0}/{:.0} sold{:.0} made{:.0} p{:.2} h{}/{} w{} |", &w.codex.good(*g).name[..4.min(w.codex.good(*g).name.len())], fs, hs, w.stats.sold[g.ix()], made, w.stats.price[g.ix()] / w.codex.good(*g).base_price.max(1e-3), hands, st, want);
         }
         println!("{line}");
+        for e in w.chronicle.iter().filter(|e| e.kind == "hazard" && e.slot / SLOTS_PER_DAY == w.day() as u32 - 1) { println!("  HAZARD {}", e.text); }
+        if let Ok(name) = std::env::var("FIRMS_OF") {
+            let Some(g) = goods.iter().copied().find(|g| w.codex.good(*g).name == name) else { continue };
+            println!("  season {} ({} days)", w.season().ix(), w.codex.seasons[w.season().ix()].days);
+            let mut holders: Vec<&society::firm::Firm> = w.firms.iter().filter(|f| f.open).collect();
+            if std::env::var("HOLDERS").is_ok() { holders.sort_by(|a, b| b.has(g).total_cmp(&a.has(g))); } else { holders.retain(|f| f.lines.iter().any(|l| w.codex.recipe(l.recipe).outputs[0].0 == g)); }
+            for f in holders.into_iter().take(4) {
+                let ln = f.lines.first().map(|l| w.codex.recipe(l.recipe).name.clone()).unwrap_or_default(); print!("  [{ln} {:?}]", f.kind);
+                let b = f.ext.goods.iter().find(|b| b.good == g).cloned().unwrap_or_default();
+                let sk = f.ext.skills.first().cloned().unwrap_or_default();
+                let wanted: u16 = f.wanted.iter().map(|x| x.1).sum();
+                println!("  {:<20} h{}/{} want{} mrp{:.1} yr{:.1} cost{:.1} v{:.3} base{:.2} e{:.2} rel{:?} stock{:.0} sales{:.0} lost{:.0} exp{:.0}/{:.0} need{:?} cash{:.0} slack{} unf{} wage{:.2}", f.name, sk.hands, sk.stations, wanted, sk.mrp, sk.mrp_year, sk.cost, society::economy::manage::margin_value(&w, f, g), b.base, b.elast, b.release, f.has(g), b.sales, b.lost, b.exported, f.ext.exported_today, society::economy::manage::carry_need(&w, f, g, b.sales, false), f.cash, sk.slack, sk.unfilled, sk.base);
+            }
+        }
     }
 }
 

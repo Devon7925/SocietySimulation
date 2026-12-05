@@ -400,7 +400,8 @@ pub fn expand(w: &mut World) {
             let r = w.codex.recipe(l.recipe);
             let s = r.labour[0].0;
             let Some(sb) = f.ext.skills.iter().find(|b| b.skill == s) else { continue };
-            if sb.hands < sb.stations || sb.mrp <= 1.2 * sb.cost || sb.cost <= 0.0 { continue; }
+            // (A seasonal line weighs a hand over its year: the ground is worked through the next harvest.)
+            if sb.hands < sb.stations || sb.year_worth() <= 1.2 * sb.cost || sb.cost <= 0.0 { continue; }
             let can_keep = f.cash >= sb.cost * (14.0 + 3.5 * sb.hands as f32);
             pick = Some((l.recipe, l.site, l.stations, can_keep));
             break;
@@ -439,7 +440,7 @@ fn raise(w: &mut World, firm: FirmId, recipe: RecipeId, taken: &mut Vec<ParcelId
     let keep = sb.cost * (14.0 + 3.5 * sb.hands as f32);
     let g = ground(w, recipe, Owner::Firm(firm), taken, cash < keep);
     let Some((parcel, land, cost, units)) = g else { return };
-    let clear = (sb.mrp - sb.cost).max(0.0) * 0.6 * units.min(3) as f32 * (HORIZON - RAISING_DAYS);
+    let clear = (sb.year_worth() - sb.cost).max(0.0) * 0.6 * units.min(3) as f32 * (HORIZON - RAISING_DAYS);
     if clear < land + cost { return; }
     if cash < land + cost + keep { w.firms[firm.ix()].ext.saving_for = land + cost; return; }
     let Some(p) = w.firms[firm.ix()].manager.or_else(|| w.firms[firm.ix()].staff.first().copied()) else { return };

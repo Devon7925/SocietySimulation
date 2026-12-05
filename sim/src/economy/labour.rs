@@ -37,7 +37,8 @@ pub fn reservation_wage(w: &World, p: PersonId) -> f32 {
 }
 
 /// See `economy::qualifies`: present and adult; mastery enough for the work, unless the firm has had a place
-/// standing empty long enough that it will take on a learner; an agency's eligibility; the watch's own rule.
+/// standing empty long enough that it will take on a learner, or a learner's work would pay this morning (a
+/// harvest that will not wait); an agency's eligibility; the watch's own rule.
 pub fn qualifies(w: &World, firm: FirmId, p: PersonId, skill: SkillId) -> bool {
     let Some(per) = w.get_person(p) else { return false };
     if !per.present || !w.is_adult(p) || per.jailed_until.is_some() { return false; }
@@ -48,7 +49,7 @@ pub fn qualifies(w: &World, firm: FirmId, p: PersonId, skill: SkillId) -> bool {
     }
     if skill == w.codex.common { return true; }
     let m = w.skill_of(p, skill);
-    let learners = f.ext.skills.iter().find(|b| b.skill == skill).is_some_and(|b| b.unfilled >= 2);
+    let learners = f.ext.skills.iter().find(|b| b.skill == skill).is_some_and(|b| b.unfilled >= 2 || b.learners);
     m >= 0.25 || learners
 }
 

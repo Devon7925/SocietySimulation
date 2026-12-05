@@ -195,7 +195,7 @@ fn food_need(w: &World, c: &Ctx, pick: &mut Option<PracticeId>) -> Option<(GoodI
     let y: f32 = pr.yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum();
     // Stock for some days of eating, fewer of what spoils fast.
     let spoils = pr.inputs.iter().map(|(g, _)| w.codex.good(*g).perish).fold(0.0f32, f32::max);
-    let target = if spoils > 0.0 { (0.35 / spoils).clamp(1.5, 4.0) } else { 4.0 }.max(low);
+    let target = if spoils > 0.0 && shut == 0.0 { (0.35 / spoils).clamp(1.0, 4.0) } else if spoils > 0.0 { (0.35 / spoils).clamp(1.0, 4.0).max(low) } else { 4.0f32.max(low) };
     let sittings = ((target - days).max(0.5) * daily / y).ceil().max(1.0);
     // The good of it the larder most lacks, by what the lack would cost.
     let mut pick: Option<(f32, GoodId, f32, Offer)> = None;
