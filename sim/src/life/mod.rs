@@ -57,6 +57,8 @@ mod index;
 mod menu;
 mod opinion;
 mod plan;
+mod sense;
+mod efficacy;
 pub mod standin;
 mod trace;
 mod voice;
@@ -109,6 +111,9 @@ pub struct LifeState {
     /// morning and whenever the town's buildings change in number. Not saved: rebuilt on first use after a load.
     #[serde(skip)]
     pub index: Index,
+    /// Changes to the law already settled for what people did toward them (`efficacy`): the statute, whether it
+    /// was a repeal, and the night it was settled (kept two nights).
+    pub settled: Vec<(StatuteId, bool, i32)>,
 }
 
 /// What a household's members settle among themselves without a word: who is out buying, what the house is
@@ -231,6 +236,25 @@ pub struct Mind {
     pub income_base: f32,
     pub transfer_base: f32,
     pub last_pay: f32,
+
+    // ---- what they take the town to think
+    /// What the people they deal with think of each statute, as they last heard it (`decide::perceived_approval`
+    /// reads it; `sense::nightly` refreshes it every few nights, staggered, and at once for a statute new to them).
+    /// Kept a while after a statute is struck: what was thought of it at the end is remembered.
+    pub sense: Vec<Sensed>,
+}
+
+/// What someone has gathered of how the people they deal with see one statute.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sensed {
+    pub sid: StatuteId,
+    /// The weighted mean of the views they have heard (household, kin, friends by affinity, workmates)...
+    pub heard: f32,
+    /// ...and the weight of those voices together (0: they know nobody with a view).
+    pub weight: f32,
+    /// Their own view when they last heard (stands in for it once their own view is gone with the statute).
+    pub own: f32,
 }
 
 /// What someone set out to do: bought, served or taken when they arrive, credited when it is done.
@@ -586,8 +610,13 @@ pub fn end_of_day(w: &mut World) {
     let (slot, fall) = (w.slot, w.codex.want_fall);
     for per in w.persons.iter_mut().filter(|p| p.present) { tally(per, slot, &fall); }
     voice::evening_notes(w);
+    // What people did toward the statutes struck lately, while their views of them are still held.
+    efficacy::settle(w, true);
     wellbeing::nightly(w);
     opinion::nightly(w);
+    // ...and toward those enacted, now that everyone has a first view of them.
+    efficacy::settle(w, false);
+    sense::nightly(w);
     if w.weekday() == wellbeing::friendship_day(w) { wellbeing::tend_friendships(w); }
 }
 

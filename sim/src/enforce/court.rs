@@ -53,8 +53,9 @@ pub(super) fn estimate(w: &World, jur: JurId, accused: PersonId, sid: StatuteId,
             Some(Actor::Person(jd)) if jd != accused && w.get_person(jd).is_some_and(|p| p.present) => proof * decide::convict_propensity(w, jd, accused, sid, severity, JUDGE_BAR),
             _ => 0.0,
         },
-        // Who will be drawn is unknown; the town's general view of the statute is not.
-        CourtMode::Jury { .. } => proof * (0.75 + w.statute(sid).map(|s| s.stats.approval).unwrap_or(0.0)).clamp(0.03, 0.97),
+        // Who will be drawn is unknown: the one reckoning takes a jury to be the town as they see it - what they
+        // take its people to think of the statute (`decide::perceived_approval`), not what the town in fact thinks.
+        CourtMode::Jury { .. } => proof * (0.75 + decide::perceived_approval(w, accused, sid)).clamp(0.03, 0.97),
         CourtMode::Bench { body } => {
             let judges = bench(w, jur, body, j.court.seats);
             if judges.is_empty() { return 0.0; }

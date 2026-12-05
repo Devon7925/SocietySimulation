@@ -41,16 +41,90 @@ pub fn opinion(w: &World, pid: PersonId, sid: StatuteId) -> f32 {
     w.person(pid).opinion(sid).unwrap_or(0.0)
 }
 
+// ------------------------------------------------------------ what the town is taken to think
+
+/// How heavily a person's own view counts in what they take the town to think of a statute, beside the voices of
+/// those they deal with (a household member's voice counts 1). People take others to think much as they do (false
+/// consensus): with few ties their own view is most of the picture; with many, what they hear outweighs it.
+pub const OWN_VIEW: f32 = 1.5;
+/// How much the voice of someone they work beside counts (they are not asked the time of day, but they talk).
+const WORKMATE: f32 = 0.3;
+/// How much the voice of close kin living elsewhere counts.
+const KIN_AWAY: f32 = 0.7;
+/// Workmates heard at each place of work: those nearest them on its roll, either side.
+const WORKMATES_EACH_SIDE: usize = 2;
+
+/// The people a person actually deals with, each with how much their voice counts to them: their household (1),
+/// close kin living elsewhere, friends by affinity, and a few they work beside at each engagement. Each is named
+/// once. Bounded: a household, a handful of kin, the friends list (kept short by `life`), four a workplace.
+pub fn circle(w: &World, pid: PersonId, mut f: impl FnMut(PersonId, f32)) {
+    let Some(me) = w.persons.get(pid.ix()) else { return };
+    let hh = me.household;
+    let here = |q: PersonId| w.persons.get(q.ix()).is_some_and(|x| x.present);
+    if let Some(h) = w.households.get(hh.ix()) { for &m in &h.members { if m != pid && here(m) { f(m, 1.0); } } }
+    let away = |q: PersonId| q != pid && w.persons.get(q.ix()).is_some_and(|x| x.present && x.household != hh);
+    let kin = |q: PersonId| me.spouse == Some(q) || me.mother == Some(q) || me.father == Some(q) || me.children.contains(&q);
+    if let Some(q) = me.spouse.filter(|q| away(*q)) { f(q, KIN_AWAY); }
+    if let Some(q) = me.mother.filter(|q| away(*q)) { f(q, KIN_AWAY); }
+    if let Some(q) = me.father.filter(|q| away(*q) && Some(*q) != me.mother) { f(q, KIN_AWAY); }
+    for (i, &q) in me.children.iter().enumerate() { if away(q) && !me.children[..i].contains(&q) { f(q, KIN_AWAY); } }
+    for fr in &me.friends { if fr.affinity > 0.0 && away(fr.id) && !kin(fr.id) { f(fr.id, fr.affinity); } }
+    // At work: those nearest them on each roll, unless already heard at home, among kin or among friends.
+    let mut heard: [PersonId; 8] = [pid; 8];
+    let mut n = 0;
+    for e in me.jobs.iter().take(2) {
+        let Some(staff) = w.firms.get(e.firm.ix()).map(|x| &x.staff) else { continue };
+        let Some(at) = staff.iter().position(|q| *q == pid) else { continue };
+        let len = staff.len();
+        for k in 1..=WORKMATES_EACH_SIDE.min(len / 2) {
+            for q in [staff[(at + k) % len], staff[(at + len - k) % len]] {
+                if !away(q) || kin(q) || me.friends.iter().any(|x| x.id == q) || heard[..n].contains(&q) { continue; }
+                if n < heard.len() { heard[n] = q; n += 1; }
+                f(q, WORKMATE);
+            }
+        }
+    }
+}
+
+/// What the people a person deals with think of a statute, as far as they can tell: the weighted mean of their
+/// views, and the weight of those voices together (0 when none of them has a view). Walks `circle`.
+pub fn heard(w: &World, pid: PersonId, sid: StatuteId) -> (f32, f32) {
+    let (mut sum, mut weight) = (0.0f32, 0.0f32);
+    circle(w, pid, |q, k| if let Some(v) = w.persons[q.ix()].opinion(sid) { sum += k * v; weight += k; });
+    (if weight > 0.0 { sum / weight } else { 0.0 }, weight)
+}
+
+/// Their own view and what they have heard, put together: what they take the town to think.
+pub fn blend(own: f32, heard: f32, weight: f32) -> f32 {
+    ((OWN_VIEW * own + weight.max(0.0) * heard) / (OWN_VIEW + weight.max(0.0))).clamp(-1.0, 1.0)
+}
+
+/// What this person takes the town at large to think of a statute, -1..=1. Nobody knows the town's mind: they
+/// know their own view, and what they hear from those they deal with (`circle`) - their household, kin, friends
+/// as close as they are, and those they work beside - and take the town to be like that, leaning on their own
+/// view the fewer people they know. Read from what they last heard (`life::Mind::sense`, refreshed every few
+/// nights), or worked out from their circle now if the statute is new to them.
+pub fn perceived_approval(w: &World, pid: PersonId, sid: StatuteId) -> f32 {
+    let Some(p) = w.persons.get(pid.ix()) else { return 0.0 };
+    if let Some(s) = p.mind.sense.iter().find(|s| s.sid == sid) {
+        return blend(p.opinion(sid).unwrap_or(s.own), s.heard, s.weight);
+    }
+    let (h, k) = heard(w, pid, sid);
+    blend(opinion(w, pid, sid), h, k)
+}
+
 /// How strongly a person feels bound to keep a rule for its own sake (0..~1.7).
 /// Stronger in conformists, under a government they trust, for rules they
 /// agree with, for rules their neighbours actually keep, and for rules the
-/// town at large is seen to stand behind (its approval, -1..=1). How the rule
+/// town at large is seen to stand behind - as far as they can see it: what
+/// they take the town to think (`perceived_approval`, -1..=1). How the rule
 /// was made - by vote, council, decree - counts only through what people make
 /// of it, so every frame of government is judged by the same measure.
 pub fn duty(w: &World, pid: PersonId, sid: StatuteId) -> f32 {
     let p = w.person(pid);
-    let (flout, approval) = w.statute(sid).map(|s| (s.stats.flout_rate, s.stats.approval)).unwrap_or((0.0, 0.0));
-    let d = p.prefs[Pref::Conformity] * (0.3 + 0.7 * p.trust) * (1.0 + 0.6 * opinion(w, pid, sid)) * (1.0 - 0.6 * flout) * (1.0 + 0.3 * approval.clamp(-1.0, 1.0));
+    let flout = w.statute(sid).map(|s| s.stats.flout_rate).unwrap_or(0.0);
+    let approval = perceived_approval(w, pid, sid);
+    let d = p.prefs[Pref::Conformity] * (0.3 + 0.7 * p.trust) * (1.0 + 0.6 * opinion(w, pid, sid)) * (1.0 - 0.6 * flout) * (1.0 + 0.3 * approval);
     d.max(0.0)
 }
 
@@ -98,7 +172,8 @@ pub fn report_score(w: &World, witness: PersonId, offender: PersonId, sid: Statu
     let p = w.person(witness);
     let daily = daily_scale(w, witness);
     let op = opinion(w, witness, sid);
-    let town_view = w.statute(sid).map(|s| s.stats.approval).unwrap_or(0.0);
+    // What the witness takes the town to think of the rule: informing under one it dislikes costs esteem.
+    let town_view = perceived_approval(w, witness, sid);
     let harm = regard(w, witness, offender) * (severity / daily).min(6.0);
     (reward / daily) * (0.5 + p.prefs[Pref::Wealth]) + 0.6 * op.max(0.0) + 0.5 * p.prefs[Pref::Conformity] * p.trust + 0.25 * p.prefs[Pref::Security]
         - 1.2 * harm
@@ -295,8 +370,8 @@ pub fn would_strike(w: &mut World, judge: PersonId, statute: &Statute, offence: 
     let actor = Actor::Person(judge);
     let exposed = w.polity.offices.iter().any(|o| !o.abolished && o.holder == Some(actor) && (!o.def.removal.is_empty() || o.term_ends.is_some()))
         || w.polity.bodies.iter().any(|b| !b.abolished && b.has_member(actor) && (!b.def.removal.is_empty() || b.seat_of(actor).is_some_and(|s| s.term_ends.is_some())));
-    // A statute the town at large approves of is one whose makers are strong.
-    let backing = (0.5 + 0.5 * statute.stats.approval).clamp(0.0, 1.0);
+    // A statute the town at large approves of (as far as the judge can tell) is one whose makers are strong.
+    let backing = (0.5 + 0.5 * perceived_approval(w, judge, statute.id)).clamp(0.0, 1.0);
     let fear = if exposed { backing * (0.3 + 0.5 * p.prefs[Pref::Esteem]) * (1.5 - p.prefs[Pref::Risk]) } else { 0.0 };
     0.9 * bound + 0.6 * (-op) - fear > 0.3 + w.rng.range(-0.1, 0.1)
 }
@@ -399,6 +474,43 @@ mod tests {
         assert!(rate(&mut w, |w| would_break(w, t.tenant, sid, 0.2 * day, 0.0, 0.0)) < 0.05); // conscience alone holds
         let s = Sanction { fine: "0".into(), jail_days: 2.0, exile: true, ..Default::default() };
         assert!(sanction_cost(&w, t.tenant, &s, 10.0) > 10.0 + 40.0 * daily_scale(&w, t.tenant));
+    }
+
+    #[test]
+    fn what_the_town_thinks_is_read_off_those_one_deals_with() {
+        let (mut w, t) = tiny_world();
+        let sid = crate::law::enact(&mut w, ban(Action::Protest, "true", 5.0), "decree");
+        let me = t.tenant;
+        let mut circle_of = Vec::new();
+        circle(&w, me, |q, k| circle_of.push((q, k)));
+        // Household, friends, workmates: each once, never themselves.
+        assert!(circle_of.iter().any(|(q, k)| *q == t.two_jobs && *k == 1.0), "{circle_of:?}");
+        assert!(circle_of.iter().any(|(q, _)| *q == t.idle));
+        assert!(!circle_of.iter().any(|(q, _)| *q == me));
+        let mut seen: Vec<PersonId> = circle_of.iter().map(|(q, _)| *q).collect();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), circle_of.len());
+        // The town is for it, and says so in its statistics; everyone the tenant deals with is against it.
+        for i in 0..w.persons.len() { w.persons[i].set_opinion(sid, 0.8); }
+        for (q, _) in &circle_of { w.person_mut(*q).set_opinion(sid, -1.0); }
+        w.person_mut(me).set_opinion(sid, 0.0);
+        w.statutes.iter_mut().find(|s| s.id == sid).unwrap().stats.approval = 0.8;
+        let against = perceived_approval(&w, me, sid);
+        assert!(against < -0.5, "{against}");
+        let held_down = duty(&w, me, sid);
+        // The same town, the same statistics, but a circle that is for it: they feel the rule has the town behind it.
+        for (q, _) in &circle_of { w.person_mut(*q).set_opinion(sid, 1.0); }
+        assert!(perceived_approval(&w, me, sid) > 0.5);
+        assert!(duty(&w, me, sid) > held_down * 1.3, "{} vs {held_down}", duty(&w, me, sid));
+        // Someone who hears no view from anyone takes the town to think as they do.
+        for (q, _) in &circle_of { w.person_mut(*q).opinions.clear(); }
+        w.person_mut(me).set_opinion(sid, -0.6);
+        assert!((perceived_approval(&w, me, sid) + 0.6).abs() < 1e-5);
+        // With few voices their own view weighs most; with many, what they hear.
+        w.person_mut(t.two_jobs).set_opinion(sid, 1.0);
+        let one = perceived_approval(&w, me, sid);
+        assert!(one > -0.6 && one < 0.2, "{one}");
     }
 
     #[test]
