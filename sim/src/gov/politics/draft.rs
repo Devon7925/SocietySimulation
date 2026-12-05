@@ -52,6 +52,8 @@ const VENTURE: usize = 10;
 const SAMPLE: usize = 64;
 /// The people a draft is reckoned first-order on, of those the drafter cares for.
 const SCREEN_CARE: usize = 5;
+/// The most of what a treasury takes in a week that a drafter would see go to its lenders.
+const CARRY: f32 = 0.35;
 
 /// What a bill must be worth to someone, in wellbeing, before they will go to the trouble of carrying it.
 pub fn bother(w: &World, p: PersonId) -> f32 { 0.006 + 0.012 * w.person(p).prefs[Pref::Leisure] }
@@ -467,9 +469,10 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// Borrowing, as a response to a treasury failing to pay its way: notes for a few weeks or a few months of the
-    /// gap, offered at what the drafter reckons lenders would want of it (and a little more), repaid over ten weeks;
-    /// and a forced loan at less.
+    /// Borrowing, as a response to a treasury failing to pay its way: notes for a few weeks of the gap, or as much as
+    /// the treasury could carry (what falls due each week no more than a third of what it takes in), offered at what
+    /// the drafter reckons lenders would want of it (and a little more), repaid over ten weeks; and a forced loan at
+    /// less. Borrowing bridges a gap; it does not close one.
     fn borrowing(&mut self) {
         let (w, jur) = (self.w, self.jur);
         let j = w.polity.jur(jur);
@@ -481,8 +484,10 @@ impl<'a> Gen<'a> {
         let ask = decide::lending_rate(w, self.p, risk, 0.25, term_weeks * DAYS_PER_WEEK as f32);
         if !ask.is_finite() { return; }
         let offer = round4((ask * 1.5).max(0.0005).min(0.05));
-        for weeks in [3.0, 10.0] {
-            let limit = (gap * DAYS_PER_WEEK as f32 * weeks).round().max(1.0);
+        let carry = CARRY * law::takings(w, jur).max(0.0) * DAYS_PER_WEEK as f32 / (1.0 / term_weeks + offer * DAYS_PER_WEEK as f32) - law::public_debt(w, jur);
+        let mut limits: Vec<f32> = [gap * DAYS_PER_WEEK as f32 * 3.0, carry].iter().map(|x| x.min(carry).round()).filter(|x| *x >= 1.0).collect();
+        limits.dedup();
+        for limit in limits {
             // What it raises a day while it lasts, less its interest: room for the treasury's promises.
             let cost = -(limit / (term_weeks * DAYS_PER_WEEK as f32)) * (1.0 - risk) + limit * offer * 0.5;
             for compulsory in [false, true] {

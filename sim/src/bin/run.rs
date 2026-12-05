@@ -219,12 +219,42 @@ fn self_government(w: &mut World) {
     society::gov::introduce(w, s, society::polity::Actor::Player, society::polity::BillKind::Enact, None).expect("the Sovereign decrees");
 }
 
-/// `run soak [seed] [days] [population]`: live a founded town day by day, checking its books every night.
+/// A stress for the treasury (`soak ... dole`): the Sovereign's parting decree, a stipend for every adult of a
+/// third of a day's living that the town's levy cannot pay for, which whoever governs next must deal with.
+fn unfunded_dole(w: &mut World) {
+    use society::statute::*;
+    let amount = (w.stats.cost_of_living.max(0.5) / 3.0 * 100.0).round() / 100.0;
+    let mut s = Statute::draft("The Founders' Dole", vec![Clause::Transfer(Transfer { label: "founders' dole".into(), amount: amount.to_string(), period: Period::Day, who: "is_adult".into(), shortfall: Shortfall::Prorate })]);
+    s.jurisdiction = w.polity.jur_name(w.polity.town).to_string();
+    let errors = society::law::validate(w, &s);
+    assert!(errors.is_empty(), "{errors:#?}");
+    society::gov::introduce(w, s, society::polity::Actor::Player, society::polity::BillKind::Enact, None).expect("the Sovereign decrees");
+}
+
+/// The Sovereign's decree that lets the treasury borrow (`soak ... loans`): notes up to half what it holds at the
+/// founding when it cannot pay what falls due, at no more than 2% a day, repaid over ten weeks, before other
+/// outlays, in arrears if it cannot.
+fn loans_act(w: &mut World) {
+    use society::statute::*;
+    let limit = (w.polity.jur(w.polity.town).treasury * 0.5).round().max(100.0);
+    let b: Clause = serde_json::from_str(&format!(r#"{{"type":"borrow","label":"treasury notes","limit":{limit},"rate":0.02,"term_weeks":10}}"#)).expect("a borrowing clause");
+    let mut s = Statute::draft("The Loans Act", vec![b]);
+    s.jurisdiction = w.polity.jur_name(w.polity.town).to_string();
+    let errors = society::law::validate(w, &s);
+    assert!(errors.is_empty(), "{errors:#?}");
+    society::gov::introduce(w, s, society::polity::Actor::Player, society::polity::BillKind::Enact, None).expect("the Sovereign decrees");
+}
+
+/// `run soak [seed] [days] [population] [council] [dole] [loans]`: live a founded town day by day, checking its books
+/// every night (`dole`: with a stipend the treasury cannot pay, `unfunded_dole`; `loans`: with a law to borrow by,
+/// `loans_act`).
 fn soak(args: &[String]) {
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (seed, days, population) = (arg(0, 1), arg(1, 56) as u32, arg(2, 2000) as u32);
     let settings = Settings { population, ..Settings::default() };
     let mut w = worldgen::generate(seed, &settings);
+    if args.iter().skip(3).any(|a| a == "dole") { unfunded_dole(&mut w); }
+    if args.iter().skip(3).any(|a| a == "loans") { loans_act(&mut w); }
     if args.get(3).is_some_and(|a| a == "council") { self_government(&mut w); }
     let coin = w.coin();
     println!("{}: seed {seed}, {} people in {} households, {} firms; coin {coin:.1}", w.town_name, w.present().len(), w.households.len(), w.firms.len());
