@@ -19,7 +19,7 @@ fn levy(title: &str, base: LevyBase, rate: &str, who: &str) -> Statute {
     Statute::draft(title, vec![Clause::Levy(Levy { label: title.into(), base, rate: rate.into(), who: who.into(), good: String::new(), what: "true".into(), place: String::new(), evasion_fine_multiple: 2.0, evasion_jail_days: 0.0 })])
 }
 fn stipend(title: &str, amount: f32, who: &str) -> Statute {
-    Statute::draft(title, vec![Clause::Transfer(Transfer { label: title.into(), amount: amount.to_string(), period: Period::Day, who: who.into() })])
+    Statute::draft(title, vec![Clause::Transfer(Transfer { label: title.into(), amount: amount.to_string(), period: Period::Day, who: who.into(), shortfall: Shortfall::Prorate })])
 }
 
 /// A bill before the town, as the institutions would hold it (they are not yet written: it is put there directly).

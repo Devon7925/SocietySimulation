@@ -217,6 +217,7 @@ pub fn end_of_day(w: &mut World) {
     refresh(w);
     w.stats.revenue = w.polity.jurisdictions.iter().map(|j| j.revenue_today).sum();
     w.stats.spending = w.polity.jurisdictions.iter().map(|j| j.spending_today).sum();
+    w.stats.shortfall = w.polity.jurisdictions.iter().map(|j| j.shortfall_today).sum();
     w.stats.births = w.demo.births_today;
     w.stats.deaths = w.demo.deaths_today;
     w.stats.arrivals = w.demo.arrivals_today;
@@ -229,7 +230,11 @@ pub fn end_of_day(w: &mut World) {
     }
     let s = &mut w.stats;
     s.births = 0; s.deaths = 0; s.arrivals = 0; s.departures = 0;
-    for j in w.polity.jurisdictions.iter_mut() { j.revenue_today = 0.0; j.spending_today = 0.0; j.shortfall_today = 0.0; }
+    for j in w.polity.jurisdictions.iter_mut() {
+        j.books.push([j.revenue_today, j.spending_today, j.shortfall_today]);
+        if j.books.len() > DAYS_PER_WEEK as usize { j.books.remove(0); }
+        j.revenue_today = 0.0; j.spending_today = 0.0; j.shortfall_today = 0.0;
+    }
 }
 
 #[cfg(test)]

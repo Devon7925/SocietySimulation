@@ -380,7 +380,10 @@ fn clause(d: &Words, c: &Clause) -> String {
     match c {
         Clause::Conduct(c) => conduct(d, c),
         Clause::Levy(l) => levy(d, l),
-        Clause::Transfer(t) => format!("Pays {} {} from the treasury of {jur} to {}{}; a child's payment goes to the head of their household. If the treasury is short everyone is paid in proportion and the shortfall is recorded.", d.amount(&t.amount), every(t.period), who(&t.who), d.residents()),
+        Clause::Transfer(t) => format!("Pays {} {} from the treasury of {jur} to {}{}; a child's payment goes to the head of their household. {}", d.amount(&t.amount), every(t.period), who(&t.who), d.residents(), match t.shortfall {
+            Shortfall::Arrears if t.period != Period::Once => "If the treasury cannot pay everyone in full (after its own servants), everyone is paid the same share of what they are owed, and the rest is owed to them as arrears, paid with later payments as funds allow for as long as this stands.",
+            _ => "If the treasury cannot pay everyone in full (after its own servants), everyone is paid the same share of what they are owed, and the rest is not owed.",
+        }),
         Clause::Subsidy(x) => match resolve_priced(&w.codex, &x.target, &x.skill) {
             Some(Priced::Wage(_)) => format!("The treasury of {jur} pays employers {} of {} for each worker among {}{}, as far as it has the coins.", share(&x.fraction), priced(d, &x.target, &x.skill), those(&x.who), d.residents()),
             _ => format!("The treasury of {jur} pays {} of {} for {}{}, as far as it has the coins.", share(&x.fraction), priced(d, &x.target, &x.skill), who(&x.who), d.residents()),

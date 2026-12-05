@@ -256,7 +256,7 @@ Every clause is an object with `"type"`. ACT, PERSON etc. name the scope a field
 - People hide income, sellers keep second books, owners dodge the weekly levies; clerks audit weekly. A caught evader pays the tax plus `evasion_fine_multiple` times it.
 
 ### transfer - a payment from the treasury
-`{"type":"transfer","label":(""),"amount":Expr PERSON,"period":("day")|"week"|"year"|"once","who":("true") PERSON}` - coins to each person matching `who`; a child's goes to the head of their household; pro rata when the treasury is short.
+`{"type":"transfer","label":(""),"amount":Expr PERSON,"period":("day")|"week"|"year"|"once","who":("true") PERSON,"shortfall":("prorate")|"arrears"}` - coins to each person matching `who`; a child's goes to the head of their household. When the treasury is short (after its own servants are paid) everyone gets the same share of what they are owed; `shortfall` says what becomes of the rest: "prorate", it is not owed; "arrears", it is owed and paid with later payments as funds allow while the statute stands.
 
 ### subsidy - the treasury pays part of a price
 `{"type":"subsidy","label":(""),"target":...,"skill":(""),"fraction":("1") PERSON,"who":("true") PERSON}` - `target`: a good's name, or `rent`, `interest`, or `wage` (paid to the employer of matching workers; `skill` a craft, "" = any).
