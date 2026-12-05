@@ -96,7 +96,7 @@ pub fn fbm(seed: u64, x: f32, y: f32, scale: f32, octaves: u32) -> f32 {
 // ------------------------------------------------------------ the land
 
 /// Below this the land is under standing water.
-const SEA_LEVEL: f32 = -0.42;
+pub(super) const SEA_LEVEL: f32 = -0.42;
 
 /// Raise the land for a town of the given map size.
 pub fn raise(rng: &mut Rng, side_w: i32, side_h: i32) -> Terrain {

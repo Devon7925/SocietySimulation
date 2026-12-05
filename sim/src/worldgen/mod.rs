@@ -98,6 +98,30 @@ pub fn generate(seed: u64, settings: &Settings) -> World {
     found(codex, seed, settings)
 }
 
+/// The lie of the land under a town of `pop` on the seed's kind of ground: heights (-1..1) over a square `side`
+/// tiles wide, row by row, centred on where its first crossing would be, the town's own extent stretched over the
+/// square. Standing water is given the lowest dry height (nothing is built on it). For stand-ins that lay out a
+/// town by other means (`economy::synth`), so that their low ground lies as low as a founded town's - and a flood
+/// over the low ground does not overrun the whole of it.
+pub fn ground_heights(seed: u64, pop: u32, side: i32) -> Vec<f32> {
+    let mut rng = Rng::new(seed ^ 0x6E05_7A2D_0000_0001);
+    let real = (130.0 * (pop as f32 / 1000.0).sqrt()).max(56.0).round() as i32;
+    let t = terrain::raise(&mut rng, real, real);
+    let (cx, cy) = town::crossing(&t, &mut rng);
+    // (The town stands within about three quarters of its map's breadth.)
+    let k = 0.75 * real as f32 / side.max(1) as f32;
+    let mut out = Vec::with_capacity((side * side).max(0) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let tx = cx + ((x - side / 2) as f32 * k).round() as i32;
+            let ty = cy + ((y - side / 2) as f32 * k).round() as i32;
+            let h = t.ix(tx.clamp(0, real - 1), ty.clamp(0, real - 1)).map(|i| if t.ground[i] == crate::space::ground::WATER { terrain::SEA_LEVEL + 0.02 } else { t.height[i] }).unwrap_or(0.0);
+            out.push(h.max(terrain::SEA_LEVEL + 0.02));
+        }
+    }
+    out
+}
+
 /// Found a town on a given codex. See the module comment for what it must deliver.
 pub fn found(codex: Codex, seed: u64, settings: &Settings) -> World {
     let mut w = World::new(codex, seed);

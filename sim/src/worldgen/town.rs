@@ -127,7 +127,7 @@ pub fn plan(w: &mut World, pop: u32, town: JurId) -> Founding {
 
 /// Where the first crossing was: dry, open, near the middle of the map, and - where there is water - near it but
 /// not on its brink.
-fn crossing(t: &Terrain, rng: &mut Rng) -> (i32, i32) {
+pub(super) fn crossing(t: &Terrain, rng: &mut Rng) -> (i32, i32) {
     let (cx, cy) = (t.w / 2, t.h / 2);
     let mut best = ((cx, cy), f32::MIN);
     for _ in 0..600 {

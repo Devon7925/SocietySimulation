@@ -72,6 +72,9 @@ pub fn build_on(codex: Codex, seed: u64, people: u32) -> (World, Synth) {
     let side_cells = ((cells_needed as f32).sqrt().ceil() as i32 + 2).max(6);
     let side = side_cells * 11 + 2;
     w.map = Map::blank(side, side);
+    // The ground lies as a founded town's would on this seed (so that the low ground, not the whole town, lies
+    // under a flood).
+    for (i, h) in crate::worldgen::ground_heights(seed, people, side).into_iter().enumerate() { if let Some(x) = w.map.height.get_mut(i) { *x = (h * 127.0).round().clamp(-128.0, 127.0) as i8; } }
     for k in 0..=side_cells { let x = k * 11; w.map.lay_road((x, 0), (x, side - 1), 200); w.map.lay_road((0, x), (side - 1, x), 200); }
     w.map.centre = (side / 2, side / 2);
     let heart = w.add_place(PlaceKind::Square, "the Crossing", (side / 2, side / 2), Rect::new(side / 2 - 1, side / 2 - 1, 3, 3), town, true, true);
@@ -525,4 +528,22 @@ pub fn read(w: &World, s: &Synth, coin0: f64) -> Reading {
     }
     let working = (w.stats.engaged + w.stats.idle).max(1) as f32;
     Reading { day: w.day(), prices: if b > 0.0 { v / b } else { 1.0 }, employed: w.stats.engaged as f32 / working, coin: (w.coin() / coin0.max(1.0)) as f32, wage: w.stats.median_wage / w.codex.base_wage.max(1e-3), fed: s.fed, firms: w.stats.firms }
+}
+
+/// What the households mean to eat at today's prices and purses (`demand`), as a share of what the plan has them
+/// eat: below one where food is dear or purses thin (a diagnostic).
+pub fn asked_share(w: &World, s: &Synth) -> f32 {
+    let (mut asked, mut plan) = (0.0f64, 0.0f64);
+    for hi in 0..w.households.len() {
+        let h = HouseholdId(hi as u32);
+        let people = w.households[hi].members.iter().filter(|m| w.persons[m.ix()].present).count() as f32;
+        if people <= 0.0 { continue; }
+        let want = demand(w, s, h);
+        for (pi, x) in want.iter().enumerate() {
+            let Some(y) = w.codex.practices[pi].yields.iter().find(|y| y.0 == Want::Sustenance) else { continue };
+            asked += (x * people * y.1) as f64;
+            plan += (s.sessions[pi] * people * y.1) as f64;
+        }
+    }
+    if plan > 0.0 { (asked / plan) as f32 } else { 1.0 }
 }
