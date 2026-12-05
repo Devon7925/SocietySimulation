@@ -598,10 +598,15 @@ pub fn takings(w: &World, jur: JurId) -> f32 {
     if j.books.is_empty() { return j.revenue_today; }
     let week = DAYS_PER_WEEK as i32;
     let day = w.day();
-    let by_week = |b: LevyBase| matches!(b, LevyBase::Wealth | LevyBase::LandValue | LevyBase::BuildingValue | LevyBase::Head | LevyBase::Vacancy | LevyBase::Nuisance);
-    let weekly: f32 = w.statutes.iter().filter(|s| s.is_active() && s.jur == jur && s.clauses.iter().any(|c| matches!(c, Clause::Levy(l) if by_week(l.base))))
+    let weekly: f32 = w.statutes.iter().filter(|s| s.is_active() && s.jur == jur && s.clauses.iter().any(|c| matches!(c, Clause::Levy(l) if collected_weekly(l.base))))
         .map(|s| s.stats.revenue / (day - s.enacted_day.unwrap_or(day)).max(week) as f32).sum();
     books_mean(&j.books, week as usize, |d| d[0]).min(books_mean(&j.books, RECENT_DAYS, |d| d[0]) + weekly)
+}
+
+/// Is a levy on this base collected once a week (on wealth, land, buildings, heads, vacancy, nuisance), rather than
+/// as the income, sale or wage it falls on is paid? REAL.
+pub fn collected_weekly(b: LevyBase) -> bool {
+    matches!(b, LevyBase::Wealth | LevyBase::LandValue | LevyBase::BuildingValue | LevyBase::Head | LevyBase::Vacancy | LevyBase::Nuisance)
 }
 
 /// The mean of a day's figure over the last `k` days of a treasury's books (as many as there are).

@@ -65,12 +65,15 @@ pub struct StatuteStats {
     pub flout_rate: f32,
     /// Mean opinion of the statute among adults, -1..=1 (refreshed daily).
     pub approval: f32,
-    /// Coins its transfers have owed since enactment (paid or not): `paid_out` against it is what was kept.
+    /// Coins its transfers have owed since enactment (paid or not; arrears are owed once, when they first fall due).
     pub owed: f32,
+    /// Coins its transfers have paid since enactment, arrears included: against `owed`, what was kept.
+    pub transfers_paid: f32,
     /// The share of what its transfers promise that goes unpaid for want of funds (0..=1): for a bill, what was
     /// reckoned when it was introduced from the treasury's books (`law::expected_unpaid`); once in force, what
-    /// has gone unpaid lately (smoothed over about a week of payments). First-order readings of it count only
-    /// what will be paid.
+    /// has gone unpaid lately (smoothed over about a week of payments), or for transfers whose shortfall is owed
+    /// as arrears, what of all they have owed is still unpaid. First-order readings of it count only what will
+    /// be paid.
     pub unpaid: f32,
 }
 

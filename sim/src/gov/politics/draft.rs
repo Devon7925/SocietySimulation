@@ -966,6 +966,12 @@ fn search(w: &World, p: PersonId, jur: JurId, ordinary: bool, constitutional: bo
             let mut st = s.pr.statute.clone();
             st.clauses.extend(l.pr.statute.clauses.iter().cloned());
             st.title = paired_title(&s.pr.statute.title, &l.pr.statute);
+            // A stipend paid by the day out of a levy collected by the week, where the treasury cannot carry a week of
+            // it: written to be paid as the levy comes in (what falls short owed as arrears), not cut short each week.
+            let by_week = l.pr.statute.clauses.iter().any(|c| matches!(c, Clause::Levy(v) if law::collected_weekly(v.base)));
+            if by_week && w.polity.jur(jur).treasury < s.cost * DAYS_PER_WEEK as f32 {
+                for c in st.clauses.iter_mut() { if let Clause::Transfer(t) = c { if t.period != Period::Once { t.shortfall = Shortfall::Arrears; } } }
+            }
             // The two together are read as one: the stipend counted at what the treasury's books say the levy and
             // what room there is will in fact pay (`law::expected_unpaid`), not at what it promises.
             st.stats.unpaid = law::expected_unpaid(w, &st);
