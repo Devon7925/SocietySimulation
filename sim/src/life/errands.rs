@@ -781,6 +781,12 @@ pub fn host_to_visit(w: &World, p: PersonId) -> Option<(PersonId, PlaceId)> {
     best.map(|(_, f, pl)| (f, pl))
 }
 
+/// Below this sustenance the hungry eat from the pocket whatever it holds, however poorly it fills them.
+const POCKET_STARVING: f32 = 20.0;
+/// A bite from the pocket that fills less than this share of what its goods would give by the household's best
+/// way with them is left for that way.
+const POCKET_WASTE: f32 = 0.5;
+
 /// At work and hungry: a bite now from the pocket (a practice that can be done anywhere, from the larder: one on
 /// their shortlist, or failing that any the custom knows), or a meal at a board a step or two away if one is
 /// serving. Not if they have eaten in the last couple of hours. True if they have stopped to eat.
@@ -793,9 +799,18 @@ pub fn snack(w: &mut World, p: PersonId) -> bool {
     let loc = per.loc;
     let money = w.households[hh.ix()].money;
     // From the pocket: what is eaten anywhere, or a plain helping that needs no kit, carried from home and eaten cold.
+    // Not what would make a meal several times as filling at home: a handful of grain eaten raw at the bench is
+    // the supper it would have made, eaten at a fraction of its worth - unless the hunger cannot wait for evening.
+    let sus = |pr: &Practice| pr.yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum::<f32>();
+    let starving = per.wants[Want::Sustenance as usize] < POCKET_STARVING;
+    let wasted = |pr: &Practice| !starving && pr.inputs.iter().filter(|(g, _)| w.codex.good(*g).class != GoodClass::Service).all(|(g, q)| {
+        let here = sus(pr) / q.max(1e-3);
+        per.mind.menu.iter().filter(|e| !e.kit_missing && e.practice != pr.id).filter_map(|e| { let x = w.codex.practice(e.practice); x.inputs.iter().find(|(h, _)| h == g).map(|(_, qq)| sus(x) / qq.max(1e-3)) }).any(|best| here < POCKET_WASTE * best)
+    });
     let pocket = |pr: &Practice| matches!(pr.venue, Venue::Anywhere | Venue::Home) && pr.kit.is_empty() && !pr.inputs.is_empty() && pr.slots <= 4
         && pr.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 3.0)
-        && pr.inputs.iter().all(|(g, q)| w.codex.good(*g).class != GoodClass::Service && w.households[hh.ix()].has(*g) >= *q);
+        && pr.inputs.iter().all(|(g, q)| w.codex.good(*g).class != GoodClass::Service && w.households[hh.ix()].has(*g) >= *q)
+        && !wasted(pr);
     let mut pick: Option<(PracticeId, PlaceId, Option<FirmId>)> = None;
     for e in &per.mind.menu {
         let pr = w.codex.practice(e.practice);

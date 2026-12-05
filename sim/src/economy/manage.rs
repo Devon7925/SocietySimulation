@@ -12,6 +12,10 @@ use crate::types::*;
 
 /// Days of sales a firm likes in stock before seasons and perishing are reckoned in.
 const COVER_DAYS: f32 = 4.0;
+/// Days of its release a store carried through a lean stretch is made to have left when the stretch ends: the first
+/// days of a harvest are slow to reach the counters (hands coming, what is won to be made into meals), and a store
+/// that runs out the evening before they do leaves the town a few days with nothing.
+const CARRY_LEFT: f32 = 2.0;
 /// A slow average over about a week.
 const SLOW: f32 = 1.0 / 7.0;
 
@@ -207,7 +211,7 @@ pub fn carry_rate(w: &World, f: &Firm, g: GoodId) -> Option<f32> {
             if store < -1e-3 { return false; }
             store *= 1.0 - perish;
         }
-        true
+        store >= CARRY_LEFT * t - 1e-3
     };
     let (mut lo, mut hi) = (0.0f32, total / days);
     if feasible(hi) { return Some(hi); }
@@ -223,7 +227,7 @@ pub fn carry_rate(w: &World, f: &Firm, g: GoodId) -> Option<f32> {
 pub fn carry_need(w: &World, f: &Firm, g: GoodId, daily: f32, coming: bool) -> Option<f32> {
     let (_, made, perish) = carry_outlook(w, f, g, coming)?;
     // Backwards from the stretch's end: what must stand the night before each day for that day and those after.
-    let mut need = 0.0f32;
+    let mut need = CARRY_LEFT * daily;
     for m in made.iter().rev() { need = (daily - m + need / (1.0 - perish).max(1e-3)).max(0.0); }
     Some(need)
 }
@@ -236,7 +240,7 @@ fn carry_outlook(w: &World, f: &Firm, g: GoodId, coming: bool) -> Option<(f32, V
     let r = w.codex.recipe(l.recipe);
     if is_service(w, r) { return None; }
     let (days, _) = carry_stretch(w, r)?;
-    if days < 2.0 { return None; }
+    if days < 1.0 { return None; }
     let perish = w.codex.good(g).perish.clamp(0.0, 1.0) / (1.0 + 0.3 * w.codex.level(crate::codex::Capability::Storage) as f32);
     let s = r.labour[0].0;
     let stations: f32 = f.lines.iter().filter(|x| x.recipe == l.recipe).map(|x| x.stations as f32).sum();

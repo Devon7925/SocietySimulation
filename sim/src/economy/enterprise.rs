@@ -399,7 +399,7 @@ pub fn expand(w: &mut World) {
     }
     let mut taken: Vec<ParcelId> = Vec::new();
     for fi in 0..w.firms.len() {
-        w.firms[fi].ext.saving_for = 0.0;
+        let was_saving = std::mem::take(&mut w.firms[fi].ext.saving_for);
         let f = &w.firms[fi];
         if !f.open || f.is_agency() || f.ext.suspended || f.lines.is_empty() || day - f.founded_day < 14 { continue; }
         let firm = f.id;
@@ -408,6 +408,13 @@ pub fn expand(w: &mut World) {
             let r = w.codex.recipe(l.recipe);
             let s = r.labour[0].0;
             let Some(sb) = f.ext.skills.iter().find(|b| b.skill == s) else { continue };
+            // Out of its season a seasonal line has let its hands go and its books say little of the next: a firm
+            // that was saving toward a building for it goes on saving until the season tells it again (else the
+            // till pays out in the lean months what the harvest put by, and it never gets there).
+            if was_saving > 0.0 && season_now(w, r) < 0.7 * season_mean(w, r) {
+                w.firms[fi].ext.saving_for = was_saving;
+                break;
+            }
             // (A seasonal line weighs a hand over its year: the ground is worked through the next harvest.)
             if sb.hands < sb.stations || sb.year_worth() <= 1.2 * sb.cost || sb.cost <= 0.0 { continue; }
             let can_keep = f.cash >= sb.cost * (14.0 + 3.5 * sb.hands as f32);

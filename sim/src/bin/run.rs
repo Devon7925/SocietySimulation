@@ -635,6 +635,11 @@ fn calib(args: &[String]) {
         let eaten = w.life.eaten / (n0 as f32 * w.codex.want_fall[Want::Sustenance as usize]).max(1.0);
         if day > 7 { eat_acc += eaten; }
         { let si = w.codex.season_on((day - 1) % DAYS_PER_YEAR).ix(); if eat_season.len() <= si { eat_season.resize(si + 1, (0.0, 0.0)); } eat_season[si].0 += eaten; eat_season[si].1 += 1.0; }
+        if ways && std::env::var("CALIB_WAYS").is_ok_and(|v| v == "daily") {
+            let mut v: Vec<(f32, usize)> = w.life.eaten_by.iter().enumerate().filter(|(_, x)| **x > 0.0).map(|(i, x)| (x / n0 as f32, i)).collect();
+            v.sort_by(|a, b| b.0.total_cmp(&a.0));
+            println!("  ways day {day}: {}", v.iter().take(7).map(|(x, i)| format!("{} {:.1}", w.codex.practices[*i].name, x)).collect::<Vec<_>>().join(", "));
+        }
         if ways && day > 7 {
             let rest = w.codex.culture.rest_days.contains(&(((day - 1) % DAYS_PER_WEEK) as u8)) as usize;
             for (i, x) in w.life.eaten_by.iter().enumerate() { ways_acc[rest][i] += x / n0 as f32; }
