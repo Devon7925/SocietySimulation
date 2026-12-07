@@ -208,7 +208,17 @@ pub fn stale(w: &World, p: PersonId) -> bool {
     let today = w.day() + 1;
     if m.menu_day == 0 || (m.menu.is_empty() && m.menu_day != today) || today - m.menu_day >= 7 || m.menu_home != w.home_of(p) { return true; }
     let stamp = w.life.hh.get(per.household.ix()).map(|h| h.stamp).unwrap_or(0);
-    stamp != m.menu_stamp
+    if stamp != m.menu_stamp { return true; }
+    // What there is in the larder is eaten, whatever one would rather: someone going hungry whose list has no way of
+    // eating what the larder now holds (bought since the list was drawn) looks again.
+    if super::want_now(w, p, Want::Sustenance) >= 35.0 || w.home_of(p).is_none() { return false; }
+    let hh = &w.households[per.household.ix()];
+    let age = per.age_on(w.day());
+    let eats = |pr: &Practice| of_age(pr, age) && !pr.inputs.is_empty() && matches!(pr.venue, Venue::Home | Venue::Anywhere)
+        && pr.inputs.iter().all(|(g, q)| w.codex.good(*g).class != GoodClass::Service && hh.has(*g) >= *q * super::plan::LEAST_HELPING) && pr.kit.iter().all(|g| hh.has(*g) >= 0.5)
+        && pr.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 0.0);
+    if m.menu.iter().any(|e| eats(w.codex.practice(e.practice))) { return false; }
+    w.life.index.by_want.get(Want::Sustenance as usize).is_some_and(|v| v.iter().any(|id| eats(w.codex.practice(*id))))
 }
 
 /// Draw the shortlist if it is stale. Returns true if it was drawn.
