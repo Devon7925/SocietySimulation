@@ -60,7 +60,7 @@ pub struct Year {
     pub made: f32,
     pub held: f32,
     /// At the year's end, coin a day reaching people (smoothed over about a week): earned by work, and not
-    /// (profit, rent, interest, transfers).
+    /// (profit, rent, interest, transfers). The table shows the earned share of the two as earn%.
     pub earned: f32,
     pub unearned: f32,
 }
@@ -227,10 +227,10 @@ pub fn verdict(years: &[Year], start: u32) -> Vec<String> {
 
 /// The table, a line a year.
 pub fn header() -> String {
-    format!("{:>4} {:>6} {:>6} {:>5} {:>5} {:>5} {:>6} {:>5} {:>6} {:>5} {:>6} {:>5} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>7} {:>5} {:>5} {:>5} {:>5} {:>7} {:>7}", "year", "fed", "hunger", "pop0", "min", "max", "p/be", "firms", "wage", "idle", "wellb", "died", "born", "came", "left", "hh$", "firm$", "state$", "in$", "poor", "top10", "made", "held", "earned", "unearnd")
+    format!("{:>4} {:>6} {:>6} {:>5} {:>5} {:>5} {:>6} {:>5} {:>6} {:>5} {:>6} {:>5} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>7} {:>5} {:>5} {:>5} {:>5} {:>7} {:>7} {:>5}", "year", "fed", "hunger", "pop0", "min", "max", "p/be", "firms", "wage", "idle", "wellb", "died", "born", "came", "left", "hh$", "firm$", "state$", "in$", "poor", "top10", "made", "held", "earned", "unearnd", "earn%")
 }
 pub fn line(y: &Year) -> String {
-    format!("{:>4} {:>6.3} {:>6} {:>5} {:>5} {:>5} {:>6.2} {:>5} {:>6.2} {:>5.2} {:>6.3} {:>5} {:>5} {:>5} {:>5} {:>7.0} {:>7.0} {:>7.0} {:>+7.0} {:>5.2} {:>5.2} {:>5.2} {:>5.1} {:>7.0} {:>7.0}", y.year, y.fed, y.hunger, y.pop0, y.pop_min, y.pop_max, y.pbe, y.firms, y.wage, y.idle, y.wellbeing, y.deaths, y.births, y.came, y.left, y.coin_hh, y.coin_firms, y.coin_state, y.coin_in, y.poor, y.top10, y.made, y.held, y.earned, y.unearned)
+    format!("{:>4} {:>6.3} {:>6} {:>5} {:>5} {:>5} {:>6.2} {:>5} {:>6.2} {:>5.2} {:>6.3} {:>5} {:>5} {:>5} {:>5} {:>7.0} {:>7.0} {:>7.0} {:>+7.0} {:>5.2} {:>5.2} {:>5.2} {:>5.1} {:>7.0} {:>7.0} {:>5.2}", y.year, y.fed, y.hunger, y.pop0, y.pop_min, y.pop_max, y.pbe, y.firms, y.wage, y.idle, y.wellbeing, y.deaths, y.births, y.came, y.left, y.coin_hh, y.coin_firms, y.coin_state, y.coin_in, y.poor, y.top10, y.made, y.held, y.earned, y.unearned, y.earned / (y.earned + y.unearned).max(1e-6))
 }
 
 /// One line for a run: fed early (year 1) and late (years 3 on), hunger deaths, people at the end, food p/be early
