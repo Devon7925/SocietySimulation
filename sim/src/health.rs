@@ -3,8 +3,10 @@
 //! A worldgen town, every module real and the Sovereign left in charge as founded, is lived day by day and read
 //! once a day. A year is `DAYS_PER_YEAR` days. Per year:
 //!
-//! * **fed**: the mean over the year's days of the share of people present whose sustenance stands at
-//!   `HUNGRY` (30) or above at 22:00 - calib's `fed22`, "fed by evening".
+//! * **fed**: the mean over the year's days of the share of people present who were fed that day by the body's
+//!   own rule (`life::fed` at 1, the rule a night's sleep mends by: sustenance now, or on average over the day,
+//!   at 40 or above), read in the day's last slot. (A snapshot of sustenance at 22:00 misreads both ways: about
+//!   one in twenty marked hungry had eaten well earlier, and more marked fed had gone short all day until supper.)
 //! * **hunger**: deaths of hunger in the year (as the chronicle tells them, counted the day they happen), over
 //!   the people present on the year's first morning.
 //! * **pop**: the fewest and the most people present at any day's end in the year, against the founding.
@@ -21,10 +23,8 @@ use crate::codex::GoodClass;
 use crate::types::*;
 use crate::{budget, engine, life, worldgen};
 
-/// Sustenance below this is hungry (as `run calib`).
-pub const HUNGRY: f32 = 30.0;
-/// The slot of the day fed is read at: 22:00.
-const READ_SLOT: u32 = 88;
+/// The slot of the day fed is read at: the last, before the night's tally closes the day.
+const READ_SLOT: u32 = SLOTS_PER_DAY - 1;
 
 #[derive(Clone, Debug, Default)]
 pub struct Year {
@@ -111,12 +111,12 @@ pub fn food_goods(w: &World) -> Vec<bool> {
     v
 }
 
-/// Share of people present fed (sustenance at `HUNGRY` or above) just now.
+/// Share of people present fed by the body's rule (`life::fed` at 1) so far today.
 pub fn fed_now(w: &World) -> f32 {
     let (mut n, mut fed) = (0u32, 0u32);
     for p in w.persons.iter().filter(|p| p.present) {
         n += 1;
-        if life::want_now(w, p.id, Want::Sustenance) >= HUNGRY { fed += 1; }
+        if life::fed(w, p.id) >= 1.0 { fed += 1; }
     }
     fed as f32 / n.max(1) as f32
 }
