@@ -289,7 +289,7 @@ fn found(w: &mut World, p: PersonId, t: &Trade, hands: u32, prem: Premises, px: 
     own.share_of_market = 0.0;
     if !crate::law::attempt(w, p, &own).proceeds() { return; }
     let name = format!("{} {}", w.households[h.ix()].name, capital(w.codex.role_of(r.labour[0].0)));
-    let firm = super::found_firm(w, &format!("{name}s"), FirmKind::Private, vec![(Owner::Household(h), 1.0)], Some(p));
+    let firm = super::found_firm(w, &format!("{name}s"), FirmKind::Private, vec![(Owner::Household(h), 1.0)], works.then_some(p));
     let (building, stations) = match prem {
         Premises::Build { parcel, land, cost, .. } => {
             // The founder puts the land and the raising into the firm; the firm buys the ground and builds, and
