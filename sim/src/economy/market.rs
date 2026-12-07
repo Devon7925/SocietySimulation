@@ -7,8 +7,6 @@ use crate::types::*;
 
 /// Sellers a household keeps in mind for one good.
 pub const KNOWN_PER_GOOD: usize = 4;
-/// The chance, on any one look, that a shopper also tries a seller they have not used.
-const WANDER: f32 = 0.12;
 
 /// Who sells each good, rebuilt each morning from the firms' price lists (one pass over firms). Used only to pick
 /// a stranger at random for a shopper who wants to try somewhere new; never searched whole.
@@ -47,9 +45,8 @@ fn weigh(w: &World, p: PersonId, firm: FirmId, good: GoodId, from: PlaceId) -> O
     if !f.open { return None; }
     let price = f.price_of(good)?;
     let service = w.codex.good(good).class == GoodClass::Service;
-    // (A shopper does not walk to a counter with nothing it will let go today: a store made to last that has sold
-    // its day's release is passed over for one that has not.)
-    if !service && on_offer(f, good) <= 1e-3 { return None; }
+    // (A shopper does not walk to a counter with nothing on it.)
+    if !service && f.has(good) <= 1e-3 { return None; }
     if service && f.staff.is_empty() { return None; }
     // Nor to one whose hands all have the day off (the custom's day of rest): everyone knows which shops keep it.
     if !service && !opens_today(w, f) { return None; }
@@ -75,7 +72,8 @@ pub fn offers(w: &World, p: PersonId, good: GoodId, at: Option<BuildingTypeId>) 
     let from = per.loc;
     let mut cand: Vec<FirmId> = h.econ.known_sellers.iter().filter(|(g, _)| *g == good).map(|(_, f)| *f).collect();
     let pool = w.econ.sellers.get(good.ix()).map(|v| v.as_slice()).unwrap_or(&[]);
-    if !pool.is_empty() && (cand.is_empty() || hash01(p.0 as u64, w.slot as u64, good.0 as u64) < WANDER) {
+    let paying = cand.iter().filter_map(|f| w.get_firm(*f).and_then(|x| x.price_of(good))).fold(f32::INFINITY, f32::min);
+    if !pool.is_empty() && (cand.is_empty() || hash01(p.0 as u64, w.slot as u64, good.0 as u64) < crate::decide::looks_further(w, p, paying, super::market_price(w, good))) {
         let pick = pool[(hash01(p.0 as u64 ^ 0x55, w.slot as u64, good.0 as u64) * pool.len() as f32) as usize % pool.len()];
         if !cand.contains(&pick) { cand.push(pick); }
         if cand.len() == 1 && pool.len() > 1 {
@@ -119,7 +117,8 @@ pub fn best_offer(w: &World, p: PersonId, good: GoodId, at: Option<BuildingTypeI
     }
     let known = || ks[..n_known].iter().copied();
     let pool = w.econ.sellers.get(good.ix()).map(|v| v.as_slice()).unwrap_or(&[]);
-    if !pool.is_empty() && (n_known == 0 || hash01(p.0 as u64, w.slot as u64, good.0 as u64) < WANDER) {
+    let paying = known().filter_map(|f| w.get_firm(f).and_then(|x| x.price_of(good))).fold(f32::INFINITY, f32::min);
+    if !pool.is_empty() && (n_known == 0 || hash01(p.0 as u64, w.slot as u64, good.0 as u64) < crate::decide::looks_further(w, p, paying, super::market_price(w, good))) {
         let pick = pool[(hash01(p.0 as u64 ^ 0x55, w.slot as u64, good.0 as u64) * pool.len() as f32) as usize % pool.len()];
         let fresh = !known().any(|f| f == pick);
         if fresh { consider(pick); }
@@ -200,11 +199,28 @@ fn settle(w: &mut World, firm: FirmId, buyer: PersonId, good: GoodId, qty: f32, 
     paid
 }
 
-/// A buyer (`who`: a household for a good, a person with the top bit set for a service) found the shelf (or the
-/// room) short by `short`: custom the seller lost - unless the same buyer was already turned away short of it today
-/// by another, when it is the same custom going round the sellers, not more of it.
+/// A buyer (`who`: a household for a good, a person with the top bit set for a service, a firm with the next bit)
+/// found the shelf (or the room) short, with `short` still wanting after this seller: the seller is one of those
+/// it tried, and what is wanting at the day's end is laid among them all alike (`lay_unmet`).
 fn turned_away(w: &mut World, firm: FirmId, good: GoodId, who: u32, short: f32) {
-    if w.econ.turned.insert((who, good.0)) { w.firms[firm.ix()].ext.good(good).lost_today += short; }
+    let e = w.econ.unmet.entry((who, good.0)).or_default();
+    if !e.0.contains(&firm) { e.0.push(firm); }
+    e.1 = short;
+}
+
+/// A buyer who was turned away got `q` of the good after all, from someone.
+fn supplied(w: &mut World, who: u32, good: GoodId, q: f32) {
+    if let Some(e) = w.econ.unmet.get_mut(&(who, good.0)) { e.1 = (e.1 - q).max(0.0); }
+}
+
+/// The day's want that no seller met: one unit of custom lost to the town for each unit a buyer went without,
+/// shared among the sellers it tried, not counted once a seller.
+pub fn lay_unmet(w: &mut World) {
+    for ((_, g), (tried, short)) in std::mem::take(&mut w.econ.unmet) {
+        if short <= 1e-4 || tried.is_empty() { continue; }
+        let share = short / tried.len() as f32;
+        for f in tried { if let Some(fm) = w.firms.get_mut(f.ix()) { fm.ext.good(GoodId(g)).lost_today += share; } }
+    }
 }
 
 /// See `economy::buy`.
@@ -216,15 +232,10 @@ pub fn buy(w: &mut World, buyer: PersonId, firm: FirmId, good: GoodId, qty: f32,
     let h = per.household;
     let Some(site) = counter(w, f, good) else { return 0.0 };
     let place = w.buildings[site.ix()].place;
-    let have = on_offer(f, good);
+    let have = f.has(good);
     // What the counter saw: someone wanting so much - and turned away short of it only as far as they could have
     // paid for it (what a purse would not run to is not custom the shelf lost).
     let short = (qty.min(if posted > 0.0 { w.households.get(h.ix()).map_or(0.0, |x| x.money) / posted } else { qty }) - have).max(0.0);
-    {
-        let b = w.firms[firm.ix()].ext.good(good);
-        b.asked_today += if posted <= max_price { qty } else { 0.0 };
-        if posted <= max_price && short > 1e-4 { b.short_today = true; }
-    }
     if posted <= max_price && short > 1e-4 { turned_away(w, firm, good, h.0, short); }
     if posted > max_price || have <= 1e-4 { return 0.0; }
     let Some(price) = seller_terms(w, firm, buyer, good, posted, qty.min(have), place) else { return 0.0 };
@@ -239,7 +250,7 @@ pub fn buy(w: &mut World, buyer: PersonId, firm: FirmId, good: GoodId, qty: f32,
     if !crate::law::attempt(w, buyer, &act).proceeds() { return 0.0; }
     settle(w, firm, buyer, good, q, price, place);
     super::take_firm_stock(w, firm, good, q);
-    released(&mut w.firms[firm.ix()], good, q);
+    supplied(w, h.0, good, q);
     super::give_stock(w, h, good, q);
     remember(w, h, good, firm);
     q
@@ -282,7 +293,6 @@ pub fn buy_service(w: &mut World, buyer: PersonId, firm: FirmId, good: GoodId) -
     // Room: capacity left today and somebody there to serve.
     let left = f.ext.capacity.iter().find(|(g, _)| *g == good).map(|(_, c)| *c).unwrap_or(0.0) - f.ext.served.iter().find(|(g, _)| *g == good).map(|(_, c)| *c).unwrap_or(0.0);
     let line = f.lines.iter().find(|l| l.site == site && w.codex.recipe(l.recipe).outputs[0].0 == good).map(|l| l.recipe);
-    w.firms[firm.ix()].ext.good(good).asked_today += 1.0;
     // Someone at the counter is served by whoever is there; someone asking from elsewhere (a room booked for
     // the night, a table for later) books against the day's room, from any firm that has hands at all.
     let at_counter = loc == place;
@@ -304,6 +314,7 @@ pub fn buy_service(w: &mut World, buyer: PersonId, firm: FirmId, good: GoodId) -
     let act = Act::new(Action::Buy, place, price * 1.25).good(good, price, 1.0).firm(firm);
     if !crate::law::attempt(w, buyer, &act).proceeds() { return false; }
     settle(w, firm, buyer, good, 1.0, price, place);
+    supplied(w, buyer.0 | 1 << 31, good, 1.0);
     for (g, q) in per_serving { super::take_firm_stock(w, firm, g, q); }
     let f = &mut w.firms[firm.ix()];
     match f.ext.served.iter_mut().find(|(g, _)| *g == good) { Some(e) => e.1 += 1.0, None => f.ext.served.push((good, 1.0)) }
@@ -332,24 +343,17 @@ pub fn procure(w: &mut World, buyer: Owner, good: GoodId, qty: f32, max_price: f
         }
     }
     let mut ranked: Vec<(f32, FirmId)> = cand.into_iter().filter_map(|f| { let x = w.get_firm(f)?; if !x.open || x.has(good) <= 1e-3 { return None; } Some((x.price_of(good)?, f)) }).collect();
-    // (A seller holding its store back for the lean days is still asked; what it will not let go today is custom it turns away.)
     ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let (mut got, mut spent) = (0.0, 0.0);
-    // Custom a seller turned away for want of stock, laid only at the first that fell short and only for what
-    // no one in the end supplied (a buyer passed on to the next seller was not lost to the trade).
-    let mut short_at: Option<FirmId> = None;
+    // The sellers that fell short of what was still wanted: what no one in the end supplied is laid among them.
+    let mut tried: Vec<FirmId> = Vec::new();
     let who = w.answerable(buyer);
     for (price, seller) in ranked {
         if got >= qty - 1e-4 { break; }
-        {
-            let b = w.firms[seller.ix()].ext.good(good);
-            b.asked_today += if price <= max_price { qty - got } else { 0.0 };
-        }
         if price > max_price { continue; }
         let f = &w.firms[seller.ix()];
-        let have = on_offer(f, good);
-        if have < qty - got && short_at.is_none() { short_at = Some(seller); }
-        if have < qty - got { w.firms[seller.ix()].ext.good(good).short_today = true; }
+        let have = f.has(good);
+        if have < qty - got { tried.push(seller); }
         let q = (qty - got).min(have).min(if price > 0.0 { w.purse(buyer) / price } else { f32::INFINITY });
         if q <= 1e-4 { continue; }
         let f = &w.firms[seller.ix()];
@@ -371,7 +375,6 @@ pub fn procure(w: &mut World, buyer: Owner, good: GoodId, qty: f32, max_price: f
         f.today.sold += q;
         match f.sold_today.iter_mut().find(|(g, _)| *g == good) { Some(e) => e.1 += q, None => f.sold_today.push((good, q)) }
         super::take_firm_stock(w, seller, good, q);
-        released(&mut w.firms[seller.ix()], good, q);
         if let Some(into) = into { super::give_firm_stock(w, into, good, q); }
         got += q;
         spent += paid;
@@ -386,14 +389,14 @@ pub fn procure(w: &mut World, buyer: Owner, good: GoodId, qty: f32, max_price: f
     // (A firm buys for its work many times a day: what it went short of is laid once a day, as for a shopper -
     // the same want asked again at the next batch is not more custom lost.)
     // (And only as far as the buyer could have paid for it at that seller's price.)
-    if let (Some(s), true) = (short_at, got < qty - 1e-4) {
-        let at = w.firms[s.ix()].price_of(good).unwrap_or(0.0);
-        let lost = (qty - got).min(if at > 0.0 { w.purse(buyer) / at } else { qty - got });
+    if got < qty - 1e-4 && !tried.is_empty() {
+        let at = tried.iter().filter_map(|s| w.firms[s.ix()].price_of(good)).fold(f32::INFINITY, f32::min);
+        let lost = (qty - got).min(if at > 0.0 && at.is_finite() { w.purse(buyer) / at } else { qty - got });
+        let who = match buyer { Owner::Firm(b) => Some(b.0 | 1 << 30), Owner::Household(h) => Some(h.0), _ => None };
         if lost > 1e-4 {
-            match buyer {
-                Owner::Firm(b) => turned_away(w, s, good, b.0 | 1 << 30, lost),
-                Owner::Household(h) => turned_away(w, s, good, h.0, lost),
-                _ => w.firms[s.ix()].ext.good(good).lost_today += lost,
+            match who {
+                Some(k) => for s in tried { turned_away(w, s, good, k, lost); },
+                None => for s in &tried { w.firms[s.ix()].ext.good(good).lost_today += lost / tried.len() as f32; },
             }
         }
     }

@@ -753,7 +753,7 @@ fn calib(args: &[String]) {
                     let b = fm.ext.good_ref(gid).cloned().unwrap_or_default();
                     let hands = fm.staff.len(); let sk = fm.ext.skills.iter().map(|k| format!("{}:{:.0}/{:.0} {}/{} u{} w{:.2}", k.skill.0, k.mrp, k.cost, k.hands, k.stations, k.unfilled, k.base)).collect::<Vec<_>>().join(","); let hands = format!("{hands} {sk} want{:?} cash{:.0}", fm.wanted, fm.cash);
                     let dep = fm.lines.first().and_then(|l| w.codex.recipe(l.recipe).site.and_then(|(res, _)| w.parcels[w.buildings[l.site.ix()].parcel.ix()].resources.iter().find(|d| d.res == res).map(|d| (d.amount, d.cap)))).unwrap_or((0.0, 0.0));
-                    line += &format!(" [sv{:.0} dep{:.0}/{:.0} made{:.0} p{:.2} c{:.2} st{:.0} sales{:.0} lost{:.0} rel{:.0} T{:.0} e{:.1} h{}]", fm.ext.saving_for, dep.0, dep.1, fm.yesterday.produced, fm.price_of(gid).unwrap_or(0.0), b.cost, fm.has(gid), b.sales, b.lost, b.release.unwrap_or(-1.0), society::economy::manage::carry_rate(&w, fm, gid).unwrap_or(-1.0), b.elast, hands);
+                    line += &format!(" [sv{:.0} dep{:.0}/{:.0} made{:.0} p{:.2} c{:.2} st{:.0} sales{:.0} lost{:.0} T{:.0} h{}]", fm.ext.saving_for, dep.0, dep.1, fm.yesterday.produced, fm.price_of(gid).unwrap_or(0.0), b.cost, fm.has(gid), b.sales, b.lost, society::economy::manage::stock_target(&w, fm, gid, b.sales + b.lost), hands);
                 }
                 println!("   {line}");
             }
@@ -1005,7 +1005,7 @@ fn diag(args: &[String]) {
             stock += fm.has(GoodId(g as u16));
             if fm.lines.first().is_some_and(|l| w.codex.recipe(l.recipe).outputs.first().is_some_and(|(x, _)| x.ix() == g)) { made += fm.yesterday.produced; }
             let sk: Vec<String> = fm.ext.skills.iter().map(|b| format!("{}/{} mrp{:.0} c{:.0}", b.hands, b.stations, b.mrp, b.cost)).collect();
-            if line.len() < 600 { let gb = fm.ext.good_ref(GoodId(g as u16)).cloned().unwrap_or_default(); line += &format!(" [{} st{:.0} p{:.2} e{:.2} c{:.2} s{:.0} l{:.0} hands{} here{} cash{:.0} {:?}]", f.0, fm.has(GoodId(g as u16)), fm.price_of(GoodId(g as u16)).unwrap_or(-1.0), gb.elast, gb.cost, gb.sales, gb.lost, fm.staff.len(), here, fm.cash, sk); }
+            if line.len() < 600 { let gb = fm.ext.good_ref(GoodId(g as u16)).cloned().unwrap_or_default(); line += &format!(" [{} st{:.0} p{:.2} c{:.2} s{:.0} l{:.0} hands{} here{} cash{:.0} {:?}]", f.0, fm.has(GoodId(g as u16)), fm.price_of(GoodId(g as u16)).unwrap_or(-1.0), gb.cost, gb.sales, gb.lost, fm.staff.len(), here, fm.cash, sk); }
         }
         let hh: f32 = w.households.iter().map(|h| h.has(GoodId(g as u16))).sum();
         println!("{} ({:?}, base {:.2}, now {:.2}, perish {:.2}): made {made:.0} sold {:.1}, {} sellers ({} staffed now), firm stock {:.0}, larders {:.0}\n   {}", gd.name, gd.class, gd.base_price, w.stats.price[g], gd.perish, w.stats.sold[g], sellers.len(), staffed, stock, hh, line);

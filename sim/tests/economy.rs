@@ -67,21 +67,21 @@ fn explore() {
     println!("most marked up with five sellers or more: {}", w.codex.goods[top].name);
     for f in w.firms.iter().filter(|f| f.open && f.price.iter().any(|(g, _)| g.0 as usize == top)).take(8) {
         let b = f.ext.goods.iter().find(|b| b.good.0 as usize == top).cloned().unwrap_or_default();
-        println!("{:<24} stock {:>6.0} price {:.2} base {:.2} cost {:.2} e {:.1} sales {:.1} lost {:.1} asked {:.1} made {:.1} hands {} cash {:.0}", f.name, f.has(GoodId(top as u16)), f.price_of(GoodId(top as u16)).unwrap_or(0.0), b.base, b.cost, b.elast, b.sales, b.lost, b.asked_today, b.made, f.staff.len(), f.cash);
+        println!("{:<24} stock {:>6.0} price {:.2} base {:.2} cost {:.2} sales {:.1} lost {:.1} made {:.1} hands {} cash {:.0}", f.name, f.has(GoodId(top as u16)), f.price_of(GoodId(top as u16)).unwrap_or(0.0), b.base, b.cost, b.sales, b.lost, b.made, f.staff.len(), f.cash);
     }
     for f in w.firms.iter().filter(|f| f.open && f.ext.skills.iter().any(|b| b.hands < b.stations)).take(14) {
         let b = &f.ext.skills[0];
         let r = w.codex.recipe(f.lines[0].recipe);
         let g = r.outputs[0].0;
         let gb = f.ext.goods.iter().find(|x| x.good == g).cloned().unwrap_or_default();
-        println!("{:<36} {:?} age{} h{}/{} mrp{:.1} cost{:.1} cash{:.0} costs{:.1} p{:.2} c{:.2} e{:.1} stock{:.0} sales{:.1} season{:.2}", r.name, w.codex.good(g).class, w.day() - f.founded_day, b.hands, b.stations, b.mrp, b.cost, f.cash, f.ext.costs, gb.base, gb.cost, gb.elast, f.has(g), gb.sales, society::economy::book::season_now(&w, r));
+        println!("{:<36} {:?} age{} h{}/{} mrp{:.1} cost{:.1} cash{:.0} costs{:.1} p{:.2} c{:.2} stock{:.0} sales{:.1} season{:.2}", r.name, w.codex.good(g).class, w.day() - f.founded_day, b.hands, b.stations, b.mrp, b.cost, f.cash, f.ext.costs, gb.base, gb.cost, f.has(g), gb.sales, society::economy::book::season_now(&w, r));
     }
     for f in w.firms.iter().filter(|f| f.open && (f.ext.loss_days > 7 || f.ext.wages_owed > 0.0)).take(0) {
         let Some(l) = f.lines.first() else { continue };
         let r = w.codex.recipe(l.recipe);
         let g = r.outputs[0].0;
         let b = f.ext.goods.iter().find(|b| b.good == g).cloned().unwrap_or_default();
-        println!("{:<40} {:?} st{} staff{} cash{:.0} owed{:.0} prof{:.1} loss{} sales{:.1} lost{:.1} stock{:.0} p{:.2} cost{:.2} e{:.1} wanted{:?}", r.name, w.codex.good(g).class, l.stations, f.staff.len(), f.cash, f.ext.wages_owed, f.avg_profit, f.ext.loss_days, b.sales, b.lost, f.has(g), b.base, b.cost, b.elast, f.wanted);
+        println!("{:<40} {:?} st{} staff{} cash{:.0} owed{:.0} prof{:.1} loss{} sales{:.1} lost{:.1} stock{:.0} p{:.2} cost{:.2} wanted{:?}", r.name, w.codex.good(g).class, l.stations, f.staff.len(), f.cash, f.ext.wages_owed, f.avg_profit, f.ext.loss_days, b.sales, b.lost, f.has(g), b.base, b.cost, f.wanted);
     }
 }
 
@@ -160,7 +160,7 @@ fn food() {
                 let b = f.ext.goods.iter().find(|b| b.good == g).cloned().unwrap_or_default();
                 let sk = f.ext.skills.first().cloned().unwrap_or_default();
                 let wanted: u16 = f.wanted.iter().map(|x| x.1).sum();
-                println!("  {:<20} h{}/{} want{} mrp{:.1} yr{:.1} cost{:.1} v{:.3} base{:.2} e{:.2} rel{:?} stock{:.0} sales{:.0} lost{:.0} exp{:.0}/{:.0} need{:?} cash{:.0} slack{} unf{} wage{:.2}", f.name, sk.hands, sk.stations, wanted, sk.mrp, sk.mrp_year, sk.cost, society::economy::manage::margin_value(&w, f, g), b.base, b.elast, b.release, f.has(g), b.sales, b.lost, b.exported, f.ext.exported_today, society::economy::manage::carry_need(&w, f, g, b.sales, false), f.cash, sk.slack, sk.unfilled, sk.base);
+                println!("  {:<20} h{}/{} want{} mrp{:.1} yr{:.1} cost{:.1} v{:.3} base{:.2} stock{:.0} sales{:.0} lost{:.0} exp{:.0}/{:.0} need{:.0} cash{:.0} slack{} unf{} wage{:.2}", f.name, sk.hands, sk.stations, wanted, sk.mrp, sk.mrp_year, sk.cost, society::economy::manage::margin_value(&w, f, g), b.base, f.has(g), b.sales, b.lost, b.exported, f.ext.exported_today, society::economy::manage::stock_target(&w, f, g, b.sales), f.cash, sk.slack, sk.unfilled, sk.base);
             }
         }
     }

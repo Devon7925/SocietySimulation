@@ -28,8 +28,8 @@ pub struct SeasonFood {
     pub land_bound: f32,
     /// Share of the drain met on the season's days with ideal keeping (the store below), its days' mean.
     pub stored: f32,
-    /// Points a day with every seasonal crop kept at the source to yield evenly (as the makers carry their making
-    /// through its lean stretches: `economy::manage::carry_rate`), eaten by the season's ways; and of those, the
+    /// Points a day with every seasonal crop kept at the source to yield evenly (as makers holding stock against the lean
+    /// days would: `economy::manage::stock_target`), eaten by the season's ways; and of those, the
     /// points of fresh food (perishing a tenth a night or more), by its perishing: (perish, points).
     pub steady: f32,
     pub steady_fresh: Vec<(f32, f32)>,

@@ -127,7 +127,6 @@ pub struct EconState {
     /// work through the lean stretch of the good's making ahead (0 for what is not seasonal, is out of season now, or
     /// keeps poorly). Rebuilt each morning.
     #[serde(skip)]
-    pub lay_in: Vec<f32>,
     /// Premises going up for firms: (firm, the recipe it means to work there, the parcel, the founder who will
     /// work it). When the building stands the firm takes it and opens the line (`enterprise::expand`).
     pub raising: Vec<(FirmId, RecipeId, ParcelId, Option<PersonId>)>,
@@ -137,9 +136,9 @@ pub struct EconState {
     /// orders, the good, units): carried in first, before the hold is opened to the town (`trade::morning`).
     pub bespoken: Vec<(Owner, GoodId, f32)>,
     /// Who has been turned away short of a good today (a household for a good, a person, with the top bit set, for
-    /// a service), so that a shopper who tries one seller after another is counted as custom lost at the first
-    /// only, not once a seller (`market::turned_away`). Cleared each morning.
-    pub turned: std::collections::BTreeSet<(u32, u16)>,
+    /// a service, a firm with the next bit): the sellers it tried and what it still went without, laid among them
+    /// each morning (`market::lay_unmet`).
+    pub unmet: std::collections::BTreeMap<(u32, u16), (Vec<FirmId>, f32)>,
 }
 
 /// Per-firm state private to this module. Extend freely.
@@ -260,17 +259,13 @@ pub fn start_of_day(w: &mut World) {
     let day = w.day();
     // Yesterday's hours were paid for at its close and read by `life` that night: today's tally begins.
     for p in w.persons.iter_mut() { p.work.slots_today.clear(); }
-    w.econ.turned.clear();
+    market::lay_unmet(w);
     trade::morning(w);
     market::rebuild_sellers(w);
     bank::rebuild_banks(w);
     let mut home = vec![false; w.codex.goods.len()];
     for p in w.codex.practices.iter().filter(|p| w.codex.practice_known(p.id)) { for (g, _) in &p.inputs { if let Some(x) = home.get_mut(g.ix()) { *x = w.codex.good(*g).class != crate::codex::GoodClass::Service; } } }
     w.econ.home_goods = home;
-    // (Users of a seasonal good that keeps no longer lay it in while it is in season: its makers carry it through
-    // the lean stretch themselves and sell it evenly (`manage::carry_rate`), and two holding the same harvest
-    // against the same lean days bid it away from those who would eat it now.)
-    w.econ.lay_in.clear();
     lapse_seasons(w);
     read_gigs(w);
     let weekly = day.rem_euclid(DAYS_PER_WEEK as i32) == 0;
