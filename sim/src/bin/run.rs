@@ -26,6 +26,12 @@
 //! unemployment, people holding two or more engagements, comfort and wellbeing, deaths; at the end, wages by how
 //! many firms employ the craft (monopsony) and mark-ups by how many sell the good (market structure).
 //!
+//! `cargo run --release --bin run -- health [days] [population] [seed ...]`
+//!
+//! The economy's acceptance test (`society::health`): each seed (1, 4 and 7 by default; 280 days, 600 people)
+//! founded and lived on its own thread, a line a year - fed by evening, hunger deaths, population, the food
+//! basket's price against break-even - then the verdict.
+//!
 //! `cargo run --release --bin run -- soak [seed] [days] [population] [council]`
 //!
 //! A worldgen town, every module real, lived day by day with the books checked every night (`testkit::check`)
@@ -66,6 +72,7 @@ fn main() {
         Some("bench-real") => return bench(&args[1..], true),
         Some("found") => return found(&args[1..]),
         Some("calib") => return calib(&args[1..]),
+        Some("health") => return health(&args[1..]),
         Some("diag") => return diag(&args[1..]),
         Some("synth") => return synth_trace(&args[1..]),
         Some("soak") => return soak(&args[1..]),
@@ -1524,4 +1531,39 @@ fn platacc(args: &[String]) {
     println!("  same order by first reckoning: {:.0}%", pc(same_first, pairs));
     println!("  same order with half forecast, half by first reckoning: {:.0}%", pc(same_mixed, pairs));
     println!("readings for or against ({sign_n}): same side with other luck {:.0}%, by first reckoning {:.0}%", pc(sign_other, sign_n), pc(sign_first, sign_n));
+}
+
+/// `run health [days] [population] [seed ...]`: the acceptance test, a table a seed and its verdict.
+fn health(args: &[String]) {
+    use society::health;
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (days, population) = (arg(0, 280) as u32, arg(1, 600) as u32);
+    let mut seeds: Vec<u64> = args.iter().skip(2).filter_map(|s| s.parse().ok()).collect();
+    if seeds.is_empty() { seeds = vec![1, 4, 7]; }
+    let started = Instant::now();
+    let results: Vec<(u64, Vec<health::Year>, f64)> = std::thread::scope(|sc| {
+        let hs: Vec<_> = seeds.iter().map(|&seed| sc.spawn(move || {
+            let t = Instant::now();
+            let years = health::run(seed, population, days, |y| eprintln!("seed {seed} {}", health::line(y)));
+            (seed, years, t.elapsed().as_secs_f64())
+        })).collect();
+        hs.into_iter().map(|h| h.join().expect("a town")).collect()
+    });
+    let mut passed = 0;
+    let mut tot = (0.0f32, 0.0f32, 0u32, 0u32, 0.0f32, 0.0f32);
+    for (seed, years, _) in &results {
+        let (fe, fl, hu, pop, pe, pl, fall) = health::summary(years);
+        println!("SUMMARY seed {seed}: fed y1 {fe:.3} y3+ {fl:.3} hunger {hu} pop {pop} p/be y1 {pe:.2} y3+ {pl:.2} fell {fall}");
+        tot.0 += fe; tot.1 += fl; tot.2 += hu; tot.3 += pop; tot.4 += pe; tot.5 += pl;
+    }
+    let n = results.len().max(1) as f32;
+    println!("SUMMARY all: fed y1 {:.3} y3+ {:.3} hunger {} pop {} p/be y1 {:.2} y3+ {:.2}", tot.0 / n, tot.1 / n, tot.2, tot.3, tot.4 / n, tot.5 / n);
+    if std::env::var("HEALTH_QUIET").is_ok() { return; }
+    for (seed, years, secs) in &results {
+        println!("seed {seed} ({population} people, {days} days, {secs:.0} s)\n{}", health::header());
+        for y in years { println!("{}", health::line(y)); }
+        let fails = health::verdict(years, population);
+        if fails.is_empty() { passed += 1; println!("PASS"); } else { println!("FAIL\n  {}", fails.join("\n  ")); }
+    }
+    println!("{passed} of {} seeds pass ({:.0} s)", results.len(), started.elapsed().as_secs_f64());
 }

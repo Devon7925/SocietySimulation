@@ -1,0 +1,249 @@
+//! The town's health, year by year: the acceptance test of the economy (`tests/health.rs`, `run health`).
+//!
+//! A worldgen town, every module real and the Sovereign left in charge as founded, is lived day by day and read
+//! once a day. A year is `DAYS_PER_YEAR` days. Per year:
+//!
+//! * **fed**: the mean over the year's days of the share of people present whose sustenance stands at
+//!   `HUNGRY` (30) or above at 22:00 - calib's `fed22`, "fed by evening".
+//! * **hunger**: deaths of hunger in the year (as the chronicle tells them, counted the day they happen), over
+//!   the people present on the year's first morning.
+//! * **pop**: the fewest and the most people present at any day's end in the year, against the founding.
+//! * **food p/be**: what the food basket sold for against what it costs to make. The basket is every good some
+//!   way of eating uses up (not services); each day its goods' prices (`Stats::price`) are weighed by what sold
+//!   (`Stats::sold`) at break-even, break-even being the budget's (`budget::reckon`) at the founding: each good
+//!   made at the founding's reference wage and input prices. The year's figure is the mean of its days.
+//!
+//! The verdict (`verdict`), for every year after the first: fed at least 0.90; hunger deaths at most 1% of
+//! people; the population within 25% of the founding all year; food p/be at most twice year one's, and over the
+//! last three years not rising (the least-squares slope of the three yearly figures under 5% of their mean a
+//! year).
+use crate::codex::GoodClass;
+use crate::types::*;
+use crate::{budget, engine, life, worldgen};
+
+/// Sustenance below this is hungry (as `run calib`).
+pub const HUNGRY: f32 = 30.0;
+/// The slot of the day fed is read at: 22:00.
+const READ_SLOT: u32 = 88;
+
+#[derive(Clone, Debug, Default)]
+pub struct Year {
+    pub year: u32,
+    pub fed: f32,
+    pub hunger: u32,
+    /// People present on the year's first morning; fewest and most at a day's end.
+    pub pop0: u32,
+    pub pop_min: u32,
+    pub pop_max: u32,
+    pub pbe: f32,
+    /// Further readings, not judged: firms open at the year's end, median wage, idle share, mean wellbeing,
+    /// deaths of any cause, births, people who came and who left.
+    pub firms: u32,
+    pub wage: f32,
+    pub idle: f32,
+    pub wellbeing: f32,
+    pub deaths: u32,
+    pub births: u32,
+    pub came: u32,
+    pub left: u32,
+    /// Coin at the year's end: in household purses, in firms' tills, in treasuries; and coin in from the outside
+    /// over the year (traders, gates, mint, less what left).
+    pub coin_hh: f32,
+    pub coin_firms: f32,
+    pub coin_state: f32,
+    pub coin_in: f32,
+    /// At the year's end: households (with anyone present) holding less coin than a day's living for their
+    /// members; the share of household coin held by the richest tenth of households. Over the year: food made
+    /// a day by firms' lines and food held by firms at the day's end, in days of the town's sustenance drain.
+    pub poor: f32,
+    pub top10: f32,
+    pub made: f32,
+    pub held: f32,
+    /// At the year's end, coin a day reaching people (smoothed over about a week): earned by work, and not
+    /// (profit, rent, interest, transfers).
+    pub earned: f32,
+    pub unearned: f32,
+}
+
+/// Points of sustenance a unit of each good gives eaten the most filling known way (0 for what is not eaten).
+pub fn food_points(w: &World) -> Vec<f32> {
+    let mut pts = vec![0.0f32; w.codex.goods.len()];
+    for pr in w.codex.practices.iter().filter(|p| w.codex.practice_known(p.id)) {
+        let y: f32 = pr.yields.iter().filter(|(k, _)| *k == Want::Sustenance).map(|(_, y)| *y).sum();
+        if let Some((g, q)) = pr.inputs.first() { if y > 0.0 { pts[g.ix()] = pts[g.ix()].max(y / q.max(1e-3)); } }
+    }
+    pts
+}
+
+/// Food made yesterday by firms' lines (their principal outputs) and food in firms' stock, in days of the drain.
+fn food_at_firms(w: &World, pts: &[f32]) -> (f32, f32) {
+    let drain = (w.present().len() as f32 * w.codex.want_fall[Want::Sustenance as usize]).max(1.0);
+    let (mut made, mut held) = (0.0f32, 0.0f32);
+    for f in w.firms.iter().filter(|f| f.open) {
+        if let Some((g, _)) = f.lines.first().and_then(|l| w.codex.recipe(l.recipe).outputs.first()) { made += f.yesterday.produced * pts[g.ix()]; }
+        for (g, q) in f.stock.iter().enumerate() { held += q * pts[g]; }
+    }
+    (made / drain, held / drain)
+}
+
+/// (Households short of a day's living in coin, the richest tenth's share of household coin.)
+fn purses(w: &World) -> (f32, f32) {
+    let col = w.stats.cost_of_living.max(0.01);
+    let mut v: Vec<f32> = Vec::new();
+    let mut poor = 0u32;
+    for h in w.households.iter().filter(|h| h.members.iter().any(|m| w.persons[m.ix()].present)) {
+        if h.money < col * h.members.len() as f32 { poor += 1; }
+        v.push(h.money.max(0.0));
+    }
+    v.sort_by(|a, b| b.total_cmp(a));
+    let all: f32 = v.iter().sum();
+    let top: f32 = v.iter().take(v.len().div_ceil(10)).sum();
+    (poor as f32 / v.len().max(1) as f32, top / all.max(1e-6))
+}
+
+/// Goods some way of eating uses up (services excepted).
+pub fn food_goods(w: &World) -> Vec<bool> {
+    let mut v = vec![false; w.codex.goods.len()];
+    for p in &w.codex.practices {
+        if !p.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 0.0) { continue; }
+        for (g, _) in &p.inputs { if w.codex.good(*g).class != GoodClass::Service { v[g.ix()] = true; } }
+    }
+    v
+}
+
+/// Share of people present fed (sustenance at `HUNGRY` or above) just now.
+pub fn fed_now(w: &World) -> f32 {
+    let (mut n, mut fed) = (0u32, 0u32);
+    for p in w.persons.iter().filter(|p| p.present) {
+        n += 1;
+        if life::want_now(w, p.id, Want::Sustenance) >= HUNGRY { fed += 1; }
+    }
+    fed as f32 / n.max(1) as f32
+}
+
+/// Yesterday's sales of the given goods at their prices, against the same at break-even (0 if none sold).
+pub fn price_over_breakeven(w: &World, be: &[f32], which: &[bool]) -> f32 {
+    let (mut pv, mut bv) = (0.0f32, 0.0f32);
+    for g in 0..w.codex.goods.len() {
+        let q = w.stats.sold.get(g).copied().unwrap_or(0.0);
+        let b = be.get(g).copied().unwrap_or(0.0);
+        if !which.get(g).copied().unwrap_or(false) || q <= 0.0 || b <= 0.0 { continue; }
+        pv += q * w.stats.price.get(g).copied().unwrap_or(0.0);
+        bv += q * b;
+    }
+    if bv > 0.0 { pv / bv } else { 0.0 }
+}
+
+/// Each good's break-even at the founding (the budget's, on the mean day; the base price where it has none).
+pub fn breakeven(w: &World) -> Vec<f32> {
+    let b = budget::reckon(w);
+    w.codex.goods.iter().map(|g| b.prices.iter().find(|x| x.name == g.name).map(|x| x.mean).unwrap_or(g.base_price)).collect()
+}
+
+/// Found a town of `population` on `seed` and live it `days` days, a row a year (a last part-year included).
+/// `each` is called with each finished year as it comes (for printing as it goes).
+pub fn run(seed: u64, population: u32, days: u32, mut each: impl FnMut(&Year)) -> Vec<Year> {
+    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    // (`HEALTH_LUCK=k` turns the town's dice to another stream after the founding: the same town with other luck,
+    // for telling a change's effect from noise.)
+    if let Some(k) = std::env::var("HEALTH_LUCK").ok().and_then(|s| s.parse::<u64>().ok()) { w.luck ^= k.wrapping_mul(0x9E37_79B9_7F4A_7C15); }
+    let food = food_goods(&w);
+    let be = breakeven(&w);
+    let mut out: Vec<Year> = Vec::new();
+    let mut y = Year::default();
+    let (mut fed_sum, mut pbe_sum, mut pbe_n, mut n) = (0.0f32, 0.0f32, 0u32, 0u32);
+    let mut net0 = 0.0f64;
+    let (mut made_sum, mut held_sum) = (0.0f32, 0.0f32);
+    let pts = food_points(&w);
+    for day in 0..days {
+        if day % DAYS_PER_YEAR as u32 == 0 {
+            let pop = w.present().len() as u32;
+            y = Year { year: day / DAYS_PER_YEAR as u32 + 1, pop0: pop, pop_min: pop, pop_max: pop, ..Default::default() };
+            (fed_sum, pbe_sum, pbe_n, n) = (0.0, 0.0, 0, 0);
+            net0 = w.flows.net();
+            (made_sum, held_sum) = (0.0, 0.0);
+        }
+        let start = w.slot;
+        let mut fed = None;
+        for _ in 0..SLOTS_PER_DAY {
+            if w.slot % SLOTS_PER_DAY == READ_SLOT { fed = Some(fed_now(&w)); }
+            engine::step(&mut w);
+        }
+        fed_sum += fed.unwrap_or_else(|| fed_now(&w));
+        n += 1;
+        y.hunger += w.chronicle.iter().rev().take_while(|c| c.slot >= start).filter(|c| c.kind == "people" && c.text.ends_with("died of hunger.")).count() as u32;
+        let (m, h) = food_at_firms(&w, &pts);
+        made_sum += m;
+        held_sum += h;
+        let pbe = price_over_breakeven(&w, &be, &food);
+        if pbe > 0.0 { pbe_sum += pbe; pbe_n += 1; }
+        let pop = w.present().len() as u32;
+        y.pop_min = y.pop_min.min(pop);
+        y.pop_max = y.pop_max.max(pop);
+        if let Some(h) = w.history.last() { y.deaths += h.deaths; y.births += h.births; y.came += h.arrivals; y.left += h.departures; }
+        if (day + 1) % DAYS_PER_YEAR as u32 == 0 || day + 1 == days {
+            y.fed = fed_sum / n.max(1) as f32;
+            y.pbe = pbe_sum / pbe_n.max(1) as f32;
+            y.firms = w.firms.iter().filter(|f| f.open).count() as u32;
+            y.wage = w.stats.median_wage;
+            y.idle = w.stats.unemployment;
+            y.wellbeing = w.stats.mean_wellbeing;
+            y.coin_hh = w.households.iter().map(|h| h.money).sum();
+            y.coin_firms = w.firms.iter().map(|f| f.cash).sum();
+            y.coin_state = w.polity.jurisdictions.iter().map(|j| j.treasury).sum();
+            y.coin_in = (w.flows.net() - net0) as f32;
+            (y.poor, y.top10) = purses(&w);
+            y.unearned = w.persons.iter().filter(|p| p.present).map(|p| p.income.unearned_avg).sum();
+            y.earned = w.persons.iter().filter(|p| p.present).map(|p| p.income.avg).sum::<f32>() - y.unearned;
+            y.made = made_sum / n.max(1) as f32;
+            y.held = held_sum / n.max(1) as f32;
+            each(&y);
+            out.push(y.clone());
+        }
+    }
+    out
+}
+
+/// What fails, year by year (empty: the town passes). `start` is the founding's population.
+pub fn verdict(years: &[Year], start: u32) -> Vec<String> {
+    let mut fails = Vec::new();
+    let Some(first) = years.first() else { return vec!["no years lived".into()] };
+    let (lo, hi) = (start as f32 * 0.75, start as f32 * 1.25);
+    for y in years.iter().skip(1) {
+        if y.fed < 0.90 { fails.push(format!("year {}: fed {:.3} < 0.90", y.year, y.fed)); }
+        if y.hunger as f32 > 0.01 * y.pop0 as f32 { fails.push(format!("year {}: {} hunger deaths > 1% of {}", y.year, y.hunger, y.pop0)); }
+        if (y.pop_min as f32) < lo || (y.pop_max as f32) > hi { fails.push(format!("year {}: population {}..{} outside {:.0}..{:.0}", y.year, y.pop_min, y.pop_max, lo, hi)); }
+        if y.pbe > 2.0 * first.pbe { fails.push(format!("year {}: food p/be {:.2} > twice year one's {:.2}", y.year, y.pbe, first.pbe)); }
+    }
+    if years.len() >= 4 {
+        let last = &years[years.len() - 3..];
+        let mean = last.iter().map(|y| y.pbe).sum::<f32>() / 3.0;
+        // Least-squares slope over x = -1, 0, 1.
+        let slope = (last[2].pbe - last[0].pbe) / 2.0;
+        if slope > 0.05 * mean { fails.push(format!("food p/be rising over the last three years: {:.2} {:.2} {:.2} ({:+.1}% a year)", last[0].pbe, last[1].pbe, last[2].pbe, 100.0 * slope / mean.max(1e-6))); }
+    }
+    fails
+}
+
+/// The table, a line a year.
+pub fn header() -> String {
+    format!("{:>4} {:>6} {:>6} {:>5} {:>5} {:>5} {:>6} {:>5} {:>6} {:>5} {:>6} {:>5} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>7} {:>5} {:>5} {:>5} {:>5} {:>7} {:>7}", "year", "fed", "hunger", "pop0", "min", "max", "p/be", "firms", "wage", "idle", "wellb", "died", "born", "came", "left", "hh$", "firm$", "state$", "in$", "poor", "top10", "made", "held", "earned", "unearnd")
+}
+pub fn line(y: &Year) -> String {
+    format!("{:>4} {:>6.3} {:>6} {:>5} {:>5} {:>5} {:>6.2} {:>5} {:>6.2} {:>5.2} {:>6.3} {:>5} {:>5} {:>5} {:>5} {:>7.0} {:>7.0} {:>7.0} {:>+7.0} {:>5.2} {:>5.2} {:>5.2} {:>5.1} {:>7.0} {:>7.0}", y.year, y.fed, y.hunger, y.pop0, y.pop_min, y.pop_max, y.pbe, y.firms, y.wage, y.idle, y.wellbeing, y.deaths, y.births, y.came, y.left, y.coin_hh, y.coin_firms, y.coin_state, y.coin_in, y.poor, y.top10, y.made, y.held, y.earned, y.unearned)
+}
+
+/// One line for a run: fed early (year 1) and late (years 3 on), hunger deaths, people at the end, food p/be early
+/// and late, the first year fed under 0.6 (0: never).
+pub fn summary(years: &[Year]) -> (f32, f32, u32, u32, f32, f32, u32) {
+    let late: Vec<&Year> = years.iter().skip(2).collect();
+    let k = late.len().max(1) as f32;
+    let fe = years.first().map(|y| y.fed).unwrap_or(0.0);
+    let pe = years.first().map(|y| y.pbe).unwrap_or(0.0);
+    let fl = late.iter().map(|y| y.fed).sum::<f32>() / k;
+    let pl = late.iter().map(|y| y.pbe.min(20.0)).sum::<f32>() / k;
+    let hunger = years.iter().map(|y| y.hunger).sum();
+    let pop = years.last().map(|y| y.pop_min).unwrap_or(0);
+    let fall = years.iter().find(|y| y.fed < 0.6).map(|y| y.year).unwrap_or(0);
+    (fe, fl, hunger, pop, pe, pl, fall)
+}
