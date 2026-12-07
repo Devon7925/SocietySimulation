@@ -5,10 +5,6 @@ use crate::codex::{Capability, GoodClass};
 use crate::public::PlaceEffect;
 use crate::types::*;
 
-/// The most hours a line carries over toward an unfinished batch: a full day of its stations. (A line short of
-/// inputs does not bank its hands' idle hours for ever.)
-fn carry_cap(stations: u16) -> f32 { 10.0 * stations.max(1) as f32 }
-
 /// Hours of a craft (already scaled by the worker's mastery and vigour) reach a firm: they go to the line at the
 /// building the worker is in that uses the craft (any line that does, failing that), work off its overhead for
 /// the day, and finish what batches they can. Returns units of principal output made.
@@ -35,12 +31,17 @@ pub fn credit(w: &mut World, firm: FirmId, skill: SkillId, hours: f32, at: Optio
         if lb.day != day {
             lb.day = day;
             lb.overhead_due = r.overhead_hours / (1.0 + 0.5 * works);
+            lb.worked = 0.0;
         }
-        let mut h = hours;
+        // Hands beyond what the stations hold crowd in (`crowded`).
+        let room = station_room(line.stations);
+        let mut h = crowded(lb.worked + hours, room) - crowded(lb.worked, room);
+        lb.worked += hours;
         let o = h.min(lb.overhead_due);
         lb.overhead_due -= o;
         h -= o;
-        let cap = carry_cap(line.stations);
+        // (A line short of inputs carries over no more than a full day of its stations.)
+        let cap = room;
         lb.hours = (lb.hours + h).min(cap);
         if skill == principal || principal == common { lb.craft_hours = (lb.craft_hours + h).min(cap); }
     }
