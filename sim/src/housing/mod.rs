@@ -122,6 +122,11 @@ pub struct HousingState {
     /// The rooms that were taken before this morning's midnight: last night's, given up at the custom's rising
     /// hour (`on_slot`). Rooms taken since are for the night to come.
     pub rooms_ending: Vec<(UnitId, HouseholdId)>,
+    // economy (builders' pay):
+    /// What an owner has come to offer over the going rate for the upkeep of a building, as a share of it: raised a
+    /// step each morning its repair hours went mostly unworked the day before, eased back as they are taken up (as a
+    /// site's `premium`). Only buildings with such an offer standing are listed.
+    pub repair_premium: Vec<(BuildingId, f32)>,
 }
 
 /// What an owner remembers about one of its units.

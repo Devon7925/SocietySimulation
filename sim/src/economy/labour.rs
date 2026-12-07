@@ -93,6 +93,15 @@ pub fn best_opening(w: &World, p: PersonId) -> Option<Opening> {
     }
     let reserve = reservation_wage(w, p);
     let day = w.day();
+    // One who has a craft whose day-work is going begging today will not bind themselves for less than it pays (a
+    // fifth off for its being by the day). A few gigs at most are looked at: today's, in their crafts.
+    let reserve = {
+        let mine = |s: SkillId| s != w.codex.common && w.skill_of(p, s) >= 0.25;
+        let best = if per.skills.iter().any(|(s, m)| *s != w.codex.common && *m >= 0.25) {
+            w.gigs.iter().filter(|g| g.day == day && g.taker.is_none() && mine(g.skill)).map(gross_rate).fold(0.0f32, f32::max)
+        } else { 0.0 };
+        if best > 0.0 { reserve.max(0.8 * net(w, p, best, 8.0)) } else { reserve }
+    };
     // The walk there and back counts against an engagement's pay (an hour's pay for an hour on the road).
     let home = w.home_of(p).unwrap_or(per.loc);
     let commute = |f: FirmId, hours: f32| -> f32 {
@@ -251,7 +260,7 @@ pub fn best_gig(w: &World, p: PersonId) -> Option<GigId> {
         if learner && now + SLOTS_PER_HOUR / 2 < g.from as u32 { return None; }
         let walk = w.travel_slots(per.loc, g.place) as f32 / SLOTS_PER_HOUR as f32;
         let share = if learner { learner_share(w, g.skill, k) } else { 1.0 };
-        let wage = share * g.pay / hours.max(0.25);
+        let wage = if learner { apprentice_share(w, per, g.skill, k, share) } else { 1.0 } * g.pay / hours.max(0.25);
         // Tax takes nothing back (no levy's rate is below nothing): the wage over the walk is the most it comes
         // to, and the tax need not be reckoned for a gig that could not be the best even untaxed.
         let most = margin(wage * hours / (hours + walk));
@@ -303,6 +312,20 @@ pub fn best_gig(w: &World, p: PersonId) -> Option<GigId> {
 
 /// A bound on a pay an hour, with a hair of room for the rounding of `net`.
 fn margin(x: f32) -> f32 { x + x.abs() * 1e-5 + 1e-6 }
+
+/// What a learner reckons a gig in a craft they lack is worth to them, as a share of what it pays a fair hand: what
+/// they are paid of it now (`share`), and the full pay once they have learnt enough to be a fair hand, over the days
+/// ahead they look to (half a year to two, by `Pref::Patience`), learning at the pace the craft sets (a day's
+/// stint at a time: `life::learn`).
+pub fn apprentice_share(w: &World, per: &Person, skill: SkillId, mastery: f32, share: f32) -> f32 {
+    let learn_days = w.codex.skills.get(skill.ix()).map(|s| s.learn_days).unwrap_or(0.0).max(1.0) / per.aptitude(w.slot).max(0.1);
+    // Days of stints to a fair hand (a quarter), and what they are paid on the way (from now to a fair hand's
+    // first efficiency, on the mean).
+    let to_fair = learn_days * ((1.0 - mastery.clamp(0.0, 0.24)) / 0.75).ln().max(0.0);
+    let on_the_way = 0.5 * (share + learner_share(w, skill, 0.25).min(1.0));
+    let ahead = DAYS_PER_YEAR as f32 * (0.5 + 1.5 * per.prefs[Pref::Patience].clamp(0.0, 1.0));
+    ((to_fair.min(ahead) * on_the_way + (ahead - to_fair).max(0.0)) / ahead).clamp(share, 1.0)
+}
 
 /// What a learner (under a fair hand in the craft) is paid of a gig, and gets done of it: their efficiency at it.
 pub fn learner_share(w: &World, skill: SkillId, mastery: f32) -> f32 { super::book::efficiency(w, skill, mastery).min(1.0) }
