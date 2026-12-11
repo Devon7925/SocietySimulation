@@ -31,14 +31,6 @@ pub fn dearness(w: &World, pid: PersonId) -> f32 {
     1.0 + 3.0 * ((cushion - h.money) / cushion).clamp(0.0, 1.0)
 }
 
-/// The chance a shopper on a trip asks after another seller of a good beside those the household knows: now and
-/// then anyway (one trip in eight), and the more often the dearer the cheapest of those it knows (`paying`) stands
-/// against the town's going price, as a coin weighs with them - the saving is worth the trouble.
-pub fn looks_further(w: &World, pid: PersonId, paying: f32, going: f32) -> f32 {
-    let over = if going > 0.0 && paying.is_finite() { (paying / going - 1.0).max(0.0) } else { 0.0 };
-    (0.12 * (1.0 + over * dearness(w, pid))).min(0.6)
-}
-
 /// The sum a household likes to have put by before it spends freely: some days' living for everyone in the house.
 pub fn cushion(w: &World, h: &Household) -> f32 {
     4.0 * w.stats.cost_of_living.max(1e-3) * h.members.len().max(1) as f32

@@ -176,8 +176,8 @@ pub fn build_on(codex: Codex, seed: u64, people: u32) -> (World, Synth) {
             // stretch ahead (a town founded on the eve of a lean season has its stores in).
             let per_day = stations as f32 * 8.0 / all;
             let mean = super::book::season_mean(&w, &rec);
-            let fm = &w.firms[firm.ix()];
-            let stock: Vec<(GoodId, f32)> = rec.inputs.iter().map(|(g, q)| (*g, q * per_day * 4.0)).chain(rec.tools.iter().map(|(g, q)| (*g, q * stations as f32 * 1.5))).chain(rec.outputs.iter().filter(|(g, _)| w.codex.good(*g).class != GoodClass::Service).map(|(g, q)| (*g, super::manage::stock_target(&w, fm, *g, q * per_day * mean)))).collect();
+            let cover = 3.0 + super::manage::lean_ahead(&w, &rec);
+            let stock: Vec<(GoodId, f32)> = rec.inputs.iter().map(|(g, q)| (*g, q * per_day * 4.0)).chain(rec.tools.iter().map(|(g, q)| (*g, q * stations as f32 * 1.5))).chain(rec.outputs.iter().filter(|(g, _)| w.codex.good(*g).class != GoodClass::Service).map(|(g, q)| (*g, q * per_day * mean * cover))).collect();
             for (g, q) in stock { super::give_firm_stock(&mut w, firm, g, q); }
             for (g, q) in &rec.outputs { w.firms[firm.ix()].ext.good(*g).sales = q * per_day * mean; }
             let stake = wage * 8.0 * stations as f32 * 14.0;
