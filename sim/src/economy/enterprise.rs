@@ -26,7 +26,7 @@ const WORTH_IT: f32 = 0.01;
 #[derive(Clone, Debug)]
 struct Trade {
     recipe: RecipeId,
-    /// What a unit fetches lately and how much of it is asked for a day in town (sold, or turned away).
+    /// What a unit fetches lately and how much of it sells a day in town.
     price: f32,
     sold: f32,
     /// Coins of materials per unit.
@@ -113,14 +113,12 @@ fn board(w: &World) -> Vec<Trade> {
         }
         for g in &seen { lacking[g.ix()] += 1.0 / HORIZON; }
     }
-    // And custom the town's sellers turn away for want of stock, as anyone hears it at market.
-    for f in w.firms.iter().filter(|f| f.open) { for b in &f.ext.goods { if let Some(x) = lacking.get_mut(b.good.ix()) { *x += b.lost; } } }
     for r in &w.codex.recipes {
         if !w.codex.recipe_known(r.id) || !w.codex.building_known(r.building) || r.outputs.is_empty() { continue; }
         if Some(r.outputs[0].0) == w.codex.lending { continue; }
         let g = r.outputs[0].0;
         let price = super::market_price(w, g);
-        let sold = w.stats.sold.get(g.ix()).copied().unwrap_or(0.0) + lacking[g.ix()];
+        let sold = w.stats.sold.get(g.ix()).copied().unwrap_or(0.0).max(lacking[g.ix()]);
         let mut mat = 0.0;
         for (i, q) in &r.inputs { mat += q * w.codex.thrift(r.id, *i) * super::market_price(w, *i); }
         let (all, _) = batch_hours(r);
@@ -141,8 +139,9 @@ fn prospect(w: &World, t: &Trade, hands: u32, stations: u32, works: bool) -> (f3
     let (all, _) = batch_hours(r);
     let tm = standard_terms(w, r, None);
     let h = hours_a_day(&tm);
+    let n = (1 + hands).min(stations.max(1)) as f32;
     let per_hour = yield_per_batch(w, r, season_mean(w, r)) / all * 0.8;
-    let made = ((crowded((1 + hands) as f32 * h, station_room(stations as u16)) - r.overhead_hours).max(0.0)) * per_hour;
+    let made = ((n * h - r.overhead_hours).max(0.0)) * per_hour;
     if made <= 0.0 { return (f32::MIN, 0.0); }
     let custom = t.sold.max(0.2);
     let mut p = t.price * custom / (custom + made);
@@ -221,7 +220,7 @@ pub fn week(w: &mut World) {
                 Premises::Build { land, cost, units, .. } => (land + cost, units),
             };
             let mut pick = (f32::MIN, 0u32, 0.0);
-            for hands in 0..4 { let (c, px) = prospect(w, t, hands, stations, works); if c > pick.0 { pick = (c, hands, px); } }
+            for hands in 0..stations.min(4) { let (c, px) = prospect(w, t, hands, stations, works); if c > pick.0 { pick = (c, hands, px); } }
             // Nothing comes in while the building goes up.
             let raising = matches!(prem, Premises::Build { .. });
             if raising { pick.0 *= 1.0 - RAISING_DAYS / HORIZON; }

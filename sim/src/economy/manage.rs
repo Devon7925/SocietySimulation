@@ -138,8 +138,7 @@ fn making_ahead(w: &World, f: &Firm, g: GoodId, days: u32) -> Option<Vec<f32>> {
     let day = hours_a_day(&standard_terms(w, r, None));
     let (all, _) = batch_hours(r);
     let per = |h: f32| ((h - r.overhead_hours).max(0.0)) / all * yield_per_batch(w, r, 1.0);
-    let room = station_room(stations as u16);
-    let (now, later) = (per(crowded(hours + coming * day, room)), per(crowded((hours + coming * day).max(stations.max(1.0) * day), room)));
+    let (now, later) = (per((hours + coming * day).min(stations.max(1.0) * day * 1.5)), per(stations.max(1.0) * day));
     let today = w.day_of_year();
     Some((0..days).map(|k| if k == 0 { now } else { later } * season_on(w, r, today + k)).collect())
 }
@@ -274,8 +273,7 @@ fn hire(w: &mut World, firm: FirmId) {
         let mat = materials_per_batch(w, f, &r) / yield_per_batch(w, &r, season).max(1e-6);
         let per_hour = yield_per_batch(w, &r, season) / all * efficiency(w, s, 0.67);
         let oh = r.overhead_hours;
-        let room = station_room(stations);
-        let out = |n: f32| ((crowded(n * h, room) - oh).max(0.0)) * per_hour;
+        let out = |n: f32| ((n * h - oh).max(0.0)) * per_hour;
         let mrp = |n: f32| (out(n + 1.0) - out(n)) * (v - mat);
         let wage = f.wage_of(s).unwrap_or_else(|| wage_for(w, f, s));
         let sb = f.ext.skills.iter().find(|b| b.skill == s).cloned().unwrap_or_default();
@@ -311,21 +309,37 @@ fn hire(w: &mut World, firm: FirmId) {
         let eve = !service && next <= mlc && next_tomorrow > mlc;
         // Nobody is taken on whom the till could not keep, with the rest, for half a week.
         let can_pay = f.cash >= (hands as f32 + 1.0) * wage * h * 3.5;
-        let open = can_pay && (next > mlc || eve || new_firm || (agency && next > 0.0));
+        // Hands on a later shift (below) leave the day's stations to be manned.
+        let lt = later_terms(w, &r, None);
+        let late = f.staff.iter().filter(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == firm && e.skill == s && e.terms.hours() == lt.hours())).count() as u16;
+        let day_hands = hands.saturating_sub(late);
+        let open = day_hands < stations && can_pay && (next > mlc || eve || new_firm || (agency && next > 0.0));
         if open {
-            // As many more as would each add more than they cost (each crowding the stations a little more), and
-            // the till could keep with the rest for half a week: a season's all at once (the season will not wait),
-            // otherwise a few a day.
+            // A season's hands are wanted all at once (the season will not wait), as many as the till could keep
+            // with the rest for half a week; otherwise a few a day.
             let afford = ((f.cash / (wage * h * 3.5).max(1e-3)).floor() as i64 - hands as i64).clamp(1, u16::MAX as i64) as u16;
-            let first = (out(hands as f32 + 1.0) - out(hands as f32)).max(1e-6);
-            let worth = next.max(if eve { next_tomorrow } else { 0.0 });
-            let pays = (0..64u16).take_while(|k| worth * (out(hands as f32 + *k as f32 + 1.0) - out(hands as f32 + *k as f32)) / first > mlc).count().max(1) as u16;
-            let n = if seasonal || eve { pays.min(afford) } else { pays.min(1 + stations / 3) };
+            let n = if seasonal || eve { (stations - day_hands).min(afford) } else { (stations - day_hands).min(1 + (stations - day_hands) / 3) };
             wanted.push((s, n));
             let until = if eve { Some(season_end_on(w, doy + 1)) } else if seasonal { Some(season_end(w)) } else { None };
             // A line making what is eaten fresh takes its hands on a rota, the next turn of it for the next hand.
             let t = standard_terms(w, &r, until);
             terms.push((s, if fresh_daily(w, &r) { on_days(t, rota_days(&w.codex, hands as usize + firm.ix())) } else { t }));
+        }
+        // A later shift: every station manned through the day, and a hand for the hours after it (half a day,
+        // which someone who works the day may hold besides) would still add more than they cost - all year, or for
+        // the season that makes it pay. Never more such hands than stations; not for a venue, whose hours are its
+        // custom's.
+        if !open && !service && !agency && day_hands >= stations {
+            let hl = hours_a_day(&lt);
+            let add = hl * per_hour * (v - mat);
+            let add_mean = add / season.max(1e-3) * season_mean(w, &r);
+            let lc = wage * hl * (1.0 + tax) * if coop { 1.0 } else { 1.0 + 1.0 / sb.supply.max(0.5) };
+            let can_pay = f.cash >= (hands as f32 * h + hl) * wage * 3.5;
+            if late < stations && can_pay && add > lc {
+                let until = if add_mean < lc && season > 1.2 * season_mean(w, &r) { Some(season_end(w)) } else { None };
+                wanted.push((s, 1));
+                terms.push((s, later_terms(w, &r, until)));
+            }
         }
         if hands > 0 && !new_firm && last < 0.5 * wage * h && !agency { layoffs.push(s); }
         // A learner works at a learner's pace against the fair hand the reckoning is made for.
@@ -449,6 +463,19 @@ fn counter_hours(w: &mut World, firm: FirmId) {
                 if let Terms::Standing { days, slots: n, .. } = *t { if n == slots { *t = Terms::Standing { days, from: late, slots }; } }
             }
         }
+    }
+}
+
+/// The terms of a later shift at a line: the working days of its standard terms, from the end of the standard day
+/// for half its length (all year, or until the end of a season).
+fn later_terms(w: &World, r: &crate::codex::Recipe, until: Option<i32>) -> Terms {
+    let t = standard_terms(w, r, until);
+    let (from, slots) = t.hours();
+    let (from, slots) = (((from as u32 + slots as u32) % SLOTS_PER_DAY) as u8, (slots / 2).max(4));
+    match t {
+        Terms::Seasonal { until_day, days, .. } => Terms::Seasonal { until_day, days, from, slots },
+        Terms::Standing { days, .. } => Terms::Standing { days, from, slots },
+        Terms::Casual { .. } => t,
     }
 }
 

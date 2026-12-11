@@ -268,14 +268,16 @@ pub fn service_capacity(w: &World, firm: FirmId) -> Vec<(GoodId, f32)> {
         let (all, _) = batch_hours(r);
         let per_hour = yield_per_batch(w, r, 1.0) / all;
         let mut hands_hours = 0.0;
+        let mut hands = 0u16;
         for p in &f.staff {
             for e in w.person(*p).jobs.iter().filter(|e| e.firm == firm && r.labour.iter().any(|(s, _)| *s == e.skill) && e.terms.works_on(day)) {
+                if hands >= l.stations { break; }
+                hands += 1;
                 hands_hours += e.terms.hours().1 as f32 / SLOTS_PER_HOUR as f32 * efficiency(w, e.skill, w.skill_of(*p, e.skill));
             }
         }
         let g = r.outputs[0].0;
-        let c = crowded(hands_hours, station_room(l.stations)) * per_hour;
-        match out.iter_mut().find(|(k, _)| *k == g) { Some(e) => e.1 += c, None => out.push((g, c)) }
+        match out.iter_mut().find(|(k, _)| *k == g) { Some(e) => e.1 += hands_hours * per_hour, None => out.push((g, hands_hours * per_hour)) }
     }
     out
 }

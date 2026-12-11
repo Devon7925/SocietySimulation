@@ -83,8 +83,6 @@ pub struct LineBook {
     pub overhead_due: f32,
     pub hours: f32,
     pub craft_hours: f32,
-    /// Hours put in today, as worked (before crowding: `crowded`).
-    pub worked: f32,
     /// Batches finished on each of the last seven days (by day of the week), and the day each belongs to.
     pub batches: [f32; 7],
     pub batch_day: [i32; 7],
@@ -155,14 +153,6 @@ pub fn season_on(w: &World, r: &Recipe, day_of_year: u32) -> f32 {
     let s = w.codex.season_on(day_of_year % DAYS_PER_YEAR).ix();
     if r.season.len() == w.codex.seasons.len() { r.season.get(s).copied().unwrap_or(1.0) } else { 1.0 }
 }
-
-/// The hours a line's stations take in a day at full pace: ten to a station.
-pub fn station_room(stations: u16) -> f32 { 10.0 * stations.max(1) as f32 }
-
-/// What `x` hours worked in a day on premises with `room` hours of stations come to: hour for hour while the
-/// stations hold them; beyond, hands crowd in and share what there is, each more adding less (the room times the
-/// logarithm). The same for every line, land or floor: more hands always add something, ever less.
-pub fn crowded(x: f32, room: f32) -> f32 { if x <= room { x } else { room * (1.0 + (x / room.max(1e-3)).ln()) } }
 
 /// Hours of all crafts in a batch, and of its principal craft.
 pub fn batch_hours(r: &Recipe) -> (f32, f32) {
