@@ -2,7 +2,7 @@
 use super::kin::*;
 use crate::codex::{Capability, Effect};
 use crate::public::{self, PlaceEffect};
-use crate::statute::{Act, Action, EventKind};
+use crate::statute::EventKind;
 use crate::types::*;
 use crate::{decide, economy, housing, law, life};
 
@@ -30,8 +30,6 @@ const WANTING: f32 = 25.0;
 /// Chance a day that someone in their prime falls ill of the ordinary run of sickness: more with age, more where
 /// sickness passes easily (`PlaceEffect::Contagion` at home), less with the town's healing.
 pub const ILLNESS_RATE: f32 = 0.004;
-/// Share of their value a departing household's property fetches when they cannot wait for a buyer.
-pub const HURRIED_SALE: f32 = 0.5;
 
 fn healing(w: &World) -> f32 { 1.0 + 0.5 * w.codex.level(Capability::Healing) as f32 }
 
@@ -264,93 +262,45 @@ fn foster(w: &mut World, h: HouseholdId) -> bool {
     true
 }
 
-/// A household leaving for good disposes of what it owns: to kin staying behind, as a gift; else sold in haste to
-/// whichever of a few households with the coin would have it at half its worth (the coin goes in the purse they
-/// carry away; the buyer's `law::attempt(OwnProperty)` is asked); else left to the town.
-fn dispose(w: &mut World, h: HouseholdId, last: PersonId) {
-    if w.households[h.ix()].holdings.parcels.is_empty() && w.households[h.ix()].firms.is_empty() { return; }
-    let kin = heirs_of(w, last, h);
-    if !kin.is_empty() {
-        let owners: Vec<Owner> = kin.iter().map(|x| Owner::Household(*x)).collect();
-        pass_holdings(w, h, &owners);
-        return;
-    }
-    let parcels = w.households[h.ix()].holdings.parcels.clone();
-    for pc in parcels {
-        let worth = w.parcels[pc.ix()].land_value + w.parcels[pc.ix()].building.and_then(|b| w.buildings.get(b.ix())).map(|b| b.value).unwrap_or(0.0);
-        let price = (worth * HURRIED_SALE).max(0.0);
-        let mut sold = false;
-        for _ in 0..4 {
-            if w.households.is_empty() { break; }
-            let buyer = HouseholdId(w.rng.index(w.households.len()) as u32);
-            if buyer == h || w.households[buyer.ix()].members.is_empty() { continue; }
-            if w.households[buyer.ix()].money < price + decide::cushion(w, &w.households[buyer.ix()]) { continue; }
-            let Some(head) = w.head_of(buyer) else { continue };
-            let mut act = Act::new(Action::OwnProperty, w.home_of(head).unwrap_or(w.map.heart), worth - price);
-            act.parcel = Some(pc);
-            act.building = w.parcels[pc.ix()].building;
-            act.price = price;
-            act.units_owned = housing::units_owned(w, Owner::Household(buyer)) + w.parcels[pc.ix()].building.map(|b| w.buildings[b.ix()].units.len() as u32).unwrap_or(0);
-            if !law::attempt(w, head, &act).proceeds() { continue; }
-            if housing::convey(w, pc, Owner::Household(buyer), price) {
-                w.note(head, "money", format!("Bought from the departing {} household for {price:.0}.", w.households[h.ix()].name));
-                sold = true;
-                break;
-            }
-        }
-        if !sold {
-            let town = w.polity.town;
-            let to = if town.ix() < w.polity.jurisdictions.len() { Owner::State(town) } else { Owner::None };
-            housing::convey(w, pc, to, 0.0);
-        }
-    }
-    // Shares nobody here would take with them go to the town.
-    let town = w.polity.town;
-    if town.ix() < w.polity.jurisdictions.len() { pass_holdings(w, h, &[Owner::State(town)]); }
-}
-
-/// See `demography::depart`.
-pub(super) fn depart(w: &mut World, p: PersonId, why: &str) {
+/// See `demography::banish`.
+pub(super) fn banish(w: &mut World, p: PersonId, jur: JurId, why: &str) {
     if p.ix() >= w.persons.len() || !w.persons[p.ix()].present { return; }
     let day = w.day();
     let (name, adult, h) = { let q = &w.persons[p.ix()]; (q.full_name(), q.age_on(day) >= ADULT_AGE, q.household) };
-    let adults_before = w.adults_of(h).len().max(1) as f32;
     let left_behind: Vec<(PersonId, f32, String)> = those_who_care(w, p, 0.25);
-    let last = w.households[h.ix()].members.iter().all(|m| *m == p || !w.persons[m.ix()].present);
-    if last { dispose(w, h, p); }
-
-    super::gone(w, p, why);
-    w.demo.departures += 1;
-    w.demo.departures_today += 1;
-    for (q, regard, spoken) in left_behind {
-        life::add_want(w, q, Want::Company, -12.0 * regard);
-        w.note(q, "grief", format!("{spoken} has left town for good."));
-    }
-    let reason = if why.trim().is_empty() { String::new() } else { format!(" ({})", why.trim()) };
-    let from = if w.town_name.is_empty() { "town".to_string() } else { w.town_name.clone() };
-
-    if w.households[h.ix()].members.is_empty() {
-        // The last of the household to go: the purse leaves with them, coin going out of the town.
-        withdraw_all(w, h);
-        let carried = w.households[h.ix()].money.max(0.0);
-        let out = w.sink(Owner::Household(h), carried, Door::Gate);
-        w.demo.coin_out += out;
-        let stock: Vec<(usize, f32)> = w.households[h.ix()].stock.iter().enumerate().filter(|(_, q)| **q > 0.0).map(|(g, q)| (g, *q)).collect();
-        for (g, q) in stock { crate::economy::take_stock(w, h, GoodId(g as u16), q); }
-        close_up(w, h, "left town");
-        if !w.is_fork() {
-            w.chronicle_about("people", format!("{name} left {from} for good{reason}."), vec![p], None);
-        }
+    super::cut_ties(w, p, why);
+    let alone = w.households[h.ix()].members.iter().all(|m| *m == p || !w.persons[m.ix()].present);
+    if alone {
+        housing::vacate(w, h, "banished");
+        w.households[h.ix()].housing = Housing::Rough;
     } else {
-        // One person going alone takes a purse for the road: their share of what the house has put by, up to
-        // what a month's living costs.
-        if adult {
-            let road = DAYS_PER_YEAR as f32 * w.stats.cost_of_living.max(0.5);
-            let share = (w.households[h.ix()].money.max(0.0) / adults_before).min(road);
-            let out = w.sink(Owner::Household(h), share, Door::Gate);
-            w.demo.coin_out += out;
-        }
-        if !w.is_fork() { w.chronicle_about("people", format!("{name} left {from} for good{reason}."), vec![p], None); }
+        // Going alone, they take their share of what the house has put by, up to what a month's living costs.
+        let purse = w.households[h.ix()].money.max(0.0);
+        let share = if adult && purse > 0.0 { (purse / w.adults_of(h).len().max(1) as f32).min(DAYS_PER_YEAR as f32 * w.stats.cost_of_living.max(0.5)) / purse } else { 0.0 };
+        let surname = w.households[h.ix()].name.clone();
+        super::kin::split_off(w, &[p], &surname, share);
         after_loss(w, h);
     }
+    let per = &mut w.persons[p.ix()];
+    per.legal.banished = Some(jur);
+    per.jailed_until = None;
+    crate::law::set_status(w, p, "exiled", true);
+    // Set down at the edge: a gate outside the jurisdiction, or else the nearest of the town's gates.
+    let gates: Vec<PlaceId> = w.map.gates.iter().copied().filter(|g| g.ix() < w.places.len()).collect();
+    let from = w.persons[p.ix()].loc;
+    let edge = gates.iter().copied().filter(|g| !w.polity.within(w.jur_of_place(*g), jur)).chain(gates.iter().copied()).min_by_key(|g| (w.polity.within(w.jur_of_place(*g), jur), w.travel_slots(from, *g)));
+    if let Some(g) = edge {
+        let doing = if w.is_fork() { String::new() } else { "Banished".to_string() };
+        life::interrupt(w, p);
+        w.persons[p.ix()].travel = None;
+        w.set_loc(p, g);
+        life::go(w, p, g, Plan { activity: Activity::Idle, slots: 4, doing, arg: 0 });
+    }
+    for (q, regard, spoken) in left_behind {
+        life::add_want(w, q, Want::Company, -12.0 * regard);
+        w.note(q, "grief", format!("{spoken} has been banished."));
+    }
+    let reason = if why.trim().is_empty() { String::new() } else { format!(" {}", why.trim()) };
+    let from = if w.town_name.is_empty() { "town".to_string() } else { w.town_name.clone() };
+    if !w.is_fork() { w.chronicle_about("people", format!("{name} was banished from {from}{reason}."), vec![p], None); }
 }

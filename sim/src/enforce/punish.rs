@@ -174,7 +174,7 @@ pub(super) fn carry_out(w: &mut World, p: PersonId, sid: StatuteId, s: &Sanction
     law::emit(w, EventKind::Conviction, p);
 
     if s.execute && firm.is_none() { demography::die(w, p, "executed"); }
-    else if s.exile && firm.is_none() { demography::depart(w, p, &format!("banished for {reason}")); }
+    else if s.exile && firm.is_none() { demography::banish(w, p, jur, &format!("for {reason}")); }
     else if jail > 0.0 { super::jail(w, p, jail, jur); }
     paid
 }

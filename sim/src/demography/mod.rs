@@ -231,14 +231,16 @@ pub fn close_kin(w: &World, a: PersonId, b: PersonId) -> bool {
 /// (a rising's dead). REAL.
 pub fn die(w: &mut World, p: PersonId, cause: &str) { death::die(w, p, cause) }
 
-/// A person is sent out of town for good (exile; nobody leaves of their own accord). Handles the same loose ends; one adult going alone takes a
-/// purse for the road (their share of the household's, up to a month's living); the last of a household to go
-/// gives what it owns to kin left behind, or sells it in haste, or leaves it to the town, and carries the purse
-/// out through the gate (`World::sink(.., Door::Gate)`). REAL.
-pub fn depart(w: &mut World, p: PersonId, why: &str) { death::depart(w, p, why) }
+/// A person banished from `jur` by law. Nobody living leaves the world: they stay in it, cut loose from what held
+/// them in the jurisdiction - engagements, offices, party, the household's roof - and set down at its edge (a gate
+/// outside it, or the town's gate). They keep their purse: a lone adult takes their share of the household's, up
+/// to a month's living, into a household of their own; the last of a household keeps all of it. From then on they
+/// may not dwell or go anywhere within it but its gates (`LegalState::banished`, and the `exiled` status the law
+/// may test). REAL.
+pub fn banish(w: &mut World, p: PersonId, jur: JurId, why: &str) { death::banish(w, p, jur, why) }
 
-/// What death and departure share: off the map, out of work, out of office, out of the household's roll.
-fn gone(w: &mut World, p: PersonId, why: &str) {
+/// What death and banishment share: out of work, out of office, out of the party, out of jail.
+fn cut_ties(w: &mut World, p: PersonId, why: &str) {
     crate::economy::leave_all(w, p, why);
     // integration: an agency's head directs it from outside its staff; gone, they direct nothing (the economy's
     // morning finds whoever comes next). Walks firms once, on a death or a departure.
@@ -248,6 +250,11 @@ fn gone(w: &mut World, p: PersonId, why: &str) {
     for b in w.polity.bodies_of(actor) { w.polity.body_mut(b).seats.retain(|s| s.member != actor); }
     crate::gov::join_party(w, p, None);
     w.enforce.prisoners.retain(|x| *x != p);
+}
+
+/// A death: the ties cut, off the map and out of the household's roll.
+fn gone(w: &mut World, p: PersonId, why: &str) {
+    cut_ties(w, p, why);
     w.unplace(p);
     let h = w.persons[p.ix()].household;
     w.households[h.ix()].members.retain(|m| *m != p);
@@ -456,17 +463,20 @@ mod tests {
     }
 
     #[test]
-    fn the_last_to_leave_carries_the_purse_out() {
+    fn the_banished_stay_in_the_world_with_their_purse() {
         let (mut w, t) = tiny_world();
         let h = w.person(t.idle).household;
         let before = w.coin();
         let purse = w.household(h).money;
         let members = w.members(h);
-        for m in members { depart(&mut w, m, "banished"); }
-        assert_eq!(w.household(h).money, 0.0);
-        assert!((before - w.coin() - purse as f64).abs() < 1e-3);
-        assert!((w.flows.gate_out - purse as f64).abs() < 1e-3);
-        assert_eq!(w.household(h).housing, Housing::Rough);
+        let town = w.polity.town;
+        for m in &members { banish(&mut w, *m, town, "for vagrancy"); }
+        // Nobody leaves the world: they are still here, at the gate, with their purse; no coin went out.
+        assert!(members.iter().all(|m| w.person(*m).present && w.map.gates.contains(&w.person(*m).loc)));
+        assert_eq!(w.households.iter().filter(|x| members.iter().any(|m| x.members.contains(m))).map(|x| x.money).sum::<f32>(), purse);
+        assert!((before - w.coin()).abs() < 1e-3);
+        assert_eq!(w.flows.gate_out, 0.0);
+        assert!(members.iter().all(|m| w.household(w.person(*m).household).housing == Housing::Rough));
         assert!(check(&w).is_empty(), "{:?}", check(&w));
     }
 

@@ -51,7 +51,8 @@
 //!    the docket (`chain::sit`, hourly), the accused held meanwhile only where more than a fine could follow and no
 //!    right forbids it, and then for a week at most; days held count against the sentence.
 //!  * **Punishment** moves coin only through `law::treasury_collect` (fines) and `law::pay_income` (shares,
-//!    rewards); jail is `jail` here plus `life::hold`; exile and execution are `demography::depart` / `die`;
+//!    rewards); jail is `jail` here plus `life::hold`; exile and execution are `demography::banish` / `die`
+//!    (the banished stay in the world, at its edge);
 //!    confiscation of goods is `economy::take_stock` / `take_firm_stock`, of land `housing::convey`; a firm whose
 //!    sentence is exile loses its premises in that jurisdiction, one whose sentence is death is wound up
 //!    (`economy::close_firm`). `law::emit(Conviction)`. A `Right` with `Protection::Process` caps what a court
@@ -222,6 +223,9 @@ pub struct LegalState {
     /// Bribes they have offered, and times they were found out in office.
     pub bribes_offered: u32,
     pub exposed: u32,
+    /// The jurisdiction they have been banished from (`demography::banish`): they may neither dwell nor go
+    /// anywhere within it but its gates.
+    pub banished: Option<JurId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

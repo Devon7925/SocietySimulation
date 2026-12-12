@@ -237,6 +237,13 @@ pub(super) fn seek(w: &mut World, h: HouseholdId) -> bool {
     if h.ix() >= w.households.len() || w.members(h).is_empty() { return false; }
     w.households[h.ix()].home.looked_day = w.day();
     let mut opts = options(w, h);
+    // One banished from a jurisdiction may make no home within it (`demography::banish`).
+    let barred = |w: &World, u: UnitId| w.members(h).iter().filter_map(|m| w.persons[m.ix()].legal.banished).any(|j| w.polity.within(w.jur_of_place(w.unit_place(u)), j));
+    opts.retain(|(o, _)| match *o {
+        HomeOption::Lease { unit, .. } | HomeOption::Own { unit } | HomeOption::Room { unit, .. } | HomeOption::Buy { unit, .. } => !barred(w, unit),
+        HomeOption::Guest { host, .. } => w.home_unit_of(host).is_none_or(|u| !barred(w, u)),
+        _ => true,
+    });
     let stay = opts[0].1;
     let housed = matches!(w.households[h.ix()].housing, Housing::Unit { .. } | Housing::Guest { .. });
     let worth = shelter_worth(w, h);

@@ -498,6 +498,13 @@ pub fn go(w: &mut World, p: PersonId, to: PlaceId, plan: Plan) {
 fn set_out(w: &mut World, p: PersonId, to: PlaceId, plan: Plan) {
     if p.ix() >= w.persons.len() || to.ix() >= w.places.len() || !w.persons[p.ix()].present { return; }
     catch_up(w, p);
+    // The banished go nowhere within the jurisdiction they were banished from but its gates: they stay where they are.
+    if w.persons[p.ix()].legal.banished.is_some_and(|j| w.polity.within(w.jur_of_place(to), j)) && !w.map.gates.contains(&to) {
+        w.persons[p.ix()].mind.intent = Intent::None;
+        let doing = if w.is_fork() { String::new() } else { "Barred from the town".to_string() };
+        begin(w, p, Plan { activity: Activity::Idle, slots: 4, doing, arg: 0 });
+        return;
+    }
     let from = w.persons[p.ix()].loc;
     if from == to && w.persons[p.ix()].travel.is_none() { begin(w, p, plan); return; }
     let slot = w.slot;

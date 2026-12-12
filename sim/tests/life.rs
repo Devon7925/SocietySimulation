@@ -276,3 +276,23 @@ fn a_founded_town_of_ordinary_means_stays_mostly_fed() {
     let bad = testkit::check(&w);
     assert!(bad.is_empty(), "{bad:?}");
 }
+
+#[test]
+fn the_banished_stay_in_the_world_and_never_set_foot_in_the_town() {
+    let mut w = town(3, 400);
+    engine::run_days(&mut w, 1);
+    let day = w.day();
+    let p = w.persons.iter().find(|p| p.present && p.age_on(day) >= ADULT_AGE && !p.jobs.is_empty() && w.home_of(p.id).is_some()).map(|p| p.id).unwrap();
+    let jur = w.polity.town;
+    society::demography::banish(&mut w, p, jur, "for a test");
+    assert!(w.person(p).jobs.is_empty() && w.home_of(p).is_none());
+    for _ in 0..5 * SLOTS_PER_DAY {
+        engine::step(&mut w);
+        let q = w.person(p);
+        if !q.alive { break; }
+        assert!(q.present, "banished, not gone from the world");
+        if q.travel.is_none() { assert!(w.map.gates.contains(&q.loc), "inside the town at {}", w.place(q.loc).name); }
+        assert!(!matches!(w.household(q.household).housing, Housing::Unit { .. } | Housing::Guest { .. }), "housed in the town");
+    }
+    assert!(w.person(p).present || !w.person(p).alive);
+}
