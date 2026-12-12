@@ -1587,6 +1587,11 @@ fn health(args: &[String]) {
     for (seed, years, secs) in &results {
         println!("seed {seed} ({population} people, {days} days, {secs:.0} s)\n{}", health::header());
         for y in years { println!("{}", health::line(y)); }
+        // `--show capacity`: the food-making capacity table besides.
+        if args.windows(2).any(|x| x[0] == "--show" && x[1] == "capacity") {
+            println!("food-making capacity, seed {seed}\n{}", health::capacity_header());
+            for y in years { println!("{}", health::capacity_line(y)); }
+        }
         let fails = health::verdict(years, population);
         if fails.is_empty() { passed += 1; println!("PASS"); } else { println!("FAIL\n  {}", fails.join("\n  ")); }
     }

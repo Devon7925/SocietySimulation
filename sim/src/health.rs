@@ -28,6 +28,12 @@ const READ_SLOT: u32 = SLOTS_PER_DAY - 1;
 
 #[derive(Clone, Debug, Default)]
 pub struct Year {
+    /// Food-making capacity (`show capacity`): stations of lines whose principal output is food at the year's
+    /// start and end; stations gained by entry and by growth of firms already open; stations lost as firms shut
+    /// for want of paying their way, shut otherwise, and lost from firms that stay open (premises gone); then
+    /// station-days a day: working, with no hand, manned but idle out of season, for want of land, for want of
+    /// inputs, otherwise idle (a day of rest); and food batches made a day.
+    pub cap: [f32; 14],
     pub year: u32,
     pub fed: f32,
     pub hunger: u32,
@@ -162,6 +168,8 @@ pub fn run(seed: u64, population: u32, days: u32, mut each: impl FnMut(&Year)) -
     let mut net0 = 0.0f64;
     let (mut made_sum, mut held_sum) = (0.0f32, 0.0f32);
     let pts = food_points(&w);
+    let mut prev: Vec<f32> = Vec::new();
+    capacity_day(&w, &food, w.day(), &mut prev, &mut [0.0; 14]);
     for day in 0..days {
         if day % DAYS_PER_YEAR as u32 == 0 {
             let pop = w.present().len() as u32;
@@ -172,6 +180,8 @@ pub fn run(seed: u64, population: u32, days: u32, mut each: impl FnMut(&Year)) -
             (made_sum, held_sum) = (0.0, 0.0);
         }
         let start = w.slot;
+        let d0 = w.day();
+        if day % DAYS_PER_YEAR as u32 == 0 { y.cap[0] = prev.iter().sum(); }
         let mut fed = None;
         for _ in 0..SLOTS_PER_DAY {
             if w.slot % SLOTS_PER_DAY == READ_SLOT { fed = Some(fed_now(&w)); }
@@ -180,6 +190,7 @@ pub fn run(seed: u64, population: u32, days: u32, mut each: impl FnMut(&Year)) -
         fed_sum += fed.unwrap_or_else(|| fed_now(&w));
         n += 1;
         y.hunger += w.chronicle.iter().rev().take_while(|c| c.slot >= start).filter(|c| c.kind == "people" && c.text.ends_with("died of hunger.")).count() as u32;
+        capacity_day(&w, &food, d0, &mut prev, &mut y.cap);
         let (m, h) = food_at_firms(&w, &pts);
         made_sum += m;
         held_sum += h;
@@ -193,6 +204,8 @@ pub fn run(seed: u64, population: u32, days: u32, mut each: impl FnMut(&Year)) -
             y.fed = fed_sum / n.max(1) as f32;
             y.pbe = pbe_sum / pbe_n.max(1) as f32;
             y.firms = w.firms.iter().filter(|f| f.open).count() as u32;
+            y.cap[1] = prev.iter().sum();
+            for k in 7..14 { y.cap[k] /= n.max(1) as f32; }
             (y.entered, y.exited, y.grew, y.loans) = (w.econ.founded - y.entered, w.econ.closed - y.exited, w.econ.expanded - y.grew, w.loans.len() as u32 - y.loans);
             y.banks = w.econ.banks.len() as u32;
             y.wage = w.stats.median_wage;
@@ -233,6 +246,47 @@ pub fn verdict(years: &[Year], start: u32) -> Vec<String> {
         if slope > 0.05 * mean { fails.push(format!("food p/be rising over the last three years: {:.2} {:.2} {:.2} ({:+.1}% a year)", last[0].pbe, last[1].pbe, last[2].pbe, 100.0 * slope / mean.max(1e-6))); }
     }
     fails
+}
+
+/// One day's food-making capacity into `cap` (see `Year::cap`); `prev` holds each firm's food stations as last seen.
+fn capacity_day(w: &World, food: &[bool], today: i32, prev: &mut Vec<f32>, cap: &mut [f32; 14]) {
+    prev.resize(w.firms.len(), 0.0);
+    let doy = (today.max(0) as u32) % DAYS_PER_YEAR;
+    for f in &w.firms {
+        let lines: Vec<_> = if f.open { f.lines.iter().filter(|l| w.codex.recipe(l.recipe).outputs.first().is_some_and(|(g, _)| food.get(g.ix()).copied().unwrap_or(false))).collect() } else { Vec::new() };
+        let cur: f32 = lines.iter().map(|l| l.stations as f32).sum();
+        let p = prev[f.id.ix()];
+        if !f.open && p > 0.0 { cap[if f.ext.closed_why.contains("pay its way") { 4 } else { 5 }] += p; }
+        else if cur > p && p == 0.0 && today - f.founded_day < 28 { cap[2] += cur; }
+        else if cur > p { cap[3] += cur - p; }
+        else if cur < p { cap[6] += p - cur; }
+        prev[f.id.ix()] = cur;
+        for l in lines {
+            let r = w.codex.recipe(l.recipe);
+            let s = l.stations as f32;
+            let hands = f.staff.iter().filter(|q| w.persons[q.ix()].jobs.iter().any(|e| e.firm == f.id && e.skill == r.labour[0].0 && e.terms.works_on(today))).count() as f32;
+            let lb = f.ext.lines.iter().find(|b| b.recipe == l.recipe && b.site == l.site);
+            let made: f32 = lb.map(|b| b.batches.iter().zip(b.batch_day.iter()).filter(|(_, d)| **d == today).map(|(x, _)| *x).sum()).unwrap_or(0.0);
+            cap[13] += made;
+            let m = hands.min(s);
+            cap[8] += s - m;
+            if made > 0.0 { cap[7] += m; continue; }
+            let parcel = w.buildings[l.site.ix()].parcel;
+            let k = if crate::economy::book::season_on(w, r, doy) < 0.05 { 9 }
+                else if r.site.is_some_and(|(res, per)| per > 0.0 && w.parcels[parcel.ix()].deposit(res) < per) { 10 }
+                else if r.inputs.iter().any(|(g, q)| f.has(*g) < q * w.codex.thrift(r.id, *g)) { 11 } else { 12 };
+            cap[k] += m;
+        }
+    }
+}
+
+/// The capacity table (`show capacity`), a line a year.
+pub fn capacity_header() -> String {
+    format!("{:>4} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} | {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>7}", "year", "st0", "st1", "+entry", "+grow", "-loss", "-shut", "-lines", "work", "nohand", "season", "land", "inputs", "other", "batches")
+}
+pub fn capacity_line(y: &Year) -> String {
+    let c = &y.cap;
+    format!("{:>4} {:>6.0} {:>6.0} {:>6.0} {:>6.0} {:>6.0} {:>6.0} {:>6.0} | {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>7.1}", y.year, c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11], c[12], c[13])
 }
 
 /// The table, a line a year.

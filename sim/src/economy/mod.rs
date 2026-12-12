@@ -158,8 +158,9 @@ pub struct FirmExt {
     pub wages_owed: f32,
     /// Days running at a loss (falls by one for each day without).
     pub loss_days: u32,
-    /// The day it shut, if it has.
+    /// The day it shut, if it has, and why.
     pub closed_day: Option<i32>,
+    pub closed_why: String,
     /// What it knows of each good it sells, each craft it engages, each line's day.
     pub goods: Vec<book::GoodBook>,
     pub skills: Vec<book::SkillBook>,
@@ -521,6 +522,7 @@ pub fn close_firm(w: &mut World, firm: FirmId, why: &str) {
     f.wanted.clear();
     f.price.clear();
     f.ext.closed_day = Some(day);
+    f.ext.closed_why = why.to_string();
     w.econ.closed += 1;
     if !w.is_fork() { let n = w.firms[firm.ix()].name.clone(); w.chronicle("economy", format!("{} has shut: {}.", n, why)); }
     if let Some(m) = manager { crate::law::emit(w, crate::statute::EventKind::Closure, m); }
