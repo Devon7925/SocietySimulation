@@ -569,7 +569,9 @@ fn exile_execution_and_marks_are_carried_out_and_grieved() {
     assert!(!w.person(t.owner).alive);
     assert!(w.person(t.spouse).trust < before - 0.05);
     punish(&mut w, t.tenant, sid, &Sanction { exile: true, ..Default::default() }, 0.0, "vagrancy", None);
-    assert!(!w.person(t.tenant).present);
+    // Banished, not gone from the world: still here, at the gate, marked exiled.
+    let q = w.person(t.tenant);
+    assert!(q.present && q.legal.banished.is_some() && w.map.gates.contains(&q.loc) && q.has_status(w.status_ix("exiled").unwrap()));
     assert!(check(&w).is_empty(), "{:?}", check(&w));
 }
 
