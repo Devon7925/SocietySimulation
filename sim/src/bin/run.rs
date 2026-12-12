@@ -19,14 +19,16 @@
 //!
 //! (`trace-real` and `bench-real` do the same in a town founded by `worldgen`, every module real.)
 //!
-//! `cargo run --release --bin run -- calib [seed] [population] [days] [print-every]`
+//! `cargo run --release --bin run -- calib [seed] [population] [days] [print-every] [--show a,b,...]`
 //!
 //! A worldgen town, every module real, measured for provisioning and calibration: the share fed at 13:00 and at
 //! 22:00, food in the larders, prices against the codex's reference, wages against the founding's, wage spread,
 //! unemployment, people holding two or more engagements, comfort and wellbeing, deaths; at the end, wages by how
-//! many firms employ the craft (monopsony) and mark-ups by how many sell the good (market structure).
+//! many firms employ the craft (monopsony) and mark-ups by how many sell the good (market structure). `--show`
+//! adds diagnostics: recipes, ways, ways-daily, fed, gigs, eat, mats, food, vacancy, good=<name> (with firms),
+//! sites, pbe, goods; on `health`, capacity.
 //!
-//! `cargo run --release --bin run -- health [days] [population] [seed ...]`
+//! `cargo run --release --bin run -- health [days] [population] [seed ...] [--show capacity]`
 //!
 //! The economy's acceptance test (`society::health`): each seed (1, 4 and 7 by default; 280 days, 600 people)
 //! founded and lived on its own thread, a line a year - fed by evening, hunger deaths, population, the food
@@ -63,8 +65,14 @@ use society::types::*;
 use society::{engine, life, testkit, worldgen};
 use std::time::Instant;
 
+/// The diagnostics asked for: `--show a,b` (repeatable) on `calib` and `health`; `good=<name>` names one good.
+static SHOW: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+fn show(k: &str) -> bool { SHOW.get().is_some_and(|v| v.iter().any(|x| x == k)) }
+fn show_val(k: &str) -> Option<String> { SHOW.get()?.iter().find_map(|x| x.strip_prefix(k)?.strip_prefix('=').map(String::from)) }
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let _ = SHOW.set(args.windows(2).filter(|x| x[0] == "--show").flat_map(|x| x[1].split(',').map(String::from)).collect());
     match args.first().map(|s| s.as_str()) {
         Some("trace") => return trace(&args[1..], false),
         Some("bench") => return bench(&args[1..], false),
@@ -493,7 +501,7 @@ fn fed_share(w: &World) -> (f32, f32) {
     (fed / n.max(1.0), sum / n.max(1.0))
 }
 
-/// CALIB_FED: the share fed at 22:00 split by what may explain it - whether the household holds the kit of a way
+/// `--show fed`: the share fed at 22:00 split by what may explain it - whether the household holds the kit of a way
 /// of cooking, whether anyone in it works, whether today is a rest day - with each group's size and larder days.
 fn fed_split(w: &World) {
     let kits: Vec<GoodId> = w.codex.practices.iter().filter(|p| p.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 10.0)).flat_map(|p| p.kit.iter().copied()).collect();
@@ -596,9 +604,9 @@ fn calib(args: &[String]) {
     let budget = society::budget::reckon(&w);
     let breakeven: Vec<f32> = w.codex.goods.iter().map(|g| budget.prices.iter().find(|b| b.name == g.name).map(|b| b.mean).unwrap_or(g.base_price)).collect();
     let houses0 = w.buildings.iter().filter(|b| b.standing).count();
-    // CALIB_RECIPES: the town's food chain as the codex has it - each known recipe making a food good, its inputs,
+    // `--show recipes`: the town's food chain as the codex has it - each known recipe making a food good, its inputs,
     // labour, seasons and the firms working it.
-    if std::env::var("CALIB_RECIPES").is_ok() {
+    if show("recipes") {
         let food = food_goods(&w);
         let c = &w.codex;
         for r in c.recipes.iter().filter(|r| c.recipe_known(r.id) && r.outputs.iter().any(|(g, _)| food[g.ix()] || c.recipes.iter().any(|x| x.outputs.first().is_some_and(|(o, _)| food[o.ix()]) && x.inputs.iter().any(|(i, _)| i == g)))) {
@@ -626,8 +634,8 @@ fn calib(args: &[String]) {
     let (mut by_season, mut by_rest): (Vec<(f32, f32)>, [(f32, f32); 2]) = (Vec::new(), [(0.0, 0.0); 2]);
     let mut cpu = 0.0f64;
     let mut pdays = 0.0f64;
-    // CALIB_WAYS: sustenance eaten by way of eating, on work days and on rest days (after the first week).
-    let ways = std::env::var("CALIB_WAYS").is_ok();
+    // `--show ways`: sustenance eaten by way of eating, on work days and on rest days (after the first week).
+    let ways = show("ways") || show("ways-daily");
     let mut ways_acc: [Vec<f32>; 2] = [vec![0.0; w.codex.practices.len()], vec![0.0; w.codex.practices.len()]];
     let mut ways_n = [0.0f32; 2];
     for day in 1..=days {
@@ -639,9 +647,9 @@ fn calib(args: &[String]) {
             let sod = w.slot % SLOTS_PER_DAY;
             let t0 = Instant::now();
             if sod == 52 { let (f, s) = fed_share(&w); fed13 = f; sus = s; }
-            if sod == 88 { fed22 = fed_share(&w).0; if std::env::var("CALIB_FED").is_ok() { fed_split(&w); } }
-            // CALIB_GIGS: at noon, the day's gigs posted by firms whose line makes food, and how many are taken.
-            if sod == 48 && std::env::var("CALIB_GIGS").is_ok() {
+            if sod == 88 { fed22 = fed_share(&w).0; if show("fed") { fed_split(&w); } }
+            // `--show gigs`: at noon, the day's gigs posted by firms whose line makes food, and how many are taken.
+            if sod == 48 && show("gigs") {
                 let (mut posted, mut taken) = (0, 0);
                 for g in w.gigs.iter().filter(|g| g.day == w.day()) {
                     let Owner::Firm(f) = g.poster else { continue };
@@ -682,7 +690,7 @@ fn calib(args: &[String]) {
         let eaten = w.life.eaten / (n0 as f32 * w.codex.want_fall[Want::Sustenance as usize]).max(1.0);
         if day > 7 { eat_acc += eaten; }
         { let si = w.codex.season_on((day - 1) % DAYS_PER_YEAR).ix(); if eat_season.len() <= si { eat_season.resize(si + 1, (0.0, 0.0)); } eat_season[si].0 += eaten; eat_season[si].1 += 1.0; }
-        if ways && std::env::var("CALIB_WAYS").is_ok_and(|v| v == "daily") {
+        if ways && show("ways-daily") {
             let mut v: Vec<(f32, usize)> = w.life.eaten_by.iter().enumerate().filter(|(_, x)| **x > 0.0).map(|(i, x)| (x / n0 as f32, i)).collect();
             v.sort_by(|a, b| b.0.total_cmp(&a.0));
             println!("  ways day {day}: {}", v.iter().take(7).map(|(x, i)| format!("{} {:.1}", w.codex.practices[*i].name, x)).collect::<Vec<_>>().join(", "));
@@ -692,17 +700,17 @@ fn calib(args: &[String]) {
             for (i, x) in w.life.eaten_by.iter().enumerate() { ways_acc[rest][i] += x / n0 as f32; }
             ways_n[rest] += 1.0;
         }
-        if std::env::var("CALIB_EAT").is_ok() { println!("EAT {day} {eaten:.3} {fed22:.3} {}", w.codex.culture.rest_days.contains(&(((day - 1) % DAYS_PER_WEEK) as u8)) as u8); }
+        if show("eat") { println!("EAT {day} {eaten:.3} {fed22:.3} {}", w.codex.culture.rest_days.contains(&(((day - 1) % DAYS_PER_WEEK) as u8)) as u8); }
         // fed22 of the day just lived, by its season and by whether it was a day of rest.
         { let d = (w.day() - 1) as u32; let si = w.codex.season_on(d % DAYS_PER_YEAR).ix(); let rest = w.codex.culture.rest_days.contains(&((d % DAYS_PER_WEEK) as u8)) as usize;
           if by_season.len() <= si { by_season.resize(si + 1, (0.0, 0.0)); } by_season[si].0 += fed22; by_season[si].1 += 1.0; by_rest[rest].0 += fed22; by_rest[rest].1 += 1.0; }
-        if std::env::var("CALIB_MATS").is_ok() && society::economy::traders_in(&w) {
+        if show("mats") && society::economy::traders_in(&w) {
             let want: f32 = w.housing.sites.iter().map(|s| s.materials_left.iter().map(|(_, q)| q).sum::<f32>()).sum();
             println!("  traders in day {day}: hold left {:.0} of {:.0}, imported today {:.1}; sites want {:.1}", w.econ.hold_in, w.codex.outside.capacity * w.stats.population as f32 / 100.0, w.econ.imported_today, want);
         }
-        // CALIB_FOOD: a daily line on food in sustenance points against the drain - made (principal outputs of
+        // `--show food`: a daily line on food in sustenance points against the drain - made (principal outputs of
         // firms' lines), sold, held by makers, in larders - and on print days the same by good.
-        if std::env::var("CALIB_FOOD").is_ok() {
+        if show("food") {
             let ng = w.codex.goods.len();
             let mut pts = vec![0.0f32; ng];
             for pr in w.codex.practices.iter().filter(|p| w.codex.practice_known(p.id)) {
@@ -735,8 +743,8 @@ fn calib(args: &[String]) {
                 } }
             }
         }
-        // CALIB_VACANCY: on print days, each place standing unfilled and what keeps each idle adult from it.
-        if std::env::var("CALIB_VACANCY").is_ok() && day % every == 0 {
+        // `--show vacancy`: on print days, each place standing unfilled and what keeps each idle adult from it.
+        if show("vacancy") && day % every == 0 {
             use society::economy::labour as lab;
             let idle: Vec<PersonId> = w.persons.iter().filter(|x| x.present && w.is_adult(x.id) && x.jobs.is_empty() && x.jailed_until.is_none()).map(|x| x.id).collect();
             let none = idle.iter().filter(|q| lab::best_opening(&w, **q).is_none()).count();
@@ -760,9 +768,9 @@ fn calib(args: &[String]) {
                 }
             }
         }
-        // CALIB_GOOD=<name>: a daily line on one good - made, sold, price, stock with its makers, with firms that
+        // `--show good=<name>`: a daily line on one good - made, sold, price, stock with its makers, with firms that
         // use it, and in larders.
-        if let Some(g) = std::env::var("CALIB_GOOD").ok().and_then(|n| w.codex.goods.iter().position(|x| x.name == n)) {
+        if let Some(g) = show_val("good").and_then(|n| w.codex.goods.iter().position(|x| x.name == n)) {
             let gid = GoodId(g as u16);
             let (mut made, mut at_makers, mut at_users, mut users_cash) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
             for fm in w.firms.iter().filter(|f| f.open) {
@@ -772,7 +780,7 @@ fn calib(args: &[String]) {
                 if uses { at_users += fm.has(gid); users_cash += fm.cash; }
             }
             let larders: f32 = w.households.iter().map(|h| h.has(gid)).sum();
-            if std::env::var("CALIB_FIRMS").is_ok() {
+            if show("firms") {
                 let mut line = String::new();
                 for fm in w.firms.iter().filter(|f| f.open && f.lines.iter().any(|l| w.codex.recipe(l.recipe).outputs.first().is_some_and(|(x, _)| *x == gid))).take(6) {
                     let b = fm.ext.good_ref(gid).cloned().unwrap_or_default();
@@ -825,14 +833,14 @@ fn calib(args: &[String]) {
             if v.len() >= 3 && m > 0.0 { let var = v.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / v.len() as f32; cv += v.len() as f32 * var.sqrt() / m; cvn += v.len() as f32; }
         }
         let multi = w.persons.iter().filter(|p| p.present && p.jobs.len() >= 2).count();
-        // CALIB_SITES: each building going up - whose, what, since when, builder-hours and materials still wanted.
-        if std::env::var("CALIB_SITES").is_ok() {
+        // `--show sites`: each building going up - whose, what, since when, builder-hours and materials still wanted.
+        if show("sites") {
             for st in &w.housing.sites {
                 let who = match st.owner { Owner::Firm(f) => format!("firm {}", w.firms[f.ix()].name), Owner::Household(_) => "household".into(), _ => "other".into() };
                 println!("  site day {day}: {} for {who} since {} hours {:.0}/{:.0} materials {:?} premium {:.2}", w.codex.building(st.kind).name, st.started, st.hours_left, st.hours_total, st.materials_left.iter().map(|(g, q)| format!("{} {:.1} (town {:.1}, sellers {}, import {:?}, makers {})", w.codex.good(*g).name, q, w.stats.sold.get(g.ix()).copied().unwrap_or(0.0), w.econ.sellers.get(g.ix()).map(|v| v.len()).unwrap_or(0), society::economy::trade::import_ask(&w, *g), w.firms.iter().filter(|f| f.open && f.lines.iter().any(|l| w.codex.recipe(l.recipe).outputs.iter().any(|o| o.0 == *g))).count())).collect::<Vec<_>>(), st.premium);
             }
         }
-        if std::env::var("CALIB_PBE").is_ok() { println!("  p/be day {day} {:.2}: {}", price_over_breakeven(&w, &breakeven), breakeven_goods(&w, &breakeven)); }
+        if show("pbe") { println!("  p/be day {day} {:.2}: {}", price_over_breakeven(&w, &breakeven), breakeven_goods(&w, &breakeven)); }
         println!("{:>4} {:>5} {:>6.3} {:>6.3} {:>5.1} {:>6.2} {:>5.2} {:>5.2} {:>6.2} {:>6.2} {:>6.2} {:>5.2} {:>5.3} {:>4} {:>6.1} {:>6.3} {:>6.1} {:>5} {:>6.1}",
             day, s.population, fed13, fed22, sus, larder, ldays, bare, if pr > 0.0 { pv / pr } else { 0.0 }, pmed, if wn > 0.0 { wr / wn } else { 0.0 }, if cvn > 0.0 { cv / cvn } else { 0.0 },
             s.unemployment, multi, s.want_mean[Want::Comfort as usize], s.mean_wellbeing, s.want_mean[Want::Health as usize], deaths, cpu * 1e6 / pdays.max(1.0));
@@ -883,8 +891,8 @@ fn calib(args: &[String]) {
     }
     println!("market structure: mark-up over cost, price / reference (value-weighted), by sellers of the good:");
     for (g, name) in ["1 seller", "2-3", "4-9", "10+"].iter().enumerate() { let (m, p, v, c) = groups[g]; if v > 0.0 { println!("  {:>10}: mark-up {:+.3}, price {:.2} ({c} goods)", name, m / v, p / v); } }
-    // CALIB_GOODS=1: each good sold, with its sellers, what sold, price and cost against reference, mark-up.
-    if std::env::var("CALIB_GOODS").is_ok() {
+    // `--show goods`: each good sold, with its sellers, what sold, price and cost against reference, mark-up.
+    if show("goods") {
         for g in 0..w.codex.goods.len() {
             let (n, q) = (w.stats.sellers.get(g).copied().unwrap_or(0), w.stats.sold.get(g).copied().unwrap_or(0.0));
             if n == 0 || q <= 0.0 { continue; }
@@ -894,9 +902,9 @@ fn calib(args: &[String]) {
             println!("  {:<14} {:?} sellers {:>2} sold {:>7.1} price/ref {:>5.2} cost/ref {:>5.2} mark-up {:+.2} perish {:.2}", w.codex.goods[g].name, w.codex.goods[g].class, n, q, w.stats.price[g] / base, if cq > 0.0 { cs / cq / base } else { 0.0 }, w.stats.markup.get(g).copied().unwrap_or(0.0), w.codex.goods[g].perish);
         }
     }
-    // CALIB_MATS=1: what sites still want, and for each such good who makes it (recipe known? its building known?
+    // `--show mats`: what sites still want, and for each such good who makes it (recipe known? its building known?
     // a maker open?) and whether the traders carry it.
-    if std::env::var("CALIB_MATS").is_ok() {
+    if show("mats") {
         let mut wanted: Vec<(GoodId, f32)> = Vec::new();
         for s in &w.housing.sites { for (g, q) in &s.materials_left { match wanted.iter_mut().find(|x| x.0 == *g) { Some(x) => x.1 += q, None => wanted.push((*g, *q)) } } }
         for (g, q) in wanted {
@@ -1588,7 +1596,7 @@ fn health(args: &[String]) {
         println!("seed {seed} ({population} people, {days} days, {secs:.0} s)\n{}", health::header());
         for y in years { println!("{}", health::line(y)); }
         // `--show capacity`: the food-making capacity table besides.
-        if args.windows(2).any(|x| x[0] == "--show" && x[1] == "capacity") {
+        if show("capacity") {
             println!("food-making capacity, seed {seed}\n{}", health::capacity_header());
             for y in years { println!("{}", health::capacity_line(y)); }
         }
