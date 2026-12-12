@@ -187,11 +187,14 @@ fn income_dues(w: &World, ix: &Index, p: PersonId, amount: f32, kind: IncomeKind
 }
 
 /// See `law::pay_income`.
+#[track_caller]
 pub fn pay_income(w: &mut World, payer: Owner, p: PersonId, gross: f32, kind: IncomeKind) -> f32 {
     if !positive(gross) || p.ix() >= w.persons.len() { return 0.0; }
     let h = w.persons[p.ix()].household;
     if h.ix() >= w.households.len() { return 0.0; }
+    let tag = std::mem::replace(&mut w.ledger.tag, match kind { IncomeKind::Wage => "pay: wage", IncomeKind::Profit => "pay: profit", IncomeKind::Rent => "pay: rent", IncomeKind::Interest => "pay: interest", IncomeKind::Transfer => "pay: transfer", IncomeKind::Other => "pay: other" });
     let paid = w.transfer(payer, Owner::Household(h), gross);
+    w.ledger.tag = tag;
     if paid <= 0.0 { return 0.0; }
     if let Owner::State(j) = payer { if let Some(x) = w.polity.jurisdictions.get_mut(j.ix()) { x.spending_today += paid; } }
     {

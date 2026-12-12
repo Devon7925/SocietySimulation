@@ -470,6 +470,7 @@ pub fn strike(w: &mut World, sid: StatuteId, clause: Option<usize>, by: &str) { 
 /// Spend from a treasury to someone: as much of `amount` as is there. Books the spending and, if a statute is
 /// named, its `paid_out`. Returns what was paid. A caller who owed more should record the rest with
 /// `treasury_shortfall`. REAL.
+#[track_caller]
 pub fn treasury_pay(w: &mut World, jur: JurId, to: Owner, amount: f32, statute: Option<StatuteId>) -> f32 {
     if jur.ix() >= w.polity.jurisdictions.len() { return 0.0; }
     let paid = w.transfer(Owner::State(jur), to, amount);
@@ -481,6 +482,7 @@ pub fn treasury_pay(w: &mut World, jur: JurId, to: Owner, amount: f32, statute: 
 
 /// Take into a treasury from someone: as much of `amount` as they have. Books the revenue and, if a statute is
 /// named, its `revenue`. Returns what was collected. REAL.
+#[track_caller]
 pub fn treasury_collect(w: &mut World, jur: JurId, from: Owner, amount: f32, statute: Option<StatuteId>) -> f32 {
     if jur.ix() >= w.polity.jurisdictions.len() { return 0.0; }
     let got = w.transfer(from, Owner::State(jur), amount);
@@ -508,6 +510,7 @@ pub fn treasury_shortfall(w: &mut World, jur: JurId, amount: f32) {
 /// less is paid: compare the return with what you expected and deal with the shortfall yourself.
 ///
 /// REAL.
+#[track_caller]
 pub fn pay_income(w: &mut World, payer: Owner, p: PersonId, gross: f32, kind: IncomeKind) -> f32 { fiscal::pay_income(w, payer, p, gross, kind) }
 
 /// The tax that would be withheld from a payment of this kind and size to this person, as they stand: what someone

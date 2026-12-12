@@ -510,6 +510,36 @@ fn fed_share(w: &World) -> (f32, f32) {
     (fed / n.max(1.0), sum / n.max(1.0))
 }
 
+/// `--show money` on `health`: coin a day by year into (+) and out of (-) households by channel, then the treasury's
+/// and the town's own doors (minted, and gone out through `World::sink`), from `World::ledger`. A channel is what
+/// was paid (`pay:` income, `buy:` a household's purchases) or the source file that moved the coin.
+fn money_table(years: &[society::health::Year]) {
+    let who = |c: u8| ["household <4d", "firm", "agency", "treasury", "outside", "nobody", "household 4d+"][c.min(6) as usize];
+    let chan = |k: &str| if k.starts_with("pay:") || k.starts_with("buy:") { k.to_string() } else {
+        let f = k.split(':').next().unwrap_or(k);
+        let f = f.trim_end_matches(".rs");
+        if f == "life/errands" { if k.ends_with(":721") || k.ends_with(":722") { "kin gifts".into() } else { format!("{k}") } } else { f.to_string() }
+    };
+    for (title, side) in [("households under four days of living", 0u8), ("households with four days or more", 6u8), ("treasury", 3u8), ("outside the town", 4u8)] {
+        let mut rows: std::collections::BTreeMap<String, Vec<f64>> = std::collections::BTreeMap::new();
+        for (i, y) in years.iter().enumerate() {
+            for ((k, a, b), v) in &y.money {
+                if a == b && *a == side { continue; }
+                let (sign, other) = if *b == side { (1.0, *a) } else if *a == side { (-1.0, *b) } else { continue };
+                let label = format!("{} {} {}", chan(k), if sign > 0.0 { "from" } else { "to" }, who(other));
+                let r = rows.entry(label).or_insert_with(|| vec![0.0; years.len()]);
+                r[i] += sign * v / DAYS_PER_YEAR as f64;
+            }
+        }
+        println!("money a day by year, {title} (+ in, - out)");
+        let mut keys: Vec<(&String, &Vec<f64>)> = rows.iter().collect();
+        keys.sort_by(|a, b| b.1.iter().map(|x| x.abs()).sum::<f64>().total_cmp(&a.1.iter().map(|x| x.abs()).sum::<f64>()));
+        for (k, v) in keys.iter().take(24) { println!("  {:44} {}", k, v.iter().map(|x| format!("{x:>7.0}")).collect::<Vec<_>>().join(" ")); }
+        let net: Vec<f64> = (0..years.len()).map(|i| rows.values().map(|r| r[i]).sum()).collect();
+        println!("  {:44} {}", "net", net.iter().map(|x| format!("{x:>7.0}")).collect::<Vec<_>>().join(" "));
+    }
+}
+
 /// `--show fed`: the share fed at 22:00 split by what may explain it - whether the household holds the kit of a way
 /// of cooking, whether anyone in it works, whether today is a rest day - with each group's size and larder days.
 fn fed_split(w: &World) {
@@ -1608,7 +1638,9 @@ fn health(args: &[String]) {
         results.extend(std::thread::scope(|sc| {
             let hs: Vec<_> = chunk.iter().map(|&(seed, luck)| sc.spawn(move || {
                 let t = Instant::now();
-                let years = health::run_town(health::found(seed, population, reference), luck, days, |y| eprintln!("seed {seed} luck {luck:?} {}", health::line(y)));
+                let mut w = health::found(seed, population, reference);
+                w.ledger.on = show("money");
+                let years = health::run_town(w, luck, days, |y| eprintln!("seed {seed} luck {luck:?} {}", health::line(y)));
                 (seed, years, t.elapsed().as_secs_f64())
             })).collect();
             hs.into_iter().map(|h| h.join().expect("a town")).collect::<Vec<_>>()
@@ -1634,6 +1666,7 @@ fn health(args: &[String]) {
             println!("food-making capacity, seed {seed}\n{}", health::capacity_header());
             for y in years { println!("{}", health::capacity_line(y)); }
         }
+        if show("money") { money_table(years); }
         let fails = health::verdict(years, population);
         if fails.is_empty() { passed += 1; println!("PASS"); } else { println!("FAIL\n  {}", fails.join("\n  ")); }
     }
