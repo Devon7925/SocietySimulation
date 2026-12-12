@@ -735,6 +735,31 @@ fn calib(args: &[String]) {
                 } }
             }
         }
+        // CALIB_VACANCY: on print days, each place standing unfilled and what keeps each idle adult from it.
+        if std::env::var("CALIB_VACANCY").is_ok() && day % every == 0 {
+            use society::economy::labour as lab;
+            let idle: Vec<PersonId> = w.persons.iter().filter(|x| x.present && w.is_adult(x.id) && x.jobs.is_empty() && x.jailed_until.is_none()).map(|x| x.id).collect();
+            let none = idle.iter().filter(|q| lab::best_opening(&w, **q).is_none()).count();
+            let mut res: Vec<f32> = idle.iter().map(|q| lab::reservation_wage(&w, *q)).collect();
+            res.sort_by(|a, b| a.total_cmp(b));
+            let fedv: f32 = idle.iter().map(|q| society::life::want_now(&w, *q, Want::Sustenance)).sum::<f32>() / idle.len().max(1) as f32;
+            println!("  vacancies day {day}: idle adults {} (with no opening they would take {none}); reservation wage quartiles {:.2} {:.2} {:.2}; sustenance {:.0}; hiring firms {}", idle.len(), res.get(res.len() / 4).copied().unwrap_or(0.0), res.get(res.len() / 2).copied().unwrap_or(0.0), res.get(3 * res.len() / 4).copied().unwrap_or(0.0), fedv, w.econ.hiring.len());
+            for fm in w.firms.iter().filter(|f| f.open && f.wanted.iter().any(|(_, n)| *n > 0)).take(25) {
+                for (sk, n) in fm.wanted.iter().filter(|(_, n)| *n > 0) {
+                    let Some(o) = lab::opening_at(&w, fm.id, *sk) else { continue };
+                    let sb = fm.ext.skills.iter().find(|b| b.skill == *sk).cloned().unwrap_or_default();
+                    let (mut noq, mut low, mut other, mut would) = (0, 0, 0, 0);
+                    for q in &idle {
+                        if !lab::qualifies(&w, fm.id, *q, *sk) { noq += 1; continue; }
+                        if o.wage < lab::reservation_wage(&w, *q) { low += 1; continue; }
+                        match lab::best_opening(&w, *q) { Some(b) if b.firm == fm.id && b.skill == *sk => would += 1, _ => other += 1 }
+                    }
+                    let holders = w.persons.iter().filter(|x| x.present && w.skill_of(x.id, *sk) >= 0.25).count();
+                    let idle_holders = idle.iter().filter(|q| w.skill_of(**q, *sk) >= 0.25).count();
+                    println!("    {:28} craft {} wants {n} wage {:.2} mrp {:.0}/{:.0} unfilled {} learners {} | idle: unqualified {noq} wage under reserve {low} prefer-other/unheard {other} would-take {would} | holders {holders} (idle {idle_holders})", fm.name, sk.0, o.wage, sb.mrp, sb.cost, sb.unfilled, sb.learners);
+                }
+            }
+        }
         // CALIB_GOOD=<name>: a daily line on one good - made, sold, price, stock with its makers, with firms that
         // use it, and in larders.
         if let Some(g) = std::env::var("CALIB_GOOD").ok().and_then(|n| w.codex.goods.iter().position(|x| x.name == n)) {

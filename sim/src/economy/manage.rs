@@ -562,7 +562,11 @@ fn hire(w: &mut World, firm: FirmId) {
         let open = open || wanted.iter().any(|(k, _)| *k == s);
         if open {
             if sb.applied_yesterday == 0 { sb.unfilled = sb.unfilled.saturating_add(1); }
-            if sb.unfilled >= 2 && (agency || sb.base * h * 1.03 < next.max(0.0)) { sb.base *= 1.03; }
+            // A place standing empty: the offer is raised toward what the hand is worth to it (the wage at which
+            // the hand would just pay), the further the longer it has stood empty. (An agency, whose hands are
+            // not reckoned by what they make, a step a day.)
+            let worth = next.max(if eve { next_tomorrow } else { 0.0 }) / (h * (1.0 + tax)).max(1e-3);
+            if sb.unfilled >= 1 && worth > sb.base { sb.base += 0.02 * sb.unfilled.min(10) as f32 * (worth - sb.base); } else if sb.unfilled >= 2 && agency { sb.base *= 1.03; }
             if sb.applied_yesterday >= 2 { sb.base *= 0.99; }
         } else {
             sb.unfilled = 0;
