@@ -14,6 +14,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod gen;
+pub mod reference;
 
 macro_rules! cid {
     ($name:ident) => {

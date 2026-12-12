@@ -155,11 +155,22 @@ pub fn breakeven(w: &World) -> Vec<f32> {
 
 /// Found a town of `population` on `seed` and live it `days` days, a row a year (a last part-year included).
 /// `each` is called with each finished year as it comes (for printing as it goes).
-pub fn run(seed: u64, population: u32, days: u32, mut each: impl FnMut(&Year)) -> Vec<Year> {
-    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
-    // (`HEALTH_LUCK=k` turns the town's dice to another stream after the founding: the same town with other luck,
-    // for telling a change's effect from noise.)
-    if let Some(k) = std::env::var("HEALTH_LUCK").ok().and_then(|s| s.parse::<u64>().ok()) { w.luck ^= k.wrapping_mul(0x9E37_79B9_7F4A_7C15); }
+pub fn run(seed: u64, population: u32, days: u32, each: impl FnMut(&Year)) -> Vec<Year> {
+    let luck = std::env::var("HEALTH_LUCK").ok().and_then(|s| s.parse::<u64>().ok());
+    run_town(found(seed, population, false), luck, days, each)
+}
+
+/// A town to judge: generated on the seed, or (`reference`) the reference codex's town founded on the seed's land
+/// and people (`codex::reference`), through the same founding either way.
+pub fn found(seed: u64, population: u32, reference: bool) -> World {
+    let settings = Settings { population, ..Settings::default() };
+    if reference { worldgen::found(crate::codex::reference::reference(), seed, &settings) } else { worldgen::generate(seed, &settings) }
+}
+
+/// Live a founded town `days` days, a line a year. `luck` turns the town's dice to another stream after the
+/// founding: the same town with other luck, for telling a change's effect from noise.
+pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut(&Year)) -> Vec<Year> {
+    if let Some(k) = luck { w.luck ^= k.wrapping_mul(0x9E37_79B9_7F4A_7C15); }
     let food = food_goods(&w);
     let be = breakeven(&w);
     let mut out: Vec<Year> = Vec::new();

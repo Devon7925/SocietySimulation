@@ -976,21 +976,22 @@ pub fn staff(w: &mut World, f: &mut Founding, agencies: &[(FirmId, u32, bool)]) 
         if !any { break; }
         round += 1;
     }
-    // The town's jobbing builders: of those still free, as many as keeping up what stands in private hands takes,
-    // in each builder's craft. They hold no post: they live by the day's work the owners post (`housing::works`).
+    // The town's jobbing builders: of those still free, as many as keeping up what stands takes, the town's own
+    // included, with half as many again for what is put up new, in each builder's craft. They hold no post: they
+    // live by the day's work the owners post (`housing::works`).
     let (_, slots) = economy::book::work_slots(w);
     let work_days = (7 - w.codex.culture.rest_days.iter().filter(|d| **d < 7).count()).max(1) as f32;
     let day_hours = (slots as f32 / SLOTS_PER_HOUR as f32 * work_days / 7.0).max(1.0);
     let mut upkeep: Vec<(SkillId, f32)> = Vec::new();
     for b in 0..w.buildings.len() {
         let bd = &w.buildings[b];
-        if !bd.standing || matches!(bd.owner, Owner::State(_) | Owner::None) { continue; }
+        if !bd.standing { continue; }
         let up = housing::upkeep_cost(w, BuildingId(b as u32));
         if up.skill == common || up.hours <= 0.0 { continue; }
         match upkeep.iter_mut().find(|(s, _)| *s == up.skill) { Some(x) => x.1 += up.hours, None => upkeep.push((up.skill, up.hours)) }
     }
     for (skill, hours) in upkeep {
-        let hands = (hours / day_hours).round() as usize;
+        let hands = (1.5 * hours / day_hours).round() as usize;
         let have = w.persons.iter().filter(|p| p.present && p.age_on(day) >= ADULT_AGE && p.mastery(skill) >= 0.25).count();
         for _ in have..hands {
             let Some(q) = pool.pop() else { break };
