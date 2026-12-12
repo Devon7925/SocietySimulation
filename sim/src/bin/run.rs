@@ -524,8 +524,20 @@ fn fed_split(w: &World) {
         if life::want_now(w, p.id, Want::Sustenance) >= HUNGRY { g[i].1 += 1.0; }
         g[i].2 += life::larder_days(w, h.id, true);
     }
+    // And by the household's coin, in days of its living: under one, one to four, four and more.
+    let mut m = [(0.0f32, 0.0f32, 0.0f32); 3];
+    let col = w.stats.cost_of_living.max(0.01);
+    for p in w.persons.iter().filter(|p| p.present) {
+        let h = &w.households[p.household.ix()];
+        let d = h.money / (col * h.members.len().max(1) as f32);
+        let i = if d < 1.0 { 0 } else if d < 4.0 { 1 } else { 2 };
+        m[i].0 += 1.0;
+        if life::want_now(w, p.id, Want::Sustenance) >= HUNGRY { m[i].1 += 1.0; }
+        m[i].2 += life::larder_days(w, h.id, true);
+    }
     let f = |x: (f32, f32, f32)| format!("{:.2} of {:.0} (larder {:.1}d)", x.1 / x.0.max(1.0), x.0, x.2 / x.0.max(1.0));
     println!("  fed22 day {} {}: kit+work {} | kit idle {} | no kit+work {} | no kit idle {}", w.day(), if w.is_rest_day() { "REST" } else { "work" }, f(g[3]), f(g[2]), f(g[1]), f(g[0]));
+    println!("  fed22 by coin: under a day's living {} | one to four days {} | four and more {}", f(m[0]), f(m[1]), f(m[2]));
 }
 
 /// What sold in town yesterday at what it fetched, against what it would cost to make at the founding's reference
