@@ -83,7 +83,7 @@ fn run_until(w: &mut World, days: i32, done: impl Fn(&World) -> bool) -> bool {
     }
     done(w)
 }
-/// `life` is not ours either: standing in for its healing (as `economy::synth` does), health is brought back each
+/// `life` is not ours either: standing in for its healing (as `tests/common/synth.rs` does), health is brought back each
 /// morning to what a body of that age keeps, so that the old do not die off for want of a want nobody tends.
 fn keep_health(w: &mut World) {
     let day = w.day();

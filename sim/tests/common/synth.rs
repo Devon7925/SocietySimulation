@@ -10,10 +10,11 @@
 //! doing without some when they are dear or the purse is thin; the idle look for work and gigs. Nothing here is
 //! read by the economy; it only calls the economy's doors as `life` would.
 //!
-//! This is test scaffolding, kept with the module it tests so that unit tests and `sim/tests/economy.rs` share it.
-use crate::codex::gen::planner;
-use crate::codex::{GoodClass, Venue, Want};
-use crate::types::*;
+//! This is test scaffolding: `sim/tests/economy.rs` and `run synth` share it.
+#![allow(dead_code)]
+use society::codex::gen::planner;
+use society::codex::{GoodClass, Venue, Want};
+use society::types::*;
 use std::time::Instant;
 
 /// What the stand-in household knows of its basket.
@@ -54,7 +55,7 @@ fn base_cost(w: &World, p: usize) -> f32 { w.codex.practices[p].inputs.iter().ma
 
 /// Lay out a town of about `people` on the codex of `seed`.
 pub fn build(seed: u64, people: u32) -> (World, Synth) {
-    let codex = crate::codex::gen::generate(seed, crate::codex::gen::GenOptions::default());
+    let codex = society::codex::gen::generate(seed, society::codex::gen::GenOptions::default());
     build_on(codex, seed, people)
 }
 
@@ -74,7 +75,7 @@ pub fn build_on(codex: Codex, seed: u64, people: u32) -> (World, Synth) {
     w.map = Map::blank(side, side);
     // The ground lies as a founded town's would on this seed (so that the low ground, not the whole town, lies
     // under a flood).
-    for (i, h) in crate::worldgen::ground_heights(seed, people, side).into_iter().enumerate() { if let Some(x) = w.map.height.get_mut(i) { *x = (h * 127.0).round().clamp(-128.0, 127.0) as i8; } }
+    for (i, h) in society::worldgen::ground_heights(seed, people, side).into_iter().enumerate() { if let Some(x) = w.map.height.get_mut(i) { *x = (h * 127.0).round().clamp(-128.0, 127.0) as i8; } }
     for k in 0..=side_cells { let x = k * 11; w.map.lay_road((x, 0), (x, side - 1), 200); w.map.lay_road((0, x), (side - 1, x), 200); }
     w.map.centre = (side / 2, side / 2);
     let heart = w.add_place(PlaceKind::Square, "the Crossing", (side / 2, side / 2), Rect::new(side / 2 - 1, side / 2 - 1, 3, 3), town, true, true);
@@ -93,8 +94,8 @@ pub fn build_on(codex: Codex, seed: u64, people: u32) -> (World, Synth) {
     let n_h = (people / 4).max(4) as usize;
     let mut households = Vec::new();
     for k in 0..n_h {
-        let name = crate::demography::family_name(&mut w);
-        let h = crate::demography::new_household(&mut w, &name);
+        let name = society::demography::family_name(&mut w);
+        let h = society::demography::new_household(&mut w, &name);
         let (x, y) = next_cell().expect("room for houses");
         let p = w.add_parcel(Rect::new(x, y, 4, 4), town, Owner::Household(h));
         w.parcels[p.ix()].door = (x + 2, y + 4);
@@ -102,10 +103,10 @@ pub fn build_on(codex: Codex, seed: u64, people: u32) -> (World, Synth) {
         let house = w.codex.landmarks.house;
         let b = w.add_building(house, p, &format!("the {} house", name), 1).expect("a house stands");
         let unit = w.buildings[b.ix()].units[0];
-        crate::housing::move_in(&mut w, h, unit, None);
+        society::housing::move_in(&mut w, h, unit, None);
         let (adults, kids) = match k % 5 { 3 => (3, 1), 4 => (2, 1), _ => (2, 2) };
-        for _ in 0..adults { let age = w.rng.range(19.0, 58.0); crate::demography::new_person(&mut w, h, None, age, &name); }
-        for _ in 0..kids { let age = w.rng.range(1.0, 15.0); crate::demography::new_person(&mut w, h, None, age, &name); }
+        for _ in 0..adults { let age = w.rng.range(19.0, 58.0); society::demography::new_person(&mut w, h, None, age, &name); }
+        for _ in 0..kids { let age = w.rng.range(1.0, 15.0); society::demography::new_person(&mut w, h, None, age, &name); }
         // A household shares its corner of flavour space.
         let base: Taste = std::array::from_fn(|_| w.rng.range(-0.8, 0.8));
         for m in w.households[h.ix()].members.clone() { let t = &mut w.persons[m.ix()].taste; for d in 0..TASTE_DIMS { t[d] = (base[d] + w.rng.gauss(0.0, 0.2)).clamp(-1.0, 1.0); } }
@@ -142,29 +143,29 @@ pub fn build_on(codex: Codex, seed: u64, people: u32) -> (World, Synth) {
             let pc = w.add_parcel(Rect::new(x, y, edge, edge), town, Owner::Household(owner));
             w.parcels[pc.ix()].door = (x + edge / 2, y + edge);
             w.parcels[pc.ix()].land_value = 10.0;
-            let (all, _) = super::book::batch_hours(&rec);
+            let (all, _) = society::economy::book::batch_hours(&rec);
             if let Some((res, draw)) = rec.site { let cap = per as f32 * 8.0 / all * draw * 400.0 + 50.0; w.parcels[pc.ix()].resources.push(Deposit { res, amount: cap, cap }); }
             let fname = format!("the {} {}", w.households[owner.ix()].name, rec.name);
             let Some(b) = w.add_building(rec.building, pc, &fname, storeys) else { continue };
-            let firm = super::found_firm(&mut w, &fname, FirmKind::Private, vec![(Owner::Household(owner), 1.0)], None);
-            super::take_site(&mut w, firm, b);
+            let firm = society::economy::found_firm(&mut w, &fname, FirmKind::Private, vec![(Owner::Household(owner), 1.0)], None);
+            society::economy::take_site(&mut w, firm, b);
             let units = w.buildings[b.ix()].units.clone();
             let stations = (per as usize).min(units.len().max(1)) as u16;
             // Units beyond the firm's stations stand to let.
             for u in units.iter().skip(stations as usize) { w.units[u.ix()].tenure = Tenure::Vacant; w.units[u.ix()].ask = w.codex.base_wage * 0.5; }
-            if super::add_line(&mut w, firm, r, b, stations).is_err() { super::close_firm(&mut w, firm, "no line"); continue; }
+            if society::economy::add_line(&mut w, firm, r, b, stations).is_err() { society::economy::close_firm(&mut w, firm, "no line"); continue; }
             let skill = rec.labour[0].0;
-            let terms = super::book::standard_terms(&w, &rec, None);
+            let terms = society::economy::book::standard_terms(&w, &rec, None);
             let wage = w.codex.base_wage;
             // The owner works it if they have nothing else; hands for the rest.
             let head = w.adults_of(owner).into_iter().find(|p| w.persons[p.ix()].jobs.is_empty());
             let mut hands = 0u16;
             if let Some(p) = head {
-                if super::engage(&mut w, firm, p, skill, terms, 0.0, true) { hands += 1; idle.retain(|x| *x != p); set_mastery(&mut w, p, skill); }
+                if society::economy::engage(&mut w, firm, p, skill, terms, 0.0, true) { hands += 1; idle.retain(|x| *x != p); set_mastery(&mut w, p, skill); }
             }
             while hands < stations {
                 let Some(p) = idle.pop() else { break };
-                if super::engage(&mut w, firm, p, skill, terms, wage, false) { hands += 1; set_mastery(&mut w, p, skill); }
+                if society::economy::engage(&mut w, firm, p, skill, terms, wage, false) { hands += 1; set_mastery(&mut w, p, skill); }
             }
             if w.firms[firm.ix()].manager.is_none() { w.firms[firm.ix()].manager = w.firms[firm.ix()].staff.first().copied(); }
             // Prices, wages, a stake in the till, stock to begin with.
@@ -175,10 +176,10 @@ pub fn build_on(codex: Codex, seed: u64, people: u32) -> (World, Synth) {
             // Batches a day; what they yield on an average day; stock enough to carry its custom through the lean
             // stretch ahead (a town founded on the eve of a lean season has its stores in).
             let per_day = stations as f32 * 8.0 / all;
-            let mean = super::book::season_mean(&w, &rec);
-            let cover = 3.0 + super::manage::lean_ahead(&w, &rec);
+            let mean = society::economy::book::season_mean(&w, &rec);
+            let cover = 3.0 + society::economy::manage::lean_ahead(&w, &rec);
             let stock: Vec<(GoodId, f32)> = rec.inputs.iter().map(|(g, q)| (*g, q * per_day * 4.0)).chain(rec.tools.iter().map(|(g, q)| (*g, q * stations as f32 * 1.5))).chain(rec.outputs.iter().filter(|(g, _)| w.codex.good(*g).class != GoodClass::Service).map(|(g, q)| (*g, q * per_day * mean * cover))).collect();
-            for (g, q) in stock { super::give_firm_stock(&mut w, firm, g, q); }
+            for (g, q) in stock { society::economy::give_firm_stock(&mut w, firm, g, q); }
             for (g, q) in &rec.outputs { w.firms[firm.ix()].ext.good(*g).sales = q * per_day * mean; }
             let stake = wage * 8.0 * stations as f32 * 14.0;
             w.mint(Owner::Firm(firm), stake, Door::Mint);
@@ -198,14 +199,14 @@ pub fn build_on(codex: Codex, seed: u64, people: u32) -> (World, Synth) {
         w.mint(Owner::Household(h), per_person * n * 20.0 + w.codex.base_wage * 20.0, Door::Mint);
         for (pi, p) in w.codex.practices.clone().iter().enumerate() {
             if s.sessions[pi] <= 0.0 || matches!(p.venue, Venue::At(_)) { continue; }
-            for (g, q) in &p.inputs { super::give_stock(&mut w, h, *g, q * s.sessions[pi] * n * 3.0); }
+            for (g, q) in &p.inputs { society::economy::give_stock(&mut w, h, *g, q * s.sessions[pi] * n * 3.0); }
         }
-        for (g, k) in s.kit.clone().iter().enumerate() { if *k > 0.0 && super::book::hash01(h.0 as u64, g as u64, 3) < *k { super::give_stock(&mut w, h, GoodId(g as u16), 1.0); } }
+        for (g, k) in s.kit.clone().iter().enumerate() { if *k > 0.0 && society::economy::book::hash01(h.0 as u64, g as u64, 3) < *k { society::economy::give_stock(&mut w, h, GoodId(g as u16), 1.0); } }
     }
     w.polity.jurisdictions[town.ix()].treasury = 0.0;
     w.flows = Flows::default();
     w.reindex();
-    crate::stats::refresh(&mut w);
+    society::stats::refresh(&mut w);
     (w, s)
 }
 
@@ -221,62 +222,62 @@ pub fn day(w: &mut World, s: &mut Synth) {
     s.econ_ns = 0;
     s.total_ns = 0;
     let shop_slot = ((w.codex.culture.sup.clamp(12.0, 22.0)) * SLOTS_PER_HOUR as f32) as u32;
-    let venue_slots: Vec<(usize, u32)> = s.venues.iter().enumerate().map(|(i, (_, g, _))| (i, super::book::opening_slots(w, *g).map(|(f, n)| f as u32 + n as u32 / 3).unwrap_or(shop_slot))).collect();
+    let venue_slots: Vec<(usize, u32)> = s.venues.iter().enumerate().map(|(i, (_, g, _))| (i, society::economy::book::opening_slots(w, *g).map(|(f, n)| f as u32 + n as u32 / 3).unwrap_or(shop_slot))).collect();
     for _ in 0..SLOTS_PER_DAY {
         let t0 = Instant::now();
-        w.rng = crate::rng::Rng::for_slot(w.luck, w.slot);
+        w.rng = society::rng::Rng::for_slot(w.luck, w.slot);
         let d = w.day();
         if w.day_begun != d {
             w.day_begun = d;
-            crate::stats::refresh(w);
-            crate::demography::start_of_day(w);
-            crate::law::start_of_day(w);
-            crate::enforce::start_of_day(w);
-            crate::public::start_of_day(w);
-            crate::research::start_of_day(w);
+            society::stats::refresh(w);
+            society::demography::start_of_day(w);
+            society::law::start_of_day(w);
+            society::enforce::start_of_day(w);
+            society::public::start_of_day(w);
+            society::research::start_of_day(w);
             let t = Instant::now();
-            super::start_of_day(w);
+            society::economy::start_of_day(w);
             { let e = t.elapsed().as_nanos(); s.econ_ns += e; s.parts[0] += e; }
-            crate::housing::start_of_day(w);
-            crate::life::start_of_day(w);
+            society::housing::start_of_day(w);
+            society::life::start_of_day(w);
             morning(w, s);
         }
         // integration: rooms by the night are given up at the rising hour, as the engine does.
-        crate::housing::on_slot(w);
+        society::housing::on_slot(w);
         let slot = w.slot;
         for p in w.wheel.take_due(slot) {
             let Some(per) = w.persons.get(p.ix()) else { continue };
             if !per.present || per.until > slot { continue; }
-            crate::life::catch_up(w, p);
-            crate::life::next(w, p);
+            society::life::catch_up(w, p);
+            society::life::next(w, p);
             if w.persons[p.ix()].present && w.persons[p.ix()].until <= slot { w.wake_at(p, slot + 1 + (p.0 & 1)); }
         }
-        crate::law::on_slot(w);
+        society::law::on_slot(w);
         let t = Instant::now();
-        super::on_slot(w);
+        society::economy::on_slot(w);
         { let e = t.elapsed().as_nanos(); s.econ_ns += e; s.parts[1] += e; }
         let sod = w.slot_of_day();
         if sod == shop_slot { shop(w, s); }
         for (i, at) in &venue_slots { if *at == sod { services(w, s, *i); } }
         if sod == SLOTS_PER_DAY - 1 {
-            crate::research::end_of_day(w);
+            society::research::end_of_day(w);
             // Gigs taken this morning are reported worked.
             for (p, g) in std::mem::take(&mut s.gigs) {
                 let slots = w.gig(g).map(|x| x.slots as u32).unwrap_or(0);
                 let t = Instant::now();
-                super::gig_done(w, p, g, slots);
+                society::economy::gig_done(w, p, g, slots);
                 { let e = t.elapsed().as_nanos(); s.econ_ns += e; s.parts[2] += e; }
             }
             levy(w, s);
             let t = Instant::now();
-            super::end_of_day(w);
+            society::economy::end_of_day(w);
             { let e = t.elapsed().as_nanos(); s.econ_ns += e; s.parts[2] += e; }
-            crate::housing::end_of_day(w);
-            crate::public::end_of_day(w);
-            crate::law::end_of_day(w);
-            crate::stats::count_day(w);
-            crate::life::end_of_day(w);
-            crate::stats::end_of_day(w);
+            society::housing::end_of_day(w);
+            society::public::end_of_day(w);
+            society::law::end_of_day(w);
+            society::stats::count_day(w);
+            society::life::end_of_day(w);
+            society::stats::end_of_day(w);
             s.fed = if s.wanted > 0.0 { (s.ate / s.wanted) as f32 } else { 1.0 };
             s.ate = 0.0;
             s.wanted = 0.0;
@@ -295,14 +296,14 @@ fn levy(w: &mut World, s: &mut Synth) {
     for fi in 0..w.firms.len() {
         let due = w.firms[fi].today.revenue * s.levy;
         if due <= 0.0 { continue; }
-        let t = crate::law::treasury_collect(w, town, Owner::Firm(FirmId(fi as u32)), due, None);
+        let t = society::law::treasury_collect(w, town, Owner::Firm(FirmId(fi as u32)), due, None);
         w.firms[fi].today.tax += t;
         got += t;
     }
     let hs: Vec<HouseholdId> = w.households.iter().filter(|h| !h.members.is_empty()).map(|h| h.id).collect();
     if hs.is_empty() { return; }
     let each = got / hs.len() as f32;
-    for h in hs { crate::law::treasury_pay(w, town, Owner::Household(h), each, None); }
+    for h in hs { society::law::treasury_pay(w, town, Owner::Household(h), each, None); }
 }
 
 /// The idle look for work and gigs; the employed now and then look for something better, and give up what pays
@@ -317,8 +318,8 @@ fn morning(w: &mut World, s: &mut Synth) {
         if !w.persons[i].present { continue; }
         let p = w.persons[i].id;
         let keeps = (85.0 - (w.persons[i].age_on(day) - 45.0).max(0.0) * 0.6).clamp(30.0, 100.0);
-        if crate::life::want_now(w, p, Want::Health) < keeps {
-            crate::life::catch_up(w, p);
+        if society::life::want_now(w, p, Want::Health) < keeps {
+            society::life::catch_up(w, p);
             w.persons[i].wants[Want::Health as usize] = keeps;
         }
     }
@@ -328,13 +329,13 @@ fn morning(w: &mut World, s: &mut Synth) {
         if !looks { continue; }
         let t = Instant::now();
         s.looked += 1;
-        if let Some(o) = super::best_opening(w, p) { s.found += 1; if super::apply_for(w, p, &o) { s.taken += 1; } }
+        if let Some(o) = society::economy::best_opening(w, p) { s.found += 1; if society::economy::apply_for(w, p, &o) { s.taken += 1; } }
         if w.persons[p.ix()].jobs.is_empty() {
-            if let Some(g) = super::best_gig(w, p) { if super::take_gig(w, p, g) { s.gigs.push((p, g)); } }
+            if let Some(g) = society::economy::best_gig(w, p) { if society::economy::take_gig(w, p, g) { s.gigs.push((p, g)); } }
         } else {
-            let r = super::reservation_wage(w, p);
+            let r = society::economy::reservation_wage(w, p);
             let poor: Vec<FirmId> = w.persons[p.ix()].jobs.iter().filter(|e| !e.owner && e.wage < 0.5 * r).map(|e| e.firm).collect();
-            for f in poor { super::leave_engagement(w, p, f, "it paid too little to be worth the hours"); }
+            for f in poor { society::economy::leave_engagement(w, p, f, "it paid too little to be worth the hours"); }
         }
         { let e = t.elapsed().as_nanos(); s.econ_ns += e; s.parts[3] += e; }
     }
@@ -342,7 +343,7 @@ fn morning(w: &mut World, s: &mut Synth) {
 
 /// How dear a practice is now against the founding, from what its goods lately sold for.
 fn dearness(w: &World, s: &Synth, p: usize) -> f32 {
-    let now: f32 = w.codex.practices[p].inputs.iter().map(|(g, q)| q * super::market_price(w, *g)).sum();
+    let now: f32 = w.codex.practices[p].inputs.iter().map(|(g, q)| q * society::economy::market_price(w, *g)).sum();
     if s.ref_cost[p] > 0.0 { now / s.ref_cost[p] } else { 1.0 }
 }
 
@@ -400,17 +401,17 @@ fn shop(w: &mut World, s: &mut Synth) {
             for _ in 0..2 {
                 let left = 2.0 * q - w.households[hi].has(*g);
                 if left <= 0.01 { break; }
-                let Some(o) = super::offer(w, buyer, *g) else { break };
-                if super::buy(w, buyer, o.firm, *g, left, cap) <= 0.0 { super::market::forget(w, h, *g, o.firm); }
+                let Some(o) = society::economy::offer(w, buyer, *g) else { break };
+                if society::economy::buy(w, buyer, o.firm, *g, left, cap) <= 0.0 { society::economy::market::forget(w, h, *g, o.firm); }
             }
         }
         for (g, k) in s.kit.clone().iter().enumerate() {
-            if *k <= 0.0 || super::book::hash01(h.0 as u64, g as u64, 3) >= *k { continue; }
+            if *k <= 0.0 || society::economy::book::hash01(h.0 as u64, g as u64, 3) >= *k { continue; }
             let g = GoodId(g as u16);
             if w.households[hi].has(g) >= 0.5 { continue; }
             let cap = w.codex.good(g).base_price.max(0.01) * 4.0;
             if w.households[hi].money < cap * 3.0 { continue; }
-            if let Some(o) = super::offer(w, buyer, g) { super::buy(w, buyer, o.firm, g, 1.0 - w.households[hi].has(g), cap); }
+            if let Some(o) = society::economy::offer(w, buyer, g) { society::economy::buy(w, buyer, o.firm, g, 1.0 - w.households[hi].has(g), cap); }
         }
         // What could not be had for one practice is made up with another answering the same want, as `life`
         // turns to whatever on its shortlist the larder allows: the shortfall (in what it would have given of the
@@ -441,7 +442,7 @@ fn shop(w: &mut World, s: &mut Synth) {
                     let left = (want[pj] * people + more) * q - w.households[hi].has(g);
                     if left <= 0.01 { continue; }
                     let cap = w.codex.good(g).base_price.max(0.01) * 6.0;
-                    if let Some(o) = super::offer(w, buyer, g) { super::buy(w, buyer, o.firm, g, left, cap); }
+                    if let Some(o) = society::economy::offer(w, buyer, g) { society::economy::buy(w, buyer, o.firm, g, left, cap); }
                 }
             }
         }
@@ -452,7 +453,7 @@ fn shop(w: &mut World, s: &mut Synth) {
             let inputs = w.codex.practices[pi].inputs.clone();
             let mut can = x * people + extra[pi];
             for (g, q) in &inputs { if *q > 0.0 { can = can.min(w.households[hi].has(*g) / q); } }
-            for (g, q) in &inputs { super::take_stock(w, h, *g, q * can); }
+            for (g, q) in &inputs { society::economy::take_stock(w, h, *g, q * can); }
             feed(w, h, pi, can);
             if let Some(y) = w.codex.practices[pi].yields.iter().find(|y| y.0 == Want::Sustenance) {
                 s.ate += (can * y.1) as f64;
@@ -472,7 +473,7 @@ fn feed(w: &mut World, h: HouseholdId, practice: usize, sessions: f32) {
     if members.is_empty() { return; }
     let each = sessions / members.len() as f32;
     let yields = w.codex.practices[practice].yields.clone();
-    for m in members { for (want, y) in &yields { if *y > 0.0 { crate::life::add_want(w, m, *want, y * each); } } }
+    for m in members { for (want, y) in &yields { if *y > 0.0 { society::life::add_want(w, m, *want, y * each); } } }
 }
 
 /// Sessions at a venue: each household buys what its members' share of the practice comes to.
@@ -491,8 +492,8 @@ fn services(w: &mut World, s: &mut Synth, vi: usize) {
         let t = Instant::now();
         while s.owed[hi][vi] >= 1.0 {
             s.owed[hi][vi] -= 1.0;
-            let Some(o) = super::offer_at(w, buyer, good, at) else { break };
-            if !super::buy_service(w, buyer, o.firm, good) { s.owed[hi][vi] = s.owed[hi][vi].min(1.0); break; }
+            let Some(o) = society::economy::offer_at(w, buyer, good, at) else { break };
+            if !society::economy::buy_service(w, buyer, o.firm, good) { s.owed[hi][vi] = s.owed[hi][vi].min(1.0); break; }
             feed(w, h, pi, 1.0);
         }
         spent += t.elapsed().as_nanos();

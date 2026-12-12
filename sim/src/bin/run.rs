@@ -70,6 +70,9 @@ static SHOW: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 fn show(k: &str) -> bool { SHOW.get().is_some_and(|v| v.iter().any(|x| x == k)) }
 fn show_val(k: &str) -> Option<String> { SHOW.get()?.iter().find_map(|x| x.strip_prefix(k)?.strip_prefix('=').map(String::from)) }
 
+#[path = "../../tests/common/synth.rs"]
+mod synth;
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let _ = SHOW.set(args.windows(2).filter(|x| x[0] == "--show").flat_map(|x| x[1].split(',').map(String::from)).collect());
@@ -926,12 +929,11 @@ fn calib(args: &[String]) {
     println!("books: {}", if problems.is_empty() { "sound".to_string() } else { format!("{} problems: {:?}", problems.len(), problems.iter().take(3).collect::<Vec<_>>()) });
 }
 
-/// `run synth <seed> <shock> [people]`: the economy's stand-in town (`economy::synth`) for 56 days, with a shock at
+/// `run synth <seed> <shock> [people]`: the economy's stand-in town (`sim/tests/common/synth.rs`) for 56 days, with a shock at
 /// day 28 as the economy test lays it on (0 none, 1 shut the biggest, 2 halve the harvest for a fortnight, 3 double
 /// the levy), a line a day: prices, fed, and for each seasonal raw crop its price, made, and stock with makers,
 /// users and larders.
 fn synth_trace(args: &[String]) {
-    use society::economy::synth;
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (seed, shock, people) = (arg(0, 7), arg(1, 2), arg(2, 2000) as u32);
     let (mut w, mut s) = synth::build(seed, people);

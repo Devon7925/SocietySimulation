@@ -102,7 +102,7 @@ pub struct LifeState {
     /// True when the neighbouring modules are played by `standin` (test drivers, traces and timings while
     /// `economy` and `housing` are being written). Never set in a real game.
     pub standin: bool,
-    /// True when a test harness plays the households' buying and eating itself (`economy::synth`): people only go
+    /// True when a test harness plays the households' buying and eating itself (`sim/tests/common/synth.rs`): people only go
     /// to what binds them (work, lessons, posts, summonses) and otherwise stay at home, buying, eating and stealing
     /// nothing. Never set in a real game.
     pub skeleton: bool,

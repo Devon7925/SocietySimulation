@@ -6,8 +6,7 @@
 //! (hours into batches; perishing, wear, the land renewing), `market` (offers, the counter, services,
 //! procurement), `trade` (the outside traders), `labour` (reservation wages, openings, hiring, payroll, gigs),
 //! `manage` (each firm's morning: law, prices, hands, inputs, the till), `enterprise` (entry), `bank` (lending,
-//! deposits, runs) and `synth` (a stand-in town for testing this module before `worldgen` and `life` are
-//! written). v1's economy is in `sim/legacy/economy/`. Nothing here may name a good, a recipe or a craft: ask the
+//! deposits, runs); the stand-in town that tests it is `sim/tests/common/synth.rs`. v1's economy is in `sim/legacy/economy/`. Nothing here may name a good, a recipe or a craft: ask the
 //! codex.
 //!
 //! How prices and wages are found
@@ -75,7 +74,6 @@ pub mod labour;
 pub mod manage;
 pub mod market;
 pub mod produce;
-pub mod synth;
 pub mod trade;
 
 /// Town-level economic state.
