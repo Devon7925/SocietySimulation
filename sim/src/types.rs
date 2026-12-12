@@ -772,6 +772,13 @@ pub enum Door {
     Loss,
 }
 
+/// Diagnostic tally of coin moved, for tools only (`run --show money`): off unless turned on, never read by the
+/// simulation. Each movement is keyed by `tag` if one is set (what `law::pay_income` pays, what a household
+/// buys) or else by the source line that moved it, with the classes of payer and payee (`World::ledger_class`;
+/// 4 is outside the town).
+#[derive(Clone, Debug, Default)]
+pub struct Ledger { pub on: bool, pub tag: &'static str, pub rows: std::collections::BTreeMap<(String, u8, u8), f64> }
+
 /// Running totals of coin that has entered and left the town since the founding. With these,
 /// `World::coin()` at any moment equals the founding coin plus `Flows::net()`: the conservation test.
 /// The totals are kept in f64 (a run of a year moves millions of coins through each door, far past what an f32
@@ -899,6 +906,9 @@ pub struct World {
     // (`economy::labour::board_gigs`), for `best_gig` to stop at the first that cannot be the best. Not saved.
     #[serde(skip)]
     pub gig_board: crate::economy::labour::GigBoard,
+    // diagnostics: coin moved, by the call that moved it (see `Ledger`). Off unless a tool turns it on. Not saved.
+    #[serde(skip)]
+    pub ledger: Ledger,
 }
 
 fn minus_one() -> i32 { -1 }
@@ -925,7 +935,7 @@ impl World {
             stats, history: Vec::new(), chronicle: Vec::new(), day_begun: -1,
             econ: Default::default(), housing: Default::default(), public: Default::default(), law: Default::default(), enforce: Default::default(), gov: Default::default(),
             life: Default::default(), demo: Default::default(), research: Default::default(), forecast: Default::default(),
-            politics: Default::default(), here_ix: Vec::new(), place_road: Vec::new(), wish_clean: Vec::new(), gig_board: Default::default(),
+            politics: Default::default(), here_ix: Vec::new(), place_road: Vec::new(), wish_clean: Vec::new(), ledger: Default::default(), gig_board: Default::default(),
         }
     }
     /// As `new`, with an empty codex (for tests of things that need no codex).
@@ -1221,6 +1231,7 @@ impl World {
     /// Move coin from one purse to another: as much of `amount` as the payer has, never more, never to or from
     /// nobody. Returns what moved. Coin is neither made nor lost here; this is the only way it changes hands.
     /// (It records nothing - no income, no tax, no ledger: the money doors of `law` and `economy` do that around it.)
+    #[track_caller]
     pub fn transfer(&mut self, from: Owner, to: Owner, amount: f32) -> f32 {
         if amount.is_nan() || amount <= 0.0 || from == to { return 0.0; }
         if self.purse_mut(to).is_none() { return 0.0; }
@@ -1235,9 +1246,20 @@ impl World {
         *dst += moved;
         let gained = *dst as f64 - had - moved as f64;
         self.flows.rounding += gained - lost;
+        if self.ledger.on { let (a, b) = (self.ledger_class(from), self.ledger_class(to)); self.note_coin(a, b, moved, std::panic::Location::caller()); }
         moved
     }
+    /// The ledger's class of an owner: 0 a household holding under four days of its living, 6 one holding more,
+    /// 1 a firm, 2 an agency, 3 a treasury, 5 nobody.
+    pub fn ledger_class(&self, o: Owner) -> u8 {
+        match o { Owner::Household(h) => self.households.get(h.ix()).map_or(0, |x| if x.money < 4.0 * self.stats.cost_of_living * x.members.len().max(1) as f32 { 0 } else { 6 }), Owner::Firm(f) => if self.firms.get(f.ix()).is_some_and(|x| x.is_agency()) { 2 } else { 1 }, Owner::State(_) => 3, Owner::None => 5 }
+    }
+    fn note_coin(&mut self, from: u8, to: u8, amount: f32, at: &std::panic::Location) {
+        let key = if self.ledger.tag.is_empty() { format!("{}:{}", at.file().trim_start_matches("src/"), at.line()) } else { self.ledger.tag.to_string() };
+        *self.ledger.rows.entry((key, from, to)).or_insert(0.0) += amount as f64;
+    }
     /// Coin comes into the town from outside, or is struck: `amount` appears in `to`'s purse and is tallied in `flows`.
+    #[track_caller]
     pub fn mint(&mut self, to: Owner, amount: f32, door: Door) -> f32 {
         if amount.is_nan() || amount <= 0.0 { return 0.0; }
         let Some(dst) = self.purse_mut(to) else { return 0.0 };
@@ -1247,9 +1269,11 @@ impl World {
         let a = amount as f64;
         match door { Door::Trade => self.flows.trade_in += a, Door::Gate => self.flows.gate_in += a, Door::Mint => self.flows.minted += a, Door::Loss => self.flows.lost -= a }
         self.flows.rounding += off;
+        if self.ledger.on { let b = self.ledger_class(to); self.note_coin(4, b, amount, std::panic::Location::caller()); }
         amount
     }
     /// Coin leaves the town: as much of `amount` as `from` has goes out through `door` and is tallied. Returns what left.
+    #[track_caller]
     pub fn sink(&mut self, from: Owner, amount: f32, door: Door) -> f32 {
         if amount.is_nan() || amount <= 0.0 { return 0.0; }
         let Some(src) = self.purse_mut(from) else { return 0.0 };
@@ -1262,6 +1286,7 @@ impl World {
         match door { Door::Trade => self.flows.trade_out += g, Door::Gate => self.flows.gate_out += g, Door::Mint => self.flows.minted -= g, Door::Loss => self.flows.lost += g }
         // A purse that gave up a little more (or less) than `gone` to rounding.
         self.flows.rounding -= off;
+        if self.ledger.on { let a = self.ledger_class(from); self.note_coin(a, 4, gone, std::panic::Location::caller()); }
         gone
     }
     /// All the coin in town: purses, tills and treasuries. (Deposits and loans are claims, not coin.)

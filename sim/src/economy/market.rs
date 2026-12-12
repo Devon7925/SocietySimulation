@@ -188,7 +188,9 @@ fn settle(w: &mut World, firm: FirmId, buyer: PersonId, good: GoodId, qty: f32, 
     let gross = qty * price;
     let h = w.persons[buyer.ix()].household;
     let sub = if gross > 0.0 { crate::law::subsidy(w, buyer, Priced::Good(good), gross, Owner::Firm(firm)) } else { 0.0 };
+    let tag = std::mem::replace(&mut w.ledger.tag, match w.codex.good(good).class { GoodClass::Consumable => "buy: consumable", GoodClass::Durable => "buy: durable", GoodClass::Service => "buy: service", _ => "buy: other" });
     let paid = w.transfer(Owner::Household(h), Owner::Firm(firm), (gross - sub).max(0.0));
+    w.ledger.tag = tag;
     let tax = if paid + sub > 0.0 { crate::law::sale_tax(w, firm, good, paid + sub, place) } else { 0.0 };
     let f = &mut w.firms[firm.ix()];
     f.today.revenue += paid;

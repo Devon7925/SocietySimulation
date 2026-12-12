@@ -28,6 +28,8 @@ const READ_SLOT: u32 = SLOTS_PER_DAY - 1;
 
 #[derive(Clone, Debug, Default)]
 pub struct Year {
+    /// Coin moved over the year by channel, payer class and payee class (`World::ledger`, when a tool turns it on).
+    pub money: Vec<((String, u8, u8), f64)>,
     /// Food-making capacity (`show capacity`): stations of lines whose principal output is food at the year's
     /// start and end; stations gained by entry and by growth of firms already open; stations lost as firms shut
     /// for want of paying their way, shut otherwise, and lost from firms that stay open (premises gone); then
@@ -231,6 +233,7 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
             y.earned = w.persons.iter().filter(|p| p.present).map(|p| p.income.avg).sum::<f32>() - y.unearned;
             y.made = made_sum / n.max(1) as f32;
             y.held = held_sum / n.max(1) as f32;
+            y.money = std::mem::take(&mut w.ledger.rows).into_iter().collect();
             each(&y);
             out.push(y.clone());
         }
