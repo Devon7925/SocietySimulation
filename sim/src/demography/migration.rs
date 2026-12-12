@@ -62,6 +62,24 @@ fn property_loss(w: &World, h: HouseholdId, adults: f32) -> f32 {
     life::wealth_part(held, cost) - life::wealth_part((held - value * (1.0 - HURRIED_SALE) / adults).max(0.0), cost)
 }
 
+/// What the road would do for a household's adults who earn next to nothing here (under a quarter of their keep,
+/// as `seeking_fortune` has it): a season of what work is worth looking for elsewhere (the outside wage, at the
+/// odds of finding work in an ordinary town) over what it is worth looking for here (the going wage, at the odds
+/// the town's unemployment gives), on top of the coin they hold, as their wealth part would feel it and as much as
+/// they care for wealth. The jobless and the penniless of a town short of work feel it most; nothing for a house
+/// whose adults all earn.
+fn prospect(w: &World, adults: &[PersonId], held: f32, cost: f32) -> f32 {
+    let n = adults.len().max(1) as f32;
+    let outside = outside_day_wage(w);
+    let s = &w.stats;
+    let going = if s.median_wage > 0.0 { outside * s.median_wage / w.codex.base_wage.max(0.01) } else { outside };
+    let better = ((1.0 - ORDINARY_IDLE) * outside - (1.0 - s.unemployment.clamp(0.0, 1.0)) * going).max(0.0);
+    let idle = adults.iter().filter(|a| w.persons[a.ix()].income.avg < 0.25 * cost).count() as f32;
+    if better <= 0.0 || idle == 0.0 { return 0.0; }
+    let care = adults.iter().map(|a| w.persons[a.ix()].prefs[Pref::Wealth]).sum::<f32>() / n;
+    (life::wealth_part(held + 28.0 * better * idle / n, cost) - life::wealth_part(held, cost)) * care
+}
+
 /// Each morning: those who set out days ago and are still here are counted gone; then each household whose adults
 /// have fared worse than the road (plus what holds them) for `MISERY_DAYS` has a chance of setting out - law
 /// permitting. They walk to the nearest gate; `life` calls `depart` for each as they pass through it. Walks the
@@ -101,8 +119,9 @@ pub(super) fn emigration(w: &mut World) {
         }
         let (fare, hold) = (fare / n, hold / n + property_loss(w, h, n));
         // What they carry would ease the road a little.
-        let purse = 0.1 * life::wealth_part(hh.money.max(0.0) / n, cost);
-        let gap = ROAD_WELLBEING + purse - fare - hold;
+        let held = hh.money.max(0.0) / n;
+        let purse = 0.1 * life::wealth_part(held, cost);
+        let gap = ROAD_WELLBEING + purse + prospect(w, &adults, held, cost) - fare - hold;
         let low = &mut w.demo.low_days[i];
         *low = if gap > 0.0 { (*low + 1).min(10_000) } else { low.saturating_sub(2) };
         let low = *low;
@@ -305,4 +324,38 @@ pub fn arrive(w: &mut World, gate: PlaceId, appeal: f32) -> Option<HouseholdId> 
     }
     for m in &members { law::emit(w, EventKind::Immigration, *m); }
     Some(h)
+}
+
+/// Diagnostic: of households under a day's living in coin, how many, their adults' mean fare, hold, purse and gap
+/// against the road, how many have been low for `MISERY_DAYS`; and of jobless adults, how many pass each of
+/// `seeking_fortune`'s tests in turn.
+pub fn why_stay(w: &World) -> String {
+    let cost = w.stats.cost_of_living.max(0.1);
+    let (mut n, mut fare, mut hold, mut purse, mut gap, mut low) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0u32);
+    for hh in w.households.iter().filter(|h| !h.members.is_empty() && h.money < cost * h.members.len() as f32) {
+        let adults = w.adults_of(hh.id);
+        if adults.is_empty() { continue; }
+        let k = adults.len() as f32;
+        let f = adults.iter().map(|a| w.persons[a.ix()].wellbeing.total).sum::<f32>() / k;
+        let ho = adults.iter().map(|a| hold_of(w, &w.persons[a.ix()], hh.id)).sum::<f32>() / k + property_loss(w, hh.id, k);
+        let pu = 0.1 * life::wealth_part(hh.money.max(0.0) / k, cost) + prospect(w, &adults, hh.money.max(0.0) / k, cost);
+        n += 1.0; fare += f; hold += ho; purse += pu; gap += ROAD_WELLBEING + pu - f - ho;
+        if w.demo.low_days.get(hh.id.ix()).is_some_and(|d| *d >= MISERY_DAYS) { low += 1; }
+    }
+    let day = w.day();
+    let mut c = [0u32; 6]; // jobless adults; unattached; age; destitute; no young children; gain > hold
+    for p in w.persons.iter().filter(|p| p.present && p.jobs.is_empty() && p.age_on(day) >= ADULT_AGE + 1.0 && p.age_on(day) < 60.0) {
+        c[0] += 1;
+        if p.spouse.is_some() { continue; } c[1] += 1;
+        if p.age_on(day) >= 45.0 { continue; } c[2] += 1;
+        if p.income.avg > 0.25 * cost { continue; } c[3] += 1;
+        if p.children.iter().any(|ch| w.persons.get(ch.ix()).is_some_and(|ch| ch.present && ch.age_on(day) < ADULT_AGE)) { continue; } c[4] += 1;
+        let hh = &w.households[p.household.ix()];
+        let others = hh.members.iter().filter(|m| **m != p.id && w.persons[m.ix()].present).count() as f32;
+        let gain = life::wealth_part((outside_day_wage(w) - p.income.avg.max(0.0)) * 28.0, cost) * (0.5 + p.prefs[Pref::Wealth]);
+        if gain > hold_of(w, p, p.household) + 0.06 * others * p.prefs[Pref::Family] { c[5] += 1; }
+    }
+    let k = n.max(1.0);
+    format!("poor households {n:.0}: fare {:.3} hold {:.3} purse+prospect {:.3} gap {:.3}, low {low} | jobless 18-59 {} unattached {} <45 {} destitute {} childless {} road wins {} | departures {} arrivals {} appeal {:.2}",
+        fare / k, hold / k, purse / k, gap / k, c[0], c[1], c[2], c[3], c[4], c[5], w.demo.departures, w.demo.arrivals, town_appeal(w))
 }

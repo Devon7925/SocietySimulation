@@ -97,28 +97,12 @@ fn materials_to_be_had(w: &World, kind: BuildingTypeId) -> bool {
 /// The week's board: every recipe known to the town that yields something people buy, with its going terms.
 fn board(w: &World) -> Vec<Trade> {
     let mut out = Vec::new();
-    // Custom waiting for a seller: households wanting kit for a way of living on their shortlists that nobody in
-    // town sells, as anyone hears it asked after at market. Spread over the horizon as a day's custom. Walks the
-    // households and their members' shortlists once (a week).
-    let mut lacking = vec![0.0f32; w.codex.goods.len()];
-    let mut seen: Vec<GoodId> = Vec::new();
-    for h in w.households.iter().filter(|h| !h.members.is_empty()) {
-        seen.clear();
-        for m in &h.members {
-            for e in w.persons[m.ix()].mind.menu.iter().filter(|e| e.kit_missing) {
-                for g in &w.codex.practice(e.practice).kit {
-                    if h.has(*g) < 0.5 && !seen.contains(g) && w.econ.sellers.get(g.ix()).is_none_or(|v| v.is_empty()) { seen.push(*g); }
-                }
-            }
-        }
-        for g in &seen { lacking[g.ix()] += 1.0 / HORIZON; }
-    }
     for r in &w.codex.recipes {
         if !w.codex.recipe_known(r.id) || !w.codex.building_known(r.building) || r.outputs.is_empty() { continue; }
         if Some(r.outputs[0].0) == w.codex.lending { continue; }
         let g = r.outputs[0].0;
         let price = super::market_price(w, g);
-        let sold = w.stats.sold.get(g.ix()).copied().unwrap_or(0.0).max(lacking[g.ix()]);
+        let sold = w.stats.sold.get(g.ix()).copied().unwrap_or(0.0);
         let mut mat = 0.0;
         for (i, q) in &r.inputs { mat += q * w.codex.thrift(r.id, *i) * super::market_price(w, *i); }
         let (all, _) = batch_hours(r);

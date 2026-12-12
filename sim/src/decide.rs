@@ -167,6 +167,15 @@ pub fn would_break(w: &mut World, pid: PersonId, sid: StatuteId, gain: f32, p_de
     gain * jitter > moral + fear
 }
 
+/// What `giver` would hand `needy` toward a shortfall of `need` coins: as much of it as they care for them
+/// (`regard`), out of no more than that share of what their house holds over its own cushion.
+pub fn gift(w: &World, giver: PersonId, needy: PersonId, need: f32) -> f32 {
+    let h = w.hh_of(giver);
+    let spare = (h.money - cushion(w, h)).max(0.0);
+    let care = regard(w, giver, needy);
+    (care * need.max(0.0)).min(care * spare)
+}
+
 /// How much `a` cares what happens to `b` (0..=1).
 pub fn regard(w: &World, a: PersonId, b: PersonId) -> f32 {
     if a == b { return 1.0; }

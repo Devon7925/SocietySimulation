@@ -60,7 +60,7 @@ mod upbringing;
 pub use death::{BACKGROUND_HAZARD, GOMPERTZ_RATE, ILLNESS_RATE, INFANT_HAZARD, SENESCENCE_AT_60};
 pub use family::{COURT_AFFINITY, MOTHER_MAX_AGE, MOTHER_MIN_AGE};
 pub use kin::kin_elsewhere;
-pub use migration::{ROAD_WELLBEING, OUTSIDE_WELLBEING};
+pub use migration::{ROAD_WELLBEING, OUTSIDE_WELLBEING, why_stay};
 pub use upbringing::{gene_means, pref_means_of, taste_means};
 
 /// Spread of heritable values among people drawn at random.

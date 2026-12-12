@@ -79,20 +79,6 @@ pub fn loan_offer(w: &World, borrower: Owner, amount: f32, secured_on: Option<Bu
             consider(Owner::Firm(firm), judge(w, Owner::Firm(firm), rate, borrower, amount, secured_on));
         }
     }
-    // Kin with coin to spare, at a kindly rate.
-    if let Owner::Household(h) = borrower {
-        for m in &w.households[h.ix()].members {
-            let per = &w.persons[m.ix()];
-            for k in per.mother.iter().chain(per.father.iter()).chain(per.children.iter()) {
-                let kh = w.persons[k.ix()].household;
-                if kh == h || !w.persons[k.ix()].present { continue; }
-                let hh = &w.households[kh.ix()];
-                if hh.money - 3.0 * crate::decide::cushion(w, hh) >= amount {
-                    consider(Owner::Household(kh), judge(w, Owner::Household(kh), 0.0005, borrower, amount, secured_on));
-                }
-            }
-        }
-    }
     best
 }
 

@@ -953,7 +953,6 @@ pub fn staff(w: &mut World, f: &mut Founding, agencies: &[(FirmId, u32, bool)]) 
         }
         posts.push(list);
     }
-    let evening_from = slot_of(w.work_hours().0 + 8.0);
     let mut unfilled = 0u32;
     let mut round = 0;
     loop {
@@ -964,10 +963,7 @@ pub fn staff(w: &mut World, f: &mut Founding, agencies: &[(FirmId, u32, bool)]) 
             let post = &posts[p][round];
             let (firm, skill, terms) = (post.firm, post.skill, post.terms);
             let wage = w.firms[firm.ix()].wage_of(skill).unwrap_or(w.codex.base_wage);
-            // Now and then an evening post is taken by someone already at work by day, if the hours allow.
-            let evening = matches!(terms, Terms::Standing { from, .. } if from >= evening_from);
-            let moonlight = if evening && w.rng.chance(0.25) { moonlighter(w, firm, terms, day) } else { None };
-            let who = moonlight.or_else(|| pool.pop()).or_else(|| reserve.pop()).or_else(|| moonlighter(w, firm, terms, day));
+            let who = pool.pop().or_else(|| reserve.pop());
             match who {
                 Some(q) if economy::engage(w, firm, q, skill, terms, wage, false) => { learn(w, q, skill, 0.55); }
                 _ => { unfilled += 1; let fm = &mut w.firms[firm.ix()]; match fm.wanted.iter_mut().find(|(s, _)| *s == skill) { Some(x) => x.1 += 1, None => fm.wanted.push((skill, 1)) } }
@@ -1011,16 +1007,6 @@ pub fn staff(w: &mut World, f: &mut Founding, agencies: &[(FirmId, u32, bool)]) 
         w.persons[p].income.avg = daily;
     }
     unfilled
-}
-
-/// Someone already engaged elsewhere, but not here, whose hours leave room for these too (a few tried at random).
-fn moonlighter(w: &mut World, firm: FirmId, terms: Terms, day: i32) -> Option<PersonId> {
-    let n = w.persons.len();
-    if n == 0 { return None; }
-    (0..40).map(|_| PersonId(w.rng.index(n) as u32)).find(|q| {
-        let x = &w.persons[q.ix()];
-        x.present && x.age_on(day) >= ADULT_AGE && !x.jobs.is_empty() && x.jobs.len() < 2 && !x.jobs.iter().any(|e| e.firm == firm || e.terms.clashes(&terms, day))
-    })
 }
 
 /// Mastery of a craft for someone engaged in it (common labour needs none).

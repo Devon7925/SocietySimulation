@@ -679,6 +679,7 @@ pub fn end_of_day(w: &mut World) {
     for per in w.persons.iter_mut().filter(|p| p.present) { tally(per, slot, &fall); }
     voice::evening_notes(w);
     crate::engine::probe("life night: tally, notes");
+    errands::kin_help(w);
     // What people did toward the statutes struck lately, while their views of them are still held.
     efficacy::settle(w, true);
     crate::engine::probe("life night: efficacy");
