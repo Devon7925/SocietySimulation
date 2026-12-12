@@ -313,6 +313,9 @@ pub fn start_of_day(w: &mut World) {
     for i in 0..w.polity.agencies.len() {
         let a = &w.polity.agencies[i];
         if a.dissolved { continue; }
+        // A hand gone (retired, dead, left town, gone to other work) is sought again: the mandate's complement stands.
+        if w.firms.get(a.firm.ix()).is_some_and(|f| f.open && (f.staff.len() as u32) < a.def.staff) { let (firm, def) = (a.firm, a.def.clone()); agencies::apply_staffing(w, firm, &def); }
+        let a = &w.polity.agencies[i];
         let budget = agencies::allotment(w, a.firm, &a.def);
         if budget <= 0.0 { continue; }
         let (firm, jur, source) = (a.firm, a.jur, a.created_by);
