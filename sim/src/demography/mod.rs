@@ -6,17 +6,17 @@
 //! engagements end through `economy::leave_all`, estates pass through `law::inheritance_tax`, `housing::convey`
 //! and `economy::set_owners`, coin at the gates is `World::mint` / `sink` with `Door::Gate`. Where a neighbour
 //! is still a stub the work here waits on it and pretends nothing: with `life`'s wellbeing a stub every
-//! wellbeing reads 0, and nobody is miserable enough to leave; with its friendships untended, nobody new
+//! wellbeing reads 0; with its friendships untended, nobody new
 //! becomes anyone's friend, so courtship thins out over the years.
 //!
 //! Nothing here decides what a policy "results in". People die by a hazard
 //! that depends on their age and health; couples have a child when one more
-//! is worth it to them; friends marry when each would be better off; the
-//! miserable leave and outsiders come when the town looks better than the
-//! road. Whatever a law does to the population it does through those.
+//! is worth it to them; friends marry when each would be better off;
+//! outsiders come when the town looks better than the world outside. Nobody
+//! living leaves the world: death is the only way out (exile aside, by law). Whatever a law does to the population it does through those.
 //!
 //! Files: `death` (the hazard, everyday sickness, dying and leaving, estates, orphans), `family` (children,
-//! courtship and marriage, divorce, coming of age, leaving home), `migration` (leaving town, arriving),
+//! courtship and marriage, divorce, coming of age, leaving home), `migration` (arriving),
 //! `kin` (the bookkeeping of who lives in which household, merges and splits), `upbringing` (the weekly shaping
 //! of the young, and the means the charts read).
 //!
@@ -35,10 +35,9 @@
 //!    (`enforce::release`), the estate (`law::inheritance_tax`, then heirs: coin by `World::transfer`, land by
 //!    `housing::convey` at price 0, shares by `economy::set_owners`), the household's home when its last member
 //!    goes (`housing::vacate`), and `law::emit(Death)`.
-//!  * **Coin at the gates.** What an arriving household carries is `World::mint(.., Door::Gate)`; what a leaving
-//!    one carries is `World::sink(.., Door::Gate)`. Nothing else here makes or loses coin.
-//!  * **Each act the law may care about** goes to `law::attempt`: `HaveChild`, `Marry`, `Emigrate`,
-//!    `Immigrate`. Events are emitted with `law::emit`: Birth, Death, Marriage, ComingOfAge, Immigration.
+//!  * **Coin at the gates.** What an arriving household carries is `World::mint(.., Door::Gate)`; what an exiled
+//!    one carries out is `World::sink(.., Door::Gate)`. Nothing else here makes or loses coin.
+//!  * **Each act the law may care about** goes to `law::attempt`: `HaveChild`, `Marry`, `Immigrate`. Events are emitted with `law::emit`: Birth, Death, Marriage, ComingOfAge, Immigration.
 //!    (There is no `Divorce` action yet: a divorce is put to the law as `Marry` with `quantity` -1, so that a
 //!    clause may speak to it with `quantity < 0`.)
 //!  * **What things are worth** to people is reckoned the one way: the parts of their wellbeing a step would move,
@@ -59,8 +58,6 @@ mod upbringing;
 
 pub use death::{BACKGROUND_HAZARD, GOMPERTZ_RATE, ILLNESS_RATE, INFANT_HAZARD, SENESCENCE_AT_60};
 pub use family::{COURT_AFFINITY, MOTHER_MAX_AGE, MOTHER_MIN_AGE};
-pub use kin::kin_elsewhere;
-pub use migration::{ROAD_WELLBEING, OUTSIDE_WELLBEING, why_stay};
 pub use upbringing::{gene_means, pref_means_of, taste_means};
 
 /// Spread of heritable values among people drawn at random.
@@ -71,14 +68,6 @@ pub const MUTATION_SD: f32 = 0.13;
 pub const LONE_MUTATION_SD: f32 = 0.2;
 /// Chance in how parents' ways are passed on.
 pub const UPBRINGING_SD: f32 = 0.1;
-
-/// A household that has decided to leave and is on its way to a gate.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct Leaving {
-    pub household: HouseholdId,
-    /// The day they set out.
-    pub since: i32,
-}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -93,8 +82,6 @@ pub struct DemoState {
     pub deaths_today: u32,
     pub arrivals_today: u32,
     pub departures_today: u32,
-    /// Households walking to a gate to leave for good.
-    pub leaving: Vec<Leaving>,
     // demography:
     /// Marriages and divorces since the founding, and since this morning.
     pub marriages: u32,
@@ -104,16 +91,8 @@ pub struct DemoState {
     /// Coin carried in through the gates by arrivals, and out by those who left, since the founding.
     pub coin_in: f32,
     pub coin_out: f32,
-    /// For each household (by id): days in a row its adults have fared worse than the road would treat them,
-    /// after what holds them.
-    pub low_days: Vec<u16>,
     /// Arrivals turned back at the gate (or who would not enter against the law), since the founding.
     pub turned_back: u32,
-    /// People going alone to seek their living elsewhere, and the day they set out.
-    pub seekers: Vec<(PersonId, i32)>,
-}
-impl DemoState {
-    pub fn is_leaving(&self, h: HouseholdId) -> bool { self.leaving.iter().any(|l| l.household == h) }
 }
 
 #[inline]
@@ -252,7 +231,7 @@ pub fn close_kin(w: &World, a: PersonId, b: PersonId) -> bool {
 /// (a rising's dead). REAL.
 pub fn die(w: &mut World, p: PersonId, cause: &str) { death::die(w, p, cause) }
 
-/// A person leaves town for good (emigration, exile). Handles the same loose ends; one adult going alone takes a
+/// A person is sent out of town for good (exile; nobody leaves of their own accord). Handles the same loose ends; one adult going alone takes a
 /// purse for the road (their share of the household's, up to a month's living); the last of a household to go
 /// gives what it owns to kin left behind, or sells it in haste, or leaves it to the town, and carries the purse
 /// out through the gate (`World::sink(.., Door::Gate)`). REAL.
@@ -393,9 +372,8 @@ pub const WELLBEING_DAYS: f32 = 10.0;
 // ------------------------------------------------------------ time
 
 /// Morning (first of the modules, after `stats`): mortality (and everyday sickness); coming of age; births;
-/// courtship and marriage, and divorce; the young leaving home; emigration by the miserable, the jobless seeking
-/// their fortune elsewhere, and immigration when the town looks better than the road (if `Settings::immigration`);
-/// weekly, the slow shaping of the young by family, lessons and friends (preferences and taste). Walks the people
+/// courtship and marriage, and divorce; the young leaving home; immigration when the town looks better than the
+/// world outside (if `Settings::immigration`); weekly, the slow shaping of the young by family, lessons and friends (preferences and taste). Walks the people
 /// a few times and the households once or twice; nothing walks pairs. REAL.
 pub fn start_of_day(w: &mut World) {
     w.demo.births_today = 0;
@@ -410,8 +388,6 @@ pub fn start_of_day(w: &mut World) {
     family::courtship(w);
     family::divorces(w);
     family::leaving_home(w);
-    migration::emigration(w);
-    migration::seeking_fortune(w);
     migration::immigration(w);
     if w.weekday() == 0 { upbringing::upbringing(w); }
 }
@@ -486,7 +462,7 @@ mod tests {
         let before = w.coin();
         let purse = w.household(h).money;
         let members = w.members(h);
-        for m in members { depart(&mut w, m, "sought their fortune elsewhere"); }
+        for m in members { depart(&mut w, m, "banished"); }
         assert_eq!(w.household(h).money, 0.0);
         assert!((before - w.coin() - purse as f64).abs() < 1e-3);
         assert!((w.flows.gate_out - purse as f64).abs() < 1e-3);

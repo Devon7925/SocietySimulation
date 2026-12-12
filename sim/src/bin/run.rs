@@ -794,7 +794,6 @@ fn calib(args: &[String]) {
                 } }
             }
         }
-        if show("leave") && day % every == 0 { println!("  leave day {day}: {}", society::demography::why_stay(&w)); }
         // `--show vacancy`: on print days, each place standing unfilled and what keeps each idle adult from it.
         if show("vacancy") && day % every == 0 {
             use society::economy::labour as lab;
@@ -1667,6 +1666,16 @@ fn health(args: &[String]) {
             for y in years { println!("{}", health::capacity_line(y)); }
         }
         if show("money") { money_table(years); }
+        // `--show unfed`: who went unfed, by band, in shares of the band's unfed person-days.
+        if show("unfed") {
+            println!("unfed, seed {seed}: per band, people and unfed a day, then each cause as a share of the unfed (fed:ate as a share of the fed)\n  year band {}", health::UNFED_COLS.iter().map(|c| format!("{c:>9}")).collect::<String>());
+            for y in years { for (b, row) in y.unfed.iter().enumerate() {
+                let (n, u) = (row[0].max(1) as f32, row[1].max(1) as f32);
+                let fed = (row[0] - row[1]).max(1) as f32;
+                let cells: String = row.iter().enumerate().map(|(k, v)| match k { 0 | 1 => format!("{:>9.1}", *v as f32 / society::types::DAYS_PER_YEAR as f32), 13.. => format!("{:>9.2}", *v as f32 / fed), _ => format!("{:>9.2}", *v as f32 / u) }).collect();
+                println!("  {:>4} {:>4} {cells}   unfed share {:.3}", y.year, ["<4d", "4d+"][b], row[1] as f32 / n);
+            } }
+        }
         let fails = health::verdict(years, population);
         if fails.is_empty() { passed += 1; println!("PASS"); } else { println!("FAIL\n  {}", fails.join("\n  ")); }
     }

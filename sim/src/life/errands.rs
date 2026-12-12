@@ -810,7 +810,7 @@ const POCKET_STARVING: f32 = 20.0;
 /// way with them is left for that way.
 const POCKET_WASTE: f32 = 0.5;
 
-/// At work and hungry: a bite now from the pocket (a practice that can be done anywhere, from the larder: one on
+/// At work (or a small child along with a grown-up at theirs) and hungry: a bite now from the pocket (a practice that can be done anywhere, from the larder: one on
 /// their shortlist, or failing that any the custom knows), or a meal at a board a step or two away if one is
 /// serving. Not if they have eaten in the last couple of hours. True if they have stopped to eat.
 pub fn snack(w: &mut World, p: PersonId) -> bool {
@@ -821,6 +821,8 @@ pub fn snack(w: &mut World, p: PersonId) -> bool {
     let hh = per.household;
     let loc = per.loc;
     let money = w.households[hh.ix()].money;
+    // A small child along with a grown-up eats from the pocket where they are; they are not sent to a board alone.
+    let small = per.age_on(w.day()) < 6.0;
     // From the pocket: what is eaten anywhere, or a plain helping that needs no kit, carried from home and eaten cold.
     // Not what would make a meal several times as filling at home: a handful of grain eaten raw at the bench is
     // the supper it would have made, eaten at a fraction of its worth - unless the hunger cannot wait for evening.
@@ -845,7 +847,7 @@ pub fn snack(w: &mut World, p: PersonId) -> bool {
                 let better = match pick { Some((q, _, None)) => y > w.codex.practice(q).yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum::<f32>(), Some(_) => false, None => true };
                 if better { pick = Some((pr.id, loc, None)); }
             }
-            Venue::At(_) => {
+            Venue::At(_) if !small => {
                 let (Some(pl), Some(f)) = (e.place, e.firm) else { continue };
                 if w.travel_slots_for(p, loc, pl) <= 1 && money >= e.price && serving(w, f, pl) && pick.is_none() { pick = Some((pr.id, pl, Some(f))); }
             }
@@ -861,6 +863,7 @@ pub fn snack(w: &mut World, p: PersonId) -> bool {
             if !super::menu::of_age(pr, age) || !pr.kit.is_empty() || pr.slots > 4 { continue; }
             if pocket(pr) { pick = Some((id, loc, None)); break; }
             let Venue::At(bt) = pr.venue else { continue };
+            if small { continue; }
             let Some((g, q)) = pr.inputs.iter().copied().find(|(g, _)| w.codex.good(*g).class == GoodClass::Service) else { continue };
             let Some(o) = offer_at(w, p, g, bt) else { continue };
             if o.price * q <= money && w.travel_slots_for(p, loc, o.place) <= 2 && serving(w, o.firm, o.place) { pick = Some((id, o.place, Some(o.firm))); break; }
@@ -880,7 +883,7 @@ pub fn snack(w: &mut World, p: PersonId) -> bool {
     }
     let slots = pr.slots.max(1) as u32 * reps;
     w.persons[p.ix()].mind.intent = Intent::Practice { practice, firm, host: None, slots: slots as u16 };
-    let doing = if w.is_fork() { String::new() } else { format!("{} (a break from work)", super::voice::doing_line(w, p, pr, place, None)) };
+    let doing = if w.is_fork() { String::new() } else if w.persons[p.ix()].jobs.is_empty() { super::voice::doing_line(w, p, pr, place, None) } else { format!("{} (a break from work)", super::voice::doing_line(w, p, pr, place, None)) };
     set_out(w, p, place, Plan { activity: Activity::Practice(practice), slots, doing, arg: 0 });
     true
 }

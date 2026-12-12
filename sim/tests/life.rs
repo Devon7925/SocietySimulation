@@ -203,6 +203,9 @@ fn practices_happen_where_they_say() {
             let Activity::Practice(x) = p.activity else { continue };
             let pr = w.codex.practice(x);
             match pr.venue {
+                // (A plain helping that needs no kit may be carried from home and eaten cold elsewhere, as
+                // `errands::snack` has it: a bite at the bench, or a small child's along with a grown-up at work.)
+                Venue::Home if pr.kit.is_empty() && !pr.inputs.is_empty() && pr.slots <= 4 => {}
                 Venue::Home => assert_eq!(Some(p.loc), w.home_of(p.id), "{} at home away from home: {} {:?} began {} now {} housing {:?}", pr.name, p.full_name(), p.doing, p.mind.began, w.slot, w.households[p.household.ix()].housing),
                 Venue::At(t) => assert_eq!(w.place_type(p.loc), Some(t), "{} in the wrong building", pr.name),
                 Venue::Outdoors => assert!(w.places[p.loc.ix()].outdoor, "{} indoors", pr.name),

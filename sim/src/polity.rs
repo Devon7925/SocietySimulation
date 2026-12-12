@@ -294,7 +294,6 @@ pub struct Overrides {
     pub stand: Vec<(String, bool)>,
     pub protest: Option<bool>,
     pub rebel: Option<bool>,
-    pub emigrate: Option<bool>,
     // integration:
     /// How to mark the ballot in an election for a seat (by the office's or body's name): the candidates in order
     /// of preference, counted as the method counts any ballot (under approval, those listed are approved; a list

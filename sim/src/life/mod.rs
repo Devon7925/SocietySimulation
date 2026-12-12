@@ -44,7 +44,7 @@
 //! begging or theft, are choices of the same kind. Call `law::attempt` for every act the law might care about,
 //! with a truthful `Act`, and honour the verdict.
 //!
-//! Large decisions - take or leave an engagement, move house, found a firm, borrow, have a child, emigrate,
+//! Large decisions - take or leave an engagement, move house, found a firm, borrow, have a child,
 //! stand for office - are made by the modules that own those things, by asking `wellbeing_now` / `reweigh` with
 //! and without. Use them; do not invent parallel arithmetic.
 use crate::codex::Effect;
@@ -349,6 +349,17 @@ pub fn fed(w: &World, p: PersonId) -> f32 {
     if w.slot > from { sum += 0.5 * (level_at(per, s, from, fall) + level_at(per, s, w.slot, fall)) * (w.slot - from) as f32; ticks += w.slot - from; }
     let lately = if ticks >= 4 * SLOTS_PER_HOUR { sum / ticks as f32 } else { 0.0 };
     (level_at(per, s, w.slot, fall).max(lately) / 40.0).clamp(0.0, 1.0)
+}
+/// For `health`'s account of who goes unfed: the practices that fed them so far today, whether the larder holds a
+/// helping of any way of eating on their shortlist, and the slots of the day they have toiled.
+pub fn meals_today(w: &World, p: PersonId) -> (u32, bool, u16) {
+    let Some(per) = w.get_person(p) else { return (0, false, 0) };
+    let start = w.slot - w.slot % SLOTS_PER_DAY;
+    let facts = &w.life.index.facts;
+    let feeds = |x: PracticeId| facts.get(x.ix()).is_some_and(|f| f.yields().iter().any(|(k, y)| *k == Want::Sustenance && *y > 0.0));
+    let ate = per.mind.recent.iter().filter(|(x, s)| *s >= start && feeds(*x)).count() as u32;
+    let larder = per.mind.menu.iter().any(|e| feeds(e.practice) && facts.get(e.practice.ix()).is_some_and(|f| f.n_goods > 0 && plan::helping(w, per.household, f) > 0.0));
+    (ate, larder, if per.mind.day == w.day() { per.mind.toil } else { 0 })
 }
 fn level_at(per: &Person, want: Want, slot: u32, fall: &[f32; N_WANT]) -> f32 {
     let i = want as usize;

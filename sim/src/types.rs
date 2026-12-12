@@ -311,7 +311,7 @@ pub struct Person {
     /// May be negative for people born before the game began.
     pub birth_day: i32,
     pub alive: bool,
-    /// False once they have died, emigrated or been exiled. (Owner: `demography`.)
+    /// False once they have died or been exiled. (Owner: `demography`.)
     pub present: bool,
     /// (Owner: `demography`.)
     pub household: HouseholdId,
@@ -1140,7 +1140,7 @@ impl World {
         v.swap_remove(i);
         if let Some(&moved) = v.get(i) { self.note_here(moved, i); }
     }
-    /// Take a person off the map altogether (dead, emigrated, exiled): they are at no place and will not be woken.
+    /// Take a person off the map altogether (dead or exiled): they are at no place and will not be woken.
     pub fn unplace(&mut self, p: PersonId) {
         let old = self.persons[p.ix()].loc;
         self.leave_here(p, old);

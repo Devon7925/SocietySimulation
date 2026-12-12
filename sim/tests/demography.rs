@@ -406,7 +406,7 @@ fn marriage_forms_households() {
 // ------------------------------------------------------------------ migration
 
 #[test]
-fn emigration_rises_when_wellbeing_falls_and_newcomers_come_to_a_good_town() {
+fn nobody_living_leaves_and_newcomers_come_to_a_good_town() {
     let mut out = Vec::new();
     for seed in [31u64, 32] {
         for (name, fare) in [("harsh", HARSH), ("decent", DECENT), ("appealing", APPEALING)] {
@@ -423,8 +423,9 @@ fn emigration_rises_when_wellbeing_falls_and_newcomers_come_to_a_good_town() {
     for seed in [31u64, 32] {
         let get = |n: &str| *out.iter().find(|r| r.0 == seed && r.1 == n).unwrap();
         let (harsh, decent, good) = (get("harsh"), get("decent"), get("appealing"));
-        assert!(harsh.3 > 3 * decent.3.max(1), "seed {seed}: more leave a harsh town ({}) than a decent one ({})", harsh.3, decent.3);
-        assert!(harsh.5 < harsh.2, "seed {seed}: a harsh town loses people");
+        // Death is the only way out of the world: however hard the town, nobody living leaves it.
+        assert!(harsh.3 == 0 && decent.3 == 0 && good.3 == 0, "seed {seed}: nobody leaves ({} {} {})", harsh.3, decent.3, good.3);
+        assert!(harsh.4 < good.4, "seed {seed}: fewer come to a harsh town ({}) than to an appealing one ({})", harsh.4, good.4);
         assert!(good.4 > decent.4 && good.5 > good.2, "seed {seed}: an appealing town draws newcomers and grows");
     }
 }

@@ -36,6 +36,9 @@ pub struct Year {
     /// station-days a day: working, with no hand, manned but idle out of season, for want of land, for want of
     /// inputs, otherwise idle (a day of rest); and food batches made a day.
     pub cap: [f32; 14],
+    /// Who went unfed and how (`show unfed`), in person-days, for households under four days of living [0] and
+    /// with four or more [1]: see `UNFED_COLS`.
+    pub unfed: [[u32; UNFED_COLS.len()]; 2],
     pub year: u32,
     pub fed: f32,
     pub hunger: u32,
@@ -126,6 +129,31 @@ pub fn food_goods(w: &World) -> Vec<bool> {
     v
 }
 
+/// The columns of `Year::unfed`: people; unfed; of the unfed, near the line (fed 0.875 or more), with hunger
+/// quickened (sick), children, elders, roofless, toiled eight hours or more, a helping in the larder now, and the
+/// feeding practices done today (0, 1, 2, 3 or more); then the same count of practices for the fed.
+pub const UNFED_COLS: [&str; 17] = ["people", "unfed", "near", "sick", "child", "elder", "roofless", "toil8h", "larder", "ate0", "ate1", "ate2", "ate3+", "fed:ate0", "fed:ate1", "fed:ate2", "fed:ate3+"];
+
+/// One day's reading into `Year::unfed`, at the slot fed is read at.
+fn unfed_day(w: &World, t: &mut [[u32; UNFED_COLS.len()]; 2]) {
+    let (day, col) = (w.day(), w.stats.cost_of_living.max(0.1));
+    for p in w.persons.iter().filter(|p| p.present) {
+        let hh = &w.households[p.household.ix()];
+        let b = &mut t[(hh.money >= 4.0 * col * hh.members.len() as f32) as usize];
+        b[0] += 1;
+        let fed = life::fed(w, p.id);
+        let (ate, larder, toil) = life::meals_today(w, p.id);
+        let ate = ate.min(3) as usize;
+        if fed >= 1.0 { b[13 + ate] += 1; continue; }
+        b[1] += 1;
+        let age = p.age_on(day);
+        for (k, on) in [fed >= 0.875, p.want_rate(Want::Sustenance, w.slot) > 1.05, age < ADULT_AGE, age >= ELDER_AGE, hh.housing == Housing::Rough, toil >= 8 * SLOTS_PER_HOUR as u16, larder].into_iter().enumerate() {
+            if on { b[2 + k] += 1; }
+        }
+        b[9 + ate] += 1;
+    }
+}
+
 /// Share of people present fed by the body's rule (`life::fed` at 1) so far today.
 pub fn fed_now(w: &World) -> f32 {
     let (mut n, mut fed) = (0u32, 0u32);
@@ -197,7 +225,7 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
         if day % DAYS_PER_YEAR as u32 == 0 { y.cap[0] = prev.iter().sum(); }
         let mut fed = None;
         for _ in 0..SLOTS_PER_DAY {
-            if w.slot % SLOTS_PER_DAY == READ_SLOT { fed = Some(fed_now(&w)); }
+            if w.slot % SLOTS_PER_DAY == READ_SLOT { fed = Some(fed_now(&w)); unfed_day(&w, &mut y.unfed); }
             engine::step(&mut w);
         }
         fed_sum += fed.unwrap_or_else(|| fed_now(&w));
