@@ -498,8 +498,8 @@ fn inheritance_conserves_coin_and_conveys_land() {
 #[test]
 fn a_eugenic_statute_shifts_a_trait_over_generations() {
     let years = if cfg!(debug_assertions) { 15 } else { 25 };
-    let run = |eugenic: bool| {
-        let mut t = town(51, 700, DECENT);
+    let run = |eugenic: bool, seed: u64| {
+        let mut t = town(seed, 700, DECENT);
         let cost = t.w.stats.cost_of_living.max(1.0);
         if eugenic {
             let s = statute("The Temperance Register", &[
@@ -544,11 +544,20 @@ fn a_eugenic_statute_shifts_a_trait_over_generations() {
         let founders = demography::gene_means(&t.w, |p| !p.immigrant)[Pref::Temperance as usize];
         (genes.iter().sum::<f32>() / genes.len().max(1) as f32, genes.len(), founders, t.w.demo.births)
     };
-    let (plain, n_plain, _, _) = run(false);
-    let (eugenic, n_eugenic, _, _) = run(true);
-    println!("mean inherited temperance of those born over {years} years: plain {plain:.3} ({n_plain} born), under the register {eugenic:.3} ({n_eugenic} born)");
-    assert!(n_eugenic > 20 && n_plain > 20);
-    assert!(eugenic > plain + 0.03, "selection shifts the trait: {eugenic:.3} against {plain:.3}");
+    // The same town without the statute and with it, over six towns: one town's shift is a few hundred births'
+    // worth of chance (0.017 to 0.052 over these six), so the shift is judged on its mean, and every town must
+    // shift the same way.
+    let mut shifts = Vec::new();
+    for seed in [51u64, 52, 53, 54, 55, 56] {
+        let (plain, n_plain, _, _) = run(false, seed);
+        let (eugenic, n_eugenic, _, _) = run(true, seed);
+        println!("town {seed}: mean inherited temperance of those born over {years} years: plain {plain:.3} ({n_plain} born), under the register {eugenic:.3} ({n_eugenic} born)");
+        assert!(n_eugenic > 20 && n_plain > 20);
+        assert!(eugenic > plain, "town {seed}: selection shifts the trait the wrong way: {eugenic:.3} against {plain:.3}");
+        shifts.push(eugenic - plain);
+    }
+    let mean = shifts.iter().sum::<f32>() / shifts.len() as f32;
+    assert!(mean > 0.025, "selection shifts the trait by {mean:.3} on the mean over six towns");
 }
 
 // ------------------------------------------------------------------ cost
