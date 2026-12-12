@@ -480,12 +480,28 @@ pub fn scruple(w: &World, pid: PersonId, victim: Option<PersonId>, value: f32) -
 /// impatient more), and shaded for the uncertainty - the reckoning may be out by about `spread` of itself either way
 /// - by how little they like a gamble (`Pref::Risk`). No dice.
 pub fn venture_value(w: &World, pid: PersonId, gain: f32, spread: f32, wait_days: f32) -> f32 {
+    staked_value(w, pid, gain, spread, wait_days, 1.0)
+}
+
+/// `venture_value` for an outlay that is `share` (0..=1) of all the person's household has: a coin weighs less the
+/// more coins one has, so a doubt over a sum that is a small part of one's means is a small worry, and over one's
+/// all a large one.
+fn staked_value(w: &World, pid: PersonId, gain: f32, spread: f32, wait_days: f32, share: f32) -> f32 {
     let Some(per) = w.get_person(pid) else { return 0.0 };
     let (patience, risk) = (per.prefs[Pref::Patience].clamp(0.0, 1.0), per.prefs[Pref::Risk].clamp(0.0, 1.0));
     let horizon = 30.0 + 300.0 * patience;
     let later = (-wait_days.max(0.0) / horizon).exp();
-    let caution = (1.0 - risk) * 0.5 * spread.clamp(0.0, 1.5);
+    let caution = (1.0 - risk) * 0.5 * spread.clamp(0.0, 1.5) * share.clamp(0.0, 1.0).sqrt();
     gain.max(0.0) * later * (1.0 - caution).max(0.05)
+}
+
+/// What laying out `cost` of their household's means for an uncertain `gain` later (as `venture_value`) is worth to
+/// this person now, less the outlay: the doubt weighed by how large a part of the household's coin the outlay is.
+pub fn venture_surplus(w: &World, pid: PersonId, gain: f32, spread: f32, cost: f32, wait_days: f32) -> f32 {
+    let Some(per) = w.get_person(pid) else { return f32::MIN };
+    let h = &w.households[per.household.ix()];
+    let means = (h.money + h.deposited()).max(1e-3);
+    staked_value(w, pid, gain, spread, wait_days, cost.max(0.0) / means) - cost.max(0.0)
 }
 
 // lending: coin now against coin and interest later, from a borrower who may not pay.

@@ -292,6 +292,8 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
     let service = def.class == GoodClass::Service;
     // An agency's mandate may take the price out of its manager's hands.
     let mandate = if w.firms[firm.ix()].is_agency() { crate::public::pricing_of(w, firm, g) } else { None };
+    // Sellers of the good in town: custom asked too much by one goes to the others.
+    let rivals = w.econ.sellers.get(g.ix()).map_or(1, |v| v.len().max(1)) as f32;
     let carry = if service { None } else { carry_rate(w, &w.firms[firm.ix()], g) };
     // What a carried store needs in hand to let go the custom it now has every day to the end of the stretch.
     let need = carry.and_then(|_| {
@@ -300,6 +302,9 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
         carry_need(w, f, g, asked, true)
     });
     let cost = reckon_cost(w, &w.firms[firm.ix()], g, carry.is_some());
+    // The share of its takings that goes out besides the making (levies and taxes, rent, upkeep, interest), as its
+    // books showed yesterday: a price near cost must clear that too.
+    let out_share = { let y = &w.firms[firm.ix()].yesterday; if y.revenue > 1e-3 { ((y.tax + y.rent + y.upkeep + y.interest) / y.revenue).clamp(0.0, 0.6) } else { 0.0 } };
     let stock = w.firms[firm.ix()].has(g);
     let cover = cover_days(w, &w.firms[firm.ix()], g);
     let bid = bid_for_spare(w, &w.firms[firm.ix()], g).unwrap_or(0.0);
@@ -347,9 +352,11 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
     b.lost_today = 0.0;
     let mut p = b.base;
     // What its trials say pays best: custom that barely answers the price is not taken to mean the firm may ask
-    // without end (a mark-up of three times cost at most).
-    let e = b.elast.max(1.5);
-    let best = cost * e / (e - 1.0);
+    // without end - a seller alone may mark up three times cost at most, and among n sellers custom answers its
+    // price at least n times as sharply as the town's custom answers the going price (the trials of a seller
+    // among many read stock-outs and seasons as much as custom).
+    let e = b.elast.max(1.5 * rivals);
+    let best = cost * e / (e - 1.0) / (1.0 - out_share);
     let asked = (b.sales + b.lost).max(0.05);
     let turned = b.lost / asked;
     // How far to move: up while custom is turned away (or a venue is full), down while what it has goes unsold.
@@ -365,25 +372,23 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
         let r = if spent { (asked / t.max(0.01)).max(1.3) } else { asked / t.max(0.01) };
         if r > 1.15 { Some(0.03 * ((r - 1.15) / 0.85).min(1.0)) } else if r < 0.85 && stock > 0.5 * t { Some(-0.03 * ((0.85 - r) / 0.5).min(1.0)) } else { None }
     } else {
-        // Stock standing unsold brings the price down to what pays best, not under it: a seller whose custom
-        // barely answers its price has made too much, and makes less (`hire`) rather than sell below its mark-up;
-        // among many sellers what pays best is near cost. A glut (three times what it means to hold) must go
-        // whatever it fetches, down to the floor below.
+        // Stock standing unsold beyond what it means to hold brings the price down, day by day, until it sells
+        // (down to what the stock is worth to keep: the floor below), whatever custom it says it turned away.
         let x = stock / (asked * cover);
         // A counter sold bare by the day's end has custom it never saw (shoppers pass over an empty counter): as
         // good as a share turned away.
         let turned = if stock < 0.1 * f.ext.good(g).sales && f.ext.good(g).sales > 0.5 { turned.max(0.3) } else { turned };
-        if turned > 0.15 { Some(0.03 * ((turned - 0.15) / 0.35).min(1.0)) } else if x > 1.5 && turned < 0.05 && (p > best || x > 3.0) { Some(-0.03 * (x - 1.25).min(1.0)) } else { None }
+        if x > 1.5 { Some(-0.03 * (x - 1.25).min(1.0)) } else if turned > 0.15 { Some(0.03 * ((turned - 0.15) / 0.35).min(1.0)) } else { None }
     };
     match step {
         Some(k) => p *= 1.0 + k,
         None => p += 0.08 * (best - p),
     }
-    // Never long below cost (a glut that must go aside), nor below what the traders give.
-    // A carried store half as large again as its custom to the end of the lean stretch needs is a glut too: what it
-    // cost to make is spent, and what it will not sell before the land yields again perishes or stands.
-    let glut = !service && (stock > 3.0 * (f.ext.good(g).sales.max(0.05) * cover) || need.is_some_and(|n| stock > 1.5 * n.max(f.ext.good(g).sales)));
-    let floor = (if glut { 0.4 * cost } else { cost * 0.95 }).max(bid);
+    // Never below what the stock is worth to keep (nor what the traders give): what it cost, less what of it would
+    // perish in the days it would stand at the present custom (beyond what a carried store is held for).
+    let held = if service { 0.0 } else { stock - need.unwrap_or(0.0).max(0.0) };
+    let days = (held.max(0.0) / f.ext.good(g).sales.max(0.05)).min(DAYS_PER_YEAR as f32);
+    let floor = (cost * 0.95 * (1.0 - def.perish.clamp(0.0, 0.95)).powf(days)).max(bid);
     p = p.max(floor).clamp(def.base_price.max(0.01) * 0.02, def.base_price.max(0.01) * 200.0);
     let b = f.ext.good(g);
     b.base = p;
@@ -560,7 +565,11 @@ fn hire(w: &mut World, firm: FirmId) {
         let open = open || wanted.iter().any(|(k, _)| *k == s);
         if open {
             if sb.applied_yesterday == 0 { sb.unfilled = sb.unfilled.saturating_add(1); }
-            if sb.unfilled >= 2 && (agency || sb.base * h * 1.03 < next.max(0.0)) { sb.base *= 1.03; }
+            // A place standing empty: the offer is raised toward what the hand is worth to it (the wage at which
+            // the hand would just pay), the further the longer it has stood empty. (An agency, whose hands are
+            // not reckoned by what they make, a step a day.)
+            let worth = next.max(if eve { next_tomorrow } else { 0.0 }) / (h * (1.0 + tax)).max(1e-3);
+            if sb.unfilled >= 1 && worth > sb.base { sb.base += 0.02 * sb.unfilled.min(10) as f32 * (worth - sb.base); } else if sb.unfilled >= 2 && agency { sb.base *= 1.03; }
             if sb.applied_yesterday >= 2 { sb.base *= 0.99; }
         } else {
             sb.unfilled = 0;

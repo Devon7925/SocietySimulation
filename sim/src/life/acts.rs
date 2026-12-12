@@ -232,9 +232,7 @@ fn mend(w: &mut World, p: PersonId, slots: u32, quality: f32) {
     if slots == 0 { return; }
     let fall = w.codex.want_fall[Want::Health as usize];
     // Fed: as they have eaten over the day so far (a body goes to bed with the day's last meal some hours behind it).
-    let m = &w.persons[p.ix()].mind;
-    let lately = if m.ticks >= 4 * SLOTS_PER_HOUR { m.sums[Want::Sustenance as usize] / m.ticks as f32 } else { 0.0 };
-    let fed = (super::want_now(w, p, Want::Sustenance).max(lately) / 40.0).clamp(0.0, 1.0);
+    let fed = super::fed(w, p);
     let short = ((75.0 - super::want_now(w, p, Want::Health)) / 75.0).clamp(0.0, 1.0);
     let night = (slots as f32 / (8 * SLOTS_PER_HOUR) as f32).min(1.25);
     super::add_want(w, p, Want::Health, fall * night * fed * quality.max(0.0) * (1.0 + short));

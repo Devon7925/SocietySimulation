@@ -338,6 +338,18 @@ pub fn want_now(w: &World, p: PersonId, want: Want) -> f32 {
     let Some(per) = w.get_person(p) else { return 0.0 };
     level_at(per, want, w.slot, &w.codex.want_fall)
 }
+/// How fed a person is, by the body's own rule (the one a night's sleep mends by): their sustenance where it
+/// stands now, or as it has stood on average over the day so far (from four hours of it), whichever is higher,
+/// over 40, at most 1. A whole 1 is a fed day; less and the night does not mend in full.
+pub fn fed(w: &World, p: PersonId) -> f32 {
+    let Some(per) = w.get_person(p) else { return 0.0 };
+    let (s, fall) = (Want::Sustenance, &w.codex.want_fall);
+    let (mut sum, mut ticks) = (per.mind.sums[s as usize], per.mind.ticks);
+    let from = per.wants_at.max(per.mind.summed_to);
+    if w.slot > from { sum += 0.5 * (level_at(per, s, from, fall) + level_at(per, s, w.slot, fall)) * (w.slot - from) as f32; ticks += w.slot - from; }
+    let lately = if ticks >= 4 * SLOTS_PER_HOUR { sum / ticks as f32 } else { 0.0 };
+    (level_at(per, s, w.slot, fall).max(lately) / 40.0).clamp(0.0, 1.0)
+}
 fn level_at(per: &Person, want: Want, slot: u32, fall: &[f32; N_WANT]) -> f32 {
     let i = want as usize;
     let days = slot.saturating_sub(per.wants_at) as f32 / SLOTS_PER_DAY as f32;

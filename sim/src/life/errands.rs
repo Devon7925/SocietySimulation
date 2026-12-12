@@ -101,8 +101,9 @@ fn principal(w: &World, pr: &Practice) -> Option<GoodId> {
 }
 
 /// Days of the household's eating the larder holds: each food good at the most a known way of eating it at home
-/// gets from a unit (counting a way whose other goods are short at half), against what the household eats in a
-/// day. Bounded by the practices that answer hunger (a couple of dozen) and their goods.
+/// gets from a unit as the larder stands (a way whose other goods have run out does not count: grain with nothing
+/// to cook it is eaten raw), against what the household eats in a day. Bounded by the practices that answer hunger
+/// (a couple of dozen) and their goods.
 pub fn larder_days(w: &World, hh: HouseholdId, home: bool) -> f32 {
     let h = &w.households[hh.ix()];
     let n = h.members.iter().filter(|m| w.persons[m.ix()].present).count().max(1) as f32;
@@ -117,8 +118,8 @@ pub fn larder_days(w: &World, hh: HouseholdId, home: bool) -> f32 {
         let Some(g) = principal(w, pr) else { continue };
         let q = pr.inputs.iter().find(|(x, _)| *x == g).map(|(_, q)| *q).unwrap_or(1.0).max(1e-3);
         let y: f32 = pr.yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum();
-        let others = pr.inputs.iter().all(|(x, qx)| *x == g || h.has(*x) >= *qx);
-        let v = y / q * if others { 1.0 } else { 0.5 };
+        if !pr.inputs.iter().all(|(x, qx)| *x == g || h.has(*x) >= *qx) { continue; }
+        let v = y / q;
         match ppu[..k].iter_mut().find(|(x, _)| *x == g) { Some(e) => e.1 = e.1.max(v), None => if k < ppu.len() { ppu[k] = (g, v); k += 1; } }
     }
     ppu[..k].iter().map(|(g, v)| h.has(*g) * v).sum::<f32>() / daily

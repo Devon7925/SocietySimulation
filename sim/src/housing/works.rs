@@ -123,13 +123,17 @@ pub(super) fn morning(w: &mut World) {
     // What was worked.
     let jobs = std::mem::take(&mut w.housing.jobs);
     let mut keep = Vec::new();
-    // Each site's hours offered yesterday and worked (bounded by the sites, a handful).
+    // Each site's hours offered yesterday and worked (bounded by the sites, a handful); and each repair's.
     let mut offered: Vec<(ParcelId, f32, f32)> = Vec::new();
+    let mut mended: Vec<(BuildingId, f32, f32)> = Vec::new();
     for j in jobs {
         if j.day >= day { keep.push(j); continue; }
         let worked = crate::economy::gig_worked(w, j.gig).map(|s| s as f32 / SLOTS_PER_HOUR as f32).unwrap_or(0.0).min(j.hours);
         if j.building.is_none() && j.day + 1 == day {
             match offered.iter_mut().find(|o| o.0 == j.parcel) { Some(o) => { o.1 += j.hours; o.2 += worked; } None => offered.push((j.parcel, j.hours, worked)) }
+        }
+        if let (Some(b), true) = (j.building, j.day + 1 == day) {
+            match mended.iter_mut().find(|o| o.0 == b) { Some(o) => { o.1 += j.hours; o.2 += worked; } None => mended.push((b, j.hours, worked)) }
         }
         if worked <= 0.0 { continue; }
         match j.building {
@@ -150,6 +154,14 @@ pub(super) fn morning(w: &mut World) {
             if worked < 0.5 * hours { s.premium = (s.premium + 0.1).min(3.0); } else if worked >= 0.9 * hours { s.premium *= 0.9; }
         }
     }
+    // So too an owner whose repairs went begging (whether it goes on paying that much is its own reckoning, in
+    // `repairs`, against what the building is worth to it).
+    for (b, hours, worked) in mended {
+        let rp = &mut w.housing.repair_premium;
+        let k = match rp.iter().position(|x| x.0 == b) { Some(k) => k, None => { rp.push((b, 0.0)); rp.len() - 1 } };
+        if worked < 0.5 * hours { rp[k].1 = (rp[k].1 + 0.1).min(3.0); } else if worked >= 0.9 * hours { rp[k].1 *= 0.9; }
+    }
+    w.housing.repair_premium.retain(|(b, p)| *p > 0.01 && w.buildings.get(b.ix()).is_some_and(|x| x.standing));
     // Sites.
     let mut i = 0;
     while i < w.housing.sites.len() {
@@ -189,8 +201,9 @@ fn finish(w: &mut World, s: &Site) {
     w.chronicle("land", format!("{who} finished {} ({t}, {} storey{}, {n} unit{}).", s.name, s.storeys, if s.storeys == 1 { "" } else { "s" }, if n == 1 { "" } else { "s" }));
 }
 
-/// Owners weigh repairing what they hold: one that has worn below four fifths is restored if the owner can pay
-/// without hardship and the building is worth more to them than the repair costs. Public buildings are kept up by
+/// Owners weigh repairing what they hold: one that has worn below four fifths is restored, as far as the owner can
+/// pay without hardship, if the repair costs them less than as much building would new - what it puts back is that
+/// much more of its life, which they would otherwise lose and have to raise again. Public buildings are kept up by
 /// agencies and subscriptions (`public`). Walks buildings once.
 fn repairs(w: &mut World) {
     let day = w.day();
@@ -203,18 +216,24 @@ fn repairs(w: &mut World) {
         let wear = daily_wear(w, bid);
         if wear <= 0.0 { continue; }
         let up = upkeep_cost(w, bid);
-        let days = (1.0 - w.buildings[b].condition) / wear;
-        let cost = up.coins * days;
-        // What it is worth to them to keep: what it earns or what it is to live in, for the days they look to.
-        let worth = w.buildings[b].value.max(0.0);
+        let lost = 1.0 - w.buildings[b].condition;
+        let days = lost / wear;
+        // (What it has come to offer builders over the going rate, the hours dearer by as much.)
+        let premium = w.housing.repair_premium.iter().find(|x| x.0 == bid).map(|x| x.1).unwrap_or(0.0);
+        let per_day = up.coins + premium * up.hours * builder_wage(w, up.skill);
+        // What it is worth to them: the life it puts back, at what as much building costs new.
+        let new = build_cost(w, w.buildings[b].kind, w.buildings[b].rect.area() as f32 * w.buildings[b].storeys as f32).coins;
         let dear = match owner { Owner::Household(h) => value::dearness(w, h), _ => 1.0 };
-        if cost * dear > worth || w.purse(owner) < cost * 1.5 { continue; }
+        if per_day * days * dear > new * lost { continue; }
+        // As much of it as they can pay for with half as much again to spare (a day's wear made good at the least).
+        let days = days.min(w.purse(owner) / (1.5 * per_day).max(1e-6));
+        if days < 1.0 { continue; }
         let mut mats: Vec<(GoodId, f32)> = up.materials.iter().map(|(g, q)| (*g, q * days)).collect();
         let had = get_materials(w, owner, &mut mats);
         let hours = up.hours * days * had.max(if up.materials.is_empty() { 1.0 } else { 0.0 });
         if hours <= 0.0 { continue; }
         let (place, parcel) = (w.buildings[b].place, w.buildings[b].parcel);
-        let new = post_hours(w, owner, place, parcel, Some(bid), up.skill, hours, 0.0);
+        let new = post_hours(w, owner, place, parcel, Some(bid), up.skill, hours, premium);
         w.housing.jobs.extend(new);
         let _ = day;
     }

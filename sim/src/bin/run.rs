@@ -26,6 +26,12 @@
 //! unemployment, people holding two or more engagements, comfort and wellbeing, deaths; at the end, wages by how
 //! many firms employ the craft (monopsony) and mark-ups by how many sell the good (market structure).
 //!
+//! `cargo run --release --bin run -- health [days] [population] [seed ...]`
+//!
+//! The economy's acceptance test (`society::health`): each seed (1, 4 and 7 by default; 280 days, 600 people)
+//! founded and lived on its own thread, a line a year - fed by evening, hunger deaths, population, the food
+//! basket's price against break-even - then the verdict.
+//!
 //! `cargo run --release --bin run -- soak [seed] [days] [population] [council]`
 //!
 //! A worldgen town, every module real, lived day by day with the books checked every night (`testkit::check`)
@@ -66,6 +72,7 @@ fn main() {
         Some("bench-real") => return bench(&args[1..], true),
         Some("found") => return found(&args[1..]),
         Some("calib") => return calib(&args[1..]),
+        Some("health") => return health(&args[1..]),
         Some("diag") => return diag(&args[1..]),
         Some("synth") => return synth_trace(&args[1..]),
         Some("soak") => return soak(&args[1..]),
@@ -726,6 +733,31 @@ fn calib(args: &[String]) {
                 for g in 0..ng { if pts[g] > 0.0 && (made[g] + sold[g] + held[g] + larder[g]) > 0.0 {
                     println!("    {:12} pts {:5.1} perish {:.2} made {:.2} sold {:.2} held {:.2} larders {:.2} price {:.2}", w.codex.goods[g].name, pts[g], w.codex.goods[g].perish, made[g] * pts[g] / drain, sold[g] * pts[g] / drain, held[g] * pts[g] / drain, larder[g] * pts[g] / drain, w.stats.price[g]);
                 } }
+            }
+        }
+        // CALIB_VACANCY: on print days, each place standing unfilled and what keeps each idle adult from it.
+        if std::env::var("CALIB_VACANCY").is_ok() && day % every == 0 {
+            use society::economy::labour as lab;
+            let idle: Vec<PersonId> = w.persons.iter().filter(|x| x.present && w.is_adult(x.id) && x.jobs.is_empty() && x.jailed_until.is_none()).map(|x| x.id).collect();
+            let none = idle.iter().filter(|q| lab::best_opening(&w, **q).is_none()).count();
+            let mut res: Vec<f32> = idle.iter().map(|q| lab::reservation_wage(&w, *q)).collect();
+            res.sort_by(|a, b| a.total_cmp(b));
+            let fedv: f32 = idle.iter().map(|q| society::life::want_now(&w, *q, Want::Sustenance)).sum::<f32>() / idle.len().max(1) as f32;
+            println!("  vacancies day {day}: idle adults {} (with no opening they would take {none}); reservation wage quartiles {:.2} {:.2} {:.2}; sustenance {:.0}; hiring firms {}", idle.len(), res.get(res.len() / 4).copied().unwrap_or(0.0), res.get(res.len() / 2).copied().unwrap_or(0.0), res.get(3 * res.len() / 4).copied().unwrap_or(0.0), fedv, w.econ.hiring.len());
+            for fm in w.firms.iter().filter(|f| f.open && f.wanted.iter().any(|(_, n)| *n > 0)).take(25) {
+                for (sk, n) in fm.wanted.iter().filter(|(_, n)| *n > 0) {
+                    let Some(o) = lab::opening_at(&w, fm.id, *sk) else { continue };
+                    let sb = fm.ext.skills.iter().find(|b| b.skill == *sk).cloned().unwrap_or_default();
+                    let (mut noq, mut low, mut other, mut would) = (0, 0, 0, 0);
+                    for q in &idle {
+                        if !lab::qualifies(&w, fm.id, *q, *sk) { noq += 1; continue; }
+                        if o.wage < lab::reservation_wage(&w, *q) { low += 1; continue; }
+                        match lab::best_opening(&w, *q) { Some(b) if b.firm == fm.id && b.skill == *sk => would += 1, _ => other += 1 }
+                    }
+                    let holders = w.persons.iter().filter(|x| x.present && w.skill_of(x.id, *sk) >= 0.25).count();
+                    let idle_holders = idle.iter().filter(|q| w.skill_of(**q, *sk) >= 0.25).count();
+                    println!("    {:28} craft {} wants {n} wage {:.2} mrp {:.0}/{:.0} unfilled {} learners {} | idle: unqualified {noq} wage under reserve {low} prefer-other/unheard {other} would-take {would} | holders {holders} (idle {idle_holders})", fm.name, sk.0, o.wage, sb.mrp, sb.cost, sb.unfilled, sb.learners);
+                }
             }
         }
         // CALIB_GOOD=<name>: a daily line on one good - made, sold, price, stock with its makers, with firms that
@@ -1524,4 +1556,39 @@ fn platacc(args: &[String]) {
     println!("  same order by first reckoning: {:.0}%", pc(same_first, pairs));
     println!("  same order with half forecast, half by first reckoning: {:.0}%", pc(same_mixed, pairs));
     println!("readings for or against ({sign_n}): same side with other luck {:.0}%, by first reckoning {:.0}%", pc(sign_other, sign_n), pc(sign_first, sign_n));
+}
+
+/// `run health [days] [population] [seed ...]`: the acceptance test, a table a seed and its verdict.
+fn health(args: &[String]) {
+    use society::health;
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (days, population) = (arg(0, 280) as u32, arg(1, 600) as u32);
+    let mut seeds: Vec<u64> = args.iter().skip(2).filter_map(|s| s.parse().ok()).collect();
+    if seeds.is_empty() { seeds = vec![1, 4, 7]; }
+    let started = Instant::now();
+    let results: Vec<(u64, Vec<health::Year>, f64)> = std::thread::scope(|sc| {
+        let hs: Vec<_> = seeds.iter().map(|&seed| sc.spawn(move || {
+            let t = Instant::now();
+            let years = health::run(seed, population, days, |y| eprintln!("seed {seed} {}", health::line(y)));
+            (seed, years, t.elapsed().as_secs_f64())
+        })).collect();
+        hs.into_iter().map(|h| h.join().expect("a town")).collect()
+    });
+    let mut passed = 0;
+    let mut tot = (0.0f32, 0.0f32, 0u32, 0u32, 0.0f32, 0.0f32);
+    for (seed, years, _) in &results {
+        let (fe, fl, hu, pop, pe, pl, fall) = health::summary(years);
+        println!("SUMMARY seed {seed}: fed y1 {fe:.3} y3+ {fl:.3} hunger {hu} pop {pop} p/be y1 {pe:.2} y3+ {pl:.2} fell {fall}");
+        tot.0 += fe; tot.1 += fl; tot.2 += hu; tot.3 += pop; tot.4 += pe; tot.5 += pl;
+    }
+    let n = results.len().max(1) as f32;
+    println!("SUMMARY all: fed y1 {:.3} y3+ {:.3} hunger {} pop {} p/be y1 {:.2} y3+ {:.2}", tot.0 / n, tot.1 / n, tot.2, tot.3, tot.4 / n, tot.5 / n);
+    if std::env::var("HEALTH_QUIET").is_ok() { return; }
+    for (seed, years, secs) in &results {
+        println!("seed {seed} ({population} people, {days} days, {secs:.0} s)\n{}", health::header());
+        for y in years { println!("{}", health::line(y)); }
+        let fails = health::verdict(years, population);
+        if fails.is_empty() { passed += 1; println!("PASS"); } else { println!("FAIL\n  {}", fails.join("\n  ")); }
+    }
+    println!("{passed} of {} seeds pass ({:.0} s)", results.len(), started.elapsed().as_secs_f64());
 }
