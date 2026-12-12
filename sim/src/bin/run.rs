@@ -760,6 +760,17 @@ fn calib(args: &[String]) {
                 }
             }
         }
+        // CALIB_TREASURY: on print days, the town chest and what each statute costs (or pays) the townspeople a
+        // day, summed over them.
+        if std::env::var("CALIB_TREASURY").is_ok() && day % every == 0 {
+            let mut by: std::collections::BTreeMap<u32, f32> = std::collections::BTreeMap::new();
+            for x in w.persons.iter().filter(|x| x.present) { for i in &x.fiscal.impact { *by.entry(i.statute.0).or_default() += i.avg; } }
+            println!("  chest day {day}: {:.0}", w.polity.jurisdictions.iter().map(|j| j.treasury).sum::<f32>());
+            for (sid, v) in by.iter().filter(|(_, v)| v.abs() > 1.0) {
+                let name = w.statutes.get(*sid as usize).map(|s| s.title.as_str()).unwrap_or("?");
+                println!("    statute {sid} {name:40} {v:+.1} a day");
+            }
+        }
         // CALIB_GOOD=<name>: a daily line on one good - made, sold, price, stock with its makers, with firms that
         // use it, and in larders.
         if let Some(g) = std::env::var("CALIB_GOOD").ok().and_then(|n| w.codex.goods.iter().position(|x| x.name == n)) {

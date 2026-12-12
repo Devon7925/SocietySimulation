@@ -72,10 +72,11 @@ pub fn statutes(a: &Agencies, daily_income: f32, coin: &str) -> Vec<Statute> {
         ),
         charter(
             "The Levy",
-            &format!("A share of everyone's income ({pct:.0} in the hundred) goes to the town's chest, enough to pay the watch and the clerks: more while the chest holds less than {keep:.0} {coin}, less as it holds more, and none while it holds twice that. The clerks keep a roll of incomes to see that it is paid."),
+            &format!("A share of everyone's income ({pct:.0} in the hundred) goes to the town's chest, enough to pay the watch and the clerks: more while the chest holds less than {keep:.0} {coin}, less as it holds more, and none while it holds twice that. What the chest holds beyond twice that (an estate left to no one, a fine) is shared among the adults, a quarter of it each day. The clerks keep a roll of incomes to see that the levy is paid."),
             vec![
                 Clause::Levy(Levy { label: "levy".into(), base: LevyBase::Income, rate: format!("{rate:.3} * clamp(2 - treasury / {keep:.0}, 0, 2)"), who: "true".into(), good: String::new(), what: "true".into(), place: String::new(), evasion_fine_multiple: 2.0, evasion_jail_days: 0.0 }),
                 Clause::Instrument(InstrumentDef { label: "income roll".into(), kind: InstrumentKind::Registry { of: Register::Income }, on: true }),
+                Clause::Transfer(Transfer { label: "common share".into(), amount: format!("max(0, treasury - {:.0}) * 0.25 / max(1, adults)", 2.0 * keep), period: Period::Day, who: "is_adult".into(), shortfall: Shortfall::Prorate }),
             ],
         ),
         charter(
