@@ -292,6 +292,8 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
     let service = def.class == GoodClass::Service;
     // An agency's mandate may take the price out of its manager's hands.
     let mandate = if w.firms[firm.ix()].is_agency() { crate::public::pricing_of(w, firm, g) } else { None };
+    // Sellers of the good in town: custom asked too much by one goes to the others.
+    let rivals = w.econ.sellers.get(g.ix()).map_or(1, |v| v.len().max(1)) as f32;
     let carry = if service { None } else { carry_rate(w, &w.firms[firm.ix()], g) };
     // What a carried store needs in hand to let go the custom it now has every day to the end of the stretch.
     let need = carry.and_then(|_| {
@@ -347,8 +349,10 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
     b.lost_today = 0.0;
     let mut p = b.base;
     // What its trials say pays best: custom that barely answers the price is not taken to mean the firm may ask
-    // without end (a mark-up of three times cost at most).
-    let e = b.elast.max(1.5);
+    // without end - a seller alone may mark up three times cost at most, and among n sellers custom answers its
+    // price at least n times as sharply as the town's custom answers the going price (the trials of a seller
+    // among many read stock-outs and seasons as much as custom).
+    let e = b.elast.max(1.5 * rivals);
     let best = cost * e / (e - 1.0);
     let asked = (b.sales + b.lost).max(0.05);
     let turned = b.lost / asked;
