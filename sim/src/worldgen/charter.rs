@@ -54,11 +54,13 @@ fn charter(title: &str, summary: &str, clauses: Vec<Clause>) -> Statute {
 }
 
 /// The founding statutes. `daily_income` is what the town is expected to earn in a day (wages and profits),
-/// which sets the levy's rate so that it covers the agencies' budgets with a little over.
+/// which sets the levy's rate so that it covers the agencies' budgets; the levy takes more while the chest holds
+/// less than a fortnight of them, and less as it holds more, none at two fortnights: the chest spends what it takes.
 pub fn statutes(a: &Agencies, daily_income: f32, coin: &str) -> Vec<Statute> {
     let cost = a.watch.budget + a.clerks.budget;
-    let rate = (cost * 1.15 / daily_income.max(1.0)).clamp(0.01, 0.4);
+    let rate = (cost / daily_income.max(1.0)).clamp(0.01, 0.4);
     let pct = (rate * 100.0).round();
+    let keep = 14.0 * cost;
     vec![
         charter(
             "The Common Peace",
@@ -70,9 +72,9 @@ pub fn statutes(a: &Agencies, daily_income: f32, coin: &str) -> Vec<Statute> {
         ),
         charter(
             "The Levy",
-            &format!("A share of everyone's income ({pct:.0} in the hundred) goes to the town's chest, enough to pay the watch and the clerks; the clerks keep a roll of incomes to see that it does. Reckoned in {coin}."),
+            &format!("A share of everyone's income ({pct:.0} in the hundred) goes to the town's chest, enough to pay the watch and the clerks: more while the chest holds less than {keep:.0} {coin}, less as it holds more, and none while it holds twice that. The clerks keep a roll of incomes to see that it is paid."),
             vec![
-                Clause::Levy(Levy { label: "levy".into(), base: LevyBase::Income, rate: format!("{rate:.3}"), who: "true".into(), good: String::new(), what: "true".into(), place: String::new(), evasion_fine_multiple: 2.0, evasion_jail_days: 0.0 }),
+                Clause::Levy(Levy { label: "levy".into(), base: LevyBase::Income, rate: format!("{rate:.3} * clamp(2 - treasury / {keep:.0}, 0, 2)"), who: "true".into(), good: String::new(), what: "true".into(), place: String::new(), evasion_fine_multiple: 2.0, evasion_jail_days: 0.0 }),
                 Clause::Instrument(InstrumentDef { label: "income roll".into(), kind: InstrumentKind::Registry { of: Register::Income }, on: true }),
             ],
         ),
