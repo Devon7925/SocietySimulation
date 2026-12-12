@@ -65,7 +65,6 @@ pub(super) fn close_up(w: &mut World, h: HouseholdId, why: &str) {
     let guests = w.households[h.ix()].home.guests.clone();
     for g in guests { housing::vacate(w, g, "the hosts are gone"); }
     housing::vacate(w, h, why);
-    w.demo.leaving.retain(|l| l.household != h);
 }
 
 /// Fold one household into another: its people, its purse, deposits and stores, and whatever it owns. Its roof
@@ -101,21 +100,6 @@ pub(super) fn housing_rank(w: &World, h: HouseholdId) -> (u8, f32) {
         Housing::Rough => 0,
     };
     (tier, hh.money)
-}
-
-/// Parents, children and brothers and sisters of `p` who live in town under another roof. Bounded by the family.
-pub fn kin_elsewhere(w: &World, p: PersonId) -> u32 {
-    let Some(me) = w.persons.get(p.ix()) else { return 0 };
-    let elsewhere = |q: PersonId| w.persons.get(q.ix()).is_some_and(|x| x.present && x.household != me.household);
-    let mut kin: Vec<PersonId> = Vec::new();
-    for q in [me.mother, me.father].into_iter().flatten() {
-        kin.push(q);
-        if let Some(par) = w.persons.get(q.ix()) { kin.extend(par.children.iter().copied().filter(|s| *s != p)); }
-    }
-    kin.extend(me.children.iter().copied());
-    kin.sort();
-    kin.dedup();
-    kin.into_iter().filter(|q| elsewhere(*q)).count() as u32
 }
 
 /// Is this adult living with a parent of theirs (under the parent's roof, as far as the roll shows)?

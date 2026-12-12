@@ -794,7 +794,6 @@ fn calib(args: &[String]) {
                 } }
             }
         }
-        if show("leave") && day % every == 0 { println!("  leave day {day}: {}", society::demography::why_stay(&w)); }
         // `--show vacancy`: on print days, each place standing unfilled and what keeps each idle adult from it.
         if show("vacancy") && day % every == 0 {
             use society::economy::labour as lab;

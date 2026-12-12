@@ -51,8 +51,8 @@ const DIVORCE_BAR: f32 = 0.01;
 /// Chance a day that a grown child who would be better off in a home of their own sets about finding one.
 const LEAVE_URGE: f32 = 0.05;
 
-/// Free to act on their own account: here, not jailed, not on their way out of town.
-fn can_act(w: &World, p: &Person) -> bool { p.present && p.jailed_until.is_none() && !w.demo.is_leaving(p.household) }
+/// Free to act on their own account: here and not jailed.
+fn can_act(p: &Person) -> bool { p.present && p.jailed_until.is_none() }
 
 fn living_children(w: &World, p: PersonId) -> (usize, f32) {
     let day = w.day();
@@ -164,7 +164,7 @@ pub(super) fn births(w: &mut World) {
     let day = w.day();
     let mut mothers: Vec<(PersonId, Option<PersonId>, f32)> = Vec::new();
     for m in &w.persons {
-        if m.sex != Sex::Female || m.sterile || !can_act(w, m) { continue; }
+        if m.sex != Sex::Female || m.sterile || !can_act(m) { continue; }
         let f = fertility(m.age_on(day)) * m.fertility(w.slot);
         if f <= 0.0 { continue; }
         // Still nursing the last.
@@ -222,7 +222,7 @@ pub(super) fn marriage_gain(w: &World, a: PersonId, b: PersonId) -> f32 {
 
 fn close_kin_or_self(w: &World, a: PersonId, b: PersonId) -> bool { super::close_kin(w, a, b) }
 
-fn free_to_marry(w: &World, p: &Person, day: i32) -> bool { can_act(w, p) && p.spouse.is_none() && p.age_on(day) >= ADULT_AGE }
+fn free_to_marry(p: &Person, day: i32) -> bool { can_act(p) && p.spouse.is_none() && p.age_on(day) >= ADULT_AGE }
 
 /// Each morning: unmarried adults who are friends (or acquaintances), not close kin, and would each be better
 /// off married may marry, law permitting. Each looks only at their own friends. Walks the people once.
@@ -231,13 +231,13 @@ pub(super) fn courtship(w: &mut World) {
     let mut pairs: Vec<(PersonId, PersonId)> = Vec::new();
     let mut spoken = vec![false; w.persons.len()];
     for a in &w.persons {
-        if spoken[a.id.ix()] || !free_to_marry(w, a, day) { continue; }
+        if spoken[a.id.ix()] || !free_to_marry(a, day) { continue; }
         // The dearest friend who feels the same.
         let mut best: Option<(f32, PersonId)> = None;
         for f in &a.friends {
             if f.affinity < COURT_AFFINITY || spoken.get(f.id.ix()).copied().unwrap_or(true) { continue; }
             let Some(b) = w.persons.get(f.id.ix()) else { continue };
-            if b.sex == a.sex || !free_to_marry(w, b, day) { continue; }
+            if b.sex == a.sex || !free_to_marry(b, day) { continue; }
             let mutual = f.affinity.min(b.affinity(a.id));
             if mutual < COURT_AFFINITY || super::close_kin(w, a.id, b.id) { continue; }
             if best.is_none_or(|x| mutual > x.0) { best = Some((mutual, b.id)); }
@@ -335,7 +335,7 @@ pub(super) fn divorces(w: &mut World) {
     let mut out: Vec<(PersonId, PersonId, f32)> = Vec::new();
     for p in &w.persons {
         let Some(s) = p.spouse else { continue };
-        if !can_act(w, p) || s < p.id { continue; }
+        if !can_act(p) || s < p.id { continue; }
         out.push((p.id, s, 0.0));
     }
     for (a, b, _) in out {
@@ -412,7 +412,7 @@ pub(super) fn leaving_home(w: &mut World) {
     let mut candidates: Vec<(Vec<PersonId>, f32)> = Vec::new();
     let mut counted = vec![false; w.persons.len()];
     for p in &w.persons {
-        if counted[p.id.ix()] || !can_act(w, p) { continue; }
+        if counted[p.id.ix()] || !can_act(p) { continue; }
         let age = p.age_on(day);
         if !(ADULT_AGE + 1.0..40.0).contains(&age) || !with_parent(w, p.id) { continue; }
         // Those who would go together: a spouse under the same roof, and their young children.

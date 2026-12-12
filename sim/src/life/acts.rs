@@ -67,11 +67,6 @@ pub fn on_begin(w: &mut World, p: PersonId) {
         }
         (Activity::Protest, _) => { let c = &mut w.persons[p.ix()].civic; c.protesting = true; c.out_today = true; }
         (Activity::Rebel, _) => w.persons[p.ix()].civic.out_today = true,
-        // Sent to the gate by `demography`: through it and gone (with the household, or alone to seek work).
-        (Activity::Leaving, _) => {
-            let why = if w.demo.is_leaving(w.persons[p.ix()].household) { "emigrated" } else { "went to seek work elsewhere" };
-            crate::demography::depart(w, p, why);
-        }
         _ => {}
     }
 }

@@ -30,7 +30,7 @@ const WANTING: f32 = 25.0;
 /// Chance a day that someone in their prime falls ill of the ordinary run of sickness: more with age, more where
 /// sickness passes easily (`PlaceEffect::Contagion` at home), less with the town's healing.
 pub const ILLNESS_RATE: f32 = 0.004;
-/// Share of their value an emigrating household's property fetches when they cannot wait for a buyer.
+/// Share of their value a departing household's property fetches when they cannot wait for a buyer.
 pub const HURRIED_SALE: f32 = 0.5;
 
 fn healing(w: &World) -> f32 { 1.0 + 0.5 * w.codex.level(Capability::Healing) as f32 }
@@ -170,7 +170,7 @@ fn after_loss(w: &mut World, h: HouseholdId) {
 fn heirs_of(w: &World, d: PersonId, h: HouseholdId) -> Vec<HouseholdId> {
     let day = w.day();
     let me = w.person(d);
-    let ok = |q: PersonId| w.persons.get(q.ix()).is_some_and(|x| x.present && x.household != h && !w.demo.is_leaving(x.household));
+    let ok = |q: PersonId| w.persons.get(q.ix()).is_some_and(|x| x.present && x.household != h);
     let grown = |q: PersonId| ok(q) && w.persons[q.ix()].age_on(day) >= ADULT_AGE;
     let mut heirs: Vec<HouseholdId> = Vec::new();
     let add = |q: PersonId, heirs: &mut Vec<HouseholdId>| { let x = w.persons[q.ix()].household; if !heirs.contains(&x) { heirs.push(x); } };
@@ -228,7 +228,7 @@ fn pass_estate(w: &mut World, h: HouseholdId, lost: Option<PersonId>) {
 /// the family and friends of the children.
 fn find_guardians(w: &World, h: HouseholdId, kids: &[PersonId]) -> Option<HouseholdId> {
     let day = w.day();
-    let able = |q: PersonId| w.persons.get(q.ix()).is_some_and(|x| x.present && x.age_on(day) >= ADULT_AGE && x.household != h && !w.demo.is_leaving(x.household));
+    let able = |q: PersonId| w.persons.get(q.ix()).is_some_and(|x| x.present && x.age_on(day) >= ADULT_AGE && x.household != h);
     let mut offers: Vec<(f32, PersonId)> = Vec::new();
     for &k in kids {
         let kid = w.person(k);
@@ -283,7 +283,7 @@ fn dispose(w: &mut World, h: HouseholdId, last: PersonId) {
         for _ in 0..4 {
             if w.households.is_empty() { break; }
             let buyer = HouseholdId(w.rng.index(w.households.len()) as u32);
-            if buyer == h || w.households[buyer.ix()].members.is_empty() || w.demo.is_leaving(buyer) { continue; }
+            if buyer == h || w.households[buyer.ix()].members.is_empty() { continue; }
             if w.households[buyer.ix()].money < price + decide::cushion(w, &w.households[buyer.ix()]) { continue; }
             let Some(head) = w.head_of(buyer) else { continue };
             let mut act = Act::new(Action::OwnProperty, w.home_of(head).unwrap_or(w.map.heart), worth - price);
@@ -314,9 +314,8 @@ pub(super) fn depart(w: &mut World, p: PersonId, why: &str) {
     if p.ix() >= w.persons.len() || !w.persons[p.ix()].present { return; }
     let day = w.day();
     let (name, adult, h) = { let q = &w.persons[p.ix()]; (q.full_name(), q.age_on(day) >= ADULT_AGE, q.household) };
-    let together = w.demo.is_leaving(h);
     let adults_before = w.adults_of(h).len().max(1) as f32;
-    let left_behind: Vec<(PersonId, f32, String)> = those_who_care(w, p, 0.25).into_iter().filter(|(q, _, _)| !(together && w.persons[q.ix()].household == h)).collect();
+    let left_behind: Vec<(PersonId, f32, String)> = those_who_care(w, p, 0.25);
     let last = w.households[h.ix()].members.iter().all(|m| *m == p || !w.persons[m.ix()].present);
     if last { dispose(w, h, p); }
 
@@ -338,13 +337,11 @@ pub(super) fn depart(w: &mut World, p: PersonId, why: &str) {
         w.demo.coin_out += out;
         let stock: Vec<(usize, f32)> = w.households[h.ix()].stock.iter().enumerate().filter(|(_, q)| **q > 0.0).map(|(g, q)| (g, *q)).collect();
         for (g, q) in stock { crate::economy::take_stock(w, h, GoodId(g as u16), q); }
-        let hh_name = w.households[h.ix()].name.clone();
         close_up(w, h, "left town");
         if !w.is_fork() {
-            let text = if together { format!("The {hh_name} household left {from} for good{reason}.") } else { format!("{name} left {from} for good{reason}.") };
-            w.chronicle_about("people", text, vec![p], None);
+            w.chronicle_about("people", format!("{name} left {from} for good{reason}."), vec![p], None);
         }
-    } else if !together {
+    } else {
         // One person going alone takes a purse for the road: their share of what the house has put by, up to
         // what a month's living costs.
         if adult {

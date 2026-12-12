@@ -44,7 +44,7 @@
 //! begging or theft, are choices of the same kind. Call `law::attempt` for every act the law might care about,
 //! with a truthful `Act`, and honour the verdict.
 //!
-//! Large decisions - take or leave an engagement, move house, found a firm, borrow, have a child, emigrate,
+//! Large decisions - take or leave an engagement, move house, found a firm, borrow, have a child,
 //! stand for office - are made by the modules that own those things, by asking `wellbeing_now` / `reweigh` with
 //! and without. Use them; do not invent parallel arithmetic.
 use crate::codex::Effect;
