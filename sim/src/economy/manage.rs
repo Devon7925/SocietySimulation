@@ -302,6 +302,9 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
         carry_need(w, f, g, asked, true)
     });
     let cost = reckon_cost(w, &w.firms[firm.ix()], g, carry.is_some());
+    // The share of its takings that goes out besides the making (levies and taxes, rent, upkeep, interest), as its
+    // books showed yesterday: a price near cost must clear that too.
+    let out_share = { let y = &w.firms[firm.ix()].yesterday; if y.revenue > 1e-3 { ((y.tax + y.rent + y.upkeep + y.interest) / y.revenue).clamp(0.0, 0.6) } else { 0.0 } };
     let stock = w.firms[firm.ix()].has(g);
     let cover = cover_days(w, &w.firms[firm.ix()], g);
     let bid = bid_for_spare(w, &w.firms[firm.ix()], g).unwrap_or(0.0);
@@ -353,7 +356,7 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
     // price at least n times as sharply as the town's custom answers the going price (the trials of a seller
     // among many read stock-outs and seasons as much as custom).
     let e = b.elast.max(1.5 * rivals);
-    let best = cost * e / (e - 1.0);
+    let best = cost * e / (e - 1.0) / (1.0 - out_share);
     let asked = (b.sales + b.lost).max(0.05);
     let turned = b.lost / asked;
     // How far to move: up while custom is turned away (or a venue is full), down while what it has goes unsold.
