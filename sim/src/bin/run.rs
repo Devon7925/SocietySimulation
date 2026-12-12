@@ -73,8 +73,14 @@ fn show_val(k: &str) -> Option<String> { SHOW.get()?.iter().find_map(|x| x.strip
 #[path = "../../tests/common/synth.rs"]
 mod synth;
 
+/// `--town reference` anywhere on the line: the reference codex's town (`codex::reference`) in place of the
+/// generated one, for every subcommand that founds a town on a seed.
+static REFERENCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+fn found_town(seed: u64, population: u32) -> World { society::health::found(seed, population, REFERENCE.get().copied().unwrap_or(false)) }
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let _ = REFERENCE.set(args.windows(2).any(|x| x[0] == "--town" && x[1] == "reference"));
     let _ = SHOW.set(args.windows(2).filter(|x| x[0] == "--show").flat_map(|x| x[1].split(',').map(String::from)).collect());
     match args.first().map(|s| s.as_str()) {
         Some("trace") => return trace(&args[1..], false),
@@ -148,7 +154,7 @@ fn pick_three(w: &World) -> Vec<PersonId> {
 /// The town to follow: `life`'s stand-in town (its own market and lettings), or one founded by `worldgen` with
 /// every module real (`trace-real`, `bench-real`).
 fn town(seed: u64, population: u32, real: bool) -> World {
-    if real { worldgen::generate(seed, &Settings { population, ..Settings::default() }) } else { life::standin::town(seed, population) }
+    if real { found_town(seed, population) } else { life::standin::town(seed, population) }
 }
 
 fn trace(args: &[String], real: bool) {
@@ -599,7 +605,7 @@ fn counterfactuals(w: &mut World, food: &[bool]) {
 fn calib(args: &[String]) {
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (seed, population, days, every) = (arg(0, 4), arg(1, 600) as u32, arg(2, 56) as u32, arg(3, 7).max(1) as u32);
-    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    let mut w = found_town(seed, population);
     let food = food_goods(&w);
     counterfactuals(&mut w, &food);
     // What each good costs to make at the founding's reference wage and input prices (the budget's break-even on
@@ -995,9 +1001,11 @@ fn synth_trace(args: &[String]) {
 fn budget(args: &[String]) {
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (seed, population) = (arg(0, 4), arg(1, 600) as u32);
-    let w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    let w = society::health::found(seed, population, args.windows(2).any(|x| x[0] == "--town" && x[1] == "reference"));
     println!("{}: seed {seed}", w.town_name);
-    print!("{}", society::budget::reckon(&w));
+    let b = society::budget::reckon(&w);
+    print!("{b}");
+    for (line, ok) in society::budget::viability(&w, &b) { println!("VIABLE {}: {line}", if ok { "yes" } else { "NO" }); }
     // And the crowd its people would make in the square as founded (`gov::politics::expected_crowd`).
     let (from_empty, from_full) = society::gov::politics::expected_crowd(&w);
     println!("unrest: a crowd of {:.1}% of adults gathers of itself; {:.1}% would stay once the square is full", 100.0 * from_empty, 100.0 * from_full);
@@ -1018,7 +1026,7 @@ fn budget(args: &[String]) {
 fn diag(args: &[String]) {
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (seed, population, day, hour) = (arg(0, 4), arg(1, 600) as u32, arg(2, 10) as u32, args.get(3).and_then(|s| s.parse::<f32>().ok()).unwrap_or(10.0) as u32);
-    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    let mut w = found_town(seed, population);
     let quarter = args.get(3).and_then(|s| s.parse::<f32>().ok()).map(|h| (h.fract() * 4.0).round() as u32).unwrap_or(0);
     let target = day * SLOTS_PER_DAY + hour * SLOTS_PER_HOUR + quarter;
     { let food = food_goods(&w); counterfactuals(&mut w, &food); }
@@ -1155,7 +1163,7 @@ fn charge(part: &'static str) {
 fn profile(args: &[String]) {
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (seed, population, days) = (arg(0, 1), arg(1, 2000) as u32, arg(2, 3) as u32);
-    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    let mut w = found_town(seed, population);
     if args.iter().any(|a| a == "council") { self_government(&mut w); }
     // `pool`: forecasts are left to a host (as in the browser), which here answers at once with nothing (outside
     // the timing), so that what is timed is the town's own step.
@@ -1203,7 +1211,7 @@ fn fnv(text: &str) -> u64 {
 fn digest(args: &[String]) {
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (seed, population, days) = (arg(0, 1), arg(1, 600) as u32, arg(2, 3) as u32);
-    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    let mut w = found_town(seed, population);
     if args.get(3).is_some_and(|a| a == "council") { self_government(&mut w); }
     for day in 1..=days {
         engine::run_days(&mut w, 1);
@@ -1225,7 +1233,7 @@ fn fcast(args: &[String]) {
     let (seed, population, bills, warm) = (arg(0, 1), arg(1, 2000) as u32, arg(2, 4) as usize, arg(3, 3) as u32);
     // (A horizon written with an x after it is forecast with other luck: how far a forecast agrees with itself.)
     let horizons: Vec<(u32, bool)> = args.iter().skip(4).filter_map(|s| { let other = s.ends_with('x'); s.trim_end_matches('x').parse().ok().map(|h| (h, other)) }).collect();
-    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    let mut w = found_town(seed, population);
     self_government(&mut w);
     w.settings.npc_legislation = false;
     engine::run_days(&mut w, warm);
@@ -1289,7 +1297,7 @@ fn pearson(a: &[f32], b: &[f32]) -> f32 {
 fn clonecost(args: &[String]) {
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (seed, population, days) = (arg(0, 1), arg(1, 10000) as u32, arg(2, 3) as u32);
-    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    let mut w = found_town(seed, population);
     engine::run_days(&mut w, days);
     fn time<T: Clone>(name: &str, x: &T) { let t = Instant::now(); let y = x.clone(); let ms = t.elapsed().as_secs_f64() * 1000.0; drop(y); println!("{name:<14} {ms:8.2} ms"); }
     time("world", &w);
@@ -1319,7 +1327,7 @@ fn clonecost(args: &[String]) {
 fn platforms(args: &[String]) {
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (seed, population, warm, n) = (arg(0, 1), arg(1, 10000) as u32, arg(2, 2) as u32, arg(3, 12) as usize);
-    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    let mut w = found_town(seed, population);
     self_government(&mut w);
     engine::run_days(&mut w, warm);
     let town = w.polity.town;
@@ -1342,7 +1350,7 @@ fn trend(args: &[String]) {
     use society::forecast::{self, Change};
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (seed, days, population) = (arg(0, 1), arg(1, 56) as u32, arg(2, 600) as u32);
-    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    let mut w = found_town(seed, population);
     if args.get(3).is_some_and(|a| a == "council") { self_government(&mut w); }
     forecast::set_hosted(&mut w, true);
     println!("{}: seed {seed}, {} people", w.town_name, w.present().len());
@@ -1413,7 +1421,7 @@ fn forkday(args: &[String]) {
     use society::forecast::{self, Change};
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (seed, population, warm) = (arg(0, 1), arg(1, 600) as u32, arg(2, 3) as u32);
-    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    let mut w = found_town(seed, population);
     if args.iter().any(|a| a == "council") { self_government(&mut w); }
     let real = args.iter().any(|a| a == "real");
     if !real { forecast::set_hosted(&mut w, true); }
@@ -1443,7 +1451,7 @@ fn draftacc(args: &[String]) {
     use society::gov::politics::{bother, care_set, change_of, reading, shortlist};
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (seed, population, k) = (arg(0, 1), arg(1, 600) as u32, arg(2, 8) as usize);
-    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    let mut w = found_town(seed, population);
     if args.iter().any(|a| a == "council") { self_government(&mut w); }
     let days: Vec<i32> = args.iter().skip(3).filter_map(|s| s.parse().ok()).collect();
     forecast::set_hosted(&mut w, true);
@@ -1507,7 +1515,7 @@ fn platacc(args: &[String]) {
     use society::gov::politics::{care_set, change_of, platform, reading};
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (seed, population, k, m) = (arg(0, 1), arg(1, 600) as u32, arg(2, 8) as usize, arg(3, 60) as usize);
-    let mut w = worldgen::generate(seed, &Settings { population, ..Settings::default() });
+    let mut w = found_town(seed, population);
     if args.iter().any(|a| a == "council") { self_government(&mut w); }
     let days: Vec<i32> = args.iter().skip(4).filter_map(|s| s.parse().ok()).collect();
     forecast::set_hosted(&mut w, true);
@@ -1573,28 +1581,39 @@ fn health(args: &[String]) {
     use society::health;
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let (days, population) = (arg(0, 280) as u32, arg(1, 600) as u32);
-    let mut seeds: Vec<u64> = args.iter().skip(2).filter_map(|s| s.parse().ok()).collect();
-    if seeds.is_empty() { seeds = vec![1, 4, 7]; }
+    // `--town reference`: the reference codex's town (`codex::reference`) on each seed's land and people.
+    // `--lucks n`: each town lived n times over, with lucks 1..n (`health::run_town`), three at a time.
+    let opt = |k: &str| args.windows(2).find(|x| x[0] == k).map(|x| x[1].clone());
+    let reference = opt("--town").is_some_and(|t| t == "reference");
+    let lucks: Vec<Option<u64>> = match opt("--lucks").and_then(|n| n.parse::<u64>().ok()) { Some(n) => (1..=n).map(Some).collect(), None => vec![std::env::var("HEALTH_LUCK").ok().and_then(|s| s.parse().ok())] };
+    let mut seeds: Vec<u64> = args.iter().skip(2).take_while(|s| !s.starts_with("--")).filter_map(|s| s.parse().ok()).collect();
+    if seeds.is_empty() { seeds = if reference { vec![1] } else { vec![1, 4, 7] }; }
     let started = Instant::now();
-    let results: Vec<(u64, Vec<health::Year>, f64)> = std::thread::scope(|sc| {
-        let hs: Vec<_> = seeds.iter().map(|&seed| sc.spawn(move || {
-            let t = Instant::now();
-            let years = health::run(seed, population, days, |y| eprintln!("seed {seed} {}", health::line(y)));
-            (seed, years, t.elapsed().as_secs_f64())
-        })).collect();
-        hs.into_iter().map(|h| h.join().expect("a town")).collect()
-    });
+    let runs: Vec<(u64, Option<u64>)> = seeds.iter().flat_map(|&s| lucks.iter().map(move |&l| (s, l))).collect();
+    let mut results: Vec<(u64, Vec<health::Year>, f64)> = Vec::new();
+    for chunk in runs.chunks(3) {
+        results.extend(std::thread::scope(|sc| {
+            let hs: Vec<_> = chunk.iter().map(|&(seed, luck)| sc.spawn(move || {
+                let t = Instant::now();
+                let years = health::run_town(health::found(seed, population, reference), luck, days, |y| eprintln!("seed {seed} luck {luck:?} {}", health::line(y)));
+                (seed, years, t.elapsed().as_secs_f64())
+            })).collect();
+            hs.into_iter().map(|h| h.join().expect("a town")).collect::<Vec<_>>()
+        }));
+    }
     let mut passed = 0;
     let mut tot = (0.0f32, 0.0f32, 0u32, 0u32, 0.0f32, 0.0f32);
-    for (seed, years, _) in &results {
+    for (i, (seed, years, _)) in results.iter().enumerate() {
         let (fe, fl, hu, pop, pe, pl, fall) = health::summary(years);
+        let seed = match runs[i].1 { Some(l) if lucks.len() > 1 => format!("{seed} luck {l}"), _ => seed.to_string() };
         println!("SUMMARY seed {seed}: fed y1 {fe:.3} y3+ {fl:.3} hunger {hu} pop {pop} p/be y1 {pe:.2} y3+ {pl:.2} fell {fall}");
         tot.0 += fe; tot.1 += fl; tot.2 += hu; tot.3 += pop; tot.4 += pe; tot.5 += pl;
     }
     let n = results.len().max(1) as f32;
     println!("SUMMARY all: fed y1 {:.3} y3+ {:.3} hunger {} pop {} p/be y1 {:.2} y3+ {:.2}", tot.0 / n, tot.1 / n, tot.2, tot.3, tot.4 / n, tot.5 / n);
     if std::env::var("HEALTH_QUIET").is_ok() { return; }
-    for (seed, years, secs) in &results {
+    for (i, (seed, years, secs)) in results.iter().enumerate() {
+        let seed = match runs[i].1 { Some(l) if lucks.len() > 1 => format!("{seed} luck {l}"), _ => seed.to_string() };
         println!("seed {seed} ({population} people, {days} days, {secs:.0} s)\n{}", health::header());
         for y in years { println!("{}", health::line(y)); }
         // `--show capacity`: the food-making capacity table besides.

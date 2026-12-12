@@ -545,3 +545,41 @@ impl std::fmt::Display for Budget {
         Ok(())
     }
 }
+
+/// Whether a founded town can work at all, as four checks with their numbers (the reference town's record, `run
+/// budget --town reference`): food on what the land renews, less what spoils, against the drain (at least 1.3);
+/// every good some recipe, practice or building of the founding needs made in town from its own land all the way
+/// down (and that land on the map); every craft the founded lines ask for held by enough adults; and the
+/// buildings' daily upkeep within the builders' hours.
+pub fn viability(w: &World, b: &Budget) -> Vec<(String, bool)> {
+    let c = &w.codex;
+    let mut out = Vec::new();
+    let made = b.sustained.seasons.iter().map(|s| s.steady * s.days as f32).sum::<f32>() / b.sustained.seasons.iter().map(|s| s.days as f32).sum::<f32>().max(1.0);
+    let lost: f32 = b.fed.seasons.iter().map(|s| s.2).sum::<f32>() / b.fed.seasons.len().max(1) as f32;
+    let food = made / b.drain.max(1e-3) - lost;
+    out.push((format!("food on what the land renews, less spoilage: {food:.2}x the drain (at least 1.30)"), food >= 1.3));
+    // Made locally: a recipe known at the founding whose inputs are, on land some parcel holds.
+    let mut local = vec![false; c.goods.len()];
+    for _ in 0..c.goods.len() {
+        for r in c.recipes.iter().filter(|r| c.recipe_known(r.id)) {
+            let land = r.site.is_none_or(|(res, _)| w.parcels.iter().any(|p| p.deposit(res) > 0.0));
+            if land && r.inputs.iter().all(|(g, _)| local[g.ix()]) { for (g, _) in &r.outputs { local[g.ix()] = true; } }
+        }
+    }
+    let mut needed: Vec<GoodId> = Vec::new();
+    for r in c.recipes.iter().filter(|r| c.recipe_known(r.id)) { needed.extend(r.inputs.iter().chain(&r.tools).map(|x| x.0)); }
+    for p in c.practices.iter().filter(|p| c.practice_known(p.id)) { needed.extend(p.inputs.iter().map(|x| x.0).chain(p.kit.iter().copied())); }
+    for t in c.buildings.iter().filter(|t| c.building_known(t.id)) { needed.extend(t.materials.iter().map(|x| x.0)); }
+    needed.sort();
+    needed.dedup();
+    let missing: Vec<String> = needed.iter().filter(|g| !local[g.ix()]).map(|g| c.good(*g).name.clone()).collect();
+    out.push((format!("goods needed: {}, of them not made in town from its own land: {missing:?}", needed.len()), missing.is_empty()));
+    let short: Vec<String> = b.crafts.iter().filter(|k| (k.qualified as f32) < k.demand / b.day_hours.max(1e-3)).map(|k| format!("{} {:.0}/{}", k.name, k.demand / b.day_hours.max(1e-3), k.qualified)).collect();
+    out.push((format!("crafts asked for by the founded lines, held by fewer adults than the hands they need: {short:?}"), short.is_empty()));
+    let upkeep: f32 = w.buildings.iter().filter(|x| x.standing).map(|x| crate::housing::upkeep_cost(w, x.id).hours).sum();
+    let builders: Vec<SkillId> = c.buildings.iter().map(|t| t.builder).collect();
+    let hands = w.persons.iter().filter(|p| p.present && w.is_adult(p.id) && builders.iter().any(|s| w.skill_of(p.id, *s) >= 0.25)).count() as f32;
+    let hours = hands * b.day_hours * (7 - c.culture.rest_days.len()) as f32 / 7.0;
+    out.push((format!("upkeep {upkeep:.0} builder-hours a day against {hours:.0} the {hands:.0} builders offer ({:.0}%, at most 80)", 100.0 * upkeep / hours.max(1e-3)), upkeep <= 0.8 * hours));
+    out
+}
