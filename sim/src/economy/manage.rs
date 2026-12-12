@@ -731,8 +731,19 @@ pub fn till(w: &mut World, firm: FirmId) {
             if cash > hold && f.ext.wages_owed <= 0.0 && f.loans.iter().all(|l| w.loans[l.ix()].lender == Owner::Firm(firm) || w.loans[l.ix()].closed) {
                 let out = 0.5 * (cash - hold);
                 pay_owners(w, firm, &shares, out);
-            } else if !is_bank && cash < 0.25 * reserve && w.firms[firm.ix()].ext.loss_days < 21 {
-                super::bank::seek_loan(w, Owner::Firm(firm), reserve - cash);
+            } else if cash < 0.5 * reserve {
+                // Owners put coin in if they can spare it and the business has not been losing for long.
+                let need = reserve - cash;
+                let losing = w.firms[firm.ix()].ext.loss_days;
+                for (o, s) in &shares {
+                    if let Owner::Household(h) = o {
+                        let hh = &w.households[h.ix()];
+                        let spare = (hh.money - crate::decide::cushion(w, hh)).max(0.0);
+                        let put = (need * s).min(spare * if losing < 14 { 0.5 } else { 0.15 });
+                        if put > 0.0 { w.transfer(*o, Owner::Firm(firm), put); }
+                    }
+                }
+                if !is_bank && w.firms[firm.ix()].cash < 0.25 * reserve && losing < 21 { super::bank::seek_loan(w, Owner::Firm(firm), reserve - w.firms[firm.ix()].cash); }
             }
             let f = &w.firms[firm.ix()];
             if f.ext.loss_days >= 28 && f.cash < f.ext.costs.max(0.1) * 2.0 && w.day() - f.founded_day > 28 {
