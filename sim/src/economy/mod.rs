@@ -16,8 +16,7 @@
 //! sharply its own custom answers its price. The base moves with stock against custom (and with custom turned
 //! away), and is kept above what a unit costs it and what the traders bid. Hands are taken on while what one
 //! more would add - output valued at the margin, i.e. the price less what selling more would lose on the rest,
-//! by the firm's own learned answer - beats their cost; the wage offered rises while places stand empty and
-//! falls when hands come readily, with the same day-by-day trial of how hands answer it. So a sole seller whose
+//! by the firm's own learned answer - beats their cost; the wage offered rises while places stand empty. So a sole seller whose
 //! custom has nowhere else to go learns that custom hardly falls when it asks more, values extra output at
 //! little, makes less and charges more; among many sellers custom flees the dearer, and price sits near cost.
 //! Nothing reads `stats.concentration` or the number of sellers to decide anything.
@@ -106,10 +105,6 @@ pub struct EconState {
     pub drawn: Vec<ParcelId>,
     /// Loans not yet closed.
     pub open_loans: Vec<LoanId>,
-    /// Gigs posted by firms for work on their lines, and gigs posted by households for mending a durable
-    /// (household, good), read the morning after.
-    pub firm_gigs: Vec<(GigId, FirmId)>,
-    pub mending: Vec<(GigId, HouseholdId, GoodId)>,
     /// Coin paid to the traders and received from them today (for the books and tests).
     pub imported_today: f32,
     pub exported_today: f32,
@@ -121,19 +116,11 @@ pub struct EconState {
     /// goods whose sellers keep a counter for people coming in off the street.
     #[serde(skip)]
     pub home_goods: Vec<bool>,
-    /// Days of extra stock a buyer of each good (indexed by `GoodId`) lays in while it is in season, to carry its
-    /// work through the lean stretch of the good's making ahead (0 for what is not seasonal, is out of season now, or
-    /// keeps poorly). Rebuilt each morning.
-    #[serde(skip)]
-    pub lay_in: Vec<f32>,
     /// Premises going up for firms: (firm, the recipe it means to work there, the parcel, the founder who will
     /// work it). When the building stands the firm takes it and opens the line (`enterprise::expand`).
     pub raising: Vec<(FirmId, RecipeId, ParcelId, Option<PersonId>)>,
     /// Premises firms have put up for themselves since the founding.
     pub raised: u32,
-    /// Goods bespoken of the traders for their next call by those who could not get them this time (whoever
-    /// orders, the good, units): carried in first, before the hold is opened to the town (`trade::morning`).
-    pub bespoken: Vec<(Owner, GoodId, f32)>,
     /// Who has been turned away short of a good today (a household for a good, a person, with the top bit set, for
     /// a service), so that a shopper who tries one seller after another is counted as custom lost at the first
     /// only, not once a seller (`market::turned_away`). Cleared each morning.
@@ -251,7 +238,7 @@ pub struct Opening {
 
 /// Morning (after `law`, `public` and `research`): each firm's manager looks at yesterday and plans today - what
 /// to make on which line, what inputs to buy, how many hands are wanted in which craft (`Firm::wanted`), whether a
-/// rule now makes the business unlawful (comply, defy or shut: v1's `conduct`); gigs are posted for the day;
+/// rule now makes the business unlawful (comply, defy or shut: v1's `conduct`);
 /// seasonal engagements lapse; the traders arrive or leave; deposits in land renew; weekly, townspeople weigh
 /// founding a firm or giving one up (v1's `enterprise`), and loans fall due. Walks firms once (and, weekly,
 /// households once).
@@ -266,12 +253,7 @@ pub fn start_of_day(w: &mut World) {
     let mut home = vec![false; w.codex.goods.len()];
     for p in w.codex.practices.iter().filter(|p| w.codex.practice_known(p.id)) { for (g, _) in &p.inputs { if let Some(x) = home.get_mut(g.ix()) { *x = w.codex.good(*g).class != crate::codex::GoodClass::Service; } } }
     w.econ.home_goods = home;
-    // (Users of a seasonal good that keeps no longer lay it in while it is in season: its makers carry it through
-    // the lean stretch themselves and sell it evenly (`manage::carry_rate`), and two holding the same harvest
-    // against the same lean days bid it away from those who would eat it now.)
-    w.econ.lay_in.clear();
     lapse_seasons(w);
-    read_gigs(w);
     let weekly = day.rem_euclid(DAYS_PER_WEEK as i32) == 0;
     if weekly { plan_orders(w); }
     for fi in 0..w.firms.len() {
@@ -288,8 +270,6 @@ pub fn start_of_day(w: &mut World) {
             if w.econ.hold_out <= 0.0 { break; }
         }
     }
-    for fi in 0..w.firms.len() { if w.firms[fi].open { manage::post_firm_gigs(w, FirmId(fi as u32)); } }
-    post_mending(w);
     w.econ.hiring = w.firms.iter().filter(|f| f.open).flat_map(|f| f.wanted.iter().filter(|(_, n)| *n > 0).map(move |(s, _)| (f.id, *s))).collect();
     if weekly {
         bank::service(w);
@@ -339,42 +319,6 @@ fn plan_orders(w: &mut World) {
             books.push(OrderBook { statute: o.statute, clause: o.clause as u32, good: o.good, quota: o.quota, price: o.price, comply, delivered: 0.0 });
         }
         w.firms[fi].ext.orders = books;
-    }
-}
-
-/// Gigs worked yesterday read by whoever posted them for a purpose: a household's mending puts back some of the
-/// wear on what was mended.
-fn read_gigs(w: &mut World) {
-    for (g, h, good) in std::mem::take(&mut w.econ.mending) {
-        match gig_worked(w, g) {
-            Some(slots) if slots > 0 => give_stock(w, h, good, 0.3 * (slots as f32 / 8.0).min(1.0)),
-            None if w.gig(g).is_some() => w.econ.mending.push((g, h, good)),
-            _ => {}
-        }
-    }
-    let day = w.day();
-    w.econ.firm_gigs.retain(|(g, _)| w.gigs.binary_search_by_key(g, |x| x.id).ok().is_some_and(|i| w.gigs[i].day >= day));
-}
-
-/// Households whose things are wearing out (a durable down to a little over half a piece) and who have coin to
-/// spare post a gig in the craft that makes it, to have it mended: a fortnight between postings for any one
-/// household. Walks households once.
-fn post_mending(w: &mut World) {
-    let day = w.day();
-    if w.is_rest_day() { return; }
-    let (from, _) = book::work_slots(w);
-    for hi in 0..w.households.len() {
-        if (hi as i32 + day).rem_euclid(14) != 0 || w.households[hi].members.is_empty() { continue; }
-        let h = HouseholdId(hi as u32);
-        let hh = &w.households[hi];
-        let Some(good) = (0..hh.stock.len()).find(|g| w.codex.goods[*g].class == crate::codex::GoodClass::Durable && hh.stock[*g] > 0.3 && hh.stock[*g] < 0.65).map(|g| GoodId(g as u16)) else { continue };
-        let Some(r) = w.codex.recipes.iter().find(|r| w.codex.recipe_known(r.id) && r.outputs.first().is_some_and(|o| o.0 == good)) else { continue };
-        let skill = r.labour[0].0;
-        let pay = 2.0 * w.stats.wage.get(skill.ix()).copied().filter(|x| *x > 0.0).unwrap_or(w.stats.median_wage) * 1.2;
-        if hh.money - crate::decide::cushion(w, hh) < pay * 2.0 { continue; }
-        let Some(place) = w.home_place_of(h) else { continue };
-        let g = post_gig(w, Owner::Household(h), place, skill, day, from, 8, pay);
-        w.econ.mending.push((g, h, good));
     }
 }
 

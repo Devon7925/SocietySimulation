@@ -56,18 +56,11 @@ pub struct GoodBook {
 #[serde(default)]
 pub struct SkillBook {
     pub skill: SkillId,
-    /// The wage it means to offer, before the day's trial step, and what it offered today.
+    /// The wage it offers.
     pub base: f32,
-    pub posted: f32,
     /// Seekers who came asking today, and yesterday.
     pub applied_today: u16,
     pub applied_yesterday: u16,
-    pub a_up: f32,
-    pub a_dn: f32,
-    pub w_up: f32,
-    pub w_dn: f32,
-    pub n_up: u8,
-    pub n_dn: u8,
     /// How sharply the hands who come asking answer its wage (the elasticity of the labour it can get).
     pub supply: f32,
     /// Days running a place in this craft stood open with nobody taking it; days running the last hand did not pay.
@@ -135,9 +128,6 @@ pub fn hash01(a: u64, b: u64, c: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-/// The day's trial: +1 on days the price (or wage) is set a step above its base, -1 below. Day by day in turn,
-/// so that over a fortnight each weekday is tried once each way (custom has its weekly round).
-pub fn trial(day: i32, salt: u32) -> f32 { if (day + salt as i32).rem_euclid(2) == 0 { 1.0 } else { -1.0 } }
 /// The day's trial of a price: a week a step above its base and a week below (each weekday tried each way), read
 /// when the fortnight closes - the dearer week first in one fortnight and second in the next, so that custom
 /// growing or waning over the weeks (as a price still on the move, or a town filling, would make it) tells one way

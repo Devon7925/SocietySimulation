@@ -2,7 +2,7 @@
 //! what to buy in, what to send out with the traders, what to do with the till.
 //!
 //! Every reckoning here is the firm's own: its sales and stock, what buyers asked for that it could not supply,
-//! its costs, its trials of price and wage. Nothing looks at how many others sell the good or hire the craft.
+//! its costs, its trials of price. Nothing looks at how many others sell the good or hire the craft.
 //! A firm whose custom has nowhere else to go finds, by its trials, that custom barely falls when it charges
 //! more; a firm among many finds that it falls away at once. That is the whole of market power here.
 use super::book::*;
@@ -432,11 +432,8 @@ fn mandate_openings(w: &mut World, firm: FirmId, lined: &[SkillId]) {
 /// Taking on and letting go, craft by craft, and the wage offered. One more hand is wanted while what they would
 /// add to the takings (at the margin, as above) beats what they would cost - their wage, the payroll levy, and
 /// for a firm whose hands are hard to come by, what raising the wage to draw one more would add to the wages of
-/// those it draws anyway (as its trials of the wage have shown). The last hand is let go when for some days they
-/// have not paid half their wage. Once every station is manned through the day, a later, shorter shift is
-/// offered while a hand on it would pay (see below): work someone who holds a day's engagement may take besides.
+/// those it draws anyway. The last hand is let go when for some days they have not paid half their wage.
 fn hire(w: &mut World, firm: FirmId) {
-    let day = w.day();
     let f = &w.firms[firm.ix()];
     let agency = f.is_agency();
     let coop = matches!(f.kind, FirmKind::Coop);
@@ -477,7 +474,6 @@ fn hire(w: &mut World, firm: FirmId) {
         let mlc = wage * h * (1.0 + tax) * if coop { 1.0 } else { 1.0 + 1.0 / sb.supply.max(0.5) };
         let next = mrp(hands as f32);
         let last = if hands > 0 { mrp(hands as f32 - 1.0) } else { f32::INFINITY };
-        let new_firm = day - f.founded_day < 21 && hands < f.ext.plan_hands.max(1);
         // Seasonal hands when the season, not the year, makes the hand pay.
         let mean_next = if service { next } else { (out(hands as f32 + 1.0) - out(hands as f32)) / season.max(1e-3) * season_mean(w, &r) * (v - mat) };
         // What a hand at such a station is worth over its year, as one is kept: taken on for the seasons in which
@@ -503,65 +499,25 @@ fn hire(w: &mut World, firm: FirmId) {
             (out(hands as f32 + 1.0) - out(hands as f32)) / season.max(1e-3) * s_next * (v - mat_t)
         } else { 0.0 };
         let eve = !service && next <= mlc && next_tomorrow > mlc;
-        // Nobody is taken on whom the till could not keep, with the rest, for half a week.
-        let can_pay = f.cash >= (hands as f32 + 1.0) * wage * h * 3.5;
-        // Hands on a later shift (below) leave the day's stations to be manned.
-        let lt = later_terms(w, &r, None);
-        let late = f.staff.iter().filter(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == firm && e.skill == s && e.terms.hours() == lt.hours())).count() as u16;
-        let day_hands = hands.saturating_sub(late);
-        let open = day_hands < stations && can_pay && (next > mlc || eve || new_firm || (agency && next > 0.0));
+        let open = hands < stations && (next > mlc || eve || (agency && next > 0.0));
         if open {
-            // A season's hands are wanted all at once (the season will not wait), as many as the till could keep
-            // with the rest for half a week; otherwise a few a day.
-            let afford = ((f.cash / (wage * h * 3.5).max(1e-3)).floor() as i64 - hands as i64).clamp(1, u16::MAX as i64) as u16;
-            let n = if seasonal || eve { (stations - day_hands).min(afford) } else { (stations - day_hands).min(1 + (stations - day_hands) / 3) };
+            // A season's hands are wanted all at once (the season will not wait); otherwise a few a day.
+            let n = if seasonal || eve { stations - hands } else { (stations - hands).min(1 + (stations - hands) / 3) };
             wanted.push((s, n));
             let until = if eve { Some(season_end_on(w, doy + 1)) } else if seasonal { Some(season_end(w)) } else { None };
             // A line making what is eaten fresh takes its hands on a rota, the next turn of it for the next hand.
             let t = standard_terms(w, &r, until);
             terms.push((s, if fresh_daily(w, &r) { on_days(t, rota_days(&w.codex, hands as usize + firm.ix())) } else { t }));
         }
-        // A later shift: every station manned through the day, and a hand for the hours after it (half a day,
-        // which someone who works the day may hold besides) would still add more than they cost - all year, or for
-        // the season that makes it pay. Never more such hands than stations; not for a venue, whose hours are its
-        // custom's.
-        if !open && !service && !agency && day_hands >= stations {
-            let hl = hours_a_day(&lt);
-            let add = hl * per_hour * (v - mat);
-            let add_mean = add / season.max(1e-3) * season_mean(w, &r);
-            let lc = wage * hl * (1.0 + tax) * if coop { 1.0 } else { 1.0 + 1.0 / sb.supply.max(0.5) };
-            let can_pay = f.cash >= (hands as f32 * h + hl) * wage * 3.5;
-            if late < stations && can_pay && add > lc {
-                let until = if add_mean < lc && season > 1.2 * season_mean(w, &r) { Some(season_end(w)) } else { None };
-                wanted.push((s, 1));
-                terms.push((s, later_terms(w, &r, until)));
-            }
-        }
-        if hands > 0 && !new_firm && last < 0.5 * wage * h && !agency { layoffs.push(s); }
+        if hands > 0 && last < 0.5 * wage * h && !agency { layoffs.push(s); }
         // A learner works at a learner's pace against the fair hand the reckoning is made for.
         let learners = open && next.max(if eve { next_tomorrow } else { 0.0 }) * efficiency(w, s, 0.0) / efficiency(w, s, 0.67).max(1e-3) > mlc;
-        // The wage: raised while a place stands empty; lowered when hands come readily; the trial either side.
+        // The wage: raised while a place stands empty.
         let f = &mut w.firms[firm.ix()];
         let sb = f.ext.skill(s);
         (sb.mrp, sb.cost, sb.hands, sb.stations, sb.mrp_year) = (next, mlc, hands, stations, year_next);
         sb.learners = learners;
         if sb.base <= 0.0 { sb.base = wage; }
-        // Read yesterday's trial.
-        let salt = firm.0.wrapping_mul(13).wrapping_add(s.0 as u32);
-        if sb.posted > 0.0 && (open || wanted.iter().any(|(k, _)| *k == s)) {
-            if trial(day - 1, salt) > 0.0 { sb.a_up += sb.applied_yesterday as f32; sb.w_up += sb.posted; sb.n_up += 1; } else { sb.a_dn += sb.applied_yesterday as f32; sb.w_dn += sb.posted; sb.n_dn += 1; }
-        }
-        if (day + salt as i32).rem_euclid(14) == 0 {
-            if sb.n_up >= 3 && sb.n_dn >= 3 {
-                let (au, ad) = (sb.a_up / sb.n_up as f32, sb.a_dn / sb.n_dn as f32);
-                let (wu, wd) = (sb.w_up / sb.n_up as f32, sb.w_dn / sb.n_dn as f32);
-                if wu > wd * 1.001 && au + ad > 0.3 {
-                    let e = ((au + 0.1).ln() - (ad + 0.1).ln()) / (wu.ln() - wd.ln());
-                    sb.supply += 0.25 * (e.clamp(0.2, 30.0) - sb.supply);
-                }
-            }
-            sb.a_up = 0.0; sb.a_dn = 0.0; sb.w_up = 0.0; sb.w_dn = 0.0; sb.n_up = 0; sb.n_dn = 0;
-        }
         let open = open || wanted.iter().any(|(k, _)| *k == s);
         if open {
             if sb.applied_yesterday == 0 { sb.unfilled = sb.unfilled.saturating_add(1); }
@@ -570,17 +526,14 @@ fn hire(w: &mut World, firm: FirmId) {
             // not reckoned by what they make, a step a day.)
             let worth = next.max(if eve { next_tomorrow } else { 0.0 }) / (h * (1.0 + tax)).max(1e-3);
             if sb.unfilled >= 1 && worth > sb.base { sb.base += 0.02 * sb.unfilled.min(10) as f32 * (worth - sb.base); } else if sb.unfilled >= 2 && agency { sb.base *= 1.03; }
-            if sb.applied_yesterday >= 2 { sb.base *= 0.99; }
         } else {
             sb.unfilled = 0;
         }
-        if hands > 0 && !new_firm && last < 0.5 * wage * h { sb.slack = sb.slack.saturating_add(1); } else { sb.slack = 0; }
+        if hands > 0 && last < 0.5 * wage * h { sb.slack = sb.slack.saturating_add(1); } else { sb.slack = 0; }
         let floor = 0.05 * w.codex.base_wage;
         let base = sb.base.max(floor);
         sb.base = base;
-        let posted = base * (1.0 + TRIAL * trial(day, salt));
-        sb.posted = posted;
-        f.set_wage(s, posted);
+        f.set_wage(s, base);
     }
     // Agencies keep the hands their mandate gives them (`public` sets `wanted` for crafts without lines).
     let lined: Vec<SkillId> = lines.iter().map(|l| w.codex.recipe(l.recipe).labour[0].0).collect();
@@ -666,19 +619,6 @@ fn counter_hours(w: &mut World, firm: FirmId) {
     }
 }
 
-/// The terms of a later shift at a line: the working days of its standard terms, from the end of the standard day
-/// for half its length (all year, or until the end of a season).
-fn later_terms(w: &World, r: &crate::codex::Recipe, until: Option<i32>) -> Terms {
-    let t = standard_terms(w, r, until);
-    let (from, slots) = t.hours();
-    let (from, slots) = (((from as u32 + slots as u32) % SLOTS_PER_DAY) as u8, (slots / 2).max(4));
-    match t {
-        Terms::Seasonal { until_day, days, .. } => Terms::Seasonal { until_day, days, from, slots },
-        Terms::Standing { days, .. } => Terms::Standing { days, from, slots },
-        Terms::Casual { .. } => t,
-    }
-}
-
 /// The last day of the present season.
 fn season_end(w: &World) -> i32 { season_end_on(w, w.day_of_year()) }
 /// The last day of the season of a day of the year (today's or later, within the year to come).
@@ -747,7 +687,7 @@ pub fn exports(w: &mut World, firm: FirmId) {
     }
 }
 
-/// The till: owners take out what the firm does not need, put coin in when it runs low, borrow when they cannot;
+/// The till: owners take out what the firm does not need, and it borrows when it runs low;
 /// a private firm that has long failed to pay its way, with nobody willing to stand behind it, shuts.
 pub fn till(w: &mut World, firm: FirmId) {
     let f = &w.firms[firm.ix()];
@@ -791,19 +731,8 @@ pub fn till(w: &mut World, firm: FirmId) {
             if cash > hold && f.ext.wages_owed <= 0.0 && f.loans.iter().all(|l| w.loans[l.ix()].lender == Owner::Firm(firm) || w.loans[l.ix()].closed) {
                 let out = 0.5 * (cash - hold);
                 pay_owners(w, firm, &shares, out);
-            } else if cash < 0.5 * reserve {
-                // Owners put coin in if they can spare it and the business has not been losing for long.
-                let need = reserve - cash;
-                let losing = w.firms[firm.ix()].ext.loss_days;
-                for (o, s) in &shares {
-                    if let Owner::Household(h) = o {
-                        let hh = &w.households[h.ix()];
-                        let spare = (hh.money - crate::decide::cushion(w, hh)).max(0.0);
-                        let put = (need * s).min(spare * if losing < 14 { 0.5 } else { 0.15 });
-                        if put > 0.0 { w.transfer(*o, Owner::Firm(firm), put); }
-                    }
-                }
-                if !is_bank && w.firms[firm.ix()].cash < 0.25 * reserve && losing < 21 { super::bank::seek_loan(w, Owner::Firm(firm), reserve - w.firms[firm.ix()].cash); }
+            } else if !is_bank && cash < 0.25 * reserve && w.firms[firm.ix()].ext.loss_days < 21 {
+                super::bank::seek_loan(w, Owner::Firm(firm), reserve - cash);
             }
             let f = &w.firms[firm.ix()];
             if f.ext.loss_days >= 28 && f.cash < f.ext.costs.max(0.1) * 2.0 && w.day() - f.founded_day > 28 {
@@ -826,62 +755,4 @@ pub fn pay_owners(w: &mut World, firm: FirmId, shares: &[(Owner, f32)], amount: 
         out += before - w.firms[firm.ix()].cash;
     }
     w.firms[firm.ix()].today.dividends += out;
-}
-
-/// Firms short of hands at a busy time post the day's work as gigs at the site: as many as places stand empty,
-/// at most three, at a little over the wage for the hours. Bounded by firms with places open.
-pub fn post_firm_gigs(w: &mut World, firm: FirmId) {
-    let day = w.day();
-    let f = &w.firms[firm.ix()];
-    let mut posts = Vec::new();
-    if w.is_rest_day() {
-        // On a day of rest its stations stand idle. A firm whose goods sell out (custom turned away, or a shelf
-        // it cannot keep stocked) takes on day hands to work them, at enough over the wage to draw people from
-        // their rest, where such a hand would add more to the takings than they cost and the till can pay.
-        if f.is_agency() || f.ext.suspended { return; }
-        for l in &f.lines {
-            let r = w.codex.recipe(l.recipe);
-            if is_service(w, r) { continue; }
-            let g = r.outputs[0].0;
-            let Some(b) = f.ext.good_ref(g) else { continue };
-            let short = b.lost > 0.1 * b.sales.max(0.1) || f.has(g) < 0.3 * b.sales;
-            if !short { continue; }
-            let s = r.labour[0].0;
-            let Some(sb) = f.ext.skills.iter().find(|x| x.skill == s) else { continue };
-            let (from, slots) = work_slots(w);
-            let pay = f.wage_of(s).unwrap_or(w.codex.base_wage) * slots as f32 / SLOTS_PER_HOUR as f32 * 1.3;
-            // What the day's hand adds: a whole day's making (not the average day of a hand on the week's terms),
-            // all of it sold at the asking - the shelf is short, so it goes to custom that would be turned away.
-            let (all, _) = batch_hours(r);
-            let made = slots as f32 / SLOTS_PER_HOUR as f32 * yield_per_batch(w, r, season_now(w, r)) / all.max(1e-3) * efficiency(w, s, 0.67);
-            let mat = materials_per_batch(w, f, r) / yield_per_batch(w, r, season_now(w, r)).max(1e-6);
-            let sells = f.price_of(g).unwrap_or(b.base).max(0.0) * (1.0 - crate::law::sale_tax_rate(w, firm, g).clamp(0.0, 0.95));
-            let adds = (made * (sells - mat)).max(sb.mrp);
-            if adds < pay * (1.0 + crate::law::payroll_tax_rate(w, firm, s).max(0.0)) { continue; }
-            let n = (l.stations.min(sb.hands.max(1)) as usize).min(3);
-            if f.cash < 3.0 * pay * n as f32 { continue; }
-            let place = w.buildings[l.site.ix()].place;
-            for _ in 0..n { posts.push((place, s, from, slots, pay)); }
-        }
-        for (place, s, from, slots, pay) in posts {
-            let g = super::post_gig(w, Owner::Firm(firm), place, s, day, from, slots, pay);
-            w.econ.firm_gigs.push((g, firm));
-        }
-        return;
-    }
-    for (s, n) in &f.wanted {
-        let unfilled = f.ext.skills.iter().find(|b| b.skill == *s).map(|b| b.unfilled).unwrap_or(0);
-        if unfilled == 0 || *n == 0 { continue; }
-        let Some(l) = f.lines.iter().find(|l| w.codex.recipe(l.recipe).labour[0].0 == *s) else { continue };
-        let r = w.codex.recipe(l.recipe);
-        if is_service(w, r) { continue; }
-        let (from, slots) = work_slots(w);
-        let place = w.buildings[l.site.ix()].place;
-        let pay = f.wage_of(*s).unwrap_or(w.codex.base_wage) * slots as f32 / SLOTS_PER_HOUR as f32 * 1.1;
-        for _ in 0..(*n).min(3) { posts.push((place, *s, from, slots, pay)); }
-    }
-    for (place, s, from, slots, pay) in posts {
-        let g = super::post_gig(w, Owner::Firm(firm), place, s, day, from, slots, pay);
-        w.econ.firm_gigs.push((g, firm));
-    }
 }
