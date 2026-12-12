@@ -62,15 +62,22 @@ fn property_loss(w: &World, h: HouseholdId, adults: f32) -> f32 {
     life::wealth_part(held, cost) - life::wealth_part((held - value * (1.0 - HURRIED_SALE) / adults).max(0.0), cost)
 }
 
-/// What a season of the outside wage would do for a household's adults over what they earn here, each on top of
-/// the coin they hold (per adult), as their wealth part would feel it and as much as they care for wealth: the
-/// jobless and the penniless feel it most. Nothing when they earn as much here.
+/// What the road would do for a household's adults who earn next to nothing here (under a quarter of their keep,
+/// as `seeking_fortune` has it): a season of what work is worth looking for elsewhere (the outside wage, at the
+/// odds of finding work in an ordinary town) over what it is worth looking for here (the going wage, at the odds
+/// the town's unemployment gives), on top of the coin they hold, as their wealth part would feel it and as much as
+/// they care for wealth. The jobless and the penniless of a town short of work feel it most; nothing for a house
+/// whose adults all earn.
 fn prospect(w: &World, adults: &[PersonId], held: f32, cost: f32) -> f32 {
     let n = adults.len().max(1) as f32;
-    let earned = adults.iter().map(|a| w.persons[a.ix()].income.avg.max(0.0)).sum::<f32>() / n;
+    let outside = outside_day_wage(w);
+    let s = &w.stats;
+    let going = if s.median_wage > 0.0 { outside * s.median_wage / w.codex.base_wage.max(0.01) } else { outside };
+    let better = ((1.0 - ORDINARY_IDLE) * outside - (1.0 - s.unemployment.clamp(0.0, 1.0)) * going).max(0.0);
+    let idle = adults.iter().filter(|a| w.persons[a.ix()].income.avg < 0.25 * cost).count() as f32;
+    if better <= 0.0 || idle == 0.0 { return 0.0; }
     let care = adults.iter().map(|a| w.persons[a.ix()].prefs[Pref::Wealth]).sum::<f32>() / n;
-    let season = 28.0;
-    (life::wealth_part(held + season * outside_day_wage(w), cost) - life::wealth_part(held + season * earned, cost)).max(0.0) * care
+    (life::wealth_part(held + 28.0 * better * idle / n, cost) - life::wealth_part(held, cost)) * care
 }
 
 /// Each morning: those who set out days ago and are still here are counted gone; then each household whose adults
