@@ -101,7 +101,7 @@ pub fn generate(seed: u64, settings: &Settings) -> World {
 /// The lie of the land under a town of `pop` on the seed's kind of ground: heights (-1..1) over a square `side`
 /// tiles wide, row by row, centred on where its first crossing would be, the town's own extent stretched over the
 /// square. Standing water is given the lowest dry height (nothing is built on it). For stand-ins that lay out a
-/// town by other means (`economy::synth`), so that their low ground lies as low as a founded town's - and a flood
+/// town by other means (`sim/tests/common/synth.rs`), so that their low ground lies as low as a founded town's - and a flood
 /// over the low ground does not overrun the whole of it.
 pub fn ground_heights(seed: u64, pop: u32, side: i32) -> Vec<f32> {
     let mut rng = Rng::new(seed ^ 0x6E05_7A2D_0000_0001);

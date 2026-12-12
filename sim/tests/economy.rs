@@ -1,6 +1,8 @@
-//! The economy in a stand-in town (`economy::synth`): stability over seeds and shocks, market structure,
+//! The economy in a stand-in town (`common/synth.rs`): stability over seeds and shocks, market structure,
 //! banks, and what it costs per person-day.
-use society::economy::{self, synth};
+use society::economy;
+#[path = "common/synth.rs"]
+mod synth;
 use society::types::*;
 use society::codex::{GoodClass, Want};
 

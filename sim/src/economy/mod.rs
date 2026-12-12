@@ -6,8 +6,7 @@
 //! (hours into batches; perishing, wear, the land renewing), `market` (offers, the counter, services,
 //! procurement), `trade` (the outside traders), `labour` (reservation wages, openings, hiring, payroll, gigs),
 //! `manage` (each firm's morning: law, prices, hands, inputs, the till), `enterprise` (entry), `bank` (lending,
-//! deposits, runs) and `synth` (a stand-in town for testing this module before `worldgen` and `life` are
-//! written). v1's economy is in `sim/legacy/economy/`. Nothing here may name a good, a recipe or a craft: ask the
+//! deposits, runs); the stand-in town that tests it is `sim/tests/common/synth.rs`. v1's economy is in `sim/legacy/economy/`. Nothing here may name a good, a recipe or a craft: ask the
 //! codex.
 //!
 //! How prices and wages are found
@@ -75,7 +74,6 @@ pub mod labour;
 pub mod manage;
 pub mod market;
 pub mod produce;
-pub mod synth;
 pub mod trade;
 
 /// Town-level economic state.
@@ -158,8 +156,9 @@ pub struct FirmExt {
     pub wages_owed: f32,
     /// Days running at a loss (falls by one for each day without).
     pub loss_days: u32,
-    /// The day it shut, if it has.
+    /// The day it shut, if it has, and why.
     pub closed_day: Option<i32>,
+    pub closed_why: String,
     /// What it knows of each good it sells, each craft it engages, each line's day.
     pub goods: Vec<book::GoodBook>,
     pub skills: Vec<book::SkillBook>,
@@ -521,6 +520,7 @@ pub fn close_firm(w: &mut World, firm: FirmId, why: &str) {
     f.wanted.clear();
     f.price.clear();
     f.ext.closed_day = Some(day);
+    f.ext.closed_why = why.to_string();
     w.econ.closed += 1;
     if !w.is_fork() { let n = w.firms[firm.ix()].name.clone(); w.chronicle("economy", format!("{} has shut: {}.", n, why)); }
     if let Some(m) = manager { crate::law::emit(w, crate::statute::EventKind::Closure, m); }
