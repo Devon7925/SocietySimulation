@@ -43,6 +43,9 @@ pub struct Year {
     pub entered: u32,
     pub exited: u32,
     pub grew: u32,
+    /// Loans made over the year, and banks open at its end.
+    pub loans: u32,
+    pub banks: u32,
     pub wage: f32,
     pub idle: f32,
     pub wellbeing: f32,
@@ -163,7 +166,7 @@ pub fn run(seed: u64, population: u32, days: u32, mut each: impl FnMut(&Year)) -
         if day % DAYS_PER_YEAR as u32 == 0 {
             let pop = w.present().len() as u32;
             y = Year { year: day / DAYS_PER_YEAR as u32 + 1, pop0: pop, pop_min: pop, pop_max: pop, ..Default::default() };
-            (y.entered, y.exited, y.grew) = (w.econ.founded, w.econ.closed, w.econ.expanded);
+            (y.entered, y.exited, y.grew, y.loans) = (w.econ.founded, w.econ.closed, w.econ.expanded, w.loans.len() as u32);
             (fed_sum, pbe_sum, pbe_n, n) = (0.0, 0.0, 0, 0);
             net0 = w.flows.net();
             (made_sum, held_sum) = (0.0, 0.0);
@@ -190,7 +193,8 @@ pub fn run(seed: u64, population: u32, days: u32, mut each: impl FnMut(&Year)) -
             y.fed = fed_sum / n.max(1) as f32;
             y.pbe = pbe_sum / pbe_n.max(1) as f32;
             y.firms = w.firms.iter().filter(|f| f.open).count() as u32;
-            (y.entered, y.exited, y.grew) = (w.econ.founded - y.entered, w.econ.closed - y.exited, w.econ.expanded - y.grew);
+            (y.entered, y.exited, y.grew, y.loans) = (w.econ.founded - y.entered, w.econ.closed - y.exited, w.econ.expanded - y.grew, w.loans.len() as u32 - y.loans);
+            y.banks = w.econ.banks.len() as u32;
             y.wage = w.stats.median_wage;
             y.idle = w.stats.unemployment;
             y.wellbeing = w.stats.mean_wellbeing;
@@ -233,10 +237,10 @@ pub fn verdict(years: &[Year], start: u32) -> Vec<String> {
 
 /// The table, a line a year.
 pub fn header() -> String {
-    format!("{:>4} {:>6} {:>6} {:>5} {:>5} {:>5} {:>6} {:>5} {:>4} {:>4} {:>4} {:>6} {:>5} {:>6} {:>5} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>7} {:>5} {:>5} {:>5} {:>5} {:>7} {:>7} {:>5}", "year", "fed", "hunger", "pop0", "min", "max", "p/be", "firms", "new", "shut", "grew", "wage", "idle", "wellb", "died", "born", "came", "left", "hh$", "firm$", "state$", "in$", "poor", "top10", "made", "held", "earned", "unearnd", "earn%")
+    format!("{:>4} {:>6} {:>6} {:>5} {:>5} {:>5} {:>6} {:>5} {:>4} {:>4} {:>4} {:>5} {:>3} {:>6} {:>5} {:>6} {:>5} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>7} {:>5} {:>5} {:>5} {:>5} {:>7} {:>7} {:>5}", "year", "fed", "hunger", "pop0", "min", "max", "p/be", "firms", "new", "shut", "grew", "loans", "bk", "wage", "idle", "wellb", "died", "born", "came", "left", "hh$", "firm$", "state$", "in$", "poor", "top10", "made", "held", "earned", "unearnd", "earn%")
 }
 pub fn line(y: &Year) -> String {
-    format!("{:>4} {:>6.3} {:>6} {:>5} {:>5} {:>5} {:>6.2} {:>5} {:>4} {:>4} {:>4} {:>6.2} {:>5.2} {:>6.3} {:>5} {:>5} {:>5} {:>5} {:>7.0} {:>7.0} {:>7.0} {:>+7.0} {:>5.2} {:>5.2} {:>5.2} {:>5.1} {:>7.0} {:>7.0} {:>5.2}", y.year, y.fed, y.hunger, y.pop0, y.pop_min, y.pop_max, y.pbe, y.firms, y.entered, y.exited, y.grew, y.wage, y.idle, y.wellbeing, y.deaths, y.births, y.came, y.left, y.coin_hh, y.coin_firms, y.coin_state, y.coin_in, y.poor, y.top10, y.made, y.held, y.earned, y.unearned, y.earned / (y.earned + y.unearned).max(1e-6))
+    format!("{:>4} {:>6.3} {:>6} {:>5} {:>5} {:>5} {:>6.2} {:>5} {:>4} {:>4} {:>4} {:>5} {:>3} {:>6.2} {:>5.2} {:>6.3} {:>5} {:>5} {:>5} {:>5} {:>7.0} {:>7.0} {:>7.0} {:>+7.0} {:>5.2} {:>5.2} {:>5.2} {:>5.1} {:>7.0} {:>7.0} {:>5.2}", y.year, y.fed, y.hunger, y.pop0, y.pop_min, y.pop_max, y.pbe, y.firms, y.entered, y.exited, y.grew, y.loans, y.banks, y.wage, y.idle, y.wellbeing, y.deaths, y.births, y.came, y.left, y.coin_hh, y.coin_firms, y.coin_state, y.coin_in, y.poor, y.top10, y.made, y.held, y.earned, y.unearned, y.earned / (y.earned + y.unearned).max(1e-6))
 }
 
 /// One line for a run: fed early (year 1) and late (years 3 on), hunger deaths, people at the end, food p/be early

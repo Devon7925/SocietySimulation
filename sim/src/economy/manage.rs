@@ -365,25 +365,23 @@ fn price(w: &mut World, firm: FirmId, g: GoodId) {
         let r = if spent { (asked / t.max(0.01)).max(1.3) } else { asked / t.max(0.01) };
         if r > 1.15 { Some(0.03 * ((r - 1.15) / 0.85).min(1.0)) } else if r < 0.85 && stock > 0.5 * t { Some(-0.03 * ((0.85 - r) / 0.5).min(1.0)) } else { None }
     } else {
-        // Stock standing unsold brings the price down to what pays best, not under it: a seller whose custom
-        // barely answers its price has made too much, and makes less (`hire`) rather than sell below its mark-up;
-        // among many sellers what pays best is near cost. A glut (three times what it means to hold) must go
-        // whatever it fetches, down to the floor below.
+        // Stock standing unsold beyond what it means to hold brings the price down, day by day, until it sells
+        // (down to what the stock is worth to keep: the floor below), whatever custom it says it turned away.
         let x = stock / (asked * cover);
         // A counter sold bare by the day's end has custom it never saw (shoppers pass over an empty counter): as
         // good as a share turned away.
         let turned = if stock < 0.1 * f.ext.good(g).sales && f.ext.good(g).sales > 0.5 { turned.max(0.3) } else { turned };
-        if turned > 0.15 { Some(0.03 * ((turned - 0.15) / 0.35).min(1.0)) } else if x > 1.5 && turned < 0.05 && (p > best || x > 3.0) { Some(-0.03 * (x - 1.25).min(1.0)) } else { None }
+        if x > 1.5 { Some(-0.03 * (x - 1.25).min(1.0)) } else if turned > 0.15 { Some(0.03 * ((turned - 0.15) / 0.35).min(1.0)) } else { None }
     };
     match step {
         Some(k) => p *= 1.0 + k,
         None => p += 0.08 * (best - p),
     }
-    // Never long below cost (a glut that must go aside), nor below what the traders give.
-    // A carried store half as large again as its custom to the end of the lean stretch needs is a glut too: what it
-    // cost to make is spent, and what it will not sell before the land yields again perishes or stands.
-    let glut = !service && (stock > 3.0 * (f.ext.good(g).sales.max(0.05) * cover) || need.is_some_and(|n| stock > 1.5 * n.max(f.ext.good(g).sales)));
-    let floor = (if glut { 0.4 * cost } else { cost * 0.95 }).max(bid);
+    // Never below what the stock is worth to keep (nor what the traders give): what it cost, less what of it would
+    // perish in the days it would stand at the present custom (beyond what a carried store is held for).
+    let held = if service { 0.0 } else { stock - need.unwrap_or(0.0).max(0.0) };
+    let days = (held.max(0.0) / f.ext.good(g).sales.max(0.05)).min(DAYS_PER_YEAR as f32);
+    let floor = (cost * 0.95 * (1.0 - def.perish.clamp(0.0, 0.95)).powf(days)).max(bid);
     p = p.max(floor).clamp(def.base_price.max(0.01) * 0.02, def.base_price.max(0.01) * 200.0);
     let b = f.ext.good(g);
     b.base = p;
