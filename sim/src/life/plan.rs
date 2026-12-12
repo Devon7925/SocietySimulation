@@ -449,8 +449,12 @@ fn bound(w: &mut World, p: PersonId) -> bool {
             }
         }
     }
-    // A small child with no grown-up of the house at home goes where one of them is.
-    if age < 6.0 && errands::tag_along(w, p) { return true; }
+    // A small child with no grown-up of the house at home goes where one of them is; away from home and hungry, they
+    // have a bite from the pocket first, as the grown-up has at work (`errands::snack`).
+    if age < 6.0 {
+        if w.home_of(p).is_some_and(|h| h != w.persons[p.ix()].loc) && errands::snack(w, p) { return true; }
+        if errands::tag_along(w, p) { return true; }
+    }
     false
 }
 

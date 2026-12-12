@@ -810,7 +810,7 @@ const POCKET_STARVING: f32 = 20.0;
 /// way with them is left for that way.
 const POCKET_WASTE: f32 = 0.5;
 
-/// At work and hungry: a bite now from the pocket (a practice that can be done anywhere, from the larder: one on
+/// At work (or a small child along with a grown-up at theirs) and hungry: a bite now from the pocket (a practice that can be done anywhere, from the larder: one on
 /// their shortlist, or failing that any the custom knows), or a meal at a board a step or two away if one is
 /// serving. Not if they have eaten in the last couple of hours. True if they have stopped to eat.
 pub fn snack(w: &mut World, p: PersonId) -> bool {
@@ -880,7 +880,7 @@ pub fn snack(w: &mut World, p: PersonId) -> bool {
     }
     let slots = pr.slots.max(1) as u32 * reps;
     w.persons[p.ix()].mind.intent = Intent::Practice { practice, firm, host: None, slots: slots as u16 };
-    let doing = if w.is_fork() { String::new() } else { format!("{} (a break from work)", super::voice::doing_line(w, p, pr, place, None)) };
+    let doing = if w.is_fork() { String::new() } else if w.persons[p.ix()].jobs.is_empty() { super::voice::doing_line(w, p, pr, place, None) } else { format!("{} (a break from work)", super::voice::doing_line(w, p, pr, place, None)) };
     set_out(w, p, place, Plan { activity: Activity::Practice(practice), slots, doing, arg: 0 });
     true
 }
