@@ -700,6 +700,28 @@ pub fn ask(w: &mut World, p: PersonId) {
 
 // ------------------------------------------------------------ the household's small decisions
 
+/// Night: a household short of a day's living in coin turns to its kin and its members' friends, and the one of
+/// them who would give most (`decide::gift`, toward the house's cushion) gives it. Bounded by the poor households,
+/// their members' kin and a few friends each.
+pub fn kin_help(w: &mut World) {
+    let col = w.stats.cost_of_living.max(1e-3);
+    let poor: Vec<HouseholdId> = w.households.iter().filter(|h| !h.members.is_empty() && h.money < col * h.members.len() as f32).map(|h| h.id).collect();
+    for h in poor {
+        let need = crate::decide::cushion(w, &w.households[h.ix()]) - w.households[h.ix()].money;
+        let mut best: Option<(f32, PersonId)> = None;
+        for m in w.households[h.ix()].members.clone() {
+            let per = &w.persons[m.ix()];
+            let near = [per.mother, per.father, per.spouse].into_iter().flatten().chain(per.children.iter().take(8).copied()).chain(per.friends.iter().take(8).map(|f| f.id));
+            for q in near {
+                if !w.persons.get(q.ix()).is_some_and(|o| o.present && o.household != h && w.is_adult(q)) { continue; }
+                let g = crate::decide::gift(w, q, m, need);
+                if best.is_none_or(|b| g > b.0) { best = Some((g, q)); }
+            }
+        }
+        if let Some((g, q)) = best { if g > 0.01 { let from = w.persons[q.ix()].household; w.transfer(Owner::Household(from), Owner::Household(h), g); } }
+    }
+}
+
 /// Does the household send this child to their lessons today? The head weighs what a day's schooling is worth
 /// (to a parent who cares for family and looks ahead, and more to a child who has had little) against its fee as
 /// coin weighs with them; a rule that requires it is a duty they may keep or shirk.
