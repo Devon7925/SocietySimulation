@@ -176,7 +176,7 @@ pub fn tiny_codex() -> Codex {
     let culture = Culture {
         weekdays: words(&["onesday", "twosday", "midsday", "foursday", "fivesday", "sixtide", "stillday"]), rest_days: vec![6], coin: "sken".into(), people_name: "holders".into(),
         tongue: Tongue { onsets: words(&["v", "k", "th", "br", "d", "m", "s", "t"]), vowels: words(&["a", "e", "o", "u", "i"]), codas: words(&["n", "l", "sh", "k"]), given_a: words(&["a", "en", "is"]), given_b: words(&["o", "an", "ek"]), family: words(&["im", "ow", "ary"]), place: words(&["hold", "fen"]), role: words(&["er"]) },
-        rise: 6.0, work_from: 8.0, work_to: 16.0, sup: 18.0, meals: 3,
+        rise: 6.0, work_from: 8.0, work_to: 16.0, sup: 18.0, meals: 3, meal: 0.0,
     };
     let outside = Outside { name: "the fen-barges".into(), every_days: 7, stay_days: 2, capacity: 50.0, buy: 0.6, sell: 1.6 };
     let mut yield_of = vec![1.0; recipes.len()];

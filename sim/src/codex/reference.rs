@@ -251,8 +251,9 @@ pub fn reference() -> Codex {
     let culture = Culture {
         weekdays: words(&["firstday", "loamday", "woodday", "midday", "marlday", "fenday", "stillday"]), rest_days: vec![6], coin: "penny".into(), people_name: "Brenfolk".into(),
         tongue: Tongue { onsets: words(&["b", "br", "t", "w", "m", "f", "s", "k", "d"]), vowels: words(&["a", "e", "o", "u", "i"]), codas: words(&["n", "l", "sk", "rd", "m"]), given_a: words(&["a", "en", "il"]), given_b: words(&["o", "an", "ek", "a"]), family: words(&["wick", "ley", "ford"]), place: words(&["holm", "fen"]), role: words(&["er"]) },
-        rise: 6.5, work_from: 8.0, work_to: 16.0, sup: 18.0, meals: 3,
+        rise: 6.5, work_from: 8.0, work_to: 16.0, sup: 18.0, meals: 3, meal: 0.0,
     };
+    // (No customary meal is declared: the founding provisions food by the day's fall, as it always has.)
     let outside = Outside { name: "the river barges".into(), every_days: 7, stay_days: 2, capacity: 50.0, buy: 0.8, sell: 1.35 };
     let fields = vec![FieldDef { id: FieldId(0), name: "loamlore".into(), gloss: "the study of what grows".into(), scholars: SkillId(TEACH) }];
     let n = recipes.len();

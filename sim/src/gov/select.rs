@@ -422,6 +422,15 @@ fn review_offices(w: &mut World) {
         let (vacant, ends, term_days) = (o.holder.is_none(), o.term_ends, o.def.term_days);
         match o.def.selection.clone() {
             Selection::Fixed | Selection::Force => {}
+            // An office held on merit is held on the standing list: one filled before everyone had sat the
+            // examination goes to a later sitter who scores higher (the place was the best score's, not the first).
+            Selection::Merit { score } if !vacant && !ends.is_some_and(|t| t <= day) => {
+                let Some(Actor::Person(h)) = w.polity.office(id).holder else { continue };
+                let held = scope::person_num(w, &score, h, f32::NEG_INFINITY);
+                if let Some((p, _)) = best_on_merit(w, seat, 0, None, &score).filter(|(_, s)| *s > held + 1e-6) {
+                    super::seat(w, id, Some(Actor::Person(p)), "on merit, scoring above the holder");
+                }
+            }
             Selection::Election { .. } | Selection::Indirect { .. } => {
                 let due = vacant || ends.is_some_and(|t| t - day <= NOMINATION_DAYS);
                 if due && !pending(w, seat, 0) && !retry_blocked(w, seat, 0) {
@@ -1107,6 +1116,18 @@ fn willing(w: &mut World, seat: SeatRef, g: u8, district: Option<JurId>) -> Vec<
 }
 
 /// Install someone chosen otherwise than by election, into an office or one place of a body group.
+/// Whoever scores best of those who may hold a seat and do not sit in it, with their score.
+fn best_on_merit(w: &World, seat: SeatRef, g: u8, district: Option<JurId>, score: &str) -> Option<(PersonId, f32)> {
+    let mut best: Option<(PersonId, f32)> = None;
+    for p in w.persons.iter().map(|p| p.id) {
+        if !may_hold(w, seat, p) || sits(w, seat, Actor::Person(p)) { continue; }
+        if let SeatRef::Body(b) = seat { if !in_constituency(w, p, b, g, district) { continue; } }
+        let s = scope::person_num(w, score, p, f32::NEG_INFINITY);
+        if s.is_finite() && best.is_none_or(|(_, b)| s > b) { best = Some((p, s)); }
+    }
+    best
+}
+
 fn install(w: &mut World, seat: SeatRef, g: u8, district: Option<JurId>, p: PersonId, how: &str) {
     match seat {
         SeatRef::Office(o) => super::seat(w, o, Some(Actor::Person(p)), how),
@@ -1238,16 +1259,7 @@ fn fill_one(w: &mut World, seat: SeatRef, g: u8, district: Option<JurId>, sel: &
                 _ => Fill::Nobody,
             },
         },
-        Selection::Merit { score } => {
-            let mut best: Option<(PersonId, f32)> = None;
-            for p in w.persons.iter().map(|p| p.id) {
-                if !may_hold(w, seat, p) || sits(w, seat, Actor::Person(p)) { continue; }
-                if let SeatRef::Body(b) = seat { if !in_constituency(w, p, b, g, district) { continue; } }
-                let s = scope::person_num(w, score, p, f32::NEG_INFINITY);
-                if s.is_finite() && best.is_none_or(|(_, b)| s > b) { best = Some((p, s)); }
-            }
-            match best { Some((p, _)) => { install(w, seat, g, district, p, "on merit"); Fill::Done } None => Fill::Nobody }
-        }
+        Selection::Merit { score } => match best_on_merit(w, seat, g, district, score) { Some((p, _)) => { install(w, seat, g, district, p, "on merit"); Fill::Done } None => Fill::Nobody },
         Selection::Appointment { appointer, consent } => appoint(w, seat, g, district, appointer, consent),
         Selection::Indirect { college: College::Body { name } } => appoint(w, seat, g, district, name, &None),
         Selection::Cooptation => {

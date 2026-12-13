@@ -107,7 +107,10 @@ fn turn(g: &Gen, k: K, i: usize, founding: bool) -> Option<GoodId> {
 
 pub(crate) fn build(g: &mut Gen) {
     let cu = g.c.culture.clone();
-    let meal = 100.0 / cu.meals as f32;
+    // A customary meal: a share of the day's want and an eighth over (one who keeps to their mealtimes gets a
+    // little ahead of the day's fall, so that a meal missed or short is made up rather than carried as a debt).
+    let meal = 1.13 * g.c.want_fall[W::Sustenance as usize] / cu.meals as f32;
+    g.c.culture.meal = meal;
     let evening = (cu.work_to, 23.0);
     let night = ((cu.sup + 1.5).min(23.5), 2.0);
     let square = g.c.buildings[g.c.landmarks.square.ix()].name.clone();

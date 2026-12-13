@@ -289,7 +289,7 @@ impl Gen {
         let people_root = self.nm.fresh(rng);
         let end = self.nm.tongue.family[0].clone();
         let people_name = cap(&format!("{people_root}{end}"));
-        self.c.culture = Culture { weekdays, rest_days, coin, people_name, tongue: Tongue::default(), rise, work_from, work_to, sup, meals: [2u8, 3, 3, 3, 4][rng.index(5)] };
+        self.c.culture = Culture { weekdays, rest_days, coin, people_name, tongue: Tongue::default(), rise, work_from, work_to, sup, meals: [2u8, 3, 3, 3, 4][rng.index(5)], meal: 0.0 };
         // The outside.
         let carriers: &[&str] = if self.strange > 0.6 && rng.chance(0.5) {
             &["sky-rafts", "tide-walkers", "wind-sledges", "lantern-barges"]
