@@ -54,9 +54,14 @@ struct Town {
 #[derive(Clone, Copy, Debug, Default)]
 struct Row { year: i32, pop: u32, births: u32, deaths: u32, arrivals: u32, departures: u32, marriages: u32, divorces: u32, households: u32, wellbeing: f32 }
 
-fn town(seed: u64, people: u32, fare: Fare) -> Town {
-    let w = worldgen::generate(seed, &Settings { population: people, ..Settings::default() });
-    let mut t = Town { w, fare, rng: Rng::new(seed ^ 0xdead_beef), demo_ns: 0, person_days: 0, per_day: Vec::new(), rows: Vec::new(), problems: Vec::new() };
+fn town(seed: u64, people: u32, fare: Fare) -> Town { town_with_luck(seed, people, fare, 0) }
+
+/// A generated town whose dice, after the founding, run on another stream for each `luck` (0: as `town`): the same
+/// town with other luck (as `health::run_town`), for telling an effect from chance.
+fn town_with_luck(seed: u64, people: u32, fare: Fare, luck: u64) -> Town {
+    let mut w = worldgen::generate(seed, &Settings { population: people, ..Settings::default() });
+    w.luck ^= luck.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut t = Town { w, fare, rng: Rng::new(seed ^ 0xdead_beef ^ luck.wrapping_mul(0x9E37_79B9_7F4A_7C15)), demo_ns: 0, person_days: 0, per_day: Vec::new(), rows: Vec::new(), problems: Vec::new() };
     t.rows.push(row(&t.w, 0));
     t
 }
@@ -264,13 +269,14 @@ fn deaths_rise_with_age_and_fall_with_health() {
 /// the young; and in a harsh town (wants kept low, health with them) more die, the old above all.
 #[test]
 fn deaths_by_age_in_a_decade() {
-    // Pooled over a few towns: one town of 600 has too few old deaths in a decade to tell a 30% difference from
-    // chance (single seeds range from 1.2 to 2.4 times the decent town's rate among the old).
+    // Pooled over towns and their luck: one town of 600 has too few old deaths in a decade to tell a 30% difference
+    // from chance (single seeds range from 1.2 to 2.4 times the decent town's rate among the old), and three towns'
+    // pool still moves by a tenth with the draw of the founding; six towns with two lucks each hold it steady.
     let rates = |fare: Fare| {
         let mut at_risk = [0u64; 3];
         let mut died = [0u64; 3];
-        for seed in [21, 3, 5] {
-        let mut t = town(seed, 600, fare);
+        for (seed, luck) in [21u64, 3, 5, 22, 23, 24].into_iter().flat_map(|s| [(s, 0u64), (s, 1)]) {
+        let mut t = town_with_luck(seed, 600, fare, luck);
         for _ in 0..10 * YEAR {
             let day = t.w.day();
             let alive: Vec<(PersonId, usize)> = t.w.persons.iter().filter(|p| p.present).map(|p| (p.id, match p.age_on(day) { a if a < 40.0 => 0, a if a < 60.0 => 1, _ => 2 })).collect();
@@ -352,54 +358,74 @@ fn births_respond_to_means_and_to_bounties_and_fees() {
 
 #[test]
 fn marriage_forms_households() {
-    let mut t = town(12, 500, DECENT);
-    // A few years on, the founders' children are grown.
-    run_years(&mut t, 3);
-    let day = t.w.day();
-    // Two grown children, each still living with their parents, who are fond of each other.
-    let at_home = |w: &World, sex: Sex| -> Vec<PersonId> {
-        w.persons.iter().filter(|p| p.present && p.sex == sex && p.spouse.is_none() && (ADULT_AGE..35.0).contains(&p.age_on(day))
-            && [p.mother, p.father].iter().flatten().any(|q| w.persons[q.ix()].household == p.household)).map(|p| p.id).collect()
-    };
-    let (women, men) = (at_home(&t.w, Sex::Female), at_home(&t.w, Sex::Male));
-    let (a, b) = women.iter().flat_map(|a| men.iter().map(move |b| (*a, *b))).find(|(a, b)| !demography::close_kin(&t.w, *a, *b) && t.w.persons[a.ix()].household != t.w.persons[b.ix()].household).expect("two young people living at home");
-    for (x, y) in [(a, b), (b, a)] {
-        t.w.persons[x.ix()].friends.retain(|f| f.id != y);
-        t.w.persons[x.ix()].friends.push(Friend { id: y, affinity: 0.9 });
+    // Over towns and their luck: in each, two grown children still at home are made fond of each other, a pair who
+    // would each gain by marrying (as `demography::marriage_gain` reckons it the day they become fond); every such
+    // pair marries, and in the run of things marriages happen and most couples share a roof.
+    let (mut towns, mut wed, mut marriages, mut couples, mut together) = (0u32, 0u32, 0u32, 0usize, 0usize);
+    for (seed, luck) in [12u64, 13, 14].into_iter().flat_map(|s| [(s, 0u64), (s, 1)]) {
+        let mut t = town_with_luck(seed, 500, DECENT, luck);
+        // A few years on, the founders' children are grown.
+        run_years(&mut t, 3);
+        let day = t.w.day();
+        // Two grown children, each still living with their parents, who are fond of each other.
+        let at_home = |w: &World, sex: Sex| -> Vec<PersonId> {
+            w.persons.iter().filter(|p| p.present && p.sex == sex && p.spouse.is_none() && (ADULT_AGE..35.0).contains(&p.age_on(day))
+                && [p.mother, p.father].iter().flatten().any(|q| w.persons[q.ix()].household == p.household)).map(|p| p.id).collect()
+        };
+        let (women, men) = (at_home(&t.w, Sex::Female), at_home(&t.w, Sex::Male));
+        let mut pair = None;
+        for (a, b) in women.iter().flat_map(|a| men.iter().map(move |b| (*a, *b))) {
+            if demography::close_kin(&t.w, a, b) || t.w.persons[a.ix()].household == t.w.persons[b.ix()].household { continue; }
+            for (x, y) in [(a, b), (b, a)] {
+                t.w.persons[x.ix()].friends.retain(|f| f.id != y);
+                t.w.persons[x.ix()].friends.push(Friend { id: y, affinity: 0.9 });
+            }
+            if demography::marriage_gain(&t.w, a, b) > 0.0 && demography::marriage_gain(&t.w, b, a) > 0.0 { pair = Some((a, b)); break; }
+            for (x, y) in [(a, b), (b, a)] { t.w.persons[x.ix()].friends.retain(|f| f.id != y); }
+        }
+        let (a, b) = pair.expect("two young people living at home who would each gain by marrying");
+        towns += 1;
+        let at_home_now = |w: &World, p: PersonId| { let x = &w.persons[p.ix()]; [x.mother, x.father].iter().flatten().any(|q| w.persons[q.ix()].present && w.persons[q.ix()].household == x.household) };
+        let coin = t.w.coin() - t.w.flows.net();
+        let mut married = false;
+        // As things stood the morning they married: their households, and whether both still lived with their parents.
+        let (mut ha, mut hb, mut both_home, mut households) = (HouseholdId(0), HouseholdId(0), false, 0);
+        for _ in 0..3 * YEAR {
+            (ha, hb) = (t.w.persons[a.ix()].household, t.w.persons[b.ix()].household);
+            both_home = at_home_now(&t.w, a) && at_home_now(&t.w, b);
+            households = t.w.households.len();
+            self::day(&mut t);
+            if t.w.persons[a.ix()].spouse == Some(b) { married = true; break; }
+        }
+        if married {
+            wed += 1;
+            let (na, nb) = (t.w.persons[a.ix()].household, t.w.persons[b.ix()].household);
+            assert_eq!(na, nb, "town {seed} luck {luck}: the married live together");
+            println!("town {seed} luck {luck}: married on day {}; both had lived with their parents: {both_home}", t.w.day());
+            if both_home {
+                assert!(na != ha && na != hb && na.ix() >= households, "town {seed} luck {luck}: both having lived with their parents, they set up a household of their own");
+            } else {
+                assert!(na == ha || na == hb, "town {seed} luck {luck}: one moved in with the other");
+            }
+            assert!(t.w.households[na.ix()].money > 0.0, "town {seed} luck {luck}: with something from each family's purse");
+        } else {
+            println!("town {seed} luck {luck}: the pair did not marry (gains now {:.4}, {:.4})", demography::marriage_gain(&t.w, a, b), demography::marriage_gain(&t.w, b, a));
+        }
+        // (The flows are f64 totals, and purses' own rounding is tallied with them: what is left is f64 summing.)
+        let slack = 1e-3 + 1e-9 * (t.w.flows.trade_in + t.w.flows.trade_out);
+        let drift = t.w.coin() - t.w.flows.net() - coin;
+        assert!(drift.abs() < slack, "town {seed} luck {luck}: no coin made or lost: {drift:.2} (slack {slack:.2})");
+        // In the run of things, marriages happen and most couples share a roof.
+        run_years(&mut t, 4);
+        sound(&t);
+        couples += t.w.persons.iter().filter(|p| p.present && p.sex == Sex::Female && p.spouse.is_some()).count();
+        together += t.w.persons.iter().filter(|p| p.present && p.sex == Sex::Female && p.spouse.is_some_and(|s| t.w.persons[s.ix()].household == p.household)).count();
+        marriages += t.w.demo.marriages;
+        println!("town {seed} luck {luck}: marriages {} divorces {}", t.w.demo.marriages, t.w.demo.divorces);
     }
-    let at_home_now = |w: &World, p: PersonId| { let x = &w.persons[p.ix()]; [x.mother, x.father].iter().flatten().any(|q| w.persons[q.ix()].present && w.persons[q.ix()].household == x.household) };
-    let coin = t.w.coin() - t.w.flows.net();
-    let mut married = false;
-    // As things stood the morning they married: their households, and whether both still lived with their parents.
-    let (mut ha, mut hb, mut both_home, mut households) = (HouseholdId(0), HouseholdId(0), false, 0);
-    for _ in 0..3 * YEAR {
-        (ha, hb) = (t.w.persons[a.ix()].household, t.w.persons[b.ix()].household);
-        both_home = at_home_now(&t.w, a) && at_home_now(&t.w, b);
-        households = t.w.households.len();
-        self::day(&mut t);
-        if t.w.persons[a.ix()].spouse == Some(b) { married = true; break; }
-    }
-    assert!(married, "two who are fond of each other and would each gain married");
-    let (na, nb) = (t.w.persons[a.ix()].household, t.w.persons[b.ix()].household);
-    assert_eq!(na, nb, "the married live together");
-    println!("married on day {}; both had lived with their parents: {both_home}", t.w.day());
-    if both_home {
-        assert!(na != ha && na != hb && na.ix() >= households, "both having lived with their parents, they set up a household of their own");
-    } else {
-        assert!(na == ha || na == hb, "one moved in with the other");
-    }
-    assert!(t.w.households[na.ix()].money > 0.0, "with something from each family's purse");
-    // (The flows are f64 totals, and purses' own rounding is tallied with them: what is left is f64 summing.)
-    let slack = 1e-3 + 1e-9 * (t.w.flows.trade_in + t.w.flows.trade_out);
-    let drift = t.w.coin() - t.w.flows.net() - coin;
-    assert!(drift.abs() < slack, "no coin made or lost: {drift:.2} (slack {slack:.2})");
-    // In the run of things, marriages happen and most couples share a roof.
-    run_years(&mut t, 4);
-    sound(&t);
-    let couples = t.w.persons.iter().filter(|p| p.present && p.sex == Sex::Female && p.spouse.is_some()).count();
-    let together = t.w.persons.iter().filter(|p| p.present && p.sex == Sex::Female && p.spouse.is_some_and(|s| t.w.persons[s.ix()].household == p.household)).count();
-    println!("marriages {} divorces {}, couples {couples}, under one roof {together}", t.w.demo.marriages, t.w.demo.divorces);
-    assert!(t.w.demo.marriages > 10);
+    println!("{wed} of {towns} pairs married; marriages a town {:.1}, couples {couples}, under one roof {together}", marriages as f32 / towns as f32);
+    assert!(wed == towns, "two who are fond of each other and would each gain married ({wed} of {towns})");
+    assert!(marriages as f32 / towns as f32 > 10.0);
     assert!(together as f32 >= 0.95 * couples as f32);
 }
 
