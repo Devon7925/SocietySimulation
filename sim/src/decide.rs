@@ -513,6 +513,17 @@ pub fn venture_surplus(w: &World, pid: PersonId, gain: f32, spread: f32, cost: f
     staked_value(w, pid, gain, spread, wait_days, cost.max(0.0) / means) - cost.max(0.0)
 }
 
+// property: what an owner asks to part with what they hold.
+/// The least an owner would take for a holding someone asks to buy (`pid` the one who decides: a household's
+/// head, a firm's manager; none for the town): its price on the market, or what it brings them (`a_day`: rent, or
+/// the roof it puts over their own heads) over the days they look ahead to, whichever is more; and where it is their
+/// home, more again by how much they mind change (`Pref::Continuity`), and the bother of the move (`home`).
+pub fn parting_price(w: &World, pid: Option<PersonId>, market: f32, a_day: f32, home: Option<f32>) -> f32 {
+    let (patience, continuity) = pid.and_then(|p| w.get_person(p)).map(|p| (p.prefs[Pref::Patience].clamp(0.0, 1.0), p.prefs[Pref::Continuity].clamp(0.0, 1.0))).unwrap_or((0.5, 0.5));
+    let keep = market.max(0.0).max(a_day.max(0.0) * (30.0 + 300.0 * patience));
+    match home { Some(bother) => keep * (1.25 + 0.75 * continuity) + bother.max(0.0), None => keep }
+}
+
 // lending: coin now against coin and interest later, from a borrower who may not pay.
 /// What a coin lent is worth to this person now, in coins: lent at `rate` a day and repaid in equal parts with its
 /// interest over `term_days` (so on average back after about half the term), by a borrower they reckon fails to pay

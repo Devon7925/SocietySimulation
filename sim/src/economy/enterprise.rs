@@ -49,6 +49,53 @@ const RAISING_DAYS: f32 = 10.0;
 /// How far a newcomer's reckoning of a trade may be out, as a share of itself either way.
 const DOUBT: f32 = 0.6;
 
+/// No ground on sale that would do: the firm asks those who hold some. A few parcels that would do (on the ground
+/// the recipe works, big enough, where the law allows the building and the work), each priced by its holder
+/// (`housing::parting_price`); the firm offers what the stations there would clear over its horizon, less the raising
+/// where what stands there is not premises for the work, and the deal is struck halfway between where the offer
+/// beats the asking (the best such). What stands there and is not of use comes down, and those living in it find
+/// roofs elsewhere. The till must hold the price, the raising and the hands' keep, else the firm saves toward it.
+fn buy_ground(w: &mut World, firm: FirmId, recipe: RecipeId, sb: &super::book::SkillBook, keep: f32, taken: &mut Vec<ParcelId>) {
+    let r = w.codex.recipe(recipe);
+    let (kind, site) = (r.building, r.site);
+    let t = w.codex.building(kind);
+    let (min_w, min_h, per10) = (t.min_size.0 as i32, t.min_size.1 as i32, t.units_per_10);
+    let per_station = (sb.year_worth() - sb.cost).max(0.0) * 0.6 * (HORIZON - RAISING_DAYS);
+    if per_station <= 0.0 || !materials_to_be_had(w, kind) { return; }
+    let cands: Vec<ParcelId> = w.parcels.iter().filter(|p| p.owner != Owner::Firm(firm) && !taken.contains(&p.id) && p.rect.w >= min_w && p.rect.h >= min_h && site.is_none_or(|(res, _)| p.deposit(res) > 0.0)).map(|p| p.id).collect();
+    let mut best: Option<(f32, ParcelId, f32, f32, u32)> = None;
+    for _ in 0..cands.len().min(8) {
+        let p = cands[w.rng.index(cands.len())];
+        let Some(ask) = crate::housing::parting_price(w, p) else { continue };
+        let pc = &w.parcels[p.ix()];
+        let stands = pc.building.map(|b| &w.buildings[b.ix()]).filter(|b| b.standing);
+        let fits = stands.is_some_and(|b| b.kind == kind);
+        let units = if let (true, Some(b)) = (fits, stands) { b.units.len() as u32 } else { ((per10 * pc.rect.area() as f32 / 10.0).round() as u32).max(1) };
+        if crate::law::may_use(w, p, recipe).is_err() || (!fits && crate::law::may_build(w, p, kind, 1, units).is_err()) { continue; }
+        let cost = if fits { 0.0 } else { crate::housing::build_cost(w, kind, pc.rect.area() as f32).coins * 1.25 };
+        let offer = per_station * units.clamp(1, 3) as f32 - cost;
+        if offer > ask && best.as_ref().is_none_or(|b| offer - ask > b.0) { best = Some((offer - ask, p, 0.5 * (offer + ask), cost, units)); }
+    }
+    let Some((_, parcel, price, cost, units)) = best else { return };
+    if w.firms[firm.ix()].cash < price + cost + keep { w.firms[firm.ix()].ext.saving_for = price + cost + keep; return; }
+    let Some(p) = w.firms[firm.ix()].manager.or_else(|| w.firms[firm.ix()].staff.first().copied()) else { return };
+    let mut act = Act::new(Action::OwnProperty, w.street_of(w.parcels[parcel.ix()].jur), price).parcel(parcel);
+    act.units_owned = crate::housing::units_owned(w, Owner::Firm(firm)) + units;
+    if !crate::law::attempt(w, p, &act).proceeds() { return; }
+    let stood = w.parcels[parcel.ix()].building;
+    if !crate::housing::convey(w, parcel, Owner::Firm(firm), price) { return; }
+    taken.push(parcel);
+    if let Some(b) = stood.filter(|b| w.buildings[b.ix()].standing) {
+        if cost <= 0.0 {
+            if super::take_site(w, firm, b) && super::add_line(w, firm, recipe, b, units.clamp(1, 3) as u16).is_ok() { w.econ.expanded += 1; }
+            return;
+        }
+        crate::housing::fall(w, b);
+    }
+    let name = format!("the {} {}", w.firms[firm.ix()].name, w.codex.building(kind).name);
+    if crate::housing::build(w, Owner::Firm(firm), parcel, kind, 1, &name).is_ok() { w.econ.raising.push((firm, recipe, parcel, None)); }
+}
+
 /// Empty ground to put up premises for a recipe on: a parcel the builder holds or one of a few on sale (drawn
 /// at random), big enough for the recipe's building, on the ground it works if it works one, where the law allows
 /// the building and the work. The cheapest per station: (parcel, land price, raising cost, stations). Bounded by
@@ -467,7 +514,7 @@ fn raise(w: &mut World, firm: FirmId, recipe: RecipeId, taken: &mut Vec<ParcelId
     let cash = w.firms[firm.ix()].cash;
     let keep = sb.cost * (14.0 + 3.5 * sb.hands as f32);
     let g = ground(w, recipe, Owner::Firm(firm), taken, cash < keep);
-    let Some((parcel, land, cost, units)) = g else { return };
+    let Some((parcel, land, cost, units)) = g else { buy_ground(w, firm, recipe, &sb, keep, taken); return };
     let clear = (sb.year_worth() - sb.cost).max(0.0) * 0.6 * units.min(3) as f32 * (HORIZON - RAISING_DAYS);
     if clear < land + cost { return; }
     // (What it keeps back is all it must hold before it builds: the land, the raising and the hands' keep - else the

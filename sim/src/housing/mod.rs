@@ -390,6 +390,26 @@ pub fn offer_for_sale(w: &mut World, parcel: ParcelId, ask: f32) -> bool {
     true
 }
 
+/// What the holder of a parcel would sell it for to a buyer who asks (`decide::parting_price`): the land and what
+/// stands on it at what they are reckoned worth, the rents its units are asked at, and, where the holder lives
+/// there, their home. None where nobody holds it, works are going up on it, it is the town's premises, or a firm
+/// has premises in what stands on it (a going concern is not sold as a plot).
+pub fn parting_price(w: &World, parcel: ParcelId) -> Option<f32> {
+    let pc = w.get_parcel(parcel)?;
+    if pc.owner == Owner::None || w.housing.sites.iter().any(|s| s.parcel == parcel) { return None; }
+    let (mut market, mut a_day, mut home) = (pc.land_value, 0.0f32, None);
+    if let Some(b) = pc.building.and_then(|b| w.get_building(b)) {
+        if !b.firms.is_empty() || matches!(pc.owner, Owner::State(_)) { return None; }
+        market += b.value;
+        for u in &b.units {
+            a_day += w.units[u.ix()].ask.max(0.0);
+            if let Owner::Household(h) = pc.owner { if occupant(w, *u) == Some(h) { home = Some(value::MOVE_BOTHER_DAYS * value::shelter_worth(w, h)); } }
+        }
+    }
+    let pid = match pc.owner { Owner::Household(h) => w.head_of(h), Owner::Firm(f) => w.firms.get(f.ix()).and_then(|f| f.manager), _ => None };
+    Some(crate::decide::parting_price(w, pid, market, a_day, home))
+}
+
 /// Sell a parcel, with whatever stands on it, to a new owner for `price` coins: the coin goes from buyer to
 /// seller (`World::transfer`; refused if the buyer has not got it), the parcel and building change hands, units
 /// the seller held pass to the buyer as held, leases run on with the new owner as landlord. A household that
