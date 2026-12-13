@@ -774,6 +774,28 @@ fn a_price_ceiling_on_a_staple_and_a_floor_on_a_wage() {
 }
 
 #[test]
+fn townspeople_with_coin_to_spare_lend_to_a_firm_short_of_it_unless_the_law_forbids_lending() {
+    let (mut w, t, _) = tiny_town();
+    economy::close_firm(&mut w, t.bank, "no bank in this town");
+    let saver = w.person(t.owner).household;
+    w.mint(Owner::Household(saver), 5000.0, Door::Mint);
+    w.firm_mut(t.works).avg_profit = 40.0;
+    economy::bank::rebuild_banks(&mut w);
+    assert!(economy::loan_offer(&w, Owner::Firm(t.works), 50.0, None).is_none(), "only a firm's working coin is lent by townspeople");
+    let loan = economy::bank::seek_loan(&mut w, Owner::Firm(t.works), 50.0, true).expect("someone with coin to spare lends");
+    let l = w.loan(loan).clone();
+    assert!(matches!(l.lender, Owner::Household(_)) && l.rate > 0.0 && near(l.principal, 50.0), "{l:?}");
+    sound(&w);
+    // A law against lending at all, and lenders who keep it: nobody lends.
+    let id = enact_valid(&mut w, statute("No Lending", &[r#"{"type":"conduct","action":"lend","sanction":{"fine":"50"}}"#]));
+    let people: Vec<PersonId> = w.persons.iter().map(|p| p.id).collect();
+    for p in people { dutiful(&mut w, p, id); }
+    economy::bank::rebuild_banks(&mut w);
+    assert!(economy::bank::seek_loan(&mut w, Owner::Firm(t.works), 50.0, true).is_none());
+    sound(&w);
+}
+
+#[test]
 fn rent_control_an_interest_cap_and_a_reserve_requirement() {
     let (mut w, t, _) = tiny_town();
     let id = enact_valid(&mut w, statute("Tenants and Borrowers", &[

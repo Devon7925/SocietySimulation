@@ -108,6 +108,7 @@ pub(super) fn morning(w: &mut World) {
     for i in 0..w.polity.agencies.len() {
         let a = w.polity.agencies[i].clone();
         if a.dissolved || !w.firms.get(a.firm.ix()).is_some_and(|f| f.open) { continue; }
+        keep_seat(w, &a);
         for t in &a.def.tasks {
             match t {
                 Task::Upkeep { .. } => upkeep(w, &a),
@@ -122,6 +123,21 @@ pub(super) fn morning(w: &mut World) {
                 _ => {}
             }
         }
+    }
+}
+
+/// Keep up the public premises it works from, as any occupier keeps the roof over its work: from what its till
+/// holds beyond a day's wages of its hands (its grant runs to a little over its payroll), so that its seat does not
+/// wear away under it and leave its hands nowhere to work. Bounded by its sites.
+fn keep_seat(w: &mut World, a: &Agency) {
+    let f = &w.firms[a.firm.ix()];
+    let pay: f32 = f.staff.iter().flat_map(|p| w.persons[p.ix()].jobs.iter().filter(|j| j.firm == a.firm)).map(|j| j.wage * j.terms.hours_per_week() / DAYS_PER_WEEK as f32).sum();
+    for b in f.sites.clone() {
+        if !matches!(w.buildings[b.ix()].owner, Owner::State(_)) || w.buildings[b.ix()].condition >= 0.98 { continue; }
+        let spare = w.purse(Owner::Firm(a.firm)) - pay;
+        if spare <= 0.0 { break; }
+        let spent = crate::housing::commission_upkeep(w, Owner::Firm(a.firm), b, spare);
+        w.firms[a.firm.ix()].today.upkeep += spent.min(spare);
     }
 }
 

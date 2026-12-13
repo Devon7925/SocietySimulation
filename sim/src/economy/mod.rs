@@ -105,6 +105,8 @@ pub struct EconState {
     pub hiring: Vec<(FirmId, SkillId)>,
     /// Banks in town (rebuilt each morning).
     pub banks: Vec<FirmId>,
+    /// Households with coin to spare that they would lend, and how much (rebuilt each morning; less what they lend).
+    pub lenders: Vec<(HouseholdId, f32)>,
     /// Parcels whose deposits have been drawn on and are coming back.
     pub drawn: Vec<ParcelId>,
     /// Loans not yet closed.
@@ -264,6 +266,8 @@ pub fn start_of_day(w: &mut World) {
         if !w.firms[fi].open { continue; }
         manage::plan(w, FirmId(fi as u32));
     }
+    // Inputs once every firm has planned: a seller lets go its day's store only once it has opened for the day.
+    for fi in 0..w.firms.len() { if w.firms[fi].open { manage::buy_inputs(w, FirmId(fi as u32)); } }
     if traders_in(w) {
         // The traders deal with the firms in turn, starting somewhere different each call, while their holds have room.
         let n = w.firms.len();
@@ -326,8 +330,13 @@ fn plan_orders(w: &mut World) {
     }
 }
 
-/// Every slot: nothing. Selling, buying and work are reckoned when they happen (`buy`, `work_done`).
-pub fn on_slot(_w: &mut World) {}
+/// Every slot: selling, buying and work are reckoned when they happen (`buy`, `work_done`). Halfway through the
+/// work day each firm goes to market again for whatever inputs the morning's buying left it short of.
+pub fn on_slot(w: &mut World) {
+    let (from, slots) = book::work_slots(w);
+    if w.slot % SLOTS_PER_DAY != from as u32 + slots as u32 / 2 { return; }
+    for fi in 0..w.firms.len() { if w.firms[fi].open { manage::buy_inputs(w, FirmId(fi as u32)); } }
+}
 
 /// The day's close: pay wages for the slots worked (`law::pay_income`, `law::payroll_tax`), profit to owners;
 /// close each firm's ledger (`today` -> `yesterday`, `sold_today` -> `sold_yesterday`, `avg_profit`); each firm

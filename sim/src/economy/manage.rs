@@ -30,7 +30,6 @@ pub fn plan(w: &mut World, firm: FirmId) {
     for g in &goods { price(w, firm, *g); }
     hire(w, firm);
     counter_hours(w, firm);
-    buy_inputs(w, firm);
     if !agency || !w.firms[firm.ix()].lines.is_empty() { super::labour::pay_arrears(w, firm); }
     let caps = super::market::service_capacity(w, firm);
     let f = &mut w.firms[firm.ix()];
@@ -631,8 +630,9 @@ fn season_end_on(w: &World, day_of_year: u32) -> i32 {
 }
 
 /// Inputs and tools for the next couple of days at the pace the hands now work, bought from the firm's
-/// suppliers or the traders, at no more than the work makes them worth.
-fn buy_inputs(w: &mut World, firm: FirmId) {
+/// suppliers or the traders, at no more than the work makes them worth. (Once every firm has planned its morning:
+/// a seller lets go its day's store only once it has opened for the day.)
+pub fn buy_inputs(w: &mut World, firm: FirmId) {
     let f = &w.firms[firm.ix()];
     if f.ext.suspended || f.lines.is_empty() { return; }
     let mut want: Vec<(GoodId, f32, f32)> = Vec::new(); // (good, units, most worth paying)
@@ -743,7 +743,7 @@ pub fn till(w: &mut World, firm: FirmId) {
                         if put > 0.0 { w.transfer(*o, Owner::Firm(firm), put); }
                     }
                 }
-                if !is_bank && w.firms[firm.ix()].cash < 0.25 * reserve && losing < 21 { super::bank::seek_loan(w, Owner::Firm(firm), reserve - w.firms[firm.ix()].cash); }
+                if !is_bank && w.firms[firm.ix()].cash < 0.25 * reserve && losing < 21 { super::bank::seek_loan(w, Owner::Firm(firm), reserve - w.firms[firm.ix()].cash, true); }
             }
             let f = &w.firms[firm.ix()];
             if f.ext.loss_days >= 28 && f.cash < f.ext.costs.max(0.1) * 2.0 && w.day() - f.founded_day > 28 {
