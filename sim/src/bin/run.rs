@@ -103,6 +103,7 @@ fn main() {
         Some("forkday") => return forkday(&args[1..]),
         Some("draftacc") => return draftacc(&args[1..]),
         Some("platacc") => return platacc(&args[1..]),
+        Some("agencies") => return agencies_probe(&args[1..]),
         _ => {}
     }
     let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
@@ -689,6 +690,7 @@ fn calib(args: &[String]) {
     let ways = show("ways") || show("ways-daily");
     let mut ways_acc: [Vec<f32>; 2] = [vec![0.0; w.codex.practices.len()], vec![0.0; w.codex.practices.len()]];
     let mut ways_n = [0.0f32; 2];
+    let mut lean_acc: Vec<(String, usize, [f32; 11])> = Vec::new();
     for day in 1..=days {
         if ways { w.life.eaten_by = vec![0.0; w.codex.practices.len()]; }
         let n0 = w.present().len() as f64;
@@ -794,6 +796,10 @@ fn calib(args: &[String]) {
                 } }
             }
         }
+        // `--show lean`: each seasonal crop that feeds the town, a line a day - made, held by its makers, what they
+        // would let go a day (`carry_rate`), sold, sent out, held by those who work it up and in larders, all in days
+        // of the full-use draw of the lines that work it up; and those lines' batches against full use.
+        if show("lean") { lean_day(&w, day, &mut lean_acc); }
         // `--show vacancy`: on print days, each place standing unfilled and what keeps each idle adult from it.
         if show("vacancy") && day % every == 0 {
             use society::economy::labour as lab;
@@ -901,6 +907,10 @@ fn calib(args: &[String]) {
         v.sort_by(|a, b| (ways_acc[0][*b] + ways_acc[1][*b]).total_cmp(&(ways_acc[0][*a] + ways_acc[1][*a])));
         println!("eaten a person a day by way of eating (points): work days | rest days");
         for i in v { println!("  {:40} {:6.1} | {:6.1}", w.codex.practices[i].name, ways_acc[0][i] / ways_n[0].max(1.0), ways_acc[1][i] / ways_n[1].max(1.0)); }
+    }
+    if !lean_acc.is_empty() {
+        println!("lean: by crop and season, means a day in days of the full-use draw: made, makers' store, release, sold, exported, users' store, larders, store spoiled; work-up batches / full use; makers' hands / stations");
+        for (g, s, a) in &lean_acc { let n = a[10].max(1.0); println!("  {:12} {:14} made {:5.2} store {:5.2} rel {:5.2} sold {:5.2} exp {:5.2} users {:5.2} larder {:5.2} spoil {:5.2} | workup {:4.2} | hands {:4.2}", g, w.codex.seasons[*s].name, a[0] / n, a[1] / n, a[2] / n, a[3] / n, a[4] / n, a[5] / n, a[6] / n, a[7] / n, a[8] / n, a[9] / n); }
     }
     let k = nacc.max(1) as f32;
     println!("after the first week: fed at 13:00 {:.3}, at 22:00 {:.3}, sustenance at 13:00 {:.1}; {deaths} deaths; {:.1} us per person-day", acc13 / k, acc22 / k, accs / k, cpu * 1e6 / pdays.max(1.0));
@@ -1680,4 +1690,121 @@ fn health(args: &[String]) {
         if fails.is_empty() { passed += 1; println!("PASS"); } else { println!("FAIL\n  {}", fails.join("\n  ")); }
     }
     println!("{passed} of {} seeds pass ({:.0} s)", results.len(), started.elapsed().as_secs_f64());
+}
+
+/// `--show lean` on `calib`: see the call. Each crop: a good some recipe with seasons makes as its principal
+/// output, that keeps (perishes under a tenth a night) and that a line making food works up (or that is eaten).
+/// Quantities are in days of the full-use draw of the lines in town that work it up (their stations at the
+/// customary hours); `acc` gathers the means by crop and season.
+fn lean_day(w: &World, day: u32, acc: &mut Vec<(String, usize, [f32; 11])>) {
+    use society::economy::{book, manage};
+    let c = &w.codex;
+    let food = society::worldgen::plan::food_chain(c);
+    let season = c.season_on((day - 1) % DAYS_PER_YEAR).ix();
+    // Each recipe making what some way of eating takes, worked in town: its batches against full use, hands at
+    // work, and each input's stock at its firms in days of full use.
+    let eaten = society::health::food_goods(w);
+    for r in c.recipes.iter().filter(|r| r.outputs.first().is_some_and(|o| eaten[o.0.ix()]) && !r.inputs.is_empty()) {
+        let (mut full, mut batches, mut hands, mut st) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let mut stock = vec![0.0f32; r.inputs.len()];
+        for f in w.firms.iter().filter(|f| f.open) {
+            for l in f.lines.iter().filter(|l| l.recipe == r.id) {
+                let (all, _) = book::batch_hours(r);
+                full += ((l.stations as f32 * book::hours_a_day(&book::standard_terms(w, r, None)) - r.overhead_hours).max(0.0)) / all;
+                let lb = f.ext.lines.iter().find(|b| b.recipe == l.recipe && b.site == l.site);
+                batches += lb.map(|b| b.batches.iter().zip(b.batch_day.iter()).filter(|(_, d)| **d == w.day() - 1).map(|(x, _)| *x).sum::<f32>()).unwrap_or(0.0);
+                st += l.stations as f32;
+                let s = r.labour[0].0;
+                hands += f.staff.iter().filter(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == f.id && e.skill == s && e.terms.works_on(w.day() - 1))).count() as f32;
+                for (k, (g, _)) in r.inputs.iter().enumerate() { stock[k] += f.has(*g); }
+            }
+        }
+        if st <= 0.0 { continue; }
+        let ins: Vec<String> = r.inputs.iter().enumerate().map(|(k, (g, q))| format!("{} {:.1}", c.good(*g).name, stock[k] / (full * q * c.thrift(r.id, *g)).max(1e-3))).collect();
+        println!("  dish day {day} {}: {} batches {:.2} of full ({full:.1}), hands at work {hands:.0} of {st:.0} stations; inputs in days {}; price {:.2}", c.seasons[season].name, r.name, batches / full.max(1e-3), ins.join(", "), w.stats.price.get(r.outputs[0].0.ix()).copied().unwrap_or(0.0));
+    }
+    for g in 0..c.goods.len() {
+        let gid = GoodId(g as u16);
+        if !food[g] || c.goods[g].perish >= 0.1 { continue; }
+        let seasonal = c.recipes.iter().any(|r| c.recipe_known(r.id) && r.outputs.first().is_some_and(|o| o.0 == gid) && r.season.len() == c.seasons.len() && r.season.iter().cloned().fold(0.0f32, f32::max) > 1.5 * r.season.iter().cloned().fold(f32::INFINITY, f32::min).max(1e-3));
+        if !seasonal { continue; }
+        let (mut made, mut store, mut rel, mut sold, mut exp, mut users, mut draw, mut batches, mut full, mut hands, mut st) = (0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        let (mut wu_hands, mut wu_st, mut wu_in) = (0.0f32, 0.0f32, 0.0f32);
+        for f in w.firms.iter().filter(|f| f.open) {
+            let makes = f.lines.iter().any(|l| c.recipe(l.recipe).outputs.first().is_some_and(|o| o.0 == gid));
+            if makes {
+                let b = f.ext.good_ref(gid).cloned().unwrap_or_default();
+                for l in f.lines.iter().filter(|l| c.recipe(l.recipe).outputs.first().is_some_and(|o| o.0 == gid)) {
+                    let r = c.recipe(l.recipe);
+                    let lb = f.ext.lines.iter().find(|b| b.recipe == l.recipe && b.site == l.site);
+                    let n: f32 = lb.map(|b| b.batches.iter().zip(b.batch_day.iter()).filter(|(_, d)| **d == w.day() - 1).map(|(x, _)| *x).sum::<f32>()).unwrap_or(0.0);
+                    made += n * book::yield_per_batch(w, r, book::season_on(w, r, (day - 1) % DAYS_PER_YEAR));
+                }
+                let _ = &b;
+                store += f.has(gid);
+                rel += manage::carry_rate(w, f, gid).unwrap_or(f.has(gid));
+                sold += f.sold_yesterday.iter().find(|(x, _)| *x == gid).map(|(_, q)| *q).unwrap_or(0.0);
+                exp += b.exported;
+                for l in f.lines.iter().filter(|l| c.recipe(l.recipe).outputs.first().is_some_and(|o| o.0 == gid)) {
+                    let s = c.recipe(l.recipe).labour[0].0;
+                    st += l.stations as f32;
+                    hands += f.staff.iter().filter(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == f.id && e.skill == s && e.terms.works_on(w.day() - 1))).count() as f32;
+                }
+            }
+            for l in &f.lines {
+                let r = c.recipe(l.recipe);
+                let Some((_, q)) = r.inputs.iter().find(|(x, _)| *x == gid) else { continue };
+                let (all, _) = book::batch_hours(r);
+                let per_day = ((l.stations as f32 * book::hours_a_day(&book::standard_terms(w, r, None)) - r.overhead_hours).max(0.0)) / all;
+                draw += per_day * q * c.thrift(r.id, gid);
+                full += per_day;
+                let lb = f.ext.lines.iter().find(|b| b.recipe == l.recipe && b.site == l.site);
+                batches += lb.map(|b| b.batches.iter().zip(b.batch_day.iter()).filter(|(_, d)| **d == w.day() - 1).map(|(x, _)| *x).sum::<f32>()).unwrap_or(0.0);
+                users += f.has(gid);
+                let s = r.labour[0].0;
+                wu_hands += f.staff.iter().filter(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == f.id && e.skill == s && e.terms.works_on(w.day() - 1))).count() as f32;
+                wu_st += l.stations as f32;
+                // Batches the inputs in stock now would make, against a day at full use.
+                let can = r.inputs.iter().map(|(x, q)| f.has(*x) / (q * c.thrift(r.id, *x)).max(1e-6)).fold(f32::INFINITY, f32::min);
+                wu_in += can.min(10.0 * per_day.max(1e-3)) / per_day.max(1e-3) * per_day;
+            }
+        }
+        if draw <= 0.0 { continue; }
+        let larder: f32 = w.households.iter().map(|h| h.has(gid)).sum();
+        let d = draw.max(1e-3);
+        let v = [made / d, store / d, rel / d, sold / d, exp / d, users / d, larder / d, store * c.goods[g].perish / d, batches / full.max(1e-3), hands / st.max(1.0), 1.0];
+        println!("  lean day {day} {} {}: made {:.2} store {:.2} rel {:.2} sold {:.2} exp {:.2} users {:.2} larder {:.2} spoil {:.3} | workup {:.2} of full ({full:.1} batches) | work-up hands {wu_hands:.0} of {wu_st:.0} stations, inputs in stock for {:.2} days | makers' hands {hands:.0} of {st:.0} | price {:.2}", c.seasons[season].name, c.goods[g].name, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], wu_in / full.max(1e-3), w.stats.price.get(g).copied().unwrap_or(0.0));
+        match acc.iter_mut().find(|(n, s, _)| *n == c.goods[g].name && *s == season) {
+            Some((_, _, a)) => for k in 0..11 { a[k] += v[k]; },
+            None => acc.push((c.goods[g].name.clone(), season, v)),
+        }
+    }
+}
+
+/// `run agencies [seed] [days] [population] [every]`: the founding agencies as they go - staff against the
+/// mandate, places wanted and the wage offered, their till, what the treasury granted and what they paid out in
+/// wages a day (means over the stretch), and the treasury.
+fn agencies_probe(args: &[String]) {
+    let arg = |i: usize, default: u64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, days, population, every) = (arg(0, 2), arg(1, 280) as u32, arg(2, 600) as u32, arg(3, 28).max(1) as u32);
+    let mut w = found_town(seed, population);
+    let n = w.polity.agencies.len();
+    let (mut grant, mut wages, mut revenue) = (vec![0.0f32; n], vec![0.0f32; n], vec![0.0f32; n]);
+    for day in 1..=days {
+        engine::run_days(&mut w, 1);
+        for (i, a) in w.polity.agencies.iter().enumerate() { let f = &w.firms[a.firm.ix()]; grant[i] += f.yesterday.grant; wages[i] += f.yesterday.wages; revenue[i] += f.yesterday.revenue; }
+        if day % every != 0 { continue; }
+        let t: f32 = w.polity.jurisdictions.iter().map(|j| j.treasury).sum();
+        println!("day {day} treasury {t:.0} median wage {:.2}", w.stats.median_wage);
+        for (i, a) in w.polity.agencies.iter().enumerate() {
+            let f = &w.firms[a.firm.ix()];
+            let offers: Vec<String> = f.wage.iter().map(|(s, x)| format!("{}:{:.2}", s.0, x)).collect();
+            let jobs: Vec<String> = f.staff.iter().flat_map(|p| w.persons[p.ix()].jobs.iter().filter(|e| e.firm == a.firm).map(|e| format!("{:.2}/{:.0}h", e.wage, e.terms.hours_per_week()))).collect();
+            let k = every as f32;
+            let sites: Vec<String> = f.sites.iter().map(|b| format!("{} cond {:.2} standing {}", w.codex.building(w.buildings[b.ix()].kind).name, w.buildings[b.ix()].condition, w.buildings[b.ix()].standing)).collect();
+            println!("  sites {sites:?}");
+            println!("  {} open {} staff {}/{} wanted {:?} offers {:?} jobs {:?} till {:.0} budget {:.1} granted {:.1} wages {:.1} revenue {:.1} a day", a.def.name, f.open, f.staff.len(), a.def.staff, f.wanted, offers, jobs, f.cash, a.def.budget, grant[i] / k, wages[i] / k, revenue[i] / k);
+            grant[i] = 0.0; wages[i] = 0.0; revenue[i] = 0.0;
+        }
+    }
 }
