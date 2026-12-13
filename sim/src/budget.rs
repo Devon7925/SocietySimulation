@@ -458,10 +458,7 @@ pub fn reckon(w: &World) -> Budget {
             if std::mem::replace(&mut seen[l.recipe.ix()], true) { continue; }
             let r = c.recipe(l.recipe);
             let Some(&(g, q)) = r.outputs.first() else { continue };
-            let (all, _) = batch_hours(r);
-            let cost = r.inputs.iter().map(|(x, qq)| qq * c.thrift(r.id, *x) * c.good(*x).base_price).sum::<f32>()
-                + r.tools.iter().map(|(x, qq)| qq * (all / 8.0) / c.good(*x).life_days.max(1.0) * c.good(*x).base_price).sum::<f32>()
-                + (all + planner::overhead_per_batch(r)) * c.base_wage;
+            let cost = line_cost(w, r);
             let mean = if r.season.len() == c.seasons.len() && !r.season.is_empty() { r.season.iter().zip(&c.seasons).map(|(m, s)| m * s.days as f32).sum::<f32>() / DAYS_PER_YEAR as f32 } else { 1.0 };
             let worst = if r.season.len() == c.seasons.len() && !r.season.is_empty() { r.season.iter().cloned().fold(f32::INFINITY, f32::min) } else { 1.0 };
             let y = q * c.yield_now(r.id);
@@ -551,6 +548,16 @@ impl std::fmt::Display for Budget {
 /// every good some recipe, practice or building of the founding needs made in town from its own land all the way
 /// down (and that land on the map); every craft the founded lines ask for held by enough adults; and the
 /// buildings' daily upkeep within the builders' hours.
+/// What a batch of a recipe costs at base prices and the base wage: its hours and its share of the overhead, its
+/// inputs, its tools' wear.
+fn line_cost(w: &World, r: &crate::codex::Recipe) -> f32 {
+    let c = &w.codex;
+    let (all, _) = batch_hours(r);
+    r.inputs.iter().map(|(x, q)| q * c.thrift(r.id, *x) * c.good(*x).base_price).sum::<f32>()
+        + r.tools.iter().map(|(x, q)| q * (all / 8.0) / c.good(*x).life_days.max(1.0) * c.good(*x).base_price).sum::<f32>()
+        + (all + planner::overhead_per_batch(r)) * c.base_wage
+}
+
 pub fn viability(w: &World, b: &Budget) -> Vec<(String, bool)> {
     let c = &w.codex;
     let mut out = Vec::new();
@@ -574,6 +581,27 @@ pub fn viability(w: &World, b: &Budget) -> Vec<(String, bool)> {
     needed.dedup();
     let missing: Vec<String> = needed.iter().filter(|g| !local[g.ix()]).map(|g| c.good(*g).name.clone()).collect();
     out.push((format!("goods needed: {}, of them not made in town from its own land: {missing:?}", needed.len()), missing.is_empty()));
+    // In use: what the standing buildings and the premises of the founded lines are built of, and what those lines
+    // and the known practices take. Each must have a maker founded in town with hands, or traders who bring it.
+    let mut used: Vec<GoodId> = Vec::new();
+    for x in w.buildings.iter().filter(|x| x.standing) { used.extend(c.building(x.kind).materials.iter().map(|m| m.0)); }
+    let lines: Vec<RecipeId> = w.firms.iter().filter(|f| f.open && !f.staff.is_empty()).flat_map(|f| f.lines.iter().map(|l| l.recipe)).collect();
+    for r in lines.iter().map(|r| c.recipe(*r)) { used.extend(r.inputs.iter().chain(&r.tools).map(|x| x.0).chain(c.building(r.building).materials.iter().map(|m| m.0))); }
+    for p in c.practices.iter().filter(|p| c.practice_known(p.id)) { used.extend(p.inputs.iter().map(|x| x.0).chain(p.kit.iter().copied())); }
+    used.sort();
+    used.dedup();
+    let carried = |g: GoodId| c.outside.every_days > 0 && c.outside.capacity > 0.0 && c.good(g).tradeable && c.good(g).outside_price > 0.0;
+    let made = |g: GoodId| lines.iter().any(|r| c.recipe(*r).outputs.iter().any(|o| o.0 == g));
+    let unsupplied: Vec<String> = used.iter().filter(|g| !made(**g) && !carried(**g)).map(|g| c.good(*g).name.clone()).collect();
+    out.push((format!("goods in use: {}, of them with no maker founded in town and no traders bringing them: {unsupplied:?}", used.len()), unsupplied.is_empty()));
+    // And each such maker's line pays its way at base prices: wages (overhead too), inputs and tools' wear.
+    let mut losing: Vec<String> = Vec::new();
+    for r in lines.iter().map(|r| c.recipe(*r)).filter(|r| r.outputs.first().is_some_and(|o| used.contains(&o.0))) {
+        let (cost, worth) = (line_cost(w, r), (0..r.outputs.len()).map(|i| planner::mean_output(c, r, i) * c.good(r.outputs[i].0).base_price).sum::<f32>());
+        let name = format!("{} {worth:.2}/{cost:.2}", r.name);
+        if worth < 0.98 * cost && !losing.contains(&name) { losing.push(name); }
+    }
+    out.push((format!("makers of goods in use whose batch at base prices is worth less than it costs (worth/cost): {losing:?}"), losing.is_empty()));
     let short: Vec<String> = b.crafts.iter().filter(|k| (k.qualified as f32) < k.demand / b.day_hours.max(1e-3)).map(|k| format!("{} {:.0}/{}", k.name, k.demand / b.day_hours.max(1e-3), k.qualified)).collect();
     out.push((format!("crafts asked for by the founded lines, held by fewer adults than the hands they need: {short:?}"), short.is_empty()));
     let upkeep: f32 = w.buildings.iter().filter(|x| x.standing).map(|x| crate::housing::upkeep_cost(w, x.id).hours).sum();
