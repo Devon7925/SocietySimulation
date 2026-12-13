@@ -53,11 +53,14 @@ pub struct Cargo {
     pub short: Vec<u32>,
 }
 
+/// The share of their hold the traders keep for odd lots, whatever their last calls' custom.
+const SPECULATE: f32 = 0.5;
+
 /// Morning: the traders arrive when due and leave when their stay is up. They come loaded as merchants load: for
 /// each good, a little more than its custom came to at their last calls (what they sold, and what they were asked
 /// for and had not - quick to follow custom that grows, slower to give up on custom that falls away), the goods
-/// that pay best for the room they take loaded first, until the hold is full; what room is left takes odd lots of
-/// anything they carry. The room out is so much bulk. (Bounded by the goods they have been asked for.)
+/// that pay best for the room they take loaded first, until all but the room they keep for odd lots
+/// (`SPECULATE`) is full; that room, and whatever the loads leave, takes odd lots of anything they carry. The room out is so much bulk. (Bounded by the goods they have been asked for.)
 pub fn morning(w: &mut World) {
     let day = w.day();
     let o = w.codex.outside.clone();
@@ -79,10 +82,12 @@ pub fn morning(w: &mut World) {
             if let Some((ask, _)) = terms(w, c.good) { order.push(((ask - g.outside_price) / g.bulk.max(0.01), i)); }
         }
         order.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut free = room * (1.0 - SPECULATE);
         for (margin, i) in order {
-            if margin <= 0.0 || room <= 0.0 { break; }
+            if margin <= 0.0 || free <= 0.0 { break; }
             let bulk = w.codex.good(book[i].good).bulk.max(0.01);
-            book[i].load = (1.25 * book[i].expect).min(room / bulk);
+            book[i].load = (1.25 * book[i].expect).min(free / bulk);
+            free -= book[i].load * bulk;
             room -= book[i].load * bulk;
         }
         book.retain(|c| c.expect > 1e-3);
