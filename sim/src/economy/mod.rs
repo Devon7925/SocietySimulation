@@ -80,11 +80,15 @@ pub mod trade;
 #[serde(default)]
 pub struct EconState {
     /// The outside traders: the day they next call, the day they leave if they are in (None if away), and the
-    /// bulk they can still bring in and take out this call.
+    /// bulk they can still bring in (beyond what they loaded for particular goods) and take out this call.
     pub traders_due: i32,
     pub traders_until: Option<i32>,
     pub hold_in: f32,
     pub hold_out: f32,
+    /// What the traders brought for each good this call, beside the room left for odd lots (`hold_in`), and how
+    /// it went: what loads them for the next call (`trade::morning`).
+    #[serde(default)]
+    pub cargo: Vec<trade::Cargo>,
     /// The id the next gig will be given.
     pub next_gig: u32,
     /// Gigs worked today (and yesterday's, until tonight): (gig, the day, slots of it worked). See `gig_worked`.
