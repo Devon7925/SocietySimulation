@@ -238,7 +238,7 @@ fn small_ones_at_home(w: &World, hh: HouseholdId) -> bool {
 }
 
 /// The slot by which they must set out for the next thing that binds them today: a stint (from the next start of
-/// any engagement, less the walk), or a lesson. None if nothing binds them before the day is out.
+/// any engagement, less the walk) or a gig they have taken, or a lesson. None if nothing binds them before the day is out.
 fn next_binding(w: &World, p: PersonId, slot: u32) -> Option<u32> {
     let per = &w.persons[p.ix()];
     let day = (slot / SLOTS_PER_DAY) as i32;
@@ -257,6 +257,14 @@ fn next_binding(w: &World, p: PersonId, slot: u32) -> Option<u32> {
             let leave = start.saturating_sub(walk + 1);
             if best.is_none_or(|b| leave < b) { best = Some(leave); }
             break;
+        }
+    }
+    // And a gig they have taken.
+    if let Some((gig, start)) = per.mind.gig {
+        if start > slot {
+            let walk = w.gig(gig).map(|g| w.travel_slots_for(p, per.loc, g.place)).unwrap_or(1);
+            let leave = start.saturating_sub(walk + 1);
+            if best.is_none_or(|b| leave < b) { best = Some(leave); }
         }
     }
     let _ = sod;
@@ -377,6 +385,8 @@ fn bound(w: &mut World, p: PersonId) -> bool {
             if let Some((job, ends)) = found { if acts::go_to_work(w, p, job, ends) { return true; } }
         }
     }
+    // A gig they have taken binds them as a stint does: they set out for it when its hour comes.
+    if w.persons[p.ix()].mind.gig.is_some() && errands::to_gig(w, p) { return true; }
     let flags = w.persons[p.ix()].mind.flags;
     // A child the household has sent to lessons today goes at the lesson's hour.
     if flags & flag::SCHOOL != 0 && flags & flag::SCHOOLED == 0 && errands::to_lesson(w, p) { return true; }
