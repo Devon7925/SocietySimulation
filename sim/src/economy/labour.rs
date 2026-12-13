@@ -199,7 +199,7 @@ pub fn board_gigs(w: &mut World) {
     b.slot = w.slot + 1;
     b.upto = w.gigs.last().map(|g| g.id);
     let mut open: Vec<((u8, u8), SkillId, f32, GigId, u32)> = w.gigs.iter().enumerate()
-        .filter(|(_, g)| g.day == day && g.taker.is_none() && g.from as u32 >= now)
+        .filter(|(_, g)| g.day == day && g.taker.is_none() && still_open(g, now))
         .map(|(i, g)| ((g.from, g.slots), g.skill, gross_rate(g), g.id, i as u32)).collect();
     open.sort_unstable_by(|x, y| x.0.cmp(&y.0).then(x.1.cmp(&y.1)).then(y.2.total_cmp(&x.2)).then(x.3.cmp(&y.3)));
     // (The lists are kept from slot to slot, emptied, so that their room is not asked for again each time.)
@@ -217,6 +217,10 @@ pub fn board_gigs(w: &mut World) {
     }
     w.gig_board = b;
 }
+
+/// Whether a gig untaken is still to be had: until half its hours are gone (whoever takes it late works and is
+/// paid for what is left: `gig_done`).
+fn still_open(g: &Gig, now: u32) -> bool { g.from as u32 + g.slots as u32 / 2 >= now }
 
 /// What a gig pays an hour before tax and the walk.
 fn gross_rate(g: &Gig) -> f32 { g.pay / (g.slots as f32 / SLOTS_PER_HOUR as f32).max(0.25) }
@@ -294,7 +298,7 @@ pub fn best_gig(w: &World, p: PersonId) -> Option<GigId> {
         }
         // And any posted since the board was drawn up.
         let from = match board.upto { Some(u) => w.gigs.partition_point(|g| g.id <= u), None => 0 };
-        for g in w.gigs[from..].iter().filter(|g| g.day == day && g.taker.is_none() && g.from as u32 >= now) {
+        for g in w.gigs[from..].iter().filter(|g| g.day == day && g.taker.is_none() && still_open(g, now)) {
             let reserve = *reserve.get_or_insert_with(|| reservation_wage(w, p));
             if clash((g.from, g.slots)) { continue; }
             if let Some(v) = weigh(g, reserve, best) { if better(v, g.id, best) { best = Some((v, g.id)); } }
@@ -302,7 +306,7 @@ pub fn best_gig(w: &World, p: PersonId) -> Option<GigId> {
         return best.map(|b| b.1);
     }
     // No board for this slot (a world just loaded, or asked from outside a step): all of the day's postings.
-    for g in w.gigs.iter().filter(|g| g.day == day && g.taker.is_none() && g.from as u32 >= now) {
+    for g in w.gigs.iter().filter(|g| g.day == day && g.taker.is_none() && still_open(g, now)) {
         let reserve = *reserve.get_or_insert_with(|| reservation_wage(w, p));
         if clash((g.from, g.slots)) { continue; }
         if let Some(v) = weigh(g, reserve, best) { if better(v, g.id, best) { best = Some((v, g.id)); } }
