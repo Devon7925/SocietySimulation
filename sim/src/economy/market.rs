@@ -11,7 +11,7 @@ pub const KNOWN_PER_GOOD: usize = 4;
 const WANDER: f32 = 0.12;
 
 /// Who sells each good, rebuilt each morning from the firms' price lists (one pass over firms). Used only to pick
-/// a stranger at random for a shopper who wants to try somewhere new; never searched whole.
+/// a stranger at random for a shopper who wants to try somewhere new, and asked round whole only by a firm buying for its work.
 pub fn rebuild_sellers(w: &mut World) {
     let n = w.codex.goods.len();
     let mut by: Vec<Vec<FirmId>> = vec![Vec::new(); n];
@@ -315,8 +315,8 @@ pub fn buy_service(w: &mut World, buyer: PersonId, firm: FirmId, good: GoodId) -
     true
 }
 
-/// See `economy::procure`. A buyer that is not a person: from the sellers it knows (a firm remembers its
-/// suppliers in `FirmExt::suppliers`; anyone else asks the town's sellers in turn, a few at most), then from the
+/// See `economy::procure`. A buyer that is not a person: from the cheapest of the sellers it asks (a firm asks
+/// every seller of the good; anyone else the town's sellers in turn, a few at most), then from the
 /// traders if they are in. The seller's side is settled as for any sale, with the buyer's answerable person.
 pub fn procure(w: &mut World, buyer: Owner, good: GoodId, qty: f32, max_price: f32, into: Option<FirmId>) -> (f32, f32) {
     if qty.is_nan() || qty <= 0.0 || good.ix() >= w.codex.goods.len() || w.codex.good(good).class == GoodClass::Service { return (0.0, 0.0); }
@@ -324,13 +324,15 @@ pub fn procure(w: &mut World, buyer: Owner, good: GoodId, qty: f32, max_price: f
     let pool = w.econ.sellers.get(good.ix()).cloned().unwrap_or_default();
     if !pool.is_empty() {
         let salt = match buyer { Owner::Firm(f) => f.0 as u64, Owner::Household(h) => h.0 as u64 + (1 << 20), Owner::State(j) => j.0 as u64 + (1 << 21), Owner::None => 0 };
-        // A firm buying for its work asks round more widely than a shopper: what it needs a day may be many
-        // sellers' worth (a kitchen's grain from a score of small farms, each letting go a little of its store).
-        let wide = matches!(buyer, Owner::Firm(_)) as u64 * 4;
-        let tries = if cand.is_empty() { 3 } else { 1 } + wide;
-        for k in 0..tries {
-            let pick = pool[(hash01(salt, w.day() as u64 + k, good.0 as u64) * pool.len() as f32) as usize % pool.len()];
-            if !cand.contains(&pick) && Owner::Firm(pick) != buyer { cand.push(pick); }
+        if matches!(buyer, Owner::Firm(_)) {
+            // A firm buying for its work asks round the whole trade: what it needs a day may be many sellers'
+            // worth (a kitchen's grain from a score of small farms, each letting go a little of its store).
+            for &f in &pool { if !cand.contains(&f) && Owner::Firm(f) != buyer { cand.push(f); } }
+        } else {
+            for k in 0..if cand.is_empty() { 3 } else { 1 } {
+                let pick = pool[(hash01(salt, w.day() as u64 + k, good.0 as u64) * pool.len() as f32) as usize % pool.len()];
+                if !cand.contains(&pick) && Owner::Firm(pick) != buyer { cand.push(pick); }
+            }
         }
     }
     let mut ranked: Vec<(f32, FirmId)> = cand.into_iter().filter_map(|f| { let x = w.get_firm(f)?; if !x.open || x.has(good) <= 1e-3 { return None; } Some((x.price_of(good)?, f)) }).collect();

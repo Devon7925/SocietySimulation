@@ -1705,7 +1705,7 @@ fn lean_day(w: &World, day: u32, acc: &mut Vec<(String, usize, [f32; 11])>) {
     // work, and each input's stock at its firms in days of full use.
     let eaten = society::health::food_goods(w);
     for r in c.recipes.iter().filter(|r| r.outputs.first().is_some_and(|o| eaten[o.0.ix()]) && !r.inputs.is_empty()) {
-        let (mut full, mut batches, mut hands, mut st) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let (mut full, mut batches, mut hands, mut st, mut pace) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
         let mut stock = vec![0.0f32; r.inputs.len()];
         for f in w.firms.iter().filter(|f| f.open) {
             for l in f.lines.iter().filter(|l| l.recipe == r.id) {
@@ -1717,11 +1717,13 @@ fn lean_day(w: &World, day: u32, acc: &mut Vec<(String, usize, [f32; 11])>) {
                 let s = r.labour[0].0;
                 hands += f.staff.iter().filter(|p| w.persons[p.ix()].jobs.iter().any(|e| e.firm == f.id && e.skill == s && e.terms.works_on(w.day() - 1))).count() as f32;
                 for (k, (g, _)) in r.inputs.iter().enumerate() { stock[k] += f.has(*g); }
+                let cover = r.tools.iter().map(|(g, q)| f.has(*g) / (q * l.stations.max(1) as f32).max(1e-6)).fold(1.0f32, f32::min);
+                pace += l.stations as f32 * (0.3 + 0.7 * cover.clamp(0.0, 1.0));
             }
         }
         if st <= 0.0 { continue; }
         let ins: Vec<String> = r.inputs.iter().enumerate().map(|(k, (g, q))| format!("{} {:.1}", c.good(*g).name, stock[k] / (full * q * c.thrift(r.id, *g)).max(1e-3))).collect();
-        println!("  dish day {day} {}: {} batches {:.2} of full ({full:.1}), hands at work {hands:.0} of {st:.0} stations; inputs in days {}; price {:.2}", c.seasons[season].name, r.name, batches / full.max(1e-3), ins.join(", "), w.stats.price.get(r.outputs[0].0.ix()).copied().unwrap_or(0.0));
+        println!("  dish day {day} {}: {} batches {:.2} of full ({full:.1}), hands at work {hands:.0} of {st:.0} stations, tools' pace {:.2}; inputs in days {}; price {:.2}", c.seasons[season].name, r.name, batches / full.max(1e-3), pace / st, ins.join(", "), w.stats.price.get(r.outputs[0].0.ix()).copied().unwrap_or(0.0));
     }
     for g in 0..c.goods.len() {
         let gid = GoodId(g as u16);
