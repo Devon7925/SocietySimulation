@@ -127,19 +127,37 @@ pub fn firms(c: &Codex, pop: u32, rng: &mut Rng) -> (Vec<FirmPlan>, Vec<Target>)
     let mut out: Vec<FirmPlan> = Vec::new();
     let mut targets = Vec::new();
     let food = food_chain(c);
-    for &(rid, per_thousand) in &c.founding {
-        let Some(r) = c.recipes.get(rid.ix()) else { continue };
-        let Some(t) = c.buildings.get(r.building.ix()) else { continue };
-        if !planner::usable(c, r) || !c.building_known(t.id) || per_thousand <= 0.0 || r.labour.is_empty() { continue; }
+    let asked = |rid: RecipeId, per_thousand: f32| -> Option<f32> {
+        let r = c.recipes.get(rid.ix())?;
+        let t = c.buildings.get(r.building.ix())?;
+        if !planner::usable(c, r) || !c.building_known(t.id) || per_thousand <= 0.0 || r.labour.is_empty() { return None; }
         // What the plan asks of a recipe whose making has its seasons is its mean day's yield; kept from its good
         // seasons for its lean ones, some of that perishes on the way, so its makers are as many more as make that
         // good (`planner::kept_season` against the mean).
         let mean = if r.season.len() == c.seasons.len() && !r.season.is_empty() { r.season.iter().zip(&c.seasons).map(|(m, s)| m * s.days as f32).sum::<f32>() / 28.0 } else { 1.0 };
         let carry = (mean / planner::kept_season(c, r).max(1e-3)).clamp(1.0, 2.0);
         let margin = if r.outputs.first().is_some_and(|(g, _)| food.get(g.ix()).copied().unwrap_or(false)) { FOOD_MARGIN } else { 1.0 };
-        let hands = per_thousand * pop as f32 / 1000.0 * 7.0 / wd * carry * margin;
-        // Under a third of a pair of hands: nobody here takes it up yet (what it would make comes from elsewhere).
-        if hands < 0.34 { targets.push(Target { recipe: rid, hands, stations: 0 }); continue; }
+        Some(per_thousand * pop as f32 / 1000.0 * 7.0 / wd * carry * margin)
+    };
+    // Under a third of a pair of hands nobody here takes a trade up yet, where what it would make comes from
+    // elsewhere: the traders carry it, or another trade here makes it. A good to be had no other way gets one maker
+    // (the one the plan asks most of).
+    let wants: Vec<(RecipeId, f32)> = c.founding.iter().filter_map(|&(rid, k)| asked(rid, k).map(|h| (rid, h))).collect();
+    let carried = |g: GoodId| c.outside.every_days > 0 && c.outside.capacity > 0.0 && c.good(g).tradeable && c.good(g).outside_price > 0.0;
+    let mut had: Vec<bool> = c.goods.iter().map(|g| carried(g.id)).collect();
+    for (rid, _) in wants.iter().filter(|x| x.1 >= 0.34) { for (g, _) in &c.recipes[rid.ix()].outputs { had[g.ix()] = true; } }
+    let mut lift: Vec<RecipeId> = Vec::new();
+    for (rid, h) in &wants {
+        let g = c.recipes[rid.ix()].outputs[0].0;
+        if had[g.ix()] || wants.iter().any(|(r2, h2)| c.recipes[r2.ix()].outputs[0].0 == g && (*h2, std::cmp::Reverse(r2.0)) > (*h, std::cmp::Reverse(rid.0))) { continue; }
+        for (o, _) in &c.recipes[rid.ix()].outputs { had[o.ix()] = true; }
+        lift.push(*rid);
+    }
+    for &(rid, per_thousand) in &c.founding {
+        let Some(r) = c.recipes.get(rid.ix()) else { continue };
+        let Some(t) = c.buildings.get(r.building.ix()) else { continue };
+        let Some(hands) = asked(rid, per_thousand) else { continue };
+        if hands < 0.34 { targets.push(Target { recipe: rid, hands, stations: if lift.contains(&rid) { 1 } else { 0 } }); continue; }
         let total = (hands.round() as u32).max(1);
         let cap = capacity(c, t).max(1);
         let mean = 1.0 + r.overhead_hours.max(0.0) * (1.0 + 0.25 * c.level(Capability::Works) as f32);
@@ -190,6 +208,15 @@ pub fn firms(c: &Codex, pop: u32, rng: &mut Rng) -> (Vec<FirmPlan>, Vec<Target>)
         i += 1;
     }
     rng.shuffle(&mut out);
+    // The one maker of each good to be had no other way, a station and its overhead's, set up after the rest (on
+    // dice of its own, so that the plan's other draws are as they were).
+    for rid in lift {
+        let r = &c.recipes[rid.ix()];
+        let t = &c.buildings[r.building.ix()];
+        let st = 1 + (r.overhead_hours.max(0.0) / planner::STATION_HOURS).round() as u32;
+        let Some((dims, storeys)) = footprint(c, t, st, &mut Rng::new(c.seed ^ (0x9E37 + rid.0 as u64))) else { continue };
+        out.push(FirmPlan { sites: vec![SitePlan { kind: t.id, dims, storeys, res: r.site.map(|s| s.0), lines: vec![LinePlan { recipe: rid, stations: st as u16 }] }] });
+    }
     (out, targets)
 }
 

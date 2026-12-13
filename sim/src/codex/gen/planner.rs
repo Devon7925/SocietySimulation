@@ -426,7 +426,10 @@ pub fn basket(c: &Codex, costs: &Costs) -> Basket {
     let mut got = [0.0f32; N_WANT];
     for w in ALL_WANTS {
         let wi = w as usize;
-        let need = STANDARD[wi] * c.want_fall[wi] - got[wi];
+        let mut need = STANDARD[wi] * c.want_fall[wi] - got[wi];
+        // Food is planned by the meals people eat by custom, whatever a meal comes to: a larger customary meal is
+        // more food, not fewer meals.
+        if w == Want::Sustenance { need *= (c.culture.meals as f32 * c.culture.meal / c.want_fall[wi].max(1e-3)).max(1.0); }
         if need <= 0.0 {
             continue;
         }

@@ -573,6 +573,9 @@ pub struct Culture {
     pub sup: f32,
     /// Meals in a day by custom.
     pub meals: u8,
+    /// What a customary meal does for hunger, in points of sustenance (0: the day's fall shared over the meals).
+    #[serde(default)]
+    pub meal: f32,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
