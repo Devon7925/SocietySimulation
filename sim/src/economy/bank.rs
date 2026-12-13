@@ -1,7 +1,10 @@
-//! Lending and banks. Anyone may lend; a bank is a firm that takes deposits. It pays and charges rates it sets
-//! itself, lends to those it judges good risks (judged as well as the town's reckoning lets it see), keeps what
-//! reserve it chooses, and fails when it cannot pay a depositor what they ask. Depositors who fear that it will
-//! fail take their coin out first. A deposit is a claim on its till, never coin.
+//! Lending and banks. Anyone may lend: a household with coin to spare lends to a firm short of working coin at
+//! what its head's patience and taste for risk ask (`decide::lending_rate`), as far as the law allows (`Lend`,
+//! `Borrow`, the bounds on interest); a default loses it what the pledge does not cover. A bank is a firm that
+//! takes deposits. It pays and charges rates it sets itself, lends to those it judges good risks (judged as well
+//! as the town's reckoning lets it see), keeps what reserve it chooses, and fails when it cannot pay a depositor
+//! what they ask. Depositors who fear that it will fail take their coin out first. A deposit is a claim on its
+//! till, never coin.
 use super::book::*;
 use crate::codex::Capability;
 use crate::statute::{Act, Action, Priced};
@@ -10,9 +13,29 @@ use crate::types::*;
 /// Weeks over which a loan is to be paid off.
 const TERM_WEEKS: f32 = 10.0;
 
-/// Banks in town (a short list, rebuilt each morning).
+/// The chance a lender reckons that a borrower it knows only by what it can see fails it, and what of the debt it
+/// then loses (unsecured; a pledge brings most of it back).
+const DOUBT: f32 = 0.1;
+const LOSS: f32 = 0.6;
+const LOSS_SECURED: f32 = 0.2;
+
+/// Banks in town (a short list, rebuilt each morning), and the households with coin to spare that would lend
+/// some of it: what they have beyond twice their cushion, more of it the more patient their head (as they would
+/// put it by in a bank).
 pub fn rebuild_banks(w: &mut World) {
     w.econ.banks = w.firms.iter().filter(|f| f.open && f.bank.is_some()).map(|f| f.id).collect();
+    w.econ.lenders = w.households.iter().filter_map(|h| {
+        let head = w.head_of(h.id)?;
+        let spare = h.money - 2.0 * crate::decide::cushion(w, h);
+        (spare > 1.0).then(|| (h.id, spare * (0.3 + 0.5 * w.persons[head.ix()].prefs[Pref::Patience])))
+    }).collect();
+}
+
+/// The least a household would lend at over a loan's term (`decide::lending_rate`: its head's patience and taste
+/// for risk against the doubt any lender has of a borrower), never below what a bank would pay it to put it by.
+fn private_rate(w: &World, head: PersonId, secured: bool) -> f32 {
+    let deposit = w.econ.banks.iter().filter_map(|b| w.firms[b.ix()].bank.as_ref()).map(|k| k.pays).fold(0.0f32, f32::max);
+    crate::decide::lending_rate(w, head, DOUBT, if secured { LOSS_SECURED } else { LOSS }, TERM_WEEKS * 7.0).max(deposit)
 }
 
 /// A borrower's income a day as a lender can see it: a household's members' usual income, a firm's usual profit
@@ -62,7 +85,9 @@ pub(crate) fn reserve_of(w: &World, bank: FirmId) -> f32 {
 }
 
 /// See `economy::loan_offer`.
-pub fn loan_offer(w: &World, borrower: Owner, amount: f32, secured_on: Option<BuildingId>) -> Option<(Owner, f32)> {
+pub fn loan_offer(w: &World, borrower: Owner, amount: f32, secured_on: Option<BuildingId>) -> Option<(Owner, f32)> { offer(w, borrower, amount, secured_on, false) }
+
+fn offer(w: &World, borrower: Owner, amount: f32, secured_on: Option<BuildingId>, venture: bool) -> Option<(Owner, f32)> {
     let mut best: Option<(Owner, f32)> = None;
     let mut consider = |o: Owner, r: Option<f32>| if let Some(r) = r { if best.is_none_or(|b| r < b.1) { best = Some((o, r)); } };
     for b in &w.econ.banks {
@@ -79,20 +104,29 @@ pub fn loan_offer(w: &World, borrower: Owner, amount: f32, secured_on: Option<Bu
             consider(Owner::Firm(firm), judge(w, Owner::Firm(firm), rate, borrower, amount, secured_on));
         }
     }
+    // Anyone with the coin to spare, at the least they would take, judging the borrower as a bank would.
+    for &(h, can) in w.econ.lenders.iter().filter(|_| venture) {
+        if can < amount { continue; }
+        let Some(head) = w.head_of(h) else { continue };
+        let rate = private_rate(w, head, secured_on.is_some());
+        if rate.is_finite() { consider(Owner::Household(h), judge(w, Owner::Household(h), rate, borrower, amount, secured_on)); }
+    }
     best
 }
 
-/// Borrow `amount` from the best lender who will: the parties ask the law (`Lend`, `Borrow`, the bounds on
-/// interest), then the coin moves. The loan, if made.
-pub fn seek_loan(w: &mut World, borrower: Owner, amount: f32) -> Option<LoanId> {
+/// Borrow `amount` from the best lender who will (`venture`: for a firm's working coin, which townspeople with coin
+/// to spare lend as well as the banks): the parties ask the law (`Lend`, `Borrow`, the bounds on interest), then
+/// the coin moves. The loan, if made.
+pub fn seek_loan(w: &mut World, borrower: Owner, amount: f32, venture: bool) -> Option<LoanId> {
     if amount <= 0.0 || amount.is_nan() { return None; }
     let secured = w.holdings_of(borrower).and_then(|h| h.buildings.iter().copied().find(|b| w.buildings[b.ix()].standing && !w.loans.iter().any(|l| !l.closed && l.secured_on == Some(*b))));
-    let offer = loan_offer(w, borrower, amount, None).or_else(|| secured.and_then(|b| loan_offer(w, borrower, amount, Some(b)).map(|o| (o.0, o.1))));
+    let unsecured = offer(w, borrower, amount, None, venture);
+    let offer = unsecured.or_else(|| secured.and_then(|b| offer(w, borrower, amount, Some(b), venture)));
     let Some((lender, mut rate)) = offer else {
         for b in w.econ.banks.clone() { let bb = &mut w.firms[b.ix()].ext.bank; bb.refused += amount; }
         return None;
     };
-    let pledge = if loan_offer(w, borrower, amount, None).is_some() { None } else { secured };
+    let pledge = if unsecured.is_some() { None } else { secured };
     let place = w.map.heart;
     let (lp, bp) = (w.answerable(lender), w.answerable(borrower));
     if let Some(b) = bp {
@@ -113,6 +147,7 @@ pub fn seek_loan(w: &mut World, borrower: Owner, amount: f32) -> Option<LoanId> 
     if let Some(b) = bp { if !crate::law::attempt(w, b, &borrow_act).proceeds() { return None; } }
     let weekly = amount * (1.0 / TERM_WEEKS + rate * 7.0);
     let id = super::lend(w, lender, borrower, amount, rate, weekly, pledge)?;
+    if let Owner::Household(h) = lender { if let Some(e) = w.econ.lenders.iter_mut().find(|e| e.0 == h) { e.1 -= amount; } }
     if let Owner::Firm(f) = borrower { w.firms[f.ix()].ext.borrowed_day = w.day(); }
     Some(id)
 }

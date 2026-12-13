@@ -743,7 +743,7 @@ pub fn till(w: &mut World, firm: FirmId) {
                         if put > 0.0 { w.transfer(*o, Owner::Firm(firm), put); }
                     }
                 }
-                if !is_bank && w.firms[firm.ix()].cash < 0.25 * reserve && losing < 21 { super::bank::seek_loan(w, Owner::Firm(firm), reserve - w.firms[firm.ix()].cash); }
+                if !is_bank && w.firms[firm.ix()].cash < 0.25 * reserve && losing < 21 { super::bank::seek_loan(w, Owner::Firm(firm), reserve - w.firms[firm.ix()].cash, true); }
             }
             let f = &w.firms[firm.ix()];
             if f.ext.loss_days >= 28 && f.cash < f.ext.costs.max(0.1) * 2.0 && w.day() - f.founded_day > 28 {

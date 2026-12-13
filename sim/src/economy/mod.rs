@@ -105,6 +105,8 @@ pub struct EconState {
     pub hiring: Vec<(FirmId, SkillId)>,
     /// Banks in town (rebuilt each morning).
     pub banks: Vec<FirmId>,
+    /// Households with coin to spare that they would lend, and how much (rebuilt each morning; less what they lend).
+    pub lenders: Vec<(HouseholdId, f32)>,
     /// Parcels whose deposits have been drawn on and are coming back.
     pub drawn: Vec<ParcelId>,
     /// Loans not yet closed.
