@@ -1,6 +1,8 @@
 //! Entry: who sets up in a trade. Once a week anyone whose household has the means may look at what the town
 //! makes and sells, as anyone at market can see it (what a thing lately sold for, how much of it sells, what
-//! the recipe takes), and reckon what taking up a recipe would bring them. Whether to do it is a large
+//! the recipe takes), and what it wants and cannot have here (buyers turned away, use that went unmet, what the
+//! traders bring in) - a good nobody makes yet as much as any other - and reckon what taking up a recipe would
+//! bring them, making only what that custom would take at what its buyers pay. Whether to do it is a large
 //! decision, weighed in the same terms as every other part of their life: the parts of their wellbeing as they
 //! stand, re-reckoned as they expect them to stand with the business (`life::reweigh`). Nothing here says how
 //! many firms a trade should have: a margin worth having draws makers until it is not; premises, the land a
@@ -13,7 +15,6 @@
 //!
 //! (Exit is the till's: `manage::till` shuts a firm that cannot pay its way.)
 use super::book::*;
-use crate::codex::{BuildingClass, GoodClass};
 use crate::statute::{Act, Action};
 use crate::types::*;
 
@@ -29,6 +30,10 @@ struct Trade {
     /// What a unit fetches lately and how much of it sells a day in town.
     price: f32,
     sold: f32,
+    /// Custom nobody in town serves, in units a day over the horizon - buyers turned away, use that went unmet, the
+    /// stock buyers stand short of, what the traders bring in - and what those buyers pay or bid a unit.
+    gap: f32,
+    gap_price: f32,
     /// Coins of materials per unit.
     mat: f32,
 }
@@ -144,6 +149,12 @@ fn materials_to_be_had(w: &World, kind: BuildingTypeId) -> bool {
 /// The week's board: every recipe known to the town that yields something people buy, with its going terms.
 fn board(w: &World) -> Vec<Trade> {
     let mut out = Vec::new();
+    // Custom the town's sellers turned away a day, and its worth at their asking (one pass over firms).
+    let n = w.codex.goods.len();
+    let mut lost = vec![(0.0f32, 0.0f32); n];
+    for f in w.firms.iter().filter(|f| f.open) {
+        for b in &f.ext.goods { if let Some(x) = lost.get_mut(b.good.ix()) { x.0 += b.lost; x.1 += b.lost * b.base; } }
+    }
     for r in &w.codex.recipes {
         if !w.codex.recipe_known(r.id) || !w.codex.building_known(r.building) || r.outputs.is_empty() { continue; }
         if Some(r.outputs[0].0) == w.codex.lending { continue; }
@@ -156,16 +167,23 @@ fn board(w: &World) -> Vec<Trade> {
         for (t, q) in &r.tools { mat += q * (all / 8.0) / w.codex.good(*t).life_days.max(1.0) * super::market_price(w, *t); }
         let y = yield_per_batch(w, r, season_mean(w, r));
         if y <= 0.0 { continue; }
-        out.push(Trade { recipe: r.id, price, sold, mat: mat / y });
+        let wx = w.econ.wants.get(g.ix()).copied().unwrap_or_default();
+        let (l, lv) = lost[g.ix()];
+        let short = wx.short / HORIZON;
+        let gap = l + wx.flow + short + wx.imported;
+        let value = lv + (wx.flow + short) * wx.bid + wx.imported * wx.import_price;
+        let gap_price = if gap > 1e-6 { value / gap } else { price };
+        out.push(Trade { recipe: r.id, price, sold, gap, gap_price, mat: mat / y });
     }
     out
 }
 
-/// What someone setting up would expect to clear in a day with `hands` hired besides themselves: what they would
-/// make between them, sold at what it fetches once that is added to what already sells (the same custom spread
-/// over more goods; never less than the traders give), less materials and the hands' wages at the going rate.
-/// (`works`: the founder works at the bench unpaid; else every pair of hands is hired.)
-fn prospect(w: &World, t: &Trade, hands: u32, stations: u32, works: bool) -> (f32, f32) {
+/// What someone setting up would expect to clear in a day with `hands` hired besides themselves, making only what
+/// sells: first the custom nobody in town serves, at what those buyers pay or bid; then as much more as pays of the
+/// custom that buys here already (the same custom spread over more goods, so each unit more fetches less) or of what
+/// the traders would take at their bid; less materials and the hands' wages at the going rate. (`works`: the
+/// founder works at the bench unpaid; else every pair of hands is hired.) Returns (clear, price, units sold a day).
+fn prospect(w: &World, t: &Trade, hands: u32, stations: u32, works: bool) -> (f32, f32, f32) {
     let r = w.codex.recipe(t.recipe);
     let (all, _) = batch_hours(r);
     let tm = standard_terms(w, r, None);
@@ -173,12 +191,19 @@ fn prospect(w: &World, t: &Trade, hands: u32, stations: u32, works: bool) -> (f3
     let n = (1 + hands).min(stations.max(1)) as f32;
     let per_hour = yield_per_batch(w, r, season_mean(w, r)) / all * 0.8;
     let made = ((n * h - r.overhead_hours).max(0.0)) * per_hour;
-    if made <= 0.0 { return (f32::MIN, 0.0); }
+    if made <= 0.0 { return (f32::MIN, 0.0, 0.0); }
+    let s1 = made.min(t.gap);
+    let room = made - s1;
     let custom = t.sold.max(0.2);
-    let mut p = t.price * custom / (custom + made);
-    if let Some(bid) = super::trade::export_bid(w, r.outputs[0].0) { p = p.max(bid); }
+    // Of the custom already served: more until the next unit fetches no more than its materials.
+    let x = if t.mat > 1e-6 { room.min((custom * ((t.price / t.mat).sqrt() - 1.0)).max(0.0)) } else { room };
+    let p_local = t.price * custom / (custom + x);
+    let mut extra = (x, x * (p_local - t.mat), p_local);
+    if let Some(bid) = super::trade::export_bid(w, r.outputs[0].0) { if (bid - t.mat) * room > extra.1 { extra = (room, (bid - t.mat) * room, bid); } }
     let wage = w.stats.wage.get(r.labour[0].0.ix()).copied().filter(|x| *x > 0.0).unwrap_or(w.stats.median_wage);
-    (made * (p - t.mat) - (hands + u32::from(!works)) as f32 * wage * h, p)
+    let sells = s1 + extra.0;
+    let p = if sells > 1e-6 { (s1 * t.gap_price + extra.0 * extra.2) / sells } else { t.price };
+    (s1 * (t.gap_price - t.mat) + extra.1 - (hands + u32::from(!works)) as f32 * wage * h, p, sells)
 }
 
 /// Free premises for a recipe, from a list of vacant units made for the week.
@@ -206,7 +231,7 @@ fn premises(w: &World, r: RecipeId, vacant: &[(BuildingId, UnitId)], for_sale: &
 /// The weekly look: walks households once (a week), and for the few who look this week, the board.
 pub fn week(w: &mut World) {
     expand(w);
-    let trades = board(w);
+    let mut trades = board(w);
     if trades.is_empty() { return; }
     // Vacant stations, stalls and offices, and parcels with a building for sale, as the week finds them.
     let mut vacant: Vec<(BuildingId, UnitId)> = Vec::new();
@@ -234,9 +259,16 @@ pub fn week(w: &mut World) {
         // Whoever runs no business yet would work it; else the house puts its coin in and hires every hand.
         let works = !owns(&p);
         // Three trades off the board, the best of them as this person reckons.
-        let mut best: Option<(f32, usize, u32, Premises, f32)> = None;
+        let mut best: Option<(f32, usize, u32, Premises, f32, f32)> = None;
+        // Custom going unserved is talked of: the first trade they weigh is one they heard was short (drawn by the
+        // worth of what goes unserved), the others any off the board.
+        let unserved: f32 = trades.iter().map(|t| t.gap * t.gap_price).sum();
         for k in 0..3 {
-            let i = w.rng.index(trades.len());
+            let mut i = w.rng.index(trades.len());
+            if k == 0 && unserved > 0.0 {
+                let mut x = w.rng.f32() * unserved;
+                if let Some(j) = trades.iter().position(|t| { x -= t.gap * t.gap_price; x <= 0.0 }) { i = j; }
+            }
             let recipe = trades[i].recipe;
             // Premises to let or to buy; failing those, ground to build on.
             let prem = match premises(w, recipe, &vacant, &for_sale, h) {
@@ -244,36 +276,38 @@ pub fn week(w: &mut World) {
                 None => match ground(w, recipe, Owner::Household(h), &taken, false) { Some((parcel, land, cost, units)) => Premises::Build { parcel, land, cost, units }, None => continue },
             };
             let t = &trades[i];
-            let _ = k;
             let (cost, stations) = match prem {
                 Premises::Lease { units, rent, .. } => (rent * HORIZON, units.iter().flatten().count() as u32),
                 Premises::Buy { price, building, .. } => (price, w.buildings[building.ix()].units.len().max(1) as u32),
                 Premises::Build { land, cost, units, .. } => (land + cost, units),
             };
-            let mut pick = (f32::MIN, 0u32, 0.0);
-            for hands in 0..stations.min(4) { let (c, px) = prospect(w, t, hands, stations, works); if c > pick.0 { pick = (c, hands, px); } }
+            let mut pick = (f32::MIN, 0u32, 0.0, 0.0);
+            for hands in 0..stations.min(4) { let (c, px, sells) = prospect(w, t, hands, stations, works); if c > pick.0 { pick = (c, hands, px, sells); } }
             // Nothing comes in while the building goes up.
             let raising = matches!(prem, Premises::Build { .. });
             if raising { pick.0 *= 1.0 - RAISING_DAYS / HORIZON; }
             let stake = cost.min(means) + (pick.1 + u32::from(!works)) as f32 * w.stats.median_wage * 40.0;
             if stake > means { continue; }
-            let gain = if works { appeal(w, p, pick.0, stake, cost) } else {
-                // What comes back of the outlay besides the takings: premises bought or put up can be sold again.
-                let back = match prem { Premises::Lease { .. } => 0.0, Premises::Buy { price, .. } => price, Premises::Build { land, cost, .. } => land + 0.8 * cost };
+            // What comes back of the outlay besides the takings: premises bought or put up can be sold again.
+            let back = match prem { Premises::Lease { .. } => 0.0, Premises::Buy { price, .. } => price, Premises::Build { land, cost, .. } => land + 0.8 * cost };
+            let gain = if works { appeal(w, p, pick.0, stake, (cost - back).max(0.0)) } else {
                 let wait = 0.5 * HORIZON + if raising { RAISING_DAYS } else { 0.0 };
                 crate::decide::venture_surplus(w, p, pick.0.max(0.0) * HORIZON + back + (stake - cost.min(means)), DOUBT, stake, wait) / stake.max(1.0)
             };
             let enough = if works { WORTH_IT } else { 0.0 };
-            if gain > enough && best.as_ref().is_none_or(|b| gain > b.0) { best = Some((gain, i, pick.1, prem, pick.2)); }
+            if gain > enough && best.as_ref().is_none_or(|b| gain > b.0) { best = Some((gain, i, pick.1, prem, pick.2, pick.3)); }
         }
-        let Some((_, i, hands, prem, px)) = best else { continue };
+        let Some((_, i, hands, prem, px, sells)) = best else { continue };
         // Whatever this founder takes is no longer free for the next.
         match prem {
             Premises::Lease { units, .. } => vacant.retain(|(_, u)| !units.contains(&Some(*u))),
             Premises::Buy { building, .. } => vacant.retain(|(b, _)| *b != building),
             Premises::Build { parcel, .. } => taken.push(parcel),
         }
-        found(w, p, &trades[i], hands, prem, px, works);
+        found(w, p, &trades[i], hands, prem, px, sells, works);
+        // Custom this founder means to serve is no longer there for the next.
+        let g = w.codex.recipe(trades[i].recipe).outputs[0].0;
+        for t in trades.iter_mut().filter(|t| w.codex.recipe(t.recipe).outputs[0].0 == g) { let s1 = sells.min(t.gap); t.gap -= s1; t.sold += sells - s1; }
     }
 }
 
@@ -300,7 +334,7 @@ fn appeal(w: &World, p: PersonId, clear: f32, stake: f32, sunk: f32) -> f32 {
 
 /// Set up: the firm, its premises, its line, the founder's stake and own place in it, its first prices. Each
 /// step asks the law; a refusal anywhere and nothing is founded.
-fn found(w: &mut World, p: PersonId, t: &Trade, hands: u32, prem: Premises, px: f32, works: bool) {
+fn found(w: &mut World, p: PersonId, t: &Trade, hands: u32, prem: Premises, px: f32, sells: f32, works: bool) {
     let r = w.codex.recipe(t.recipe).clone();
     let h = w.persons[p.ix()].household;
     let building = match prem { Premises::Lease { building, .. } | Premises::Buy { building, .. } => Some(building), Premises::Build { .. } => None };
@@ -339,6 +373,7 @@ fn found(w: &mut World, p: PersonId, t: &Trade, hands: u32, prem: Premises, px: 
             f.manager = None;
             f.set_price(good, px.max(t.mat * 1.1));
             f.ext.good(good).base = px.max(t.mat * 1.1);
+            f.ext.good(good).sales = sells;
             f.ext.plan_hands = (1 + hands) as u16;
             w.econ.founded += 1;
             if !w.is_fork() {
@@ -364,6 +399,7 @@ fn found(w: &mut World, p: PersonId, t: &Trade, hands: u32, prem: Premises, px: 
     };
     if stations == 0 || super::add_line(w, firm, t.recipe, building, stations as u16).is_err() { super::close_firm(w, firm, "it never opened"); return; }
     open_line(w, firm, p, &r, hands, px, t.mat, works);
+    w.firms[firm.ix()].ext.good(good).sales = sells;
     w.econ.founded += 1;
     if !w.is_fork() {
         let (who, what) = (w.persons[p.ix()].full_name(), r.name.clone());
@@ -403,12 +439,6 @@ fn open_line(w: &mut World, firm: FirmId, p: PersonId, r: &crate::codex::Recipe,
     f.set_wage(r.labour[0].0, wage);
     f.ext.skill(r.labour[0].0).base = wage;
     f.ext.plan_hands = (1 + hands) as u16;
-    // Until custom shows otherwise, it reckons on selling what it means to make.
-    let (all, _) = batch_hours(r);
-    let y = yield_per_batch(w, r, season_mean(w, r));
-    w.firms[firm.ix()].ext.good(good).sales = ((1 + hands) as f32 * hours_a_day(&terms) - r.overhead_hours).max(0.5) / all * y * 0.8;
-
-    let _ = (BuildingClass::Works, GoodClass::Raw);
 }
 fn capital(s: &str) -> String { let mut c = s.chars(); match c.next() { Some(f) => f.to_uppercase().collect::<String>() + c.as_str(), None => String::new() } }
 

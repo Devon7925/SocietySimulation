@@ -131,6 +131,53 @@ pub struct EconState {
     /// a service), so that a shopper who tries one seller after another is counted as custom lost at the first
     /// only, not once a seller (`market::turned_away`). Cleared each morning.
     pub turned: std::collections::BTreeSet<(u32, u16)>,
+    /// What buyers in town wanted of each good and could not have here, and what the traders brought in of it
+    /// (indexed by `GoodId`): what anyone weighing taking up a trade hears of besides what sold (`enterprise`).
+    pub wants: Vec<Wanted>,
+    /// Goods held beyond their holders' own use, (holder, good, units) by good, rebuilt each morning: offered to
+    /// whoever bids for them (`market::procure`).
+    pub spare: Vec<(Owner, GoodId, f32)>,
+}
+
+/// What a good's buyers went without, and what came in from outside, as the town hears of it: a day's use of it
+/// that went unmet (units a day), the units buyers stood short of (a stock), the most they would pay a unit;
+/// units the traders sold a day and what a unit cost with the duty. Slow averages of the day's tallies (`t_*`).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Wanted {
+    pub flow: f32,
+    pub short: f32,
+    pub bid: f32,
+    pub imported: f32,
+    pub import_price: f32,
+    pub t_flow: f32,
+    pub t_short: f32,
+    pub t_bid: f32,
+    pub t_imp: f32,
+    pub t_paid: f32,
+}
+
+/// Note what a buyer went without today: units a day of its use unmet, units short, at most `bid` a unit.
+pub fn note_unmet(w: &mut World, good: GoodId, flow: f32, short: f32, bid: f32) {
+    let n = w.codex.goods.len();
+    if w.econ.wants.len() < n { w.econ.wants.resize(n, Wanted::default()); }
+    let Some(x) = w.econ.wants.get_mut(good.ix()) else { return };
+    x.t_flow += flow.max(0.0);
+    x.t_short += short.max(0.0);
+    x.t_bid += short.max(0.0) * bid.max(0.0);
+}
+
+/// The day's tallies of `Wanted` folded into their slow averages (about a fortnight).
+fn fold_wants(w: &mut World) {
+    const K: f32 = 1.0 / 14.0;
+    for x in w.econ.wants.iter_mut() {
+        if x.t_short > 1e-6 { let b = x.t_bid / x.t_short; x.bid = if x.bid <= 0.0 { b } else { x.bid + K * (b - x.bid) }; }
+        if x.t_imp > 1e-6 { let p = x.t_paid / x.t_imp; x.import_price = if x.import_price <= 0.0 { p } else { x.import_price + K * (p - x.import_price) }; }
+        x.flow += K * (x.t_flow - x.flow);
+        x.short += K * (x.t_short - x.short);
+        x.imported += K * (x.t_imp - x.imported);
+        (x.t_flow, x.t_short, x.t_bid, x.t_imp, x.t_paid) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    }
 }
 
 /// Per-firm state private to this module. Extend freely.
@@ -253,8 +300,11 @@ pub fn start_of_day(w: &mut World) {
     // Yesterday's hours were paid for at its close and read by `life` that night: today's tally begins.
     for p in w.persons.iter_mut() { p.work.slots_today.clear(); }
     w.econ.turned.clear();
+    let n = w.codex.goods.len();
+    if w.econ.wants.len() != n { w.econ.wants.resize(n, Wanted::default()); }
     trade::morning(w);
     market::rebuild_sellers(w);
+    market::rebuild_spare(w);
     bank::rebuild_banks(w);
     let mut home = vec![false; w.codex.goods.len()];
     for p in w.codex.practices.iter().filter(|p| w.codex.practice_known(p.id)) { for (g, _) in &p.inputs { if let Some(x) = home.get_mut(g.ix()) { *x = w.codex.good(*g).class != crate::codex::GoodClass::Service; } } }
@@ -362,6 +412,7 @@ pub fn end_of_day(w: &mut World) {
     }
     measure(w);
     for h in w.households.iter_mut() { h.econ.spend_avg += (h.econ.spend_today - h.econ.spend_avg) / DAYS_PER_WEEK as f32; h.econ.spend_today = 0.0; }
+    fold_wants(w);
     produce::perish(w);
     produce::renew(w);
     bank::accrue(w);

@@ -130,6 +130,7 @@ pub fn import(w: &mut World, buyer: Owner, good: GoodId, qty: f32, max_price: f3
     c.sold += q;
     w.econ.hold_in = (w.econ.hold_in - (q - loaded) * bulk).max(0.0);
     w.econ.imported_today += paid;
+    if let Some(x) = w.econ.wants.get_mut(good.ix()) { x.t_imp += q; x.t_paid += paid + duty; }
     if let Some(f) = into { super::give_firm_stock(w, f, good, q); }
     (q, paid + duty)
 }

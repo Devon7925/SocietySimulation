@@ -21,6 +21,69 @@ pub fn rebuild_sellers(w: &mut World) {
     w.econ.sellers = by;
 }
 
+/// Goods held beyond their holders' own use, rebuilt each morning (one pass over households' and firms' stock): a
+/// household's beyond a fortnight's use at the most any known way of using it takes, at every meal of every member
+/// (kit beyond a spare one); a firm's that none of its lines makes, works up or works with, and that it does not sell.
+/// Agencies keep what they hold for their mandate.
+pub fn rebuild_spare(w: &mut World) {
+    let n = w.codex.goods.len();
+    // (Units a use takes, and units kept as kit.)
+    let mut per_use = vec![(0.0f32, 0.0f32); n];
+    for p in w.codex.practices.iter().filter(|p| w.codex.practice_known(p.id)) {
+        for (g, q) in &p.inputs { if let Some(x) = per_use.get_mut(g.ix()) { x.0 = x.0.max(*q); } }
+        for g in &p.kit { if let Some(x) = per_use.get_mut(g.ix()) { x.1 = 2.0; } }
+    }
+    let mut out: Vec<(Owner, GoodId, f32)> = Vec::new();
+    for h in w.households.iter().filter(|h| !h.members.is_empty()) {
+        let uses = 14.0 * w.codex.culture.meals.max(1) as f32 * h.members.len() as f32;
+        for (g, q) in h.stock.iter().enumerate() {
+            let spare = q - (per_use[g].0 * uses).max(per_use[g].1);
+            if spare > 0.5 { out.push((Owner::Household(h.id), GoodId(g as u16), spare)); }
+        }
+    }
+    for f in w.firms.iter().filter(|f| f.open && !f.is_agency() && !f.lines.is_empty()) {
+        for (g, q) in f.stock.iter().enumerate() {
+            let gid = GoodId(g as u16);
+            if *q <= 0.05 || f.price_of(gid).is_some() { continue; }
+            let used = f.lines.iter().any(|l| { let r = w.codex.recipe(l.recipe); r.outputs.iter().chain(&r.inputs).chain(&r.tools).any(|(x, _)| *x == gid) });
+            if !used { out.push((Owner::Firm(f.id), gid, *q)); }
+        }
+    }
+    out.sort_by_key(|x| x.1);
+    w.econ.spare = out;
+}
+
+/// Buy what others hold beyond their own use (`rebuild_spare`) at the going price - or at the buyer's bid where
+/// that is less, so long as it is above half the going price and above what the traders would give: what the
+/// holder takes for what it does not need. Bounded by the holders of the good.
+fn buy_spare(w: &mut World, buyer: Owner, good: GoodId, qty: f32, max_price: f32, into: Option<FirmId>) -> (f32, f32) {
+    let ask = super::market_price(w, good);
+    let floor = (0.5 * ask).max(super::trade::export_bid(w, good).unwrap_or(0.0));
+    let price = ask.min(max_price);
+    if price <= 1e-6 || price < floor { return (0.0, 0.0); }
+    let (mut got, mut spent) = (0.0, 0.0);
+    let mut i = w.econ.spare.partition_point(|x| x.1 < good);
+    while i < w.econ.spare.len() && w.econ.spare[i].1 == good && got < qty - 1e-4 {
+        let (holder, _, left) = w.econ.spare[i];
+        i += 1;
+        let held = match holder { Owner::Household(h) => w.households[h.ix()].has(good), Owner::Firm(f) => w.firms[f.ix()].has(good), _ => 0.0 };
+        let q = (qty - got).min(left).min(held).min(w.purse(buyer) / price);
+        if holder == buyer || q <= 1e-4 { continue; }
+        if let Some(p) = w.answerable(buyer) {
+            let act = Act::new(Action::Buy, w.map.heart, q * price * 1.25).good(good, price, q);
+            if !crate::law::attempt(w, p, &act).proceeds() { break; }
+        }
+        let paid = match buyer { Owner::State(j) => crate::law::treasury_pay(w, j, holder, q * price, None), _ => w.transfer(buyer, holder, q * price) };
+        let q = paid / price;
+        match holder { Owner::Household(h) => { super::take_stock(w, h, good, q); } Owner::Firm(f) => { super::take_firm_stock(w, f, good, q); let x = &mut w.firms[f.ix()]; x.today.revenue += paid; x.today.sold += q; } _ => {} }
+        if let Some(f) = into { super::give_firm_stock(w, f, good, q); }
+        w.econ.spare[i - 1].2 -= q;
+        got += q;
+        spent += paid;
+    }
+    (got, spent)
+}
+
 /// Where a firm sells from: its first site that runs a line yielding the good, else its first site.
 pub fn counter(w: &World, f: &Firm, good: GoodId) -> Option<BuildingId> {
     f.lines.iter().find(|l| w.codex.recipe(l.recipe).outputs.iter().any(|(g, _)| *g == good)).map(|l| l.site).or_else(|| f.sites.first().copied())
@@ -401,11 +464,20 @@ pub fn procure(w: &mut World, buyer: Owner, good: GoodId, qty: f32, max_price: f
             }
         }
     }
+    if got < qty - 1e-4 {
+        let (q, c) = buy_spare(w, buyer, good, qty - got, max_price, into);
+        got += q;
+        spent += c;
+    }
     if got < qty - 1e-4 && super::traders_in(w) {
         let (q, c) = super::trade::import(w, buyer, good, qty - got, max_price, into);
         got += q;
         spent += c;
     }
+    // What it could not have of anyone, as far as it could have paid (once a day a buyer): custom for whoever would make it.
+    let key = match buyer { Owner::Firm(f) => f.0 | 1 << 30, Owner::Household(h) => h.0, Owner::State(j) => j.0 | 1 << 29, Owner::None => 0 } | 1 << 28;
+    let short = (qty - got).min(w.purse(buyer) / max_price.max(1e-6));
+    if short > 1e-4 && buyer != Owner::None && w.econ.turned.insert((key, good.0)) { super::note_unmet(w, good, 0.0, short, max_price); }
     if let (Owner::Firm(b), true) = (buyer, got > 0.0) {
         let unit = spent / got;
         let f = &mut w.firms[b.ix()];
