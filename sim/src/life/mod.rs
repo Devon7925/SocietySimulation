@@ -261,9 +261,11 @@ pub struct Mind {
     /// How those they deal with fare and what trouble they tell of, as last heard (wellbeing's community and
     /// security parts read it).
     pub fellows: Fellows,
-    /// Points of sustenance the body has taken in (up to full) since they came into the town: what they ate, read by
-    /// `health::FedBook` a day at a time.
+    /// Points of sustenance the body has taken in (up to full) since they came into the town: what they ate; and
+    /// what it has drawn as of `Person::wants_at` (at the rate it falls for them, floor or no floor): what they
+    /// needed. `health::FedBook` reads both a day at a time (`ate`, `drawn`).
     pub ate: f32,
+    pub drew: f32,
     /// A cooked meal carried from home to be eaten away (a lunch pail; a small child's carried for them): the way of
     /// eating it is the meal of, and the home whose pot it was cooked in. Its goods left the larder when it was put
     /// up (`pack`); it is eaten away from home when hunger comes (`errands::snack`), and kept till then.
@@ -364,6 +366,12 @@ pub fn fed(w: &World, p: PersonId) -> f32 {
     let lately = if ticks >= 4 * SLOTS_PER_HOUR { sum / ticks as f32 } else { 0.0 };
     (level_at(per, s, w.slot, fall).max(lately) / 40.0).clamp(0.0, 1.0)
 }
+/// Sustenance a person's body has drawn since they came into the town, as of now (`Mind::drew`, brought up to date).
+pub fn drawn(w: &World, p: PersonId) -> f32 { w.get_person(p).map_or(0.0, |per| drawn_at(per, w.slot, &w.codex.want_fall)) }
+fn drawn_at(per: &Person, slot: u32, fall: &[f32; N_WANT]) -> f32 {
+    let s = Want::Sustenance;
+    per.mind.drew + fall[s as usize] * per.want_rate(s, slot) * slot.saturating_sub(per.wants_at) as f32 / SLOTS_PER_DAY as f32
+}
 /// For `health`'s account of who goes unfed: the practices that fed them so far today, whether the larder holds a
 /// helping of any way of eating on their shortlist, and the slots of the day they have toiled.
 pub fn meals_today(w: &World, p: PersonId) -> (u32, bool, u16) {
@@ -420,6 +428,7 @@ pub fn catch_up(w: &mut World, p: PersonId) {
     if per.wants_at >= slot && per.doses.iter().all(|d| d.until > slot) { return; }
     // The day as lived: each want's mean over the interval (it falls in a straight line) goes into the day's sums.
     tally(per, slot, &fall);
+    per.mind.drew = drawn_at(per, slot, &fall);
     per.wants = levels_at(per, slot, &fall);
     per.wants_at = slot;
     per.doses.retain(|d| d.until > slot);

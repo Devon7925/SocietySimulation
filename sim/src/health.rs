@@ -110,36 +110,35 @@ pub const FED_SHARE: f32 = 0.9;
 /// start of a run or of their life in town). Read once a day, at the same slot (`read`).
 #[derive(Clone, Debug, Default)]
 pub struct FedBook {
-    /// By person: `Mind::ate` at the last read; the last days' (eaten, needed), by read modulo `FED_DAYS`.
-    last: Vec<f32>,
+    /// By person: what they had eaten and drawn (`Mind::ate`, `life::drawn`) at the last read; the last days'
+    /// (eaten, drawn), by read modulo `FED_DAYS`.
+    last: Vec<(f32, f32)>,
     days: Vec<[(f32, f32); FED_DAYS]>,
-    /// The slot of the last read, and the reads so far.
-    at: u32,
     reads: usize,
 }
 
 impl FedBook {
     pub fn new(w: &World) -> FedBook {
-        FedBook { last: w.persons.iter().map(|p| p.mind.ate).collect(), days: vec![[(0.0, 0.0); FED_DAYS]; w.persons.len()], at: w.slot, reads: 0 }
+        FedBook { last: w.persons.iter().map(|p| (p.mind.ate, life::drawn(w, p.id))).collect(), days: vec![[(0.0, 0.0); FED_DAYS]; w.persons.len()], reads: 0 }
     }
-    /// A day's read: what each person present ate since the last read, and what they needed - the sustenance a body
-    /// draws a day (`Codex::want_fall`, the same at every age) at the rate it falls for them now. Returns each
-    /// person's eaten over needed across the days kept (by id; 1 for those not present).
+    /// A day's read: what each person present ate since the last read, and what they needed - the sustenance their
+    /// body drew (`Codex::want_fall` a day, the same at every age, at the rate it falls for them: quickened by
+    /// sickness, slowed by what curbs hunger). Returns each person's eaten over needed across the days kept (by id; 1
+    /// for those not present).
     pub fn read(&mut self, w: &World) -> Vec<f32> {
         let n = w.persons.len();
-        self.last.resize(n, 0.0);
+        self.last.resize(n, (0.0, 0.0));
         self.days.resize(n, [(0.0, 0.0); FED_DAYS]);
-        let (k, span) = (self.reads % FED_DAYS, w.slot.saturating_sub(self.at) as f32 / SLOTS_PER_DAY as f32);
-        let fall = w.codex.want_fall[Want::Sustenance as usize];
+        let k = self.reads % FED_DAYS;
         let mut out = vec![1.0f32; n];
         for p in w.persons.iter().filter(|p| p.present) {
-            let i = p.id.ix();
-            self.days[i][k] = (p.mind.ate - self.last[i], fall * p.want_rate(Want::Sustenance, w.slot) * span);
-            self.last[i] = p.mind.ate;
+            let (i, now) = (p.id.ix(), (p.mind.ate, life::drawn(w, p.id)));
+            self.days[i][k] = (now.0 - self.last[i].0, now.1 - self.last[i].1);
+            self.last[i] = now;
             let (ate, need) = self.days[i].iter().fold((0.0, 0.0), |a, d| (a.0 + d.0, a.1 + d.1));
             out[i] = if need > 0.0 { ate / need } else { 1.0 };
         }
-        (self.at, self.reads) = (w.slot, self.reads + 1);
+        self.reads += 1;
         out
     }
 }
