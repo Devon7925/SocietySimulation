@@ -162,7 +162,8 @@ fn entry(w: &World, p: PersonId, pr: &Practice, home: Option<PlaceId>, from: Pla
     let ix = &w.life.index;
     let (mut place, mut firm, mut price) = (None, None, 0.0f32);
     match pr.venue {
-        Venue::Home => { home?; }
+        // (Without a roof, what the larder makes is made over a fire out of doors: `plan::hearth`.)
+        Venue::Home => { if home.is_none() && !super::errands::feeds_from_larder(w, pr) { return None; } }
         Venue::Visit => { if !per.friends.iter().any(|f| f.affinity > 0.1) { return None; } }
         Venue::Anywhere => {}
         Venue::Outdoors => {

@@ -69,11 +69,10 @@ pub fn weigh(w: &World, c: &Ctx) -> Option<Tend> {
     if c.age < 12.0 { return None; }
     let per = &w.persons[c.p.ix()];
     let hh = &w.households[c.hh.ix()];
-    let home = c.home.is_some();
     let n = hh.members.iter().filter(|m| w.persons[m.ix()].present).count().max(1) as f32;
     let per_day = w.codex.want_fall[Want::Sustenance as usize].max(1.0) * 0.85;
     // (Days of meals: a store that can only be eaten a raw handful at a time does not keep a house fed.)
-    let days = errands::larder_meals(w, c.hh, home, 0.5 * w.codex.culture.meal);
+    let days = errands::larder_meals(w, c.hh, 0.5 * w.codex.culture.meal);
     let wt = menu::weights(&per.prefs, false)[Want::Sustenance as usize];
     // Food laid by is for later: pressed on by hunger now only when there is nothing in the house to eat now, and
     // otherwise by how much of the days it means to hold it lacks (a store for a lean season nobody will sell into
@@ -83,7 +82,7 @@ pub fn weigh(w: &World, c: &Ctx) -> Option<Tend> {
     let mut best: Option<(f32, Tend)> = None;
     for &id in eats.iter().take(32) {
         let pr = w.codex.practice(id);
-        if !errands::feeds_from_larder(w, pr, home) { continue; }
+        if !errands::feeds_from_larder(w, pr) { continue; }
         let y: f32 = pr.yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum();
         if y < 0.5 * w.codex.culture.meal { continue; }
         let liking = menu::standing_mult(per, pr, menu::vice_of(w, pr));
@@ -129,12 +128,16 @@ fn hold_days(w: &World, r: &Recipe) -> f32 {
     d
 }
 
-/// A recipe yielding `good` (worth `worth` a unit, `want` units wanted) at each site the house may work it: kept in
-/// `best` if a slot of it lays by more than what is there; where the larder lacks its inputs, what makes the input
-/// most lacking is weighed instead, each unit of it worth what it would make.
+/// A recipe yielding `good` (worth `worth` a unit, `want` units wanted) at each site the house may work it, weighed
+/// against buying it (`decide::made_worth`, `decide::worth_making`): kept in `best` if a slot of it lays by more than
+/// what is there; where the larder lacks its inputs, what makes the input most lacking is weighed instead, each unit
+/// of it worth what it would make.
 fn consider(w: &World, c: &Ctx, r: &Recipe, good: GoodId, worth: f32, want: f32, depth: u32, best: &mut Option<(f32, Tend)>) {
     let Some(out) = r.outputs.iter().find(|(g, _)| *g == good).map(|(_, q)| *q) else { return };
     let hh = &w.households[c.hh.ix()];
+    // Weighed against buying it, where it is sold and the purse holds what is wanted of it.
+    let (price, reserve) = (bought_at(w, c, good, want), crate::economy::reservation_wage(w, c.p));
+    let worth = crate::decide::made_worth(worth, price, c.coin);
     let mut short_of: Option<(GoodId, f32, f32)> = None;
     sites(w, c, r, |parcel, place| {
         let (begun, made, most) = crate::economy::produce::home_rate(w, c.p, r, parcel, place);
@@ -149,6 +152,7 @@ fn consider(w: &World, c: &Ctx, r: &Recipe, good: GoodId, worth: f32, want: f32,
             return;
         }
         let u = begun * per_batch;
+        if !crate::decide::worth_making(u * SLOTS_PER_HOUR as f32, price, reserve) { return; }
         let slots = ((want / u).ceil() as u32).clamp(2, STINT).min((most / begun) as u32);
         let walk = c.walk(w, place) as f32;
         let rate = worth * u * slots as f32 / (slots as f32 + 1.5 * walk);
@@ -161,13 +165,18 @@ fn consider(w: &World, c: &Ctx, r: &Recipe, good: GoodId, worth: f32, want: f32,
     }
 }
 
+/// What a unit of a good costs to buy, where someone sells it and the purse holds `want` of it.
+fn bought_at(w: &World, c: &Ctx, good: GoodId, want: f32) -> Option<f32> {
+    errands::offer(w, c.p, good).map(|o| o.price).filter(|p| w.households[c.hh.ix()].money >= p * want)
+}
+
 /// Tending as this person would do it now, if the household has settled on something to make: its worth a slot,
 /// at their own pace, for as long as the house wants of it, the larder and the land allow and they have free (at
 /// most `STINT`), by day.
 pub fn option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
     if c.age < 12.0 || c.in_bed_hours || c.hour < w.rise_hour() || c.hour > 21.0 { return None; }
     // With a meal in the house, they work until it is time to eat, not past it: no longer than they would stay fed.
-    let meal = errands::larder_meals(w, c.hh, c.home.is_some(), 0.5 * w.codex.culture.meal) > 0.0;
+    let meal = errands::larder_meals(w, c.hh, 0.5 * w.codex.culture.meal) > 0.0;
     let fall = w.codex.want_fall[Want::Sustenance as usize] / SLOTS_PER_DAY as f32;
     let fed_for = if meal { ((c.levels[Want::Sustenance as usize] - EAT_FIRST) / fall.max(1e-3)).max(0.0) as u32 } else { u32::MAX };
     let t = w.life.hh.get(c.hh.ix())?.tend?;
@@ -175,7 +184,7 @@ pub fn option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
     let out = r.outputs.iter().find(|(g, _)| *g == t.good).map(|(_, q)| *q)?;
     let (begun, made, most) = crate::economy::produce::home_rate(w, c.p, r, t.parcel, t.place);
     let u = begun * made * out * kept_share(w, c.hh, t.parcel);
-    if u <= 1e-6 { return None; }
+    if u <= 1e-6 || !crate::decide::worth_making(u * SLOTS_PER_HOUR as f32, bought_at(w, c, t.good, t.want), crate::economy::reservation_wage(w, c.p)) { return None; }
     let walk = c.walk(w, t.place);
     let slots = ((t.want / u).ceil() as u32).clamp(2, STINT).min((most / begun.max(1e-6)) as u32).min(avail.saturating_sub(walk + 1)).min(fed_for.saturating_sub(2 * walk));
     if slots < 2 { return None; }

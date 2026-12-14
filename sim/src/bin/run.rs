@@ -553,7 +553,7 @@ fn fed_split(w: &World) {
         let i = kit * 2 + work;
         g[i].0 += 1.0;
         if life::want_now(w, p.id, Want::Sustenance) >= HUNGRY { g[i].1 += 1.0; }
-        g[i].2 += life::larder_days(w, h.id, true);
+        g[i].2 += life::larder_days(w, h.id);
     }
     // And by the household's coin, in days of its living: under one, one to four, four and more.
     let mut m = [(0.0f32, 0.0f32, 0.0f32); 3];
@@ -564,7 +564,7 @@ fn fed_split(w: &World) {
         let i = if d < 1.0 { 0 } else if d < 4.0 { 1 } else { 2 };
         m[i].0 += 1.0;
         if life::want_now(w, p.id, Want::Sustenance) >= HUNGRY { m[i].1 += 1.0; }
-        m[i].2 += life::larder_days(w, h.id, true);
+        m[i].2 += life::larder_days(w, h.id);
     }
     let f = |x: (f32, f32, f32)| format!("{:.2} of {:.0} (larder {:.1}d)", x.1 / x.0.max(1.0), x.0, x.2 / x.0.max(1.0));
     println!("  fed22 day {} {}: kit+work {} | kit idle {} | no kit+work {} | no kit idle {}", w.day(), if w.is_rest_day() { "REST" } else { "work" }, f(g[3]), f(g[2]), f(g[1]), f(g[0]));
@@ -861,7 +861,7 @@ fn calib(args: &[String]) {
         for h in w.households.iter().filter(|h| !h.members.is_empty()) {
             let home = w.home_place_of(h.id).is_some();
             if !home { continue; }
-            let d = life::larder_days(&w, h.id, true);
+            let d = life::larder_days(&w, h.id);
             ld += d.min(10.0);
             if d < 0.5 { bare += 1.0; }
             nh += 1.0;
@@ -1189,8 +1189,8 @@ fn diag(args: &[String]) {
         let e = hungry.entry(format!("{:?}", per.activity).chars().take(14).collect()).or_default();
         e.0 += 1;
         let bare = std::env::var("DIAG_BARE").is_ok();
-        if bare && who.len() < 4 && args.len() <= 4 && matches!(per.activity, Activity::Idle) && life::larder_days(&w, per.household, true) < 0.3 { who.push(p); }
-        if held > 2.0 { e.1 += 1; if !bare && who.len() < 4 && args.len() <= 4 && !matches!(per.activity, Activity::Work(_)) && life::larder_days(&w, per.household, true) > 1.5 { who.push(p); } }
+        if bare && who.len() < 4 && args.len() <= 4 && matches!(per.activity, Activity::Idle) && life::larder_days(&w, per.household) < 0.3 { who.push(p); }
+        if held > 2.0 { e.1 += 1; if !bare && who.len() < 4 && args.len() <= 4 && !matches!(per.activity, Activity::Work(_)) && life::larder_days(&w, per.household) > 1.5 { who.push(p); } }
     }
     println!("hungry by activity (all, with food at home): {:?}", hungry);
     // Sustenance by how well stocked the household's larder is, and by age.
@@ -1199,7 +1199,7 @@ fn diag(args: &[String]) {
     for per in w.persons.iter().filter(|p| p.present) {
         let s = life::want_now(&w, per.id, Want::Sustenance);
         let home = w.home_place_of(per.household).is_some();
-        let d = if home { life::larder_days(&w, per.household, true) } else { -1.0 };
+        let d = if home { life::larder_days(&w, per.household) } else { -1.0 };
         let k = if d < 0.0 { 0 } else if d < 0.5 { 1 } else if d < 1.5 { 2 } else { 3 };
         by_ld[k].0 += 1; by_ld[k].1 += s;
         let a = per.age_on(w.day());
