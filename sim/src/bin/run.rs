@@ -26,13 +26,14 @@
 //! unemployment, people holding two or more engagements, comfort and wellbeing, deaths; at the end, wages by how
 //! many firms employ the craft (monopsony) and mark-ups by how many sell the good (market structure). `--show`
 //! adds diagnostics: recipes, ways, ways-daily, fed, gigs, eat, mats, food, vacancy, good=<name> (with firms),
-//! sites, pbe, goods; on `health`, capacity.
+//! sites, pbe, goods; on `health`, capacity, money, roof, unfed, fed.
 //!
-//! `cargo run --release --bin run -- health [days] [population] [seed ...] [--show capacity]`
+//! `cargo run --release --bin run -- health [days] [population] [seed ...] [--lucks n] [--town reference] [--bare shut|broke] [--show capacity,roof,unfed,fed,...]`
 //!
 //! The economy's acceptance test (`society::health`): each seed (1, 4 and 7 by default; 280 days, 600 people)
-//! founded and lived on its own thread, a line a year - fed by evening, hunger deaths, population, the food
-//! basket's price against break-even - then the verdict.
+//! founded and lived on its own thread, a line a year - fed by what was eaten over the last week (and, beside it,
+//! by the level of sustenance), hunger deaths, population, the food basket's price against break-even - then the
+//! verdict.
 //!
 //! `cargo run --release --bin run -- soak [seed] [days] [population] [council]`
 //!
@@ -1679,14 +1680,19 @@ fn health(args: &[String]) {
     }
     let mut passed = 0;
     let mut tot = (0.0f32, 0.0f32, 0u32, 0u32, 0.0f32, 0.0f32);
+    let mut lv = (0.0f32, 0.0f32);
     for (i, (seed, years, _)) in results.iter().enumerate() {
         let (fe, fl, hu, pop, pe, pl, fall) = health::summary(years);
         let seed = match runs[i].1 { Some(l) if lucks.len() > 1 => format!("{seed} luck {l}"), _ => seed.to_string() };
-        println!("SUMMARY seed {seed}: fed y1 {fe:.3} y3+ {fl:.3} hunger {hu} pop {pop} p/be y1 {pe:.2} y3+ {pl:.2} fell {fall}");
-        tot.0 += fe; tot.1 += fl; tot.2 += hu; tot.3 += pop; tot.4 += pe; tot.5 += pl;
+        let (le, ll) = health::level_summary(years);
+        let ok = health::verdict(years, population).is_empty() as u8;
+        // (And the verdict were fed read by the level of sustenance.)
+        let lok = health::verdict(&years.iter().map(|y| health::Year { fed: y.level, ..y.clone() }).collect::<Vec<_>>(), population).is_empty() as u8;
+        println!("SUMMARY seed {seed}: fed y1 {fe:.3} y3+ {fl:.3} hunger {hu} pop {pop} p/be y1 {pe:.2} y3+ {pl:.2} fell {fall} level y1 {le:.3} y3+ {ll:.3} pass {ok} lpass {lok}");
+        tot.0 += fe; tot.1 += fl; tot.2 += hu; tot.3 += pop; tot.4 += pe; tot.5 += pl; lv.0 += le; lv.1 += ll;
     }
     let n = results.len().max(1) as f32;
-    println!("SUMMARY all: fed y1 {:.3} y3+ {:.3} hunger {} pop {} p/be y1 {:.2} y3+ {:.2}", tot.0 / n, tot.1 / n, tot.2, tot.3, tot.4 / n, tot.5 / n);
+    println!("SUMMARY all: fed y1 {:.3} y3+ {:.3} hunger {} pop {} p/be y1 {:.2} y3+ {:.2} level y1 {:.3} y3+ {:.3}", tot.0 / n, tot.1 / n, tot.2, tot.3, tot.4 / n, tot.5 / n, lv.0 / n, lv.1 / n);
     if std::env::var("HEALTH_QUIET").is_ok() { return; }
     for (i, (seed, years, secs)) in results.iter().enumerate() {
         let seed = match runs[i].1 { Some(l) if lucks.len() > 1 => format!("{seed} luck {l}"), _ => seed.to_string() };
@@ -1708,15 +1714,21 @@ fn health(args: &[String]) {
                 println!("  {:>4} {cells}", y.year);
             }
         }
-        // `--show unfed`: who went unfed, by band, in shares of the band's unfed person-days.
+        // `--show unfed`: who went unfed, by band, in shares of the band's unfed person-days; and (band "all") the
+        // same circumstances over everyone, in shares of all person-days, to set them against.
         if show("unfed") {
-            println!("unfed, seed {seed}: per band, people and unfed a day, then each cause as a share of the unfed (fed:ate as a share of the fed)\n  year band {}", health::UNFED_COLS.iter().map(|c| format!("{c:>9}")).collect::<String>());
+            println!("unfed, seed {seed}: per band, people and unfed a day, then each cause as a share of the unfed (fed:ate as a share of the fed; for all, of everyone)\n  year band {}", health::UNFED_COLS.iter().map(|c| format!("{c:>9}")).collect::<String>());
             for y in years { for (b, row) in y.unfed.iter().enumerate() {
-                let (n, u) = (row[0].max(1) as f32, row[1].max(1) as f32);
-                let fed = (row[0] - row[1]).max(1) as f32;
-                let cells: String = row.iter().enumerate().map(|(k, v)| match k { 0 | 1 => format!("{:>9.1}", *v as f32 / society::types::DAYS_PER_YEAR as f32), 13.. => format!("{:>9.2}", *v as f32 / fed), _ => format!("{:>9.2}", *v as f32 / u) }).collect();
-                println!("  {:>4} {:>4} {cells}   unfed share {:.3}", y.year, ["<4d", "4d+"][b], row[1] as f32 / n);
+                let (n, u) = (row[0].max(1) as f32, if b == 2 { row[0] } else { row[1] }.max(1) as f32);
+                let (fed, f0) = ((row[0] - row[1]).max(1) as f32, health::UNFED_COLS.len() - 4);
+                let cells: String = row.iter().enumerate().map(|(k, v)| match k { 0 | 1 => format!("{:>9.1}", *v as f32 / society::types::DAYS_PER_YEAR as f32), k if k >= f0 => format!("{:>9.2}", *v as f32 / fed), _ => format!("{:>9.2}", *v as f32 / u) }).collect();
+                println!("  {:>4} {:>4} {cells}   unfed share {:.3}", y.year, ["<4d", "4d+", "all"][b], row[1] as f32 / n);
             } }
+        }
+        // `--show fed`: fed by what was eaten against fed by the level of sustenance, in shares of person-days.
+        if show("fed") {
+            println!("fed by eating vs by level, seed {seed}: year, unfed by both, by level only, by eating only, fed by both");
+            for y in years { let t = y.cross.iter().sum::<u32>().max(1) as f32; println!("  {:>4} {}", y.year, y.cross.iter().map(|c| format!("{:>7.3}", *c as f32 / t)).collect::<String>()); }
         }
         let fails = health::verdict(years, population);
         if fails.is_empty() { passed += 1; println!("PASS"); } else { println!("FAIL\n  {}", fails.join("\n  ")); }

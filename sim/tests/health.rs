@@ -1,5 +1,5 @@
 //! The economy's acceptance test (`society::health`): towns of 600 on seeds 1, 4 and 7 live ten years, and every
-//! year after the first must keep nine in ten fed by evening, lose at most 1% to hunger, hold their population
+//! year after the first must keep nine in ten fed (by what they ate over the last week: `health::FedBook`), lose at most 1% to hunger, hold their population
 //! within a quarter of the founding, and keep the food basket's price against break-even at most twice year
 //! one's and not rising over the last three years. About ten seconds in release (the three towns on three
 //! threads): `cargo test --release --test health -- --ignored --exact seeds_1_4_7_stay_healthy_for_ten_years`.

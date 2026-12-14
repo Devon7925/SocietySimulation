@@ -261,6 +261,9 @@ pub struct Mind {
     /// How those they deal with fare and what trouble they tell of, as last heard (wellbeing's community and
     /// security parts read it).
     pub fellows: Fellows,
+    /// Points of sustenance the body has taken in (up to full) since they came into the town: what they ate, read by
+    /// `health::FedBook` a day at a time.
+    pub ate: f32,
 }
 
 /// What someone has gathered of how the people they deal with see one statute.
@@ -422,7 +425,12 @@ pub fn catch_up(w: &mut World, p: PersonId) {
 /// outside the planner that feeds or harms someone directly: a hand-out eaten, a hazard's hurt, a beating. REAL.
 pub fn add_want(w: &mut World, p: PersonId, want: Want, points: f32) {
     catch_up(w, p);
-    if let Some(per) = w.persons.get_mut(p.ix()) { let v = &mut per.wants[want as usize]; *v = (*v + points).clamp(0.0, 100.0); }
+    if let Some(per) = w.persons.get_mut(p.ix()) {
+        let v = &mut per.wants[want as usize];
+        let was = *v;
+        *v = (*v + points).clamp(0.0, 100.0);
+        if want == Want::Sustenance { per.mind.ate += (*v - was).max(0.0); }
+    }
 }
 
 /// Something begins to work on a person: a good's or a practice's effect, a sickness, a derangement. Effects that
