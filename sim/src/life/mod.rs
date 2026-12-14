@@ -327,6 +327,8 @@ pub enum Intent {
     Ask,
     /// Working a recipe for the household (`tend`): at home, or on a parcel.
     Tend { recipe: RecipeId, parcel: Option<ParcelId>, place: PlaceId },
+    /// Raising or mending the house's roof with their own hands (`tend::works_option`).
+    Raise { parcel: ParcelId },
 }
 
 /// Whom a theft is from.

@@ -4,7 +4,8 @@
 //! another's idle ground worked on shares (`decide::CROP_SHARE`), and the inputs are the larder's. It is weighed
 //! like any errand, by what it lays by - by the same measure as buying it (`decide::provision_worth`) - for a slot
 //! of their time, against wage work, leisure and idleness. The law has its say as the stint begins (`produce`, and
-//! `forage` on ground not their own).
+//! `forage` on ground not their own). So too the house's roof: raised or mended with their own hands
+//! (`housing::works_for`), its stuff gathered or made like anything else the house lacks.
 use super::errands::{self, Errand};
 use super::menu;
 use super::plan::Ctx;
@@ -115,6 +116,13 @@ pub fn weigh(w: &World, c: &Ctx) -> Option<Tend> {
             }
         }
     }
+    // The stuff the house's roof wants, worth what having it done is worth to them (`decide::roof_work`).
+    if let Some(wk) = crate::housing::works_for(w, c.hh) {
+        for (g, want) in wk.wants.iter().take(6) {
+            let worth = wk.stuff * crate::economy::market_price(w, *g).max(w.codex.good(*g).base_price) * c.coin;
+            for &r in w.life.index.makes.get(g.ix()).map(|v| v.as_slice()).unwrap_or(&[]) { consider(w, c, w.codex.recipe(r), *g, worth, *want, 0, &mut best); }
+        }
+    }
     best.map(|b| b.1)
 }
 
@@ -179,17 +187,42 @@ pub fn option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
     let meal = errands::larder_meals(w, c.hh, 0.5 * w.codex.culture.meal) > 0.0;
     let fall = w.codex.want_fall[Want::Sustenance as usize] / SLOTS_PER_DAY as f32;
     let fed_for = if meal { ((c.levels[Want::Sustenance as usize] - EAT_FIRST) / fall.max(1e-3)).max(0.0) as u32 } else { u32::MAX };
-    let t = w.life.hh.get(c.hh.ix())?.tend?;
+    let raise = works_option(w, c, avail, fed_for);
+    let Some(t) = w.life.hh.get(c.hh.ix())?.tend else { return raise };
     let r = w.codex.recipe(t.recipe);
-    let out = r.outputs.iter().find(|(g, _)| *g == t.good).map(|(_, q)| *q)?;
+    let Some(out) = r.outputs.iter().find(|(g, _)| *g == t.good).map(|(_, q)| *q) else { return raise };
     let (begun, made, most) = crate::economy::produce::home_rate(w, c.p, r, t.parcel, t.place);
     let u = begun * made * out * kept_share(w, c.hh, t.parcel);
-    if u <= 1e-6 || !crate::decide::worth_making(u * SLOTS_PER_HOUR as f32, bought_at(w, c, t.good, t.want), crate::economy::reservation_wage(w, c.p)) { return None; }
+    if u <= 1e-6 || !crate::decide::worth_making(u * SLOTS_PER_HOUR as f32, bought_at(w, c, t.good, t.want), crate::economy::reservation_wage(w, c.p)) { return raise; }
     let walk = c.walk(w, t.place);
     let slots = ((t.want / u).ceil() as u32).clamp(2, STINT).min((most / begun.max(1e-6)) as u32).min(avail.saturating_sub(walk + 1)).min(fed_for.saturating_sub(2 * walk));
-    if slots < 2 { return None; }
+    if slots < 2 { return raise; }
     let rate = t.worth * u * slots as f32 / (slots as f32 + 1.5 * walk as f32);
+    if raise.is_some_and(|x| x.1 > rate) { return raise; }
     Some((Errand::Tend { recipe: t.recipe, parcel: t.parcel, place: t.place, slots }, rate))
+}
+
+/// Builder-hours a slot of this person's own work puts into the house's roof: plain work (cutting, carrying,
+/// daubing, thatching), not the builder's craft, at their vigour and a household's pace (`economy::produce::HOME_PACE`).
+fn hands_per_slot(w: &World, p: PersonId) -> f32 { w.persons[p.ix()].vigour(w.slot) * crate::economy::produce::HOME_PACE / SLOTS_PER_HOUR as f32 }
+
+/// A stint on the house's roof (`housing::works_for`), worth what an hour of it is worth to the house, as much of it
+/// as this person does in a slot: no longer than the work wants, they have free, or (`fed_for`) they stay fed.
+fn works_option(w: &World, c: &Ctx, avail: u32, fed_for: u32) -> Option<(Errand, f32)> {
+    let wk = crate::housing::works_for(w, c.hh)?;
+    let e = hands_per_slot(w, c.p);
+    if e <= 1e-6 || wk.hours <= 0.05 { return None; }
+    let walk = c.walk(w, wk.place);
+    let slots = ((wk.hours / e).ceil() as u32).clamp(2, STINT).min(avail.saturating_sub(walk + 1)).min(fed_for.saturating_sub(2 * walk));
+    if slots < 2 { return None; }
+    let rate = wk.hour * e * c.coin * slots as f32 / (slots as f32 + 1.5 * walk as f32);
+    Some((Errand::Raise { parcel: wk.parcel, place: wk.place, slots }, rate))
+}
+
+/// A stint on the house's roof is over: its hours go in (`housing::hands`).
+pub fn raised(w: &mut World, p: PersonId, parcel: ParcelId, slots: u32) {
+    let hours = hands_per_slot(w, p) * slots as f32;
+    crate::housing::hands(w, w.persons[p.ix()].household, parcel, hours);
 }
 
 /// The stint is over: what it made goes to the larder (`economy::produce::home`), and the house wants that much

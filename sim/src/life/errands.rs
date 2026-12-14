@@ -53,6 +53,8 @@ pub enum Errand {
     Ask { place: PlaceId },
     Steal { from: Mark, place: PlaceId, good: Option<GoodId>, value: f32 },
     Tend { recipe: RecipeId, parcel: Option<ParcelId>, place: PlaceId, slots: u32 },
+    /// Work with their own hands on the house's roof: raising it, or mending it (`housing::works_for`).
+    Raise { parcel: ParcelId, place: PlaceId, slots: u32 },
 }
 
 /// The errands open to them now, each with its worth per slot. A fixed handful, never a search.
@@ -511,6 +513,11 @@ pub fn carry_out(w: &mut World, c: &Ctx, e: Errand) {
         Errand::Tend { recipe, parcel, place, slots } => {
             w.persons[p.ix()].mind.intent = Intent::Tend { recipe, parcel, place };
             let doing = if fork { String::new() } else { match w.codex.recipe(recipe).site { Some((res, _)) => format!("Working the {} ground", w.codex.resources[res.ix()].name), None => format!("Making {} at home", w.codex.good(w.codex.recipe(recipe).outputs[0].0).name) } };
+            set_out(w, p, place, Plan { activity: Activity::Tend, slots, doing, arg: 0 });
+        }
+        Errand::Raise { parcel, place, slots } => {
+            w.persons[p.ix()].mind.intent = Intent::Raise { parcel };
+            let doing = if fork { String::new() } else if w.parcels[parcel.ix()].building.is_some() { "Mending the house".to_string() } else { "Raising a roof of their own".to_string() };
             set_out(w, p, place, Plan { activity: Activity::Tend, slots, doing, arg: 0 });
         }
         Errand::Steal { from, place, good, value } => {

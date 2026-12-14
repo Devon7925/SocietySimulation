@@ -538,6 +538,17 @@ pub fn worth_making(an_hour: f32, price: Option<f32>, reserve: f32) -> bool { pr
 /// nothing idle ground brings in. (Ground a firm's line works is not idle.)
 pub const CROP_SHARE: f32 = 0.5;
 
+// shelter: a roof raised and kept with one's own hands.
+/// What a household's own work on its roof is worth to it, as a multiple of what it would cost to have it done (a
+/// builder's hour, the stuff at its price): at least that, and for a roof they lack, as much more as the roof is
+/// worth to them (`gain`: over the days they look ahead to) over what raising it costs (`cost`).
+pub fn roof_work(gain: f32, cost: f32) -> f32 { (gain / cost.max(1e-3)).max(1.0) }
+
+/// Would the holder of an idle plot (`holder`: who answers for it) let a household without a roof raise one on it?
+/// As they care for the one asking (`regard`): kin, friends, the kindly; a stranger seldom.
+pub fn grants_leave(w: &World, holder: Option<PersonId>, asker: PersonId) -> bool { holder.is_some_and(|o| regard(w, o, asker) >= LEAVE_REGARD) }
+const LEAVE_REGARD: f32 = 0.3;
+
 // property: what an owner asks to part with what they hold.
 /// The least an owner would take for a holding someone asks to buy (`pid` the one who decides: a household's
 /// head, a firm's manager; none for the town): its price on the market, or what it brings them (`a_day`: rent, or

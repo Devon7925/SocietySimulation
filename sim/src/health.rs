@@ -39,6 +39,9 @@ pub struct Year {
     /// Who went unfed and how (`show unfed`), in person-days, for households under four days of living [0] and
     /// with four or more [1]: see `UNFED_COLS`.
     pub unfed: [[u32; UNFED_COLS.len()]; 2],
+    /// Who was without a lasting roof (sleeping rough or by the night) and how they came to be (`show roof`), in
+    /// person-days, and the housing stock a day: see `ROOF_COLS`.
+    pub roof: [f32; ROOF_COLS.len()],
     pub year: u32,
     pub fed: f32,
     pub hunger: u32,
@@ -154,6 +157,58 @@ fn unfed_day(w: &World, t: &mut [[u32; UNFED_COLS.len()]; 2]) {
     }
 }
 
+/// The columns of `Year::roof`: people; without a lasting roof; of those, by how their spell began - at the
+/// founding, a new household (formed or come), evicted (a lease in arrears), a lease left, the building fell, their
+/// own home sold (or otherwise passed to others), put out by hosts, hosts lost their roof, their own home left; then holding bare land of their own, able to rent
+/// (by a landlord's test) the cheapest dwelling on offer, unfed, small children (under 4), in a hut-less codex; then
+/// a day: dwellings standing empty, dwellings standing, households, households without a lasting roof; buildings
+/// finished so far; dwellings going up by their households' own hands, a day.
+pub const ROOF_COLS: [&str; 22] = ["people", "rough", "found", "new", "evict", "left", "fell", "sold", "putout", "hostgone", "leftown", "land", "canrent", "unfed", "kids", "nohut", "vacant", "dwell", "hh", "roughhh", "built", "hsites"];
+
+/// One day's reading into `Year::roof`; `memo` holds each household's housing as last seen (kind, cause, in arrears).
+fn roof_day(w: &World, memo: &mut Vec<(u8, u8, bool, u32)>, t: &mut [f32; ROOF_COLS.len()], first: bool) {
+    memo.resize(w.households.len(), (0, 0, false, 0));
+    let day = w.day();
+    let dwelling = |u: &Unit| u.kind == UnitKind::Dwelling && w.buildings[u.building.ix()].standing;
+    let vacant: Vec<f32> = w.units.iter().filter(|u| dwelling(u) && u.tenure == Tenure::Vacant).map(|u| u.ask).collect();
+    let cheapest = vacant.iter().copied().filter(|a| *a > 0.0).fold(f32::MAX, f32::min);
+    t[16] += vacant.len() as f32;
+    t[17] += w.units.iter().filter(|u| dwelling(u)).count() as f32;
+    let hut = w.codex.buildings.iter().any(|b| b.class == crate::codex::BuildingClass::Dwelling && b.quality < 0.4 && b.units_per_10 <= 1.0);
+    for (i, hh) in w.households.iter().enumerate() {
+        let here: Vec<&Person> = hh.members.iter().map(|m| &w.persons[m.ix()]).filter(|p| p.present).collect();
+        if here.is_empty() { continue; }
+        t[18] += 1.0;
+        let (kind, arrears, b) = match hh.housing {
+            Housing::Unit { unit } => { let b = w.units[unit.ix()].building.0; match w.units[unit.ix()].tenure { Tenure::Lease { arrears, .. } => (1, arrears > 0.0, b), _ => (2, false, b) } }
+            Housing::Guest { .. } => (3, false, 0),
+            Housing::Nightly { .. } | Housing::Rough => (4, false, 0),
+        };
+        let (pk, pc, parr, pb) = memo[i];
+        let cause = if kind != 4 { 0 } else if pk == 4 { pc } else { match pk {
+            0 => if first { 2 } else { 3 },
+            1 | 2 => if !w.buildings[pb as usize].standing { 6 } else if parr { 4 } else if pk == 1 { 5 } else if w.buildings[pb as usize].owner == Owner::Household(HouseholdId(i as u32)) { 10 } else { 7 },
+            3 => 8,
+            _ => 10,
+        } };
+        memo[i] = (kind, cause, arrears, b);
+        t[0] += here.len() as f32;
+        if kind != 4 { continue; }
+        let n = here.len() as f32;
+        t[19] += 1.0;
+        t[1] += n;
+        t[cause as usize] += n;
+        if hh.holdings.parcels.iter().any(|p| w.parcels[p.ix()].building.is_none()) { t[11] += n; }
+        let income: f32 = here.iter().filter(|p| p.age_on(day) >= ADULT_AGE).map(|p| p.income.avg).sum();
+        if cheapest < f32::MAX && (income * 0.6 >= cheapest || hh.money >= cheapest * 21.0) { t[12] += n; }
+        t[13] += here.iter().filter(|p| life::fed(w, p.id) < 1.0).count() as f32;
+        t[14] += here.iter().filter(|p| p.age_on(day) < 4.0).count() as f32;
+        if !hut { t[15] += n; }
+    }
+    t[20] = w.housing.tally.built as f32;
+    t[21] += w.housing.sites.iter().filter(|s| s.hands).count() as f32;
+}
+
 /// Share of people present fed by the body's rule (`life::fed` at 1) so far today.
 pub fn fed_now(w: &World) -> f32 {
     let (mut n, mut fed) = (0u32, 0u32);
@@ -226,6 +281,8 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
     let pts = food_points(&w);
     let mut prev: Vec<f32> = Vec::new();
     capacity_day(&w, &food, w.day(), &mut prev, &mut [0.0; 16]);
+    let mut memo: Vec<(u8, u8, bool, u32)> = Vec::new();
+    roof_day(&w, &mut memo, &mut [0.0; ROOF_COLS.len()], true);
     for day in 0..days {
         if day % DAYS_PER_YEAR as u32 == 0 {
             let pop = w.present().len() as u32;
@@ -240,7 +297,7 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
         if day % DAYS_PER_YEAR as u32 == 0 { y.cap[0] = prev.iter().sum(); }
         let mut fed = None;
         for _ in 0..SLOTS_PER_DAY {
-            if w.slot % SLOTS_PER_DAY == READ_SLOT { fed = Some(fed_now(&w)); unfed_day(&w, &mut y.unfed); }
+            if w.slot % SLOTS_PER_DAY == READ_SLOT { fed = Some(fed_now(&w)); unfed_day(&w, &mut y.unfed); roof_day(&w, &mut memo, &mut y.roof, false); }
             engine::step(&mut w);
         }
         fed_sum += fed.unwrap_or_else(|| fed_now(&w));
