@@ -69,11 +69,10 @@ pub fn weigh(w: &World, c: &Ctx) -> Option<Tend> {
     if c.age < 12.0 { return None; }
     let per = &w.persons[c.p.ix()];
     let hh = &w.households[c.hh.ix()];
-    let home = c.home.is_some();
     let n = hh.members.iter().filter(|m| w.persons[m.ix()].present).count().max(1) as f32;
     let per_day = w.codex.want_fall[Want::Sustenance as usize].max(1.0) * 0.85;
     // (Days of meals: a store that can only be eaten a raw handful at a time does not keep a house fed.)
-    let days = errands::larder_meals(w, c.hh, home, 0.5 * w.codex.culture.meal);
+    let days = errands::larder_meals(w, c.hh, 0.5 * w.codex.culture.meal);
     let wt = menu::weights(&per.prefs, false)[Want::Sustenance as usize];
     // Food laid by is for later: pressed on by hunger now only when there is nothing in the house to eat now, and
     // otherwise by how much of the days it means to hold it lacks (a store for a lean season nobody will sell into
@@ -83,7 +82,7 @@ pub fn weigh(w: &World, c: &Ctx) -> Option<Tend> {
     let mut best: Option<(f32, Tend)> = None;
     for &id in eats.iter().take(32) {
         let pr = w.codex.practice(id);
-        if !errands::feeds_from_larder(w, pr, home) { continue; }
+        if !errands::feeds_from_larder(w, pr) { continue; }
         let y: f32 = pr.yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum();
         if y < 0.5 * w.codex.culture.meal { continue; }
         let liking = menu::standing_mult(per, pr, menu::vice_of(w, pr));
@@ -177,7 +176,7 @@ fn bought_at(w: &World, c: &Ctx, good: GoodId, want: f32) -> Option<f32> {
 pub fn option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
     if c.age < 12.0 || c.in_bed_hours || c.hour < w.rise_hour() || c.hour > 21.0 { return None; }
     // With a meal in the house, they work until it is time to eat, not past it: no longer than they would stay fed.
-    let meal = errands::larder_meals(w, c.hh, c.home.is_some(), 0.5 * w.codex.culture.meal) > 0.0;
+    let meal = errands::larder_meals(w, c.hh, 0.5 * w.codex.culture.meal) > 0.0;
     let fall = w.codex.want_fall[Want::Sustenance as usize] / SLOTS_PER_DAY as f32;
     let fed_for = if meal { ((c.levels[Want::Sustenance as usize] - EAT_FIRST) / fall.max(1e-3)).max(0.0) as u32 } else { u32::MAX };
     let t = w.life.hh.get(c.hh.ix())?.tend?;

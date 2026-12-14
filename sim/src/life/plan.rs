@@ -519,12 +519,15 @@ fn plain_sleep(w: &World, c: &Ctx, avail: u32) -> Option<(Opt, f32)> {
     let per_slot = rest_rate(w) * if rough { 0.6 } else { 0.85 };
     let slots = sleep_slots(c, per_slot, 40, avail);
     if slots < 2 { return None; }
-    let place = match c.home { Some(h) => h, None => if w.places.get(c.loc.ix()).is_some_and(|p| p.outdoor) { c.loc } else { *w.life.index.outdoor.first().unwrap_or(&w.map.heart) } };
+    let place = c.home.unwrap_or_else(|| hearth(w, c));
     let walk = c.walk(w, place);
     let gain = (per_slot * slots as f32).min(100.0 - c.levels[Want::Rest as usize]);
     let rate = gain * c.urgency[Want::Rest as usize] / (slots + walk) as f32;
     Some((Opt::Sleep { place, slots }, rate))
 }
+
+/// Where someone without a roof lies and keeps their fire: where they are, if it is out of doors, or open ground.
+fn hearth(w: &World, c: &Ctx) -> PlaceId { if w.places.get(c.loc.ix()).is_some_and(|p| p.outdoor) { c.loc } else { *w.life.index.outdoor.first().unwrap_or(&w.map.heart) } }
 
 /// Score one shortlisted practice for now, or None if it cannot be begun. Reads the practice's facts as laid out
 /// in the index (see `index::Facts`), not the codex's entry.
@@ -552,7 +555,7 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
     // Where.
     let mut host = None;
     let place = match f.venue {
-        Venue::Home => c.home?,
+        Venue::Home => match c.home { Some(h) => h, None if f.n_goods > 0 && !f.service => hearth(w, c), None => return None },
         Venue::Anywhere => c.loc,
         Venue::Outdoors => { if small { return None; } e.place? }
         Venue::At(_) => {
