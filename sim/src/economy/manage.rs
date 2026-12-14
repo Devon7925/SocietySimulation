@@ -635,7 +635,7 @@ fn season_end_on(w: &World, day_of_year: u32) -> i32 {
 pub fn buy_inputs(w: &mut World, firm: FirmId) {
     let f = &w.firms[firm.ix()];
     if f.ext.suspended || f.lines.is_empty() { return; }
-    let mut want: Vec<(GoodId, f32, f32)> = Vec::new(); // (good, units, most worth paying)
+    let mut want: Vec<(GoodId, f32, f32, f32)> = Vec::new(); // (good, units, most worth paying, units used a day)
     for l in f.lines.clone() {
         if f.ext.stopped.contains(&l.recipe) { continue; }
         let r = w.codex.recipe(l.recipe);
@@ -655,15 +655,20 @@ pub fn buy_inputs(w: &mut World, firm: FirmId) {
             let have = f.has(*g);
             if have < need * 0.6 {
                 let cap = (per_batch_v / n_in / (q * w.codex.thrift(r.id, *g)).max(1e-6)).max(super::market_price(w, *g) * 1.1);
-                want.push((*g, need - have, cap));
+                want.push((*g, need - have, cap, need / 2.5));
             }
         }
         for (g, q) in &r.tools {
             let need = q * l.stations.max(1) as f32 * 1.2;
-            if f.has(*g) < need * 0.8 { want.push((*g, need - f.has(*g), super::market_price(w, *g) * 2.5)); }
+            let wear = q * l.stations.max(1) as f32 * hours_a_day(&t) / 8.0 / w.codex.good(*g).life_days.max(1.0);
+            if f.has(*g) < need * 0.8 { want.push((*g, need - f.has(*g), super::market_price(w, *g) * 2.5, wear)); }
         }
     }
-    for (g, q, cap) in want { super::procure(w, Owner::Firm(firm), g, q, cap, Some(firm)); }
+    for (g, q, cap, per_day) in want {
+        let (got, _) = super::procure(w, Owner::Firm(firm), g, q, cap, Some(firm));
+        // The day's use of it that went unmet (once a day): custom for whoever would make it.
+        if got < q - 1e-4 && w.econ.turned.insert((firm.0 | 3 << 29, g.0)) { super::note_unmet(w, g, per_day * (1.0 - got / q), 0.0, cap); }
+    }
 }
 
 /// When the traders are in, a firm sends out what it holds beyond what its own custom wants, if they give at
