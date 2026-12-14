@@ -129,12 +129,16 @@ fn hold_days(w: &World, r: &Recipe) -> f32 {
     d
 }
 
-/// A recipe yielding `good` (worth `worth` a unit, `want` units wanted) at each site the house may work it: kept in
-/// `best` if a slot of it lays by more than what is there; where the larder lacks its inputs, what makes the input
-/// most lacking is weighed instead, each unit of it worth what it would make.
+/// A recipe yielding `good` (worth `worth` a unit, `want` units wanted) at each site the house may work it, weighed
+/// against buying it (`decide::made_worth`, `decide::worth_making`): kept in `best` if a slot of it lays by more than
+/// what is there; where the larder lacks its inputs, what makes the input most lacking is weighed instead, each unit
+/// of it worth what it would make.
 fn consider(w: &World, c: &Ctx, r: &Recipe, good: GoodId, worth: f32, want: f32, depth: u32, best: &mut Option<(f32, Tend)>) {
     let Some(out) = r.outputs.iter().find(|(g, _)| *g == good).map(|(_, q)| *q) else { return };
     let hh = &w.households[c.hh.ix()];
+    // Weighed against buying it, where it is sold and the purse holds what is wanted of it.
+    let (price, reserve) = (bought_at(w, c, good, want), crate::economy::reservation_wage(w, c.p));
+    let worth = crate::decide::made_worth(worth, price, c.coin);
     let mut short_of: Option<(GoodId, f32, f32)> = None;
     sites(w, c, r, |parcel, place| {
         let (begun, made, most) = crate::economy::produce::home_rate(w, c.p, r, parcel, place);
@@ -149,6 +153,7 @@ fn consider(w: &World, c: &Ctx, r: &Recipe, good: GoodId, worth: f32, want: f32,
             return;
         }
         let u = begun * per_batch;
+        if !crate::decide::worth_making(u * SLOTS_PER_HOUR as f32, price, reserve) { return; }
         let slots = ((want / u).ceil() as u32).clamp(2, STINT).min((most / begun) as u32);
         let walk = c.walk(w, place) as f32;
         let rate = worth * u * slots as f32 / (slots as f32 + 1.5 * walk);
@@ -159,6 +164,11 @@ fn consider(w: &World, c: &Ctx, r: &Recipe, good: GoodId, worth: f32, want: f32,
             if r2 != r.id { consider(w, c, w.codex.recipe(r2), g, unit, need, depth + 1, best); }
         }
     }
+}
+
+/// What a unit of a good costs to buy, where someone sells it and the purse holds `want` of it.
+fn bought_at(w: &World, c: &Ctx, good: GoodId, want: f32) -> Option<f32> {
+    errands::offer(w, c.p, good).map(|o| o.price).filter(|p| w.households[c.hh.ix()].money >= p * want)
 }
 
 /// Tending as this person would do it now, if the household has settled on something to make: its worth a slot,
@@ -175,7 +185,7 @@ pub fn option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
     let out = r.outputs.iter().find(|(g, _)| *g == t.good).map(|(_, q)| *q)?;
     let (begun, made, most) = crate::economy::produce::home_rate(w, c.p, r, t.parcel, t.place);
     let u = begun * made * out * kept_share(w, c.hh, t.parcel);
-    if u <= 1e-6 { return None; }
+    if u <= 1e-6 || !crate::decide::worth_making(u * SLOTS_PER_HOUR as f32, bought_at(w, c, t.good, t.want), crate::economy::reservation_wage(w, c.p)) { return None; }
     let walk = c.walk(w, t.place);
     let slots = ((t.want / u).ceil() as u32).clamp(2, STINT).min((most / begun.max(1e-6)) as u32).min(avail.saturating_sub(walk + 1)).min(fed_for.saturating_sub(2 * walk));
     if slots < 2 { return None; }

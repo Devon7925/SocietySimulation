@@ -822,9 +822,11 @@ const POCKET_STARVING: f32 = 20.0;
 /// way with them is left for that way.
 const POCKET_WASTE: f32 = 0.5;
 
-/// At work (or a small child along with a grown-up at theirs) and hungry: a bite now from the pocket (a practice that can be done anywhere, from the larder: one on
-/// their shortlist, or failing that any the custom knows), or a meal at a board a step or two away if one is
-/// serving. Not if they have eaten in the last couple of hours. True if they have stopped to eat.
+/// At work, off a stint in the field (or a small child along with a grown-up at theirs) and hungry: a meal now from
+/// what they carried (a practice that can be done anywhere, from the larder, or a meal cooked at home and brought
+/// out in a pot or a basket, as field hands and their children ate: one on their shortlist, or failing that any the
+/// custom knows), or a meal at a board a step or two away if one is serving. Not if they have eaten in the last
+/// couple of hours. True if they have stopped to eat.
 pub fn snack(w: &mut World, p: PersonId) -> bool {
     let per = &w.persons[p.ix()];
     if per.wants[Want::Sustenance as usize] > 45.0 { return false; }
@@ -844,7 +846,10 @@ pub fn snack(w: &mut World, p: PersonId) -> bool {
         let here = sus(pr) / q.max(1e-3);
         per.mind.menu.iter().filter(|e| !e.kit_missing && e.practice != pr.id).filter_map(|e| { let x = w.codex.practice(e.practice); x.inputs.iter().find(|(h, _)| h == g).map(|(_, qq)| sus(x) / qq.max(1e-3)) }).any(|best| here < POCKET_WASTE * best)
     });
-    let pocket = |pr: &Practice| matches!(pr.venue, Venue::Anywhere | Venue::Home) && pr.kit.is_empty() && !pr.inputs.is_empty() && pr.slots <= 4
+    // (What is cooked must have been cooked at home, in the house's own pot.)
+    let cooked = w.home_of(p).is_some();
+    let carried = |pr: &Practice| pr.kit.is_empty() || (cooked && pr.venue == Venue::Home && pr.kit.iter().all(|k| w.households[hh.ix()].has(*k) >= 0.5));
+    let pocket = |pr: &Practice| matches!(pr.venue, Venue::Anywhere | Venue::Home) && carried(pr) && !pr.inputs.is_empty() && pr.slots <= 4
         && pr.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 3.0)
         && pr.inputs.iter().all(|(g, q)| w.codex.good(*g).class != GoodClass::Service && w.households[hh.ix()].has(*g) >= *q)
         && !wasted(pr);
@@ -872,7 +877,7 @@ pub fn snack(w: &mut World, p: PersonId) -> bool {
         let age = per.age_on(w.day());
         for id in w.life.index.by_want.get(Want::Sustenance as usize).map(|v| v.as_slice()).unwrap_or(&[]).iter().copied().take(24) {
             let pr = w.codex.practice(id);
-            if !super::menu::of_age(pr, age) || !pr.kit.is_empty() || pr.slots > 4 { continue; }
+            if !super::menu::of_age(pr, age) || !carried(pr) || pr.slots > 4 { continue; }
             if pocket(pr) { pick = Some((id, loc, None)); break; }
             let Venue::At(bt) = pr.venue else { continue };
             if small { continue; }

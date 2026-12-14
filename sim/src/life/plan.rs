@@ -460,6 +460,8 @@ fn bound(w: &mut World, p: PersonId) -> bool {
             }
         }
     }
+    // Off a stint in the field and hungry: a meal there from what they brought, as at the bench.
+    if w.persons[p.ix()].activity == Activity::Tend && errands::snack(w, p) { return true; }
     // A small child with no grown-up of the house at home goes where one of them is; away from home and hungry, they
     // have a bite from the pocket first, as the grown-up has at work (`errands::snack`).
     if age < 6.0 {

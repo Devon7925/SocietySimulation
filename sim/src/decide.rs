@@ -521,6 +521,18 @@ pub fn venture_surplus(w: &World, pid: PersonId, gain: f32, spread: f32, cost: f
 /// own hands (`life::tend`): set beside wage work, a stint of making is worth this times what it yields a slot.
 pub fn provision_worth(urgency: f32, weight: f32, liking: f32, short: f32) -> f32 { urgency.max(0.25 * weight) * liking * (0.3 + 2.0 * short.clamp(0.0, 1.0)) }
 
+/// Making a thing oneself is worth no more than buying it: a unit made with one's own hands is worth what having it
+/// is worth (`worth`, planner units), or, where someone sells it (`price`) and the purse bears it, what buying it
+/// would cost them, as dear as coin is to them (`coin`, planner units a coin) - whichever is less.
+pub fn made_worth(worth: f32, price: Option<f32>, coin: f32) -> f32 { price.map_or(worth, |p| worth.min(p * coin)) }
+
+/// Where it could be bought instead, making a thing oneself is weighed as work for a wage: an hour of it earns what
+/// it makes (`an_hour` units) at what buying that would cost (`price`), and is worth their while only if that comes
+/// to the least they would work an hour for (`reserve`: `economy::reservation_wage`). A house that can buy its bread
+/// for less than its hours are worth to it buys it, and spends the hours as it likes. What cannot be had for coin
+/// (`price` None) is made whatever the hour earns.
+pub fn worth_making(an_hour: f32, price: Option<f32>, reserve: f32) -> bool { price.is_none_or(|p| p * an_hour >= reserve) }
+
 /// The share of the crop the holder of idle ground takes from whoever works it with no coin passing (on shares):
 /// half, the custom of the country. A holder lets idle ground on these terms to anyone who asks: any share beats the
 /// nothing idle ground brings in. (Ground a firm's line works is not idle.)
