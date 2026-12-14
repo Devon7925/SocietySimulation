@@ -219,16 +219,18 @@ pub enum Activity {
     /// Taking what is not theirs, or some other act the law will want a word about.
     Crime,
     Leaving,
+    /// Working a recipe for their own household, at home or on the land (`life::tend`).
+    Tend,
 }
 /// Names of the activity codes, in code order (the client's legend; see [`Activity::code`]).
-pub const ACTIVITY_NAMES: [&str; 18] = ["idle", "travel", "sleep", "practice", "work", "gig", "shop", "seek", "patrol", "attend", "vote", "protest", "rebel", "campaign", "corvee", "jailed", "crime", "leaving"];
+pub const ACTIVITY_NAMES: [&str; 19] = ["idle", "travel", "sleep", "practice", "work", "gig", "shop", "seek", "patrol", "attend", "vote", "protest", "rebel", "campaign", "corvee", "jailed", "crime", "leaving", "tend"];
 impl Activity {
     /// A small number for the kind of activity (index into [`ACTIVITY_NAMES`]), for flat arrays sent to the client.
     pub fn code(self) -> u8 {
         match self {
             Activity::Idle => 0, Activity::Travel => 1, Activity::Sleep => 2, Activity::Practice(_) => 3, Activity::Work(_) => 4, Activity::Gig(_) => 5, Activity::Shop => 6, Activity::Seek => 7,
             Activity::Patrol => 8, Activity::Attend => 9, Activity::Vote => 10, Activity::Protest => 11, Activity::Rebel => 12, Activity::Campaign => 13, Activity::Corvee => 14, Activity::Jailed => 15,
-            Activity::Crime => 16, Activity::Leaving => 17,
+            Activity::Crime => 16, Activity::Leaving => 17, Activity::Tend => 18,
         }
     }
     pub fn name(self) -> &'static str { ACTIVITY_NAMES[self.code() as usize] }

@@ -76,12 +76,8 @@ fn make(w: &mut World, firm: FirmId, ix: usize) -> f32 {
         let need = q * line.stations.max(1) as f32;
         if need > 0.0 { cover = cover.min(f.has(*g) / need); }
     }
-    let pace = 0.3 + 0.7 * cover.clamp(0.0, 1.0);
-    let place = w.buildings[line.site.ix()].place;
-    let mut out_mult = season_now(w, &r) * w.codex.yield_now(r.id);
-    if r.site.is_some() {
-        out_mult *= crate::public::effect_at(w, place, PlaceEffect::Bounty) * r.site.map(|(res, _)| crate::public::blight_at(w, parcel, res)).unwrap_or(1.0);
-    }
+    let pace = tool_pace(cover);
+    let out_mult = out_mult(w, &r, parcel, w.buildings[line.site.ix()].place);
     // Draw down.
     for (g, q) in &r.inputs { super::take_firm_stock(w, firm, *g, batches * q * w.codex.thrift(r.id, *g)); }
     for (g, q) in &r.tools { super::take_firm_stock(w, firm, *g, batches * q * (all / 8.0) / w.codex.good(*g).life_days.max(1.0)); }
@@ -117,6 +113,67 @@ fn make(w: &mut World, firm: FirmId, ix: usize) -> f32 {
         if b.base <= 0.0 { b.base = posted; }
     }
     principal
+}
+
+/// A station without its set of tools works at a third of the pace; with part of a set, between.
+fn tool_pace(cover: f32) -> f32 { 0.3 + 0.7 * cover.clamp(0.0, 1.0) }
+
+/// What a batch yields as a multiple, today, worked at a place on a parcel: the season, what the town knows, and
+/// for land-work what is done for the place and any blight on the ground.
+fn out_mult(w: &World, r: &crate::codex::Recipe, parcel: ParcelId, place: PlaceId) -> f32 {
+    let m = season_now(w, r) * w.codex.yield_now(r.id);
+    match r.site { Some((res, _)) => m * crate::public::effect_at(w, place, PlaceEffect::Bounty) * crate::public::blight_at(w, parcel, res), None => m }
+}
+
+/// How much of a station's pace a person makes working a recipe for their own household with their own hands,
+/// lacking the station and the premises a firm works it in; and the part of that they keep without the recipe's
+/// tools (one pair of hands without them is slowed, not stopped, and spoils nothing).
+pub const HOME_PACE: f32 = 0.7;
+pub const HOME_BARE: f32 = 0.5;
+
+/// A person working a recipe for their household, at home or on a parcel: batches a slot (each craft's hours at
+/// their mastery and vigour, at `HOME_PACE`, slowed toward `HOME_BARE` for want of the household's own tools), what
+/// a batch yields as a multiple (the season and the land, as for a line in `make`), and the most batches the
+/// larder's inputs and the land allow.
+pub fn home_rate(w: &World, p: PersonId, r: &crate::codex::Recipe, parcel: Option<ParcelId>, place: PlaceId) -> (f32, f32, f32) {
+    let h = &w.households[w.persons[p.ix()].household.ix()];
+    let hours: f32 = r.labour.iter().map(|(s, q)| q / super::book::efficiency(w, *s, w.skill_of(p, *s))).sum();
+    let cover = r.tools.iter().map(|(g, q)| h.has(*g) / q.max(1e-3)).fold(1.0f32, f32::min);
+    let mult = parcel.map(|pc| out_mult(w, r, pc, place)).unwrap_or_else(|| season_now(w, r) * w.codex.yield_now(r.id));
+    let mut most = r.inputs.iter().map(|(g, q)| h.has(*g) / (q * w.codex.thrift(r.id, *g)).max(1e-6)).fold(f32::MAX, f32::min);
+    if let (Some((res, per)), Some(pc)) = (r.site, parcel) { if per > 0.0 { most = most.min(w.parcels[pc.ix()].deposit(res) / per); } }
+    (w.persons[p.ix()].vigour(w.slot) * HOME_PACE * (HOME_BARE + (1.0 - HOME_BARE) * cover.clamp(0.0, 1.0)) / (hours.max(1e-3) * SLOTS_PER_HOUR as f32), mult, most)
+}
+
+/// `slots` of a person's time spent working a recipe for their household (`life`'s tending): batches by
+/// `home_rate`, drawing the larder's inputs, the land and the wear of the household's tools, into the larder - less
+/// the share of the crop the owner of the ground takes when it is another's (`decide::CROP_SHARE`). The worker
+/// learns its crafts as at a line. Returns units of principal output kept.
+pub fn home(w: &mut World, p: PersonId, rid: RecipeId, parcel: Option<ParcelId>, place: PlaceId, slots: u32) -> f32 {
+    let r = w.codex.recipe(rid).clone();
+    let (rate, made, most) = home_rate(w, p, &r, parcel, place);
+    let h = w.persons[p.ix()].household;
+    let (all, _) = batch_hours(&r);
+    let begun = (rate * slots as f32).min(most).max(0.0);
+    if begun <= 1e-5 { return 0.0; }
+    for (g, q) in &r.inputs { super::take_stock(w, h, *g, begun * q * w.codex.thrift(rid, *g)); }
+    for (g, q) in &r.tools { super::take_stock(w, h, *g, begun * q * (all / 8.0) / w.codex.good(*g).life_days.max(1.0)); }
+    let owner = parcel.map(|pc| w.parcels[pc.ix()].owner).filter(|o| *o != Owner::Household(h) && !matches!(o, Owner::None | Owner::State(_)));
+    if let (Some((res, per)), Some(pc)) = (r.site, parcel) {
+        if let Some(d) = w.parcels[pc.ix()].resources.iter_mut().find(|d| d.res == res) { d.amount = (d.amount - begun * per).max(0.0); }
+        if !w.econ.drawn.contains(&pc) { w.econ.drawn.push(pc); }
+    }
+    let hours = slots as f32 / SLOTS_PER_HOUR as f32;
+    for (s, q) in &r.labour { crate::life::learn(w, p, *s, hours * q / all / 8.0); }
+    let mut kept = 0.0;
+    for (i, (g, q)) in r.outputs.iter().enumerate() {
+        let n = begun * made * q;
+        let share = if owner.is_some() { n * crate::decide::CROP_SHARE } else { 0.0 };
+        match owner { Some(Owner::Household(o)) => super::give_stock(w, o, *g, share), Some(Owner::Firm(f)) => super::give_firm_stock(w, f, *g, share), _ => {} }
+        super::give_stock(w, h, *g, n - share);
+        if i == 0 { kept = n - share; }
+    }
+    kept
 }
 
 /// How fast stocks kept at a place perish there, as a multiple: storage the town knows, and what keeps things nearby.

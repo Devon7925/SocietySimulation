@@ -60,6 +60,7 @@ mod plan;
 mod sense;
 mod efficacy;
 pub mod standin;
+pub mod tend;
 mod trace;
 mod voice;
 mod wellbeing;
@@ -146,6 +147,8 @@ pub struct HhMind {
     /// The day (plus one) the house last weighed what to eat, and the dish it settled on: kept to through the day
     /// unless what it needs can no longer be had (prices and stocks move daily; the weighing is redone then).
     pub food_pick: (i32, Option<PracticeId>),
+    /// What the house could make for itself with its own hands, looked into with its shopping (`tend::weigh`).
+    pub tend: Option<tend::Tend>,
 }
 
 /// The town-wide readings wellbeing is measured against, refreshed nightly: only what everyone can know (how the
@@ -322,6 +325,8 @@ pub enum Intent {
     Steal { from: Mark, good: Option<GoodId>, value: f32 },
     /// Asking kin and friends for food.
     Ask,
+    /// Working a recipe for the household (`tend`): at home, or on a parcel.
+    Tend { recipe: RecipeId, parcel: Option<ParcelId>, place: PlaceId },
 }
 
 /// Whom a theft is from.

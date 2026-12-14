@@ -37,9 +37,9 @@ pub fn serving(w: &World, f: FirmId, place: PlaceId) -> bool {
 
 /// A handful of errands with their worth (no allocation per waking).
 #[derive(Default)]
-pub struct Few { items: [Option<(Errand, f32)>; 5], n: usize }
+pub struct Few { items: [Option<(Errand, f32)>; 6], n: usize }
 impl Few {
-    fn push(&mut self, x: (Errand, f32)) { if self.n < 5 { self.items[self.n] = Some(x); self.n += 1; } }
+    fn push(&mut self, x: (Errand, f32)) { if self.n < 6 { self.items[self.n] = Some(x); self.n += 1; } }
     pub fn iter(&self) -> impl Iterator<Item = (Errand, f32)> + '_ { self.items[..self.n].iter().flatten().copied() }
 }
 
@@ -52,6 +52,7 @@ pub enum Errand {
     SeekHome { place: PlaceId },
     Ask { place: PlaceId },
     Steal { from: Mark, place: PlaceId, good: Option<GoodId>, value: f32 },
+    Tend { recipe: RecipeId, parcel: Option<ParcelId>, place: PlaceId, slots: u32 },
 }
 
 /// The errands open to them now, each with its worth per slot. A fixed handful, never a search.
@@ -71,6 +72,7 @@ pub fn options(w: &World, c: &Ctx, avail: u32) -> Few {
     if c.age >= 10.0 && flags & flag::ASKED == 0 && hunger < 35.0 && !c.in_bed_hours && !can_eat(w, c) {
         if let Some(x) = ask_option(w, c, avail) { out.push(x); }
     }
+    if let Some(x) = super::tend::option(w, c, avail) { out.push(x); }
     if c.age >= 12.0 && flags & flag::STOLE == 0 {
         if let Some(x) = theft_option(w, c, avail, need) { out.push(x); }
     }
@@ -90,7 +92,7 @@ pub fn can_eat(w: &World, c: &Ctx) -> bool {
 }
 
 /// A practice that feeds someone from the larder (done at home or anywhere, from goods, needing no counter).
-fn feeds_from_larder(w: &World, pr: &Practice, home: bool) -> bool {
+pub(super) fn feeds_from_larder(w: &World, pr: &Practice, home: bool) -> bool {
     (pr.venue == Venue::Anywhere || (home && pr.venue == Venue::Home)) && !pr.inputs.is_empty()
         && pr.inputs.iter().all(|(g, _)| w.codex.good(*g).class != GoodClass::Service)
 }
@@ -101,10 +103,13 @@ fn principal(w: &World, pr: &Practice) -> Option<GoodId> {
 }
 
 /// Days of the household's eating the larder holds: each food good at the most a known way of eating it at home
-/// gets from a unit as the larder stands (a way whose other goods have run out does not count: grain with nothing
-/// to cook it is eaten raw), against what the household eats in a day. Bounded by the practices that answer hunger
+/// gets from a unit as the larder stands, as far as its other goods go (grain with nothing to cook it is eaten
+/// raw), against what the household eats in a day. Bounded by the practices that answer hunger
 /// (a couple of dozen) and their goods.
-pub fn larder_days(w: &World, hh: HouseholdId, home: bool) -> f32 {
+pub fn larder_days(w: &World, hh: HouseholdId, home: bool) -> f32 { larder_meals(w, hh, home, 0.0) }
+
+/// `larder_days`, counting only ways of eating that give at least `least` points a sitting (meals, not handfuls).
+pub fn larder_meals(w: &World, hh: HouseholdId, home: bool, least: f32) -> f32 {
     let h = &w.households[hh.ix()];
     let n = h.members.iter().filter(|m| w.persons[m.ix()].present).count().max(1) as f32;
     let daily = n * w.codex.want_fall[Want::Sustenance as usize].max(1.0) * 0.85;
@@ -118,11 +123,13 @@ pub fn larder_days(w: &World, hh: HouseholdId, home: bool) -> f32 {
         let Some(g) = principal(w, pr) else { continue };
         let q = pr.inputs.iter().find(|(x, _)| *x == g).map(|(_, q)| *q).unwrap_or(1.0).max(1e-3);
         let y: f32 = pr.yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum();
-        if !pr.inputs.iter().all(|(x, qx)| *x == g || h.has(*x) >= *qx) { continue; }
-        let v = y / q;
-        match ppu[..k].iter_mut().find(|(x, _)| *x == g) { Some(e) => e.1 = e.1.max(v), None => if k < ppu.len() { ppu[k] = (g, v); k += 1; } }
+        // As far as its other goods go (grain with fuel for a sitting is not a store of hot meals).
+        let usable = pr.inputs.iter().filter(|(x, _)| *x != g).map(|(x, qx)| h.has(*x) / qx.max(1e-6) * q).fold(h.has(g), f32::min);
+        if y < least || usable < q { continue; }
+        let pts = usable * y / q;
+        match ppu[..k].iter_mut().find(|(x, _)| *x == g) { Some(e) => e.1 = e.1.max(pts), None => if k < ppu.len() { ppu[k] = (g, pts); k += 1; } }
     }
-    ppu[..k].iter().map(|(g, v)| h.has(*g) * v).sum::<f32>() / daily
+    ppu[..k].iter().map(|(_, v)| v).sum::<f32>() / daily
 }
 
 /// Food for the household: when the larder runs low, the way of eating at home that gives the most for the coin
@@ -188,7 +195,7 @@ fn food_need(w: &World, c: &Ctx, pick: &mut Option<PracticeId>) -> Option<(GoodI
     let pr = w.codex.practice(id);
     let short = (1.0 - days / low).clamp(0.0, 1.0);
     let per_day = w.codex.want_fall[Want::Sustenance as usize].max(1.0) * 0.85;
-    let worth = per_day.min(60.0) * c.urgency[Want::Sustenance as usize].max(0.25 * wt) * mult * (0.3 + 2.0 * short);
+    let worth = per_day.min(60.0) * crate::decide::provision_worth(c.urgency[Want::Sustenance as usize], wt, mult, short);
     if let Some(k) = pr.kit.iter().copied().find(|g| hh.has(*g) < 0.5) {
         let o = asked[..na].iter().find(|(x, _)| *x == k).and_then(|(_, o)| *o)?;
         return Some((k, worth, 1.0, o));
@@ -500,6 +507,11 @@ pub fn carry_out(w: &mut World, c: &Ctx, e: Errand) {
             w.persons[p.ix()].mind.flags |= flag::ASKED;
             w.persons[p.ix()].mind.intent = Intent::Ask;
             set_out(w, p, place, Plan { activity: Activity::Seek, slots: 2, doing: if fork { String::new() } else { "Asking kin for something to eat".into() }, arg: 0 });
+        }
+        Errand::Tend { recipe, parcel, place, slots } => {
+            w.persons[p.ix()].mind.intent = Intent::Tend { recipe, parcel, place };
+            let doing = if fork { String::new() } else { match w.codex.recipe(recipe).site { Some((res, _)) => format!("Working the {} ground", w.codex.resources[res.ix()].name), None => format!("Making {} at home", w.codex.good(w.codex.recipe(recipe).outputs[0].0).name) } };
+            set_out(w, p, place, Plan { activity: Activity::Tend, slots, doing, arg: 0 });
         }
         Errand::Steal { from, place, good, value } => {
             w.persons[p.ix()].mind.flags |= flag::STOLE;
