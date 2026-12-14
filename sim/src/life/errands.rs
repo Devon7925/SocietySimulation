@@ -107,15 +107,15 @@ fn principal(w: &World, pr: &Practice) -> Option<GoodId> {
 
 /// Days of the household's eating the larder holds: each food good at the most a known way of eating it at home
 /// gets from a unit as the larder stands, as far as its other goods go (grain with nothing to cook it is eaten
-/// raw), against what the household eats in a day. Bounded by the practices that answer hunger
-/// (a couple of dozen) and their goods.
+/// raw), against what the household's people need in a day (all of it: a house that lays in less goes short).
+/// Bounded by the practices that answer hunger (a couple of dozen) and their goods.
 pub fn larder_days(w: &World, hh: HouseholdId) -> f32 { larder_meals(w, hh, 0.0) }
 
 /// `larder_days`, counting only ways of eating that give at least `least` points a sitting (meals, not handfuls).
 pub fn larder_meals(w: &World, hh: HouseholdId, least: f32) -> f32 {
     let h = &w.households[hh.ix()];
     let n = h.members.iter().filter(|m| w.persons[m.ix()].present).count().max(1) as f32;
-    let daily = n * w.codex.want_fall[Want::Sustenance as usize].max(1.0) * 0.85;
+    let daily = n * w.codex.want_fall[Want::Sustenance as usize].max(1.0);
     let eats = w.life.index.by_want.get(Want::Sustenance as usize).map(|v| v.as_slice()).unwrap_or(&[]);
     // (good, points a unit) for each good that is some practice's principal: a short list.
     let mut ppu: [(GoodId, f32); 16] = [(GoodId(0), 0.0); 16];
@@ -150,7 +150,7 @@ fn food_need(w: &World, c: &Ctx, pick: &mut Option<PracticeId>) -> Option<(GoodI
     let low = if per.jobs.is_empty() { 2.0 } else { 2.5 } + shut;
     if days >= low { return None; }
     let n = hh.members.iter().filter(|m| w.persons[m.ix()].present).count().max(1) as f32;
-    let daily = n * w.codex.want_fall[Want::Sustenance as usize].max(1.0) * 0.85;
+    let daily = n * w.codex.want_fall[Want::Sustenance as usize].max(1.0);
     let wt = menu::weights(&per.prefs, false)[Want::Sustenance as usize];
     let eats = w.life.index.by_want.get(Want::Sustenance as usize).map(|v| v.as_slice()).unwrap_or(&[]);
     // Offers asked once per good (a handful of goods).
@@ -205,7 +205,7 @@ fn food_need(w: &World, c: &Ctx, pick: &mut Option<PracticeId>) -> Option<(GoodI
     let y: f32 = pr.yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum();
     // Stock for some days of eating, fewer of what spoils fast.
     let spoils = pr.inputs.iter().map(|(g, _)| w.codex.good(*g).perish).fold(0.0f32, f32::max);
-    let target = if spoils > 0.0 && shut == 0.0 { (0.35 / spoils).clamp(1.0, 4.0) } else if spoils > 0.0 { (0.35 / spoils).clamp(1.0, 4.0).max(low) } else { 4.0f32.max(low) };
+    let target = if spoils > 0.0 && shut == 0.0 { crate::decide::fresh_days(spoils) } else if spoils > 0.0 { crate::decide::fresh_days(spoils).max(low) } else { 4.0f32.max(low) };
     let sittings = ((target - days).max(0.5) * daily / y).ceil().max(1.0);
     // The good of it the larder most lacks, by what the lack would cost.
     let mut pick: Option<(f32, GoodId, f32, Offer)> = None;

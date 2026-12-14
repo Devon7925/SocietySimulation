@@ -521,6 +521,11 @@ pub fn venture_surplus(w: &World, pid: PersonId, gain: f32, spread: f32, cost: f
 /// own hands (`life::tend`): set beside wage work, a stint of making is worth this times what it yields a slot.
 pub fn provision_worth(urgency: f32, weight: f32, liking: f32, short: f32) -> f32 { urgency.max(0.25 * weight) * liking * (0.3 + 2.0 * short.clamp(0.0, 1.0)) }
 
+/// Days of eating a house lays in of food that spoils `spoils` a night (0..1): no more than loses about a third of
+/// itself a night (`0.35 / spoils`), but never so little that a night's spoiling leaves less than a day's eating and
+/// half a day besides - what sees a house that shops once a day, after work, through to the next time.
+pub fn fresh_days(spoils: f32) -> f32 { (0.35 / spoils.max(1e-3)).max(1.0 / (1.0 - spoils).max(0.3) + 0.5).clamp(1.0, 4.0) }
+
 /// Making a thing oneself is worth no more than buying it: a unit made with one's own hands is worth what having it
 /// is worth (`worth`, planner units), or, where someone sells it (`price`) and the purse bears it, what buying it
 /// would cost them, as dear as coin is to them (`coin`, planner units a coin) - whichever is less.
