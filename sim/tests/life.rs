@@ -206,6 +206,12 @@ fn practices_happen_where_they_say() {
                 // (A plain helping that needs no kit may be carried from home and eaten cold elsewhere, as
                 // `errands::snack` has it: a bite at the bench, or a small child's along with a grown-up at work.)
                 Venue::Home if pr.kit.is_empty() && !pr.inputs.is_empty() && pr.slots <= 4 => {}
+                // (A cooked meal carried from home - a lunch pail, or a small child's carried for them - is eaten
+                // where they are; it was cooked at home, where the house's kit is.)
+                Venue::Home if Some(p.loc) != w.home_of(p.id) && p.mind.carried.is_some_and(|(c, _)| c == x) => {
+                    assert_eq!(p.mind.carried.map(|c| c.1), w.home_of(p.id), "{} carried, but not cooked at home: {}", pr.name, p.full_name());
+                    assert!(pr.kit.iter().all(|k| w.households[p.household.ix()].has(*k) >= 0.5), "{} carried, cooked without the kit: {}", pr.name, p.full_name());
+                }
                 Venue::Home => assert_eq!(Some(p.loc), w.home_of(p.id), "{} at home away from home: {} {:?} began {} now {} housing {:?}", pr.name, p.full_name(), p.doing, p.mind.began, w.slot, w.households[p.household.ix()].housing),
                 Venue::At(t) => assert_eq!(w.place_type(p.loc), Some(t), "{} in the wrong building", pr.name),
                 Venue::Outdoors => assert!(w.places[p.loc.ix()].outdoor, "{} indoors", pr.name),

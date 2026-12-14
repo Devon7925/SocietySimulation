@@ -105,9 +105,11 @@ fn begin_practice(w: &mut World, p: PersonId, practice: PracticeId, firm: Option
         if !lawful(w, p, &act) { w.persons[p.ix()].mind.blocked.push(practice); return fizzle(w, p, "Turning back at the door"); }
     }
     let hh = w.persons[p.ix()].household;
+    // A cooked meal carried from home, eaten away from it: its goods left the larder when it was put up.
+    let carried = w.persons[p.ix()].mind.carried.is_some_and(|(x, _)| x == practice) && w.home_of(p) != Some(loc);
     // A part of a helping left in the larder is eaten as a smaller meal (`plan::LEAST_HELPING`): its goods taken
     // in that part, and what it gives credited so when it ends.
-    let part = match w.life.index.facts.get(practice.ix()) { Some(f) if f.n_goods > 0 && reps == 1 => super::plan::helping(w, hh, f), _ => 1.0 };
+    let part = match w.life.index.facts.get(practice.ix()) { Some(f) if f.n_goods > 0 && reps == 1 && !carried => super::plan::helping(w, hh, f), _ => 1.0 };
     w.persons[p.ix()].mind.portion = if part > 0.0 && part < 1.0 { part } else { 0.0 };
     let part = if part > 0.0 { part } else { 1.0 };
     for (g, q) in &inputs[..ni] {
@@ -128,6 +130,7 @@ fn begin_practice(w: &mut World, p: PersonId, practice: PracticeId, firm: Option
                 super::voice::barred(w, p);
                 return fizzle(w, p, "Putting it back");
             }
+            if carried { continue; }
             let took = crate::economy::take_stock(w, hh, *g, *q);
             if took + 1e-4 < *q { return fizzle(w, p, "Finding the larder short"); }
         }
@@ -182,6 +185,9 @@ pub fn finish(w: &mut World, p: PersonId, cut: bool) {
             if let Intent::Practice { practice, host, slots, .. } = intent {
                 if practice == id && done > 0 { end_practice(w, p, practice, host, done, slots as u32, cut); }
             }
+            // A carried meal eaten away from home is gone.
+            let m = &w.persons[p.ix()];
+            if m.mind.carried.is_some_and(|(x, _)| x == id) && w.home_of(p) != Some(m.loc) { w.persons[p.ix()].mind.carried = None; }
             add_free(w, p, done);
         }
         Activity::Sleep => {

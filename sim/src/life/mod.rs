@@ -264,6 +264,10 @@ pub struct Mind {
     /// Points of sustenance the body has taken in (up to full) since they came into the town: what they ate, read by
     /// `health::FedBook` a day at a time.
     pub ate: f32,
+    /// A cooked meal carried from home to be eaten away (a lunch pail; a small child's carried for them): the way of
+    /// eating it is the meal of, and the home whose pot it was cooked in. Its goods left the larder when it was put
+    /// up (`pack`); it is eaten away from home when hunger comes (`errands::snack`), and kept till then.
+    pub carried: Option<(PracticeId, PlaceId)>,
 }
 
 /// What someone has gathered of how the people they deal with see one statute.
@@ -522,6 +526,9 @@ fn set_out(w: &mut World, p: PersonId, to: PlaceId, plan: Plan) {
     }
     let from = w.persons[p.ix()].loc;
     if from == to && w.persons[p.ix()].travel.is_none() { begin(w, p, plan); return; }
+    // Leaving home for a stint away (or a small child taken along): a cooked meal goes with them.
+    let away = matches!(plan.activity, Activity::Work(_) | Activity::Tend | Activity::Patrol | Activity::Gig(_)) || plan.activity == Activity::Idle && w.age(p) < 6.0;
+    if away && w.persons[p.ix()].travel.is_none() && w.home_of(p) == Some(from) { pack(w, p, from); }
     let slot = w.slot;
     let n = w.travel_slots_for(p, from, to).max(1);
     let street = w.street_of(w.jur_of_place(to));
@@ -533,6 +540,28 @@ fn set_out(w: &mut World, p: PersonId, to: PlaceId, plan: Plan) {
     w.set_loc(p, street);
     w.wake_at(p, slot + n);
     take_along(w, p, from, to);
+}
+
+/// A cooked meal put up at `home` to be eaten away (`Mind::carried`): the most filling way of eating on their
+/// shortlist done at home with the house's own kit, its goods taken from the larder now - if the larder holds them
+/// over a helping for each of the house staying in. Nothing if they carry one already. Bounded by the shortlist.
+fn pack(w: &mut World, p: PersonId, home: PlaceId) {
+    let per = &w.persons[p.ix()];
+    if per.mind.carried.is_some() || w.life.skeleton { return; }
+    let h = &w.households[per.household.ix()];
+    let stay = h.members.iter().take(16).filter(|m| **m != p && w.persons[m.ix()].loc == home && w.persons[m.ix()].travel.is_none()).count() as f32;
+    let sus = |pr: &crate::codex::Practice| pr.yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum::<f32>();
+    let mut pick: Option<(f32, PracticeId)> = None;
+    for e in per.mind.menu.iter().filter(|e| !e.kit_missing) {
+        let pr = w.codex.practice(e.practice);
+        if pr.venue != crate::codex::Venue::Home || pr.kit.is_empty() || pr.inputs.is_empty() || pr.slots > 4 || sus(pr) <= 3.0 || pick.is_some_and(|b| b.0 >= sus(pr)) { continue; }
+        let kit = pr.kit.iter().all(|k| h.has(*k) >= 0.5);
+        if kit && pr.inputs.iter().all(|(g, q)| w.codex.good(*g).class != crate::codex::GoodClass::Service && h.has(*g) >= q * (1.0 + stay)) { pick = Some((sus(pr), pr.id)); }
+    }
+    let Some((_, x)) = pick else { return };
+    let hh = per.household;
+    for (g, q) in w.codex.practice(x).inputs.clone() { crate::economy::take_stock(w, hh, g, q); }
+    w.persons[p.ix()].mind.carried = Some((x, home));
 }
 
 /// A grown-up of the house going out takes along any small child of the house who would otherwise be left with no

@@ -829,11 +829,11 @@ const POCKET_STARVING: f32 = 20.0;
 /// way with them is left for that way.
 const POCKET_WASTE: f32 = 0.5;
 
-/// At work, off a stint in the field (or a small child along with a grown-up at theirs) and hungry: a bite now from
-/// the pocket (a practice that can be done anywhere, from the larder: one on their shortlist, or failing that any
-/// the custom knows), a meal at a board a step or two away if one is serving, or - for a grown-up with home a step
-/// or two away, as field hands went in for their dinner - a hot meal at home. Not if they have eaten in the last
-/// couple of hours. True if they have stopped to eat.
+/// At work, off a stint in the field (or a small child along with a grown-up at theirs) and hungry: the cooked meal
+/// they carried from home (`Mind::carried`), a bite from the pocket (a practice that can be done anywhere, from
+/// the larder: one on their shortlist, or failing that any the custom knows), a meal at a board a step or two away
+/// if one is serving, or - for a grown-up with home a step or two away, as field hands went in for their dinner - a
+/// hot meal at home. Not if they have eaten in the last couple of hours. True if they have stopped to eat.
 pub fn snack(w: &mut World, p: PersonId) -> bool {
     let per = &w.persons[p.ix()];
     if per.wants[Want::Sustenance as usize] > 45.0 { return false; }
@@ -895,12 +895,13 @@ pub fn snack(w: &mut World, p: PersonId) -> bool {
             if o.price * q <= money && w.travel_slots_for(p, loc, o.place) <= 2 && serving(w, o.firm, o.place) { pick = Some((id, o.place, Some(o.firm))); break; }
         }
     }
-    let Some((practice, place, firm)) = pick else { return false };
+    let carried = w.persons[p.ix()].mind.carried.filter(|_| w.home_of(p) != Some(loc)).map(|(x, _)| (x, loc, None));
+    let Some((practice, place, firm)) = carried.or(pick) else { return false };
     let pr = w.codex.practice(practice);
     // From the pocket, as much as it takes to see them through (a few handfuls at one sitting, not a bite every
     // quarter hour), as far as the larder goes.
     let mut reps = 1u32;
-    if firm.is_none() {
+    if firm.is_none() && carried.is_none() {
         let y: f32 = pr.yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum();
         let hh = &w.households[w.persons[p.ix()].household.ix()];
         let can = pr.inputs.iter().map(|(g, q)| (hh.has(*g) / q.max(1e-3)).floor() as u32).min().unwrap_or(1);
