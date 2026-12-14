@@ -1698,6 +1698,16 @@ fn health(args: &[String]) {
             for y in years { println!("{}", health::capacity_line(y)); }
         }
         if show("money") { money_table(years); }
+        // `--show roof`: who was without a lasting roof and why, a line a year (people a day; causes as shares of
+        // the roofless; the stock a day).
+        if show("roof") {
+            println!("roof, seed {seed}\n  year {}", health::ROOF_COLS.iter().map(|c| format!("{c:>9}")).collect::<String>());
+            for y in years {
+                let (d, r) = (society::types::DAYS_PER_YEAR as f32, y.roof[1].max(1.0));
+                let cells: String = y.roof.iter().enumerate().map(|(k, v)| match k { 0 | 1 | 16..=19 | 21 => format!("{:>8.1}", v / d), 20 => format!("{v:>8.0}"), _ => format!("{:>8.2}", v / r) }).collect();
+                println!("  {:>4} {cells}", y.year);
+            }
+        }
         // `--show unfed`: who went unfed, by band, in shares of the band's unfed person-days.
         if show("unfed") {
             println!("unfed, seed {seed}: per band, people and unfed a day, then each cause as a share of the unfed (fed:ate as a share of the fed)\n  year band {}", health::UNFED_COLS.iter().map(|c| format!("{c:>9}")).collect::<String>());

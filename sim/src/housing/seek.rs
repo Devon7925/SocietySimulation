@@ -41,10 +41,8 @@ pub(super) fn current_worth(w: &World, h: HouseholdId) -> f32 {
     let hh = &w.households[h.ix()];
     match hh.housing {
         Housing::Unit { unit } => {
-            let cost = match w.units[unit.ix()].tenure {
-                Tenure::Lease { rent, .. } => rent,
-                _ => own_cost(w, unit),
-            };
+            // (A home of one's own wears whether they live in it or not: its upkeep is no cost of living there.)
+            let cost = match w.units[unit.ix()].tenure { Tenure::Lease { rent, .. } => rent, _ => 0.0 };
             option_worth(w, h, Some(unit), people_under(w, h), cost)
         }
         Housing::Guest { host, .. } => {
@@ -56,7 +54,7 @@ pub(super) fn current_worth(w: &World, h: HouseholdId) -> f32 {
     }
 }
 
-/// What living in a dwelling of one's own costs a day: its share of the building's upkeep.
+/// What keeping a dwelling of one's own costs a day: its share of the building's upkeep (weighed in buying one).
 fn own_cost(w: &World, unit: UnitId) -> f32 {
     let b = w.units[unit.ix()].building;
     upkeep_cost(w, b).coins / w.buildings[b.ix()].units.len().max(1) as f32
@@ -124,7 +122,7 @@ fn options(w: &mut World, h: HouseholdId) -> Vec<(HomeOption, f32)> {
         let Some(unit) = w.units.get(u.ix()) else { continue };
         if unit.tenure != Tenure::Vacant || unit.kind != UnitKind::Dwelling || Some(u) == current || !w.buildings[unit.building.ix()].standing { continue; }
         let o = if w.unit_owner(u) == Owner::Household(h) { HomeOption::Own { unit: u } } else { HomeOption::Lease { unit: u, rent: tenancy::ask_of(w, u, h) } };
-        let cost = match o { HomeOption::Own { unit } => own_cost(w, unit), HomeOption::Lease { rent, .. } => rent, _ => unit.ask };
+        let cost = match o { HomeOption::Own { .. } => 0.0, HomeOption::Lease { rent, .. } => rent, _ => unit.ask };
         let worth = option_worth(w, h, Some(u), members, cost);
         if let HomeOption::Lease { .. } = o { if worth > out[0].1 { tenancy::note_looker(w, u); } }
         remembered.push((worth, u));
@@ -135,7 +133,7 @@ fn options(w: &mut World, h: HouseholdId) -> Vec<(HomeOption, f32)> {
     // Dwellings of its own standing empty.
     let own: Vec<UnitId> = w.households[h.ix()].holdings.buildings.iter().filter_map(|b| w.buildings.get(b.ix())).filter(|b| b.standing)
         .flat_map(|b| b.units.iter().copied()).filter(|u| w.units[u.ix()].kind == UnitKind::Dwelling && matches!(w.units[u.ix()].tenure, Tenure::Vacant | Tenure::Held) && occupant(w, *u).is_none()).take(3).collect();
-    for u in own { let c = own_cost(w, u); out.push((HomeOption::Own { unit: u }, option_worth(w, h, Some(u), members, c))); }
+    for u in own { out.push((HomeOption::Own { unit: u }, option_worth(w, h, Some(u), members, 0.0))); }
     // A room for the night or two, for those with no lasting roof: a single night is not worth giving one up for.
     let housed = matches!(w.households[h.ix()].housing, Housing::Unit { .. } | Housing::Guest { .. });
     for _ in 0..if housed { 0 } else { 2 } {
@@ -182,7 +180,7 @@ fn may_dwell(w: &mut World, h: HouseholdId, unit: UnitId) -> bool {
 }
 
 /// Try to take up an option; true if it was done. Every other party consents or not.
-fn take(w: &mut World, h: HouseholdId, o: HomeOption) -> bool {
+pub(super) fn take(w: &mut World, h: HouseholdId, o: HomeOption) -> bool {
     match o {
         HomeOption::Stay => false,
         HomeOption::Rough => { sleep_rough(w, h); true }
@@ -282,6 +280,8 @@ pub(super) fn morning(w: &mut World) {
         let roofless = matches!(hh.housing, Housing::Rough);
         let turn = (h as i32 + day).rem_euclid(14) == 0;
         if roofless || turn { seek(w, hid); }
+        // Still with no lasting roof: they set about raising one of their own.
+        if matches!(w.households[h].housing, Housing::Rough | Housing::Nightly { .. }) { super::works::raise(w, hid); }
     }
 }
 

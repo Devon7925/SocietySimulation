@@ -58,13 +58,13 @@ pub(super) fn build(w: &mut World, owner: Owner, payer: Owner, parcel: ParcelId,
     let cost = build_cost(w, kind, floor);
     let day = w.day();
     let payer = if payer == Owner::None { owner } else { payer };
-    w.housing.sites.push(Site { parcel, kind, storeys: storeys.max(1), name: name.to_string(), owner, hours_left: cost.hours, materials_left: cost.materials, started: day, payer, hours_total: cost.hours, premium: 0.0 });
+    w.housing.sites.push(Site { parcel, kind, storeys: storeys.max(1), name: name.to_string(), owner, hours_left: cost.hours, materials_left: cost.materials, started: day, payer, hours_total: cost.hours, premium: 0.0, hands: false, worked: day });
     Ok(())
 }
 
-/// Materials for a site or a repair: first from the payer's own stock, then bought. Returns the share of `want`
-/// (all goods together, by value) that was had.
-fn get_materials(w: &mut World, payer: Owner, want: &mut [(GoodId, f32)]) -> f32 {
+/// Materials for a site or a repair: first from the payer's own stock, then bought with what the purse holds over
+/// `keep`. Returns the share of `want` (all goods together, by value) that was had.
+fn get_materials(w: &mut World, payer: Owner, want: &mut [(GoodId, f32)], keep: f32) -> f32 {
     let (mut had, mut total) = (0.0f32, 0.0f32);
     for (g, q) in want.iter_mut() {
         if *q <= 1e-4 { continue; }
@@ -78,7 +78,7 @@ fn get_materials(w: &mut World, payer: Owner, want: &mut [(GoodId, f32)]) -> f32
         *q -= from_stock;
         had += from_stock * price;
         if *q > 1e-4 {
-            let afford = (w.purse(payer) / price).min(*q);
+            let afford = ((w.purse(payer) - keep).max(0.0) / price).min(*q);
             if afford > 1e-4 {
                 let (got, _) = crate::economy::procure(w, payer, *g, afford, price * 2.0, None);
                 *q -= got.max(0.0).min(*q);
@@ -164,10 +164,11 @@ pub(super) fn morning(w: &mut World) {
     let mut i = 0;
     while i < w.housing.sites.len() {
         let s = w.housing.sites[i].clone();
-        // The land may have changed hands or been built on by other means.
-        if w.parcels[s.parcel.ix()].owner != s.owner || w.parcels[s.parcel.ix()].building.is_some() { w.housing.sites.remove(i); continue; }
+        // The land may have changed hands or been built on by other means; those raising it may be gone.
+        let gone = match s.owner { Owner::Household(h) if s.hands => w.households[h.ix()].members.is_empty() || day - s.worked > 2 * DAYS_PER_WEEK as i32, o => w.parcels[s.parcel.ix()].owner != o };
+        if gone || w.parcels[s.parcel.ix()].building.is_some() { w.housing.sites.remove(i); continue; }
         let mut mats = s.materials_left.clone();
-        get_materials(w, s.payer, &mut mats);
+        get_materials(w, s.payer, &mut mats, if s.hands { hands_keep(w, s.payer) } else { 0.0 });
         mats.retain(|(_, q)| *q > 1e-3);
         w.housing.sites[i].materials_left = mats.clone();
         if s.hours_left <= 0.05 && mats.is_empty() {
@@ -175,7 +176,7 @@ pub(super) fn morning(w: &mut World) {
             finish(w, &s);
             continue;
         }
-        if s.hours_left > 0.05 && !w.housing.jobs.iter().any(|j| j.parcel == s.parcel && j.building.is_none() && j.day == day) {
+        if s.hours_left > 0.05 && !s.hands && !w.housing.jobs.iter().any(|j| j.parcel == s.parcel && j.building.is_none() && j.day == day) {
             let place = w.street_of(w.parcels[s.parcel.ix()].jur);
             let skill = w.codex.building(s.kind).builder;
             let new = post_hours(w, s.payer, place, s.parcel, None, skill, s.hours_left, s.premium);
@@ -190,6 +191,16 @@ pub(super) fn morning(w: &mut World) {
 fn finish(w: &mut World, s: &Site) {
     let Some(b) = w.add_building(s.kind, s.parcel, &s.name, s.storeys) else { return };
     w.housing.tally.built += 1;
+    if s.hands {
+        // Raised by a household's own hands, on its own ground or ground it may use: theirs to live in, half done.
+        w.set_building_owner(b, s.owner);
+        for u in w.buildings[b.ix()].units.clone() { w.units[u.ix()].tenure = Tenure::Held; }
+        w.buildings[b.ix()].condition = HANDS_RAISE;
+        w.housing.for_sale.retain(|x| *x != s.parcel);
+        if let (Owner::Household(h), Some(&u)) = (s.owner, w.buildings[b.ix()].units.first()) {
+            if matches!(w.households[h.ix()].housing, Housing::Rough | Housing::Nightly { .. }) { super::seek::take(w, h, HomeOption::Own { unit: u }); }
+        }
+    }
     tenancy::sync_book(w);
     tenancy::anchor_building(w, b);
     crate::public::rebuild_reach(w);
@@ -227,7 +238,7 @@ fn repairs(w: &mut World) {
         let days = days.min(w.purse(owner) / (1.5 * per_day).max(1e-6));
         if days < 1.0 { continue; }
         let mut mats: Vec<(GoodId, f32)> = up.materials.iter().map(|(g, q)| (*g, q * days)).collect();
-        let had = get_materials(w, owner, &mut mats);
+        let had = get_materials(w, owner, &mut mats, 0.0);
         let hours = up.hours * days * had.max(if up.materials.is_empty() { 1.0 } else { 0.0 });
         if hours <= 0.0 { continue; }
         let (place, parcel) = (w.buildings[b].place, w.buildings[b].parcel);
@@ -250,7 +261,7 @@ pub(super) fn commission(w: &mut World, payer: Owner, building: BuildingId, max_
     if days <= 0.0 { return 0.0; }
     let before = w.purse(payer);
     let mut mats: Vec<(GoodId, f32)> = up.materials.iter().map(|(g, q)| (*g, q * days)).collect();
-    let had = get_materials(w, payer, &mut mats);
+    let had = get_materials(w, payer, &mut mats, 0.0);
     let spent = (before - w.purse(payer)).max(0.0);
     let hours = up.hours * days * if up.materials.is_empty() { 1.0 } else { had };
     let (place, parcel) = (w.buildings[building.ix()].place, w.buildings[building.ix()].parcel);
@@ -259,6 +270,120 @@ pub(super) fn commission(w: &mut World, payer: Owner, building: BuildingId, max_
     let posted: f32 = new.iter().map(|j| j.hours * wage).sum();
     w.housing.jobs.extend(new);
     spent + posted
+}
+
+/// The share of a dwelling's builder-hours and stuff a household raising it with its own hands puts in before it
+/// moves in: plain work, not the builder's craft (`life::tend`), so it stands at that condition, rough, and the
+/// rest is mended in as it is lived in (`hands`).
+pub const HANDS_RAISE: f32 = 0.5;
+/// A household mends a home of its own with its own hands once it has worn below this.
+const HANDS_MEND: f32 = 0.85;
+
+/// What a household raising its own roof keeps back from buying its stuff: its cushion (`decide::cushion`).
+fn hands_keep(w: &World, o: Owner) -> f32 { match o { Owner::Household(h) => crate::decide::cushion(w, &w.households[h.ix()]), _ => f32::MAX } }
+
+/// A household without a lasting roof, with none going up, sets about raising one with its own hands: the
+/// plainest dwelling for one household the town knows how to build (the least work a tile), on a plot near where
+/// its members work (else its head is), little bigger than it needs, that it may build on - its own bare ground, the commons
+/// (ground nobody holds and the town's bare ground), or another's idle plot by their leave (`decide::grants_leave`)
+/// - or, none being near, on the waste at the town's edge, laid out as the town lays out new land
+/// (`worldgen::subdivide`); as the zoning and the law allow. No coin need pass: its members put in `HANDS_RAISE`
+/// of the builder-hours and the stuff, gathered or made (`life::tend`). Walks the parcels once.
+pub(super) fn raise(w: &mut World, h: HouseholdId) {
+    let me = Owner::Household(h);
+    if w.housing.sites.iter().any(|s| s.owner == me) { return; }
+    let Some(head) = w.head_of(h) else { return };
+    // Near where its members work, else where its head is.
+    let work = w.households[h.ix()].members.iter().flat_map(|m| w.persons[m.ix()].jobs.iter()).find_map(|e| w.firms.get(e.firm.ix()).and_then(|f| f.sites.first()).map(|b| w.buildings[b.ix()].place));
+    let at = w.places[work.unwrap_or(w.persons[head.ix()].loc).ix()].pos;
+    let plain = w.codex.buildings.iter().filter(|t| t.class == BuildingClass::Dwelling && t.units_per_10 <= 1.0 && w.codex.building_known(t.id));
+    let Some(kind) = plain.min_by(|a, b| w.codex.build_cost(a.id).total_cmp(&w.codex.build_cost(b.id))).map(|t| t.id) else { return };
+    let t = w.codex.building(kind);
+    let (lo, hi) = ((t.min_size.0 as i32, t.min_size.1 as i32), (t.max_size.0 as i32, t.max_size.1 as i32));
+    let least = (lo.0 * lo.1) as f32;
+    // A plot at the edge is reckoned a good walk off.
+    let mut best: Option<(f32, ParcelId)> = None;
+    for pc in &w.parcels {
+        let (rw, rh, area) = (pc.rect.w, pc.rect.h, pc.rect.area() as f32);
+        if pc.building.is_some() || rw < lo.0 || rh < lo.1 || rw > hi.0 || rh > hi.1 || area > 2.25 * least || (t.units_per_10 * area / 10.0).round() > 1.0 { continue; }
+        if w.housing.sites.iter().any(|s| s.parcel == pc.id) || crate::law::may_build(w, pc.id, kind, 1, 1).is_err() { continue; }
+        if !match pc.owner { Owner::None | Owner::State(_) => true, o => o == me || crate::decide::grants_leave(w, w.answerable(o), head) } { continue; }
+        // The least work, near at hand; ground that yields something is left for those who work it.
+        let d = ((pc.door.0 - at.0).abs() + (pc.door.1 - at.1).abs()) as f32;
+        let score = area * (1.0 + d / 40.0) * if pc.resources.is_empty() { 1.0 } else { 1.5 };
+        if best.is_none_or(|b| score < b.0) { best = Some((score, pc.id)); }
+    }
+    let parcel = match best {
+        Some((score, p)) if score <= 2.0 * least => p,
+        _ => {
+            let Some(p) = crate::worldgen::subdivide(w, at, lo) else { return };
+            law::rezone(w, Some(&[p]));
+            if crate::law::may_build(w, p, kind, 1, 1).is_err() { return; }
+            p
+        }
+    };
+    let cost = build_cost(w, kind, w.parcels[parcel.ix()].rect.area() as f32);
+    let mut act = Act::new(Action::Build, w.street_of(w.parcels[parcel.ix()].jur), cost.coins).building_type(kind).parcel(parcel);
+    act.units_owned = units_owned(w, me) + 1;
+    if !law::attempt(w, head, &act).proceeds() { return; }
+    let name = format!("the {} {}", w.households[h.ix()].name, w.codex.building(kind).name);
+    let hours = cost.hours * HANDS_RAISE;
+    let materials = cost.materials.iter().map(|(g, q)| (*g, q * HANDS_RAISE)).collect();
+    let day = w.day();
+    w.housing.sites.push(Site { parcel, kind, storeys: 1, name, owner: me, hours_left: hours, materials_left: materials, started: day, payer: me, hours_total: hours, premium: 0.0, hands: true, worked: day });
+}
+
+/// The work a household has in hand on its own roof, for its members to put their hands to (`life::tend`).
+pub struct Works {
+    /// The plot going up or the home being mended, and where one stands to work it.
+    pub parcel: ParcelId,
+    pub place: PlaceId,
+    /// Builder-hours still wanted, and the stuff still wanted beyond what the house holds.
+    pub hours: f32,
+    pub wants: Vec<(GoodId, f32)>,
+    /// What an hour of it is worth to them in coin, and its stuff as a multiple of what that costs (`decide::roof_work`).
+    pub hour: f32,
+    pub stuff: f32,
+}
+
+/// What a household has in hand: its dwelling going up by its own hands, else a home of its own it lives in, worn,
+/// with no builders hired to it, to mend.
+pub fn works_for(w: &World, h: HouseholdId) -> Option<Works> {
+    let hh = w.households.get(h.ix())?;
+    let me = Owner::Household(h);
+    let short = |m: &[(GoodId, f32)], k: f32| m.iter().map(|(g, q)| (*g, q * k - hh.has(*g))).filter(|x| x.1 > 1e-3).collect();
+    if let Some(s) = w.housing.sites.iter().find(|s| s.hands && s.owner == me) {
+        let t = w.codex.building(s.kind);
+        let cost = build_cost(w, s.kind, w.parcels[s.parcel.ix()].rect.area() as f32);
+        let plain = w.codex.building(w.codex.landmarks.house).quality.max(0.05);
+        let gain = (shelter_worth(w, h) * t.quality / plain - super::seek::current_worth(w, h).max(0.0)) * value::horizon_days(w, h);
+        let k = crate::decide::roof_work(gain, cost.coins * HANDS_RAISE);
+        return Some(Works { parcel: s.parcel, place: w.street_of(w.parcels[s.parcel.ix()].jur), hours: s.hours_left, wants: short(&s.materials_left, 1.0), hour: k * builder_wage(w, t.builder), stuff: k });
+    }
+    let Housing::Unit { unit } = hh.housing else { return None };
+    let b = w.units[unit.ix()].building;
+    let bd = &w.buildings[b.ix()];
+    if bd.owner != me || bd.condition >= HANDS_MEND || w.housing.jobs.iter().any(|j| j.building == Some(b)) { return None; }
+    let (up, wear) = (upkeep_cost(w, b), daily_wear(w, b));
+    if wear <= 0.0 || up.hours <= 0.0 { return None; }
+    let days = (1.0 - bd.condition) / wear;
+    let k = crate::decide::roof_work(0.0, 1.0);
+    Some(Works { parcel: bd.parcel, place: bd.place, hours: up.hours * days, wants: short(&up.materials, days), hour: k * builder_wage(w, up.skill), stuff: k })
+}
+
+/// Hours of a household member's own work (at their pace, in the craft) go into what the household has in hand on
+/// `parcel`: its dwelling going up, or its home, mended as far as the stuff the house holds for it goes.
+pub fn hands(w: &mut World, h: HouseholdId, parcel: ParcelId, hours: f32) {
+    let me = Owner::Household(h);
+    let day = w.day();
+    if let Some(s) = w.housing.sites.iter_mut().find(|s| s.hands && s.owner == me && s.parcel == parcel) { s.hours_left = (s.hours_left - hours).max(0.0); s.worked = day; return; }
+    let Some(b) = w.parcels[parcel.ix()].building.filter(|b| w.buildings[b.ix()].owner == me) else { return };
+    let (up, wear) = (upkeep_cost(w, b), daily_wear(w, b));
+    if up.hours <= 0.0 { return; }
+    let days = hours / up.hours;
+    let had = up.materials.iter().map(|(g, q)| w.households[h.ix()].has(*g) / (q * days).max(1e-6)).fold(1.0f32, f32::min).clamp(0.0, 1.0);
+    for (g, q) in &up.materials { crate::economy::take_stock(w, h, *g, q * days * had); }
+    repair(w, b, days * wear * had);
 }
 
 /// Night: every standing building wears; its value follows its condition; what has worn to nothing falls.

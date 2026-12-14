@@ -62,7 +62,7 @@ mod works;
 pub use land::{asking_price, land_value_per_tile};
 pub use seek::{would_host, HomeOption};
 pub use value::{option_worth, shelter_worth};
-pub use works::would_build;
+pub use works::{hands, would_build, works_for, Works};
 
 /// A building going up.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -89,6 +89,12 @@ pub struct Site {
     /// step each morning its hours went mostly unworked the day before, eased back as they are taken up.
     #[serde(default)]
     pub premium: f32,
+    /// Raised by the owner's own hands (`works::raise`): no gigs posted, its stuff from the owner's own stock; and
+    /// the last day hands went into it (left a fortnight, it is given up).
+    #[serde(default)]
+    pub hands: bool,
+    #[serde(default)]
+    pub worked: i32,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -429,7 +435,8 @@ pub fn convey(w: &mut World, parcel: ParcelId, to: Owner, price: f32) -> bool {
         if let Housing::Unit { unit } = w.households[h.ix()].housing { if w.units[unit.ix()].building == b && w.units[unit.ix()].tenure == Tenure::Held { vacate(w, h, "sold"); } }
     }
     w.set_parcel_owner(parcel, to);
-    if let Some(b) = building {
+    // (A hut raised on the ground by leave, or on the commons, stays with those who raised it.)
+    if let Some(b) = building.filter(|b| w.buildings[b.ix()].owner == from) {
         w.set_building_owner(b, to);
         // What stood empty in the seller's hands is the buyer's to use; if nobody owns it now, it stands vacant.
         let units = w.buildings[b.ix()].units.clone();

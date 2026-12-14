@@ -169,7 +169,11 @@ pub fn finish(w: &mut World, p: PersonId, cut: bool) {
             m.toil = m.toil.saturating_add(done as u16);
         }
         Activity::Tend => {
-            if let (Intent::Tend { recipe, parcel, place }, true) = (intent, done > 0) { super::tend::done(w, p, recipe, parcel, place, done); }
+            match (intent, done > 0) {
+                (Intent::Tend { recipe, parcel, place }, true) => super::tend::done(w, p, recipe, parcel, place, done),
+                (Intent::Raise { parcel }, true) => super::tend::raised(w, p, parcel, done),
+                _ => {}
+            }
             let m = &mut w.persons[p.ix()].mind;
             m.toil = m.toil.saturating_add(done as u16);
         }
