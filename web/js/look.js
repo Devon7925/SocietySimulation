@@ -180,7 +180,7 @@ export function roadRGB(q) { const t = q / 255; return [120 + t * 70, 110 + t * 
 // Activities are the engine's fixed kinds (ACTIVITY_NAMES); colours by what sort of thing they are.
 export const ACTIVITY_COLOURS = {
   idle: '#b8b4a8', travel: '#f0efec', sleep: '#5866a8', practice: '#e0a84a', work: '#4fc47a', gig: '#8ad65a', shop: '#e6d25a', seek: '#c99be0',
-  patrol: '#5ab4f0', attend: '#7f9cf5', vote: '#4c8cff', protest: '#ff6a3d', rebel: '#ff2d2d', campaign: '#f07ad0', corvee: '#a08060', jailed: '#777777', crime: '#d63b8a', leaving: '#999999',
+  patrol: '#5ab4f0', attend: '#7f9cf5', vote: '#4c8cff', protest: '#ff6a3d', rebel: '#ff2d2d', campaign: '#f07ad0', corvee: '#a08060', jailed: '#777777', crime: '#d63b8a', leaving: '#999999', tend: '#6fa83a',
 };
 /** Practices are most of what people do; on the map they are coloured by the want each mostly answers. */
 export const WANT_COLOURS = {
@@ -202,7 +202,7 @@ export function practiceWants(codex) {
 }
 export const ACTIVITY_WORDS = {
   idle: 'at leisure', travel: 'walking', sleep: 'asleep', practice: 'at a pastime or meal', work: 'at work', gig: 'on a gig', shop: 'shopping', seek: 'looking for work or a roof',
-  patrol: 'on patrol', attend: 'attending', vote: 'voting', protest: 'protesting', rebel: 'in revolt', campaign: 'campaigning', corvee: 'at public labour', jailed: 'locked up', crime: 'up to no good', leaving: 'leaving town',
+  patrol: 'on patrol', attend: 'attending', vote: 'voting', protest: 'protesting', rebel: 'in revolt', campaign: 'campaigning', corvee: 'at public labour', jailed: 'locked up', crime: 'up to no good', leaving: 'leaving town', tend: 'working for their own house',
 };
 
 /** A distinct colour for an index (districts, zones, owners), well spread on the wheel. */

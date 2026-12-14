@@ -26,6 +26,12 @@ pub struct Index {
     pub serves: Vec<bool>,
     /// What the planner reads of each practice at every waking, laid out together (by `PracticeId`).
     pub facts: Vec<Facts>,
+    /// For each good: the known recipes (not services) that yield it, which a household may work for itself (`tend`).
+    pub makes: Vec<Vec<RecipeId>>,
+    /// For each resource: the ground holding it that anyone may work without coin (`tend`) and where one stands to
+    /// work it - land nobody holds and the state's bare land (the commons), and others' ground lying idle (on
+    /// shares: no firm's line works it and no building but open ground stands on it).
+    pub land: Vec<Vec<(ParcelId, PlaceId)>>,
 }
 
 /// The part of a practice the planner weighs again and again, copied out of the codex once a morning.
@@ -140,6 +146,18 @@ fn build(w: &mut World) {
     for (k, v) in ix.by_want.iter_mut().enumerate() {
         let got = |p: &PracticeId| c.practice(*p).yields.iter().filter(|(x, _)| *x as usize == k).map(|(_, y)| *y).sum::<f32>();
         v.sort_by(|a, b| got(b).total_cmp(&got(a)).then(a.cmp(b)));
+    }
+    ix.makes = vec![Vec::new(); c.goods.len()];
+    for r in c.recipes.iter().filter(|r| c.recipe_known(r.id) && r.outputs.first().is_some_and(|(g, _)| c.good(*g).class != GoodClass::Service)) {
+        for (g, _) in &r.outputs { if let Some(v) = ix.makes.get_mut(g.ix()) { v.push(r.id); } }
+    }
+    ix.land = vec![Vec::new(); c.resources.len()];
+    let wilds: Vec<(Rect, PlaceId)> = w.places.iter().filter(|x| x.kind == PlaceKind::Wilds).map(|x| (x.rect, x.id)).collect();
+    for pc in &w.parcels {
+        let b = pc.building.map(|b| &w.buildings[b.ix()]).filter(|b| b.standing);
+        if b.is_some_and(|b| c.building(b.kind).class != BuildingClass::Ground || b.firms.iter().any(|f| w.firms[f.ix()].open)) { continue; }
+        let place = b.map(|b| b.place).or_else(|| wilds.iter().find(|x| x.0 == pc.rect).map(|x| x.1)).unwrap_or_else(|| w.street_of(pc.jur));
+        for d in &pc.resources { if let Some(v) = ix.land.get_mut(d.res.ix()) { v.push((pc.id, place)); } }
     }
     if w.life.standin {
         ix.serves = w.firms.iter().map(|f| f.lines.iter().any(|l| c.recipe(l.recipe).outputs.iter().any(|(g, _)| c.good(*g).class == GoodClass::Service))).collect();

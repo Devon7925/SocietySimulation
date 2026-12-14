@@ -54,3 +54,33 @@ fn the_reference_town_stays_healthy_over_six_lucks() {
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
+
+/// Survival must not need capital: towns of 600 on seeds 1, 4 and 7, each over lucks 1 and 2, with every private
+/// firm shut at the founding (`health::strip`, "shut"), must still feed three in four on average over years two and
+/// three - from what households grow, gather and make for themselves. About three minutes in release:
+/// `cargo test --release --test health -- --ignored --exact a_town_with_no_firms_still_feeds_itself`.
+#[test]
+#[ignore]
+fn a_town_with_no_firms_still_feeds_itself() {
+    let (pop, days) = (600, 84);
+    let runs: Vec<(u64, u64)> = [1u64, 4, 7].iter().flat_map(|&s| [1u64, 2].map(|k| (s, k))).collect();
+    let mut fed = Vec::new();
+    for chunk in runs.chunks(3) {
+        let results: Vec<((u64, u64), Vec<health::Year>)> = std::thread::scope(|sc| {
+            let hs: Vec<_> = chunk.iter().map(|&(s, k)| sc.spawn(move || {
+                let mut w = health::found(s, pop, false);
+                health::strip(&mut w, "shut");
+                ((s, k), health::run_town(w, Some(k), days, |_| {}))
+            })).collect();
+            hs.into_iter().map(|h| h.join().expect("a town")).collect()
+        });
+        for ((s, k), years) in &results {
+            println!("seed {s} luck {k} (no firms at the founding)\n{}", health::header());
+            for y in years { println!("{}", health::line(y)); }
+            fed.extend(years.iter().filter(|y| (2..=3).contains(&y.year)).map(|y| y.fed));
+        }
+    }
+    let mean = fed.iter().sum::<f32>() / fed.len().max(1) as f32;
+    println!("fed in years 2-3, mean over {} town-years: {mean:.3}", fed.len());
+    assert!(mean >= 0.75, "with no firms at the founding, only {mean:.3} fed in years 2-3 (at least 0.75 wanted)");
+}

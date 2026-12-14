@@ -1655,6 +1655,9 @@ fn health(args: &[String]) {
     // `--lucks n`: each town lived n times over, with lucks 1..n (`health::run_town`), three at a time.
     let opt = |k: &str| args.windows(2).find(|x| x[0] == k).map(|x| x[1].clone());
     let reference = opt("--town").is_some_and(|t| t == "reference");
+    // `--bare shut|broke`: the town stripped of capital at the founding (`health::strip`).
+    let bare = opt("--bare");
+    let bare = &bare;
     let lucks: Vec<Option<u64>> = match opt("--lucks").and_then(|n| n.parse::<u64>().ok()) { Some(n) => (1..=n).map(Some).collect(), None => vec![std::env::var("HEALTH_LUCK").ok().and_then(|s| s.parse().ok())] };
     let mut seeds: Vec<u64> = args.iter().skip(2).take_while(|s| !s.starts_with("--")).filter_map(|s| s.parse().ok()).collect();
     if seeds.is_empty() { seeds = if reference { vec![1] } else { vec![1, 4, 7] }; }
@@ -1666,6 +1669,7 @@ fn health(args: &[String]) {
             let hs: Vec<_> = chunk.iter().map(|&(seed, luck)| sc.spawn(move || {
                 let t = Instant::now();
                 let mut w = health::found(seed, population, reference);
+                if let Some(b) = &bare { health::strip(&mut w, b); }
                 w.ledger.on = show("money");
                 let years = health::run_town(w, luck, days, |y| eprintln!("seed {seed} luck {luck:?} {}", health::line(y)));
                 (seed, years, t.elapsed().as_secs_f64())

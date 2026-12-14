@@ -513,6 +513,19 @@ pub fn venture_surplus(w: &World, pid: PersonId, gain: f32, spread: f32, cost: f
     staked_value(w, pid, gain, spread, wait_days, cost.max(0.0) / means) - cost.max(0.0)
 }
 
+// provisioning: food laid by, bought or made.
+/// What laying by food is worth to someone, per point of sustenance it holds, in the planner's units: as pressing as
+/// eating is to them now (never less than a quarter of how much they care for it: `weight`), as they like the dish
+/// (`liking`), and by how short the household's larder stands of what it means to hold (`short`, 0..=1) - a little
+/// even when it is full. The one measure whether the food is bought (`life::errands::shopping`) or made with their
+/// own hands (`life::tend`): set beside wage work, a stint of making is worth this times what it yields a slot.
+pub fn provision_worth(urgency: f32, weight: f32, liking: f32, short: f32) -> f32 { urgency.max(0.25 * weight) * liking * (0.3 + 2.0 * short.clamp(0.0, 1.0)) }
+
+/// The share of the crop the holder of idle ground takes from whoever works it with no coin passing (on shares):
+/// half, the custom of the country. A holder lets idle ground on these terms to anyone who asks: any share beats the
+/// nothing idle ground brings in. (Ground a firm's line works is not idle.)
+pub const CROP_SHARE: f32 = 0.5;
+
 // property: what an owner asks to part with what they hold.
 /// The least an owner would take for a holding someone asks to buy (`pid` the one who decides: a household's
 /// head, a firm's manager; none for the town): its price on the market, or what it brings them (`a_day`: rent, or

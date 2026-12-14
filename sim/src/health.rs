@@ -197,6 +197,21 @@ pub fn found(seed: u64, population: u32, reference: bool) -> World {
     if reference { worldgen::found(crate::codex::reference::reference(), seed, &settings) } else { worldgen::generate(seed, &settings) }
 }
 
+/// A town with no capital to start from, for the rule that survival must not need it: every private firm shut at
+/// the founding (`shut`: their stock and premises pass to their owners, as any closing does), or (`broke`) every
+/// purse and every private till emptied, the coin lost to the world.
+pub fn strip(w: &mut World, how: &str) {
+    let firms: Vec<FirmId> = w.firms.iter().filter(|f| f.open && !f.is_agency()).map(|f| f.id).collect();
+    match how {
+        "shut" => for f in firms { crate::economy::close_firm(w, f, "shut at the founding"); },
+        "broke" => {
+            for f in firms { let c = w.firms[f.ix()].cash; w.sink(Owner::Firm(f), c, Door::Loss); }
+            for h in 0..w.households.len() { let c = w.households[h].money; w.sink(Owner::Household(HouseholdId(h as u32)), c, Door::Loss); }
+        }
+        _ => {}
+    }
+}
+
 /// Live a founded town `days` days, a line a year. `luck` turns the town's dice to another stream after the
 /// founding: the same town with other luck, for telling a change's effect from noise.
 pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut(&Year)) -> Vec<Year> {

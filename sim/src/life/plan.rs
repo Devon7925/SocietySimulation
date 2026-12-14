@@ -351,7 +351,8 @@ pub fn choose(w: &mut World, p: PersonId) {
             let pick;
             (c.need, c.need_offer, pick) = errands::shopping(w, &c);
             let (need, offer, day) = (c.need, c.need_offer, w.day() + 1);
-            if let Some(h) = w.life.hh.get_mut(c.hh.ix()) { h.need = need; h.need_offer = offer; if pick.is_some() { h.food_pick = (day, pick); } h.quiet_until = slot + if need.is_some() { 2 * SLOTS_PER_HOUR } else { 3 * SLOTS_PER_HOUR }; }
+            let tend = super::tend::weigh(w, &c);
+            if let Some(h) = w.life.hh.get_mut(c.hh.ix()) { h.need = need; h.need_offer = offer; h.tend = tend; if pick.is_some() { h.food_pick = (day, pick); } h.quiet_until = slot + if need.is_some() { 2 * SLOTS_PER_HOUR } else { 3 * SLOTS_PER_HOUR }; }
         } else if let Some(h) = w.life.hh.get(c.hh.ix()) {
             c.need = h.need;
             c.need_offer = h.need_offer;

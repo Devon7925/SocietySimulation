@@ -54,6 +54,20 @@ pub fn on_begin(w: &mut World, p: PersonId) {
             }
         }
         (Activity::Shop, Intent::Shop { firm, good, qty }) => errands::shop_at(w, p, firm, good, qty),
+        (Activity::Tend, Intent::Tend { recipe, parcel, .. }) => {
+            // The law on making it, and on working ground that is not theirs.
+            let good = w.codex.recipe(recipe).outputs[0].0;
+            let value = crate::economy::market_price(w, good) * 4.0;
+            let mut act = Act::new(Action::Produce, loc, value).recipe(recipe);
+            act.good = Some(good);
+            let hh = w.persons[p.ix()].household;
+            let other = parcel.map(|x| w.parcels[x.ix()].owner).filter(|o| *o != Owner::Household(hh));
+            let ok = lawful(w, p, &act) && (other.is_none() || lawful(w, p, &{ let mut a = act.clone(); a.action = Action::Forage; a.parcel = parcel; a }));
+            if !ok {
+                if let Some(m) = w.life.hh.get_mut(hh.ix()) { m.tend = None; }
+                return fizzle(w, p, "Thinking better of it");
+            }
+        }
         (Activity::Crime, Intent::Steal { from, good, value }) => errands::steal_now(w, p, from, good, value),
         (Activity::Seek, Intent::Ask) => errands::ask(w, p),
         (Activity::Gig(g), _) => {
@@ -151,6 +165,11 @@ pub fn finish(w: &mut World, p: PersonId, cut: bool) {
                 let job = w.persons[p.ix()].jobs.iter().position(|e| e.firm == firm);
                 if let (Some(i), true) = (job, done > 0) { crate::economy::work_done(w, p, i as u8, done); }
             }
+            let m = &mut w.persons[p.ix()].mind;
+            m.toil = m.toil.saturating_add(done as u16);
+        }
+        Activity::Tend => {
+            if let (Intent::Tend { recipe, parcel, place }, true) = (intent, done > 0) { super::tend::done(w, p, recipe, parcel, place, done); }
             let m = &mut w.persons[p.ix()].mind;
             m.toil = m.toil.saturating_add(done as u16);
         }
