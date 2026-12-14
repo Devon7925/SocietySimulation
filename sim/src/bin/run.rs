@@ -663,7 +663,7 @@ fn calib(args: &[String]) {
         let c = &w.codex;
         for r in c.recipes.iter().filter(|r| c.recipe_known(r.id) && r.outputs.iter().any(|(g, _)| food[g.ix()] || c.recipes.iter().any(|x| x.outputs.first().is_some_and(|(o, _)| food[o.ix()]) && x.inputs.iter().any(|(i, _)| i == g)))) {
             let firms: Vec<String> = w.firms.iter().filter(|f| f.open && f.lines.iter().any(|l| l.recipe == r.id)).map(|f| format!("{}st/{}h", f.lines.iter().filter(|l| l.recipe == r.id).map(|l| l.stations).sum::<u16>(), f.staff.len())).collect();
-            println!("  recipe {}: {:?} <- {:?} labour {:?} season {:?} site {:?} firms {:?}", r.name, r.outputs.iter().map(|(g, q)| format!("{}x{:.1}", c.good(*g).name, q)).collect::<Vec<_>>(), r.inputs.iter().map(|(g, q)| format!("{}x{:.2}", c.good(*g).name, q)).collect::<Vec<_>>(), r.labour.iter().map(|(s, h)| format!("{}:{:.1}h", s.0, h)).collect::<Vec<_>>(), r.season, r.site.map(|(x, q)| (c.resources[x.ix()].name.clone(), q)), firms);
+            println!("  recipe {}: {:?} <- {:?} tools {:?} labour {:?} season {:?} site {:?} firms {:?}", r.name, r.outputs.iter().map(|(g, q)| format!("{}x{:.1}", c.good(*g).name, q)).collect::<Vec<_>>(), r.inputs.iter().map(|(g, q)| format!("{}x{:.2}", c.good(*g).name, q)).collect::<Vec<_>>(), r.tools.iter().map(|(g, q)| format!("{}x{:.2}", c.good(*g).name, q)).collect::<Vec<_>>(), r.labour.iter().map(|(s, h)| format!("{}:{:.1}h", s.0, h)).collect::<Vec<_>>(), r.season, r.site.map(|(x, q)| (c.resources[x.ix()].name.clone(), q)), firms);
         }
         println!("  seasons {:?}", c.seasons.iter().map(|s| (s.name.clone(), s.days)).collect::<Vec<_>>());
         // The ways of eating: each practice giving sustenance, its goods, its kit, where and when, and how many
@@ -832,7 +832,7 @@ fn calib(args: &[String]) {
             let (mut made, mut at_makers, mut at_users, mut users_cash) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
             for fm in w.firms.iter().filter(|f| f.open) {
                 let makes = fm.lines.iter().any(|l| w.codex.recipe(l.recipe).outputs.first().is_some_and(|(x, _)| *x == gid));
-                let uses = fm.lines.iter().any(|l| w.codex.recipe(l.recipe).inputs.iter().any(|(x, _)| *x == gid));
+                let uses = fm.lines.iter().any(|l| { let r = w.codex.recipe(l.recipe); r.inputs.iter().chain(r.tools.iter()).any(|(x, _)| *x == gid) });
                 if makes { made += fm.yesterday.produced; at_makers += fm.has(gid); }
                 if uses { at_users += fm.has(gid); users_cash += fm.cash; }
             }
@@ -847,8 +847,9 @@ fn calib(args: &[String]) {
                 }
                 println!("   {line}");
             }
-            println!("  {} day {day}: made {made:.0} sold {:.0} price {:.2} at makers {at_makers:.0} at users {at_users:.0} (their cash {users_cash:.0}) larders {larders:.0}",
-                w.codex.goods[g].name, w.stats.sold.get(g).copied().unwrap_or(0.0), w.stats.price.get(g).copied().unwrap_or(0.0));
+            let need: f32 = w.firms.iter().filter(|f| f.open).flat_map(|f| f.lines.iter()).map(|l| w.codex.recipe(l.recipe).tools.iter().filter(|(x, _)| *x == gid).map(|(_, q)| q * l.stations as f32).sum::<f32>()).sum();
+            println!("  {} day {day}: made {made:.0} sold {:.0} price {:.2} at makers {at_makers:.0} at users {at_users:.0} (their cash {users_cash:.0}; as tools they need {need:.0}) larders {larders:.0}; traders in {} ask {:?}",
+                w.codex.goods[g].name, w.stats.sold.get(g).copied().unwrap_or(0.0), w.stats.price.get(g).copied().unwrap_or(0.0), society::economy::traders_in(&w), society::economy::trade::import_ask(&w, gid));
         }
         if day == days / 2 { be_mid = price_over_breakeven(&w, &breakeven); }
         if day % every != 0 && day != days { continue; }
@@ -895,6 +896,23 @@ fn calib(args: &[String]) {
             for st in &w.housing.sites {
                 let who = match st.owner { Owner::Firm(f) => format!("firm {}", w.firms[f.ix()].name), Owner::Household(_) => "household".into(), _ => "other".into() };
                 println!("  site day {day}: {} for {who} since {} hours {:.0}/{:.0} materials {:?} premium {:.2}", w.codex.building(st.kind).name, st.started, st.hours_left, st.hours_total, st.materials_left.iter().map(|(g, q)| format!("{} {:.1} (town {:.1}, sellers {}, import {:?}, makers {})", w.codex.good(*g).name, q, w.stats.sold.get(g.ix()).copied().unwrap_or(0.0), w.econ.sellers.get(g.ix()).map(|v| v.len()).unwrap_or(0), society::economy::trade::import_ask(&w, *g), w.firms.iter().filter(|f| f.open && f.lines.iter().any(|l| w.codex.recipe(l.recipe).outputs.iter().any(|o| o.0 == *g))).count())).collect::<Vec<_>>(), st.premium);
+            }
+        }
+        // `--show tools`: each tool the open lines use - the sets they need, what the users hold, makers open, in
+        // larders, and whether the traders would bring it.
+        if show("tools") {
+            let mut tl: Vec<GoodId> = Vec::new();
+            for f in w.firms.iter().filter(|f| f.open) { for l in &f.lines { for (g, _) in &w.codex.recipe(l.recipe).tools { if !tl.contains(g) { tl.push(*g); } } } }
+            for g in tl {
+                let (mut need, mut held, mut makers, mut mstock) = (0.0f32, 0.0f32, 0, 0.0f32);
+                for f in w.firms.iter().filter(|f| f.open) {
+                    let n: f32 = f.lines.iter().map(|l| w.codex.recipe(l.recipe).tools.iter().filter(|(x, _)| *x == g).map(|(_, q)| q * l.stations as f32).sum::<f32>()).sum();
+                    if n > 0.0 { need += n; held += f.has(g).min(n); }
+                    if f.lines.iter().any(|l| w.codex.recipe(l.recipe).outputs.iter().any(|(o, _)| *o == g)) { makers += 1; mstock += f.has(g); }
+                }
+                let larders: f32 = w.households.iter().map(|h| h.has(g)).sum();
+                println!("  tools day {day} {}: need {need:.0} covered {:.2} makers {makers} (stock {mstock:.0}) larders {larders:.0} import {:?} life {:.0}", w.codex.good(g).name, held / need.max(1e-3), society::economy::trade::import_ask(&w, g), w.codex.good(g).life_days);
+                if day <= every { for r in w.codex.recipes.iter().filter(|r| r.outputs.first().is_some_and(|(o, _)| *o == g)) { println!("    made by {}: known {} building known {} out {:.1} <- {:?} labour {:?} price {:.2}", r.name, w.codex.recipe_known(r.id), w.codex.building_known(r.building), r.outputs[0].1, r.inputs.iter().map(|(i, q)| format!("{}x{:.2}", w.codex.good(*i).name, q)).collect::<Vec<_>>(), r.labour, society::economy::market_price(&w, g)); } }
             }
         }
         if show("pbe") { println!("  p/be day {day} {:.2}: {}", price_over_breakeven(&w, &breakeven), breakeven_goods(&w, &breakeven)); }
