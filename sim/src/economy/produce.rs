@@ -201,14 +201,18 @@ pub fn perish(w: &mut World) {
         }
     }
     let storage = 1.0 / (1.0 + 0.3 * w.codex.level(Capability::Storage) as f32);
+    // (What spoils of the households' food, in points by the best way of eating each good: a diagnostic.)
+    let pts = if w.is_fork() { Vec::new() } else { crate::health::food_points(w) };
+    let mut spoiled = 0.0;
     for h in w.households.iter_mut() {
         if h.members.is_empty() { continue; }
         for (g, s) in h.stock.iter_mut().enumerate().take(n) {
             if *s <= 0.0 { continue; }
             let loss = rate[g] * storage + wear[g];
-            if loss > 0.0 { *s *= 1.0 - loss.min(1.0); if *s < 1e-4 { *s = 0.0; } }
+            if loss > 0.0 { spoiled += *s * loss.min(1.0) * pts.get(g).copied().unwrap_or(0.0); *s *= 1.0 - loss.min(1.0); if *s < 1e-4 { *s = 0.0; } }
         }
     }
+    w.life.spoiled_pts += spoiled;
 }
 
 /// What a deposit regains a day: its resource's renewal for each tile of ground it covers.

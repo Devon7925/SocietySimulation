@@ -695,7 +695,7 @@ fn calib(args: &[String]) {
     let mut ways_acc: [Vec<f32>; 2] = [vec![0.0; w.codex.practices.len()], vec![0.0; w.codex.practices.len()]];
     let mut ways_n = [0.0f32; 2];
     let mut lean_acc: Vec<(String, usize, [f32; 11])> = Vec::new();
-    let (mut round_days, mut round_adults) = (0.0f32, 0.0f32);
+    let (mut round_days, mut round_adults, mut round_eaten, mut round_people) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
     for day in 1..=days {
         if ways { w.life.eaten_by = vec![0.0; w.codex.practices.len()]; }
         let n0 = w.present().len() as f64;
@@ -818,6 +818,8 @@ fn calib(args: &[String]) {
             let doy = w.day_of_year();
             round_days += 1.0;
             round_adults += w.present_adults().len() as f32;
+            round_people += w.present().len() as f32;
+            round_eaten += w.life.eaten;
             if let Some(s) = w.codex.seasons.iter().find(|s| s.start as u32 == doy) {
                 let pts = society::health::food_points(&w);
                 let held: f32 = w.households.iter().map(|h| h.stock.iter().enumerate().map(|(g, q)| q * pts.get(g).copied().unwrap_or(0.0)).sum::<f32>()).sum();
@@ -833,10 +835,17 @@ fn calib(args: &[String]) {
                 let n = bodies.len().max(1) as f32;
                 println!("BODIES day {day}: wasted {:.2} well {:.2} over {:.2}; mean wasted {:.3}", bodies.iter().filter(|x| **x >= 0.10).count() as f32 / n,
                     bodies.iter().filter(|x| **x < 0.10 && **x > -0.19).count() as f32 / n, bodies.iter().filter(|x| **x <= -0.19).count() as f32 / n, bodies.iter().sum::<f32>() / n);
+                // Where what was gathered went: points a person a day gathered (by the best way of eating each), eaten
+                // (as eaten), and spoiled in larders (by the best way).
+                let pp = round_people.max(1.0);
+                println!("FOOD day {day}: a person a day gathered {:.0}, ate {:.0}, spoiled {:.0} points (need {:.0})", w.life.gathered_pts / pp, round_eaten / pp, w.life.spoiled_pts / pp, w.codex.want_fall[Want::Sustenance as usize]);
                 w.life.gathered = 0.0;
                 w.life.gathered_pts = 0.0;
+                w.life.spoiled_pts = 0.0;
                 round_days = 0.0;
                 round_adults = 0.0;
+                round_people = 0.0;
+                round_eaten = 0.0;
             }
         }
         // `--show vacancy`: on print days, each place standing unfilled and what keeps each idle adult from it.
@@ -1914,6 +1923,32 @@ fn why(args: &[String]) {
         println!("{}", life::explain(&mut w, p));
         let u: Vec<String> = (0..w.codex.goods.len()).map(|g| GoodId(g as u16)).filter(|g| society::npu::use_value(&w, p, *g) > 0.0).map(|g| format!("{} u {:.1e} mv {:.1e}", w.codex.good(g).name, society::npu::use_value(&w, p, g), society::npu::mv(&w, p, society::npu::Kind::Good(g), 0.0))).collect();
         println!("    goods: {}", u.join("; "));
+        let all = society::npu::use_values(&w, p);
+        let raw: Vec<String> = all.iter().enumerate().filter(|(_, x)| x.iter().any(|y| y.0 != 0.0 || y.1 != 0.0)).map(|(g, x)| format!("{} {:?}", w.codex.goods[g].name, x.iter().map(|y| (format!("{:.1e}", y.0), format!("{:.2}", y.1))).collect::<Vec<_>>())).collect();
+        println!("    uses: {}; age {:.0}; home {:?}", raw.join("; "), w.persons[p.ix()].age_on(w.day()), w.home_of(p));
+        let hour = society::npu::slot_worth(&w, p) * SLOTS_PER_HOUR as f32;
+        let mv = |g: GoodId| society::npu::mv(&w, p, society::npu::Kind::Good(g), 0.0);
+        let rs: Vec<String> = w.codex.recipes.iter().filter(|r| w.codex.recipe_known(r.id) && r.site.is_none()).filter_map(|r| {
+            let (o, q) = *r.outputs.first()?;
+            let (all, _) = society::economy::book::batch_hours(r);
+            let inputs: f32 = r.inputs.iter().map(|(g, q)| q * mv(*g)).sum();
+            Some(format!("{}: out {:.2e} inputs {:.2e} hours {:.1} x {:.2e}", r.name, q * mv(o), inputs, all / society::economy::produce::HOME_PACE, hour))
+        }).collect();
+        println!("    hour {:.2e} (free slot {:.2e} a slot); recipes at home: {}", hour, society::npu::free_slot(&w, p), rs.join("; "));
+        if std::env::var("WHY_RECIPES").is_ok() {
+            for r in w.codex.recipes.iter().filter(|r| w.codex.recipe_known(r.id)) {
+                let f = |v: &[(GoodId, f32)]| v.iter().map(|(g, q)| format!("{q:.2} {}", w.codex.good(*g).name)).collect::<Vec<_>>().join(", ");
+                println!("    recipe {}: {} -> {} (tools {}, site {:?})", r.name, f(&r.inputs), f(&r.outputs), f(&r.tools), r.site.map(|x| w.codex.resources[x.0.ix()].name.clone()));
+            }
+            for pr in w.codex.practices.iter().filter(|x| w.codex.practice_known(x.id) && (!x.inputs.is_empty() || !x.kit.is_empty())) {
+                println!("    practice {}: {:?} kit {:?} yields {:?}", pr.name, pr.inputs.iter().map(|(g, q)| format!("{q:.2} {}", w.codex.good(*g).name)).collect::<Vec<_>>(), pr.kit.iter().map(|g| w.codex.good(*g).name.clone()).collect::<Vec<_>>(), pr.yields);
+            }
+        }
+        if let Some(t) = w.life.hh.get(w.persons[p.ix()].household.ix()).and_then(|h| h.tend) {
+            let held = w.households[w.persons[p.ix()].household.ix()].has(t.good);
+            let per_unit = society::npu::worth(&w, p, society::npu::Holding::Good(t.good), t.want) / t.want.max(1e-6);
+            println!("    tends {} for {} ({:.1} a stint, worth {:.2e} a slot): holds {:.1}, the next unit worth {:.2e}, a stint's worth {:.2e} a unit", w.codex.recipe(t.recipe).name, w.codex.good(t.good).name, t.want, t.worth, held, mv(t.good), per_unit);
+        }
     }
 }
 

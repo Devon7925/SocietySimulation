@@ -72,7 +72,6 @@ fn stint(w: &World, c: &Ctx, r: &Recipe, good: GoodId, parcel: Option<ParcelId>,
     for (g, q) in &r.inputs { value -= npu::cost(w, c.p, Holding::Good(*g), batches * q * w.codex.thrift(r.id, *g)); }
     let (all, _) = crate::economy::book::batch_hours(r);
     for (g, q) in &r.tools { value -= npu::cost(w, c.p, Holding::Good(*g), batches * q * (all / 8.0) / w.codex.good(*g).life_days.max(1.0)); }
-    value -= npu::free_slot(w, c.p) * slots as f32;
     let walk = 2 * c.walk(w, place);
     Some((value / (slots + walk) as f32, slots, made_q))
 }
@@ -141,8 +140,7 @@ pub fn option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
 fn hands_per_slot(w: &World, p: PersonId) -> f32 { w.persons[p.ix()].vigour(w.slot) * crate::economy::produce::HOME_PACE / SLOTS_PER_HOUR as f32 }
 
 /// A stint on the house's roof (`housing::works_for`), worth what its hours are worth to the house (in coin, as
-/// `housing` reckons it until it is rebuilt), less the free hours it takes: no longer than the work wants or they
-/// have free.
+/// `housing` reckons it until it is rebuilt), a slot at a time: no longer than the work wants or they have free.
 fn works_option(w: &World, c: &Ctx, avail: u32, most: u32) -> Option<(Errand, f32)> {
     let wk = crate::housing::works_for(w, c.hh)?;
     let e = hands_per_slot(w, c.p);
@@ -150,7 +148,7 @@ fn works_option(w: &World, c: &Ctx, avail: u32, most: u32) -> Option<(Errand, f3
     let walk = c.walk(w, wk.place);
     let slots = ((wk.hours / e).ceil() as u32).min(most).min(avail.saturating_sub(walk + 1));
     if slots < 1 { return None; }
-    let value = npu::worth(w, c.p, Holding::Coin, wk.hour * e * slots as f32) - npu::free_slot(w, c.p) * slots as f32;
+    let value = npu::worth(w, c.p, Holding::Coin, wk.hour * e * slots as f32);
     let rate = value / (slots + 2 * walk) as f32;
     (rate > 0.0).then_some((Errand::Raise { parcel: wk.parcel, place: wk.place, slots }, rate))
 }

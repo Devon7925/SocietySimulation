@@ -89,7 +89,7 @@ pub fn can_eat(w: &World, c: &Ctx) -> bool {
     let hh = &w.households[c.hh.ix()];
     per.mind.menu.iter().any(|e| {
         let pr = w.codex.practice(e.practice);
-        !e.kit_missing && pr.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 5.0)
+        !e.kit_missing && pr.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 0.0)
             && matches!(pr.venue, Venue::Home | Venue::Anywhere)
             && pr.inputs.iter().all(|(g, q)| w.codex.good(*g).class == GoodClass::Service || hh.has(*g) >= *q)
     })
@@ -332,7 +332,6 @@ fn give_option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
 }
 
 /// Units of goods in a household that some known practice eats (a rough count of food in the house).
-pub(super) fn food_in_house(w: &World, h: HouseholdId) -> f32 { food_in(w, h) }
 
 /// Units of goods in a household that some known practice eats (a rough count of food in the house).
 fn food_in(w: &World, h: HouseholdId) -> f32 {
@@ -783,94 +782,30 @@ pub fn host_to_visit(w: &World, p: PersonId) -> Option<(PersonId, PlaceId)> {
     best.map(|(_, f, pl)| (f, pl))
 }
 
-/// Below this sustenance the hungry eat from the pocket whatever it holds, however poorly it fills them.
-const POCKET_STARVING: f32 = 20.0;
-/// A bite from the pocket that fills less than this share of what its goods would give by the household's best
-/// way with them is left for that way.
-const POCKET_WASTE: f32 = 0.5;
-
-/// At work, off a stint in the field (or a small child along with a grown-up at theirs) and hungry: the cooked meal
-/// they carried from home (`Mind::carried`), a bite from the pocket (a practice that can be done anywhere, from
-/// the larder: one on their shortlist, or failing that any the custom knows), a meal at a board a step or two away
-/// if one is serving, or - for a grown-up with home a step or two away, as field hands went in for their dinner - a
-/// hot meal at home. Not if they have eaten in the last couple of hours. True if they have stopped to eat.
-pub fn snack(w: &mut World, p: PersonId) -> bool {
+/// Bound away from home (at work between stints, off a watch, a small child along with a grown-up): whether to stop
+/// and eat here first, and what. Each way of eating to hand - the meal carried from home, what the larder holds
+/// that is eaten anywhere, a board or home itself with the walk there and back - weighed as the planner weighs it
+/// (`plan::score_practice`: what it gives of each want and its pleasure, less what it uses up, a slot at a time),
+/// against what a slot of their time is worth to them (`npu::slot_worth`). True if they have stopped to eat.
+pub fn bite(w: &mut World, p: PersonId) -> bool {
+    let c = super::plan::context(w, p);
+    let avail = c.deadline.map(|d| d.saturating_sub(c.slot)).unwrap_or(u32::MAX);
+    let small = c.age < 6.0;
     let per = &w.persons[p.ix()];
-    if per.wants[Want::Sustenance as usize] > 45.0 { return false; }
-    let slot = w.slot;
-    if per.mind.recent.iter().any(|(x, s)| slot.saturating_sub(*s) < 2 * SLOTS_PER_HOUR && w.life.index.facts.get(x.ix()).is_some_and(|f| f.meal)) { return false; }
-    let hh = per.household;
-    let loc = per.loc;
-    let money = w.households[hh.ix()].money;
-    // A small child along with a grown-up eats from the pocket where they are; they are not sent to a board alone.
-    let small = per.age_on(w.day()) < 6.0;
-    // From the pocket: what is eaten anywhere, or a plain helping that needs no kit, carried from home and eaten cold.
-    // Not what would make a meal several times as filling at home: a handful of grain eaten raw at the bench is
-    // the supper it would have made, eaten at a fraction of its worth - unless the hunger cannot wait for evening.
-    let sus = |pr: &Practice| pr.yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum::<f32>();
-    let starving = per.wants[Want::Sustenance as usize] < POCKET_STARVING;
-    let wasted = |pr: &Practice| !starving && pr.inputs.iter().filter(|(g, _)| w.codex.good(*g).class != GoodClass::Service).all(|(g, q)| {
-        let here = sus(pr) / q.max(1e-3);
-        per.mind.menu.iter().filter(|e| !e.kit_missing && e.practice != pr.id).filter_map(|e| { let x = w.codex.practice(e.practice); x.inputs.iter().find(|(h, _)| h == g).map(|(_, qq)| sus(x) / qq.max(1e-3)) }).any(|best| here < POCKET_WASTE * best)
-    });
-    let home = w.home_of(p).filter(|h| !small && *h != loc && w.travel_slots_for(p, loc, *h) <= 2);
-    let cooked = |pr: &Practice| home.is_some() && pr.venue == Venue::Home && !pr.inputs.is_empty() && pr.slots <= 4
-        && pr.kit.iter().all(|k| w.households[hh.ix()].has(*k) >= 0.5)
-        && pr.inputs.iter().all(|(g, q)| w.codex.good(*g).class != GoodClass::Service && w.households[hh.ix()].has(*g) >= *q);
-    let pocket = |pr: &Practice| matches!(pr.venue, Venue::Anywhere | Venue::Home) && pr.kit.is_empty() && !pr.inputs.is_empty() && pr.slots <= 4
-        && pr.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 3.0)
-        && pr.inputs.iter().all(|(g, q)| w.codex.good(*g).class != GoodClass::Service && w.households[hh.ix()].has(*g) >= *q)
-        && !wasted(pr);
-    let mut pick: Option<(PracticeId, PlaceId, Option<FirmId>)> = None;
-    for e in &per.mind.menu {
-        let pr = w.codex.practice(e.practice);
-        if e.kit_missing || !pr.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 3.0) || pr.slots > 4 { continue; }
-        match pr.venue {
-            Venue::Anywhere | Venue::Home if pocket(pr) || cooked(pr) => {
-                // The most filling of what the pocket holds, or of what home a step away has.
-                let y: f32 = pr.yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum();
-                let better = match pick { Some((q, _, None)) => y > w.codex.practice(q).yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum::<f32>(), Some(_) => false, None => true };
-                let at = if pocket(pr) { loc } else { home.unwrap_or(loc) };
-                if better { pick = Some((pr.id, at, None)); }
-            }
-            Venue::At(_) if !small => {
-                let (Some(pl), Some(f)) = (e.place, e.firm) else { continue };
-                if w.travel_slots_for(p, loc, pl) <= 1 && money >= e.price && serving(w, f, pl) && pick.is_none() { pick = Some((pr.id, pl, Some(f))); }
-            }
-            _ => {}
-        }
+    let mut best: Option<(super::plan::Opt, f32)> = None;
+    let mut put = |o: super::plan::Opt, r: f32| if best.as_ref().is_none_or(|b| r > b.1) { best = Some((o, r)); };
+    // The meal carried from home: its goods left the larder when it was put up.
+    if let Some((x, _)) = per.mind.carried.filter(|_| w.home_of(p) != Some(c.loc)) {
+        let pr = w.codex.practice(x);
+        let value: f32 = pr.yields.iter().map(|(k, y)| crate::npu::want_worth(w, p, *k, *y) + if *k == Want::Sustenance { crate::npu::relish_worth(w, p, super::relish(w, p, pr, *y)) } else { 0.0 }).sum();
+        put(super::plan::Opt::Practice { practice: x, place: c.loc, firm: None, host: None, slots: pr.slots.max(1) as u32 }, value / pr.slots.max(1) as f32);
     }
-    // Bounded by the known practices that answer hunger (a dozen or two): food from the pocket, or a board close by
-    // the workplace that is serving.
-    if pick.is_none() {
-        let age = per.age_on(w.day());
-        for id in w.life.index.by_want.get(Want::Sustenance as usize).map(|v| v.as_slice()).unwrap_or(&[]).iter().copied().take(24) {
-            let pr = w.codex.practice(id);
-            if !super::menu::of_age(pr, age) || !pr.kit.is_empty() || pr.slots > 4 { continue; }
-            if pocket(pr) { pick = Some((id, loc, None)); break; }
-            let Venue::At(bt) = pr.venue else { continue };
-            if small { continue; }
-            let Some((g, q)) = pr.inputs.iter().copied().find(|(g, _)| w.codex.good(*g).class == GoodClass::Service) else { continue };
-            let Some(o) = offer_at(w, p, g, bt) else { continue };
-            if o.price * q <= money && w.travel_slots_for(p, loc, o.place) <= 2 && serving(w, o.firm, o.place) { pick = Some((id, o.place, Some(o.firm))); break; }
-        }
+    let feeds = |e: &menu::Entry| w.codex.practice(e.practice).yields.iter().any(|(k, y)| *k == Want::Sustenance && *y > 0.0);
+    for e in per.mind.menu.iter().filter(|e| !e.kit_missing && feeds(e)).copied().chain(super::plan::larder_ways(w, &c)) {
+        if let Some((o, r)) = super::plan::score_practice(w, &c, &e, avail, small) { put(o, r); }
     }
-    let carried = w.persons[p.ix()].mind.carried.filter(|_| w.home_of(p) != Some(loc)).map(|(x, _)| (x, loc, None));
-    let Some((practice, place, firm)) = carried.or(pick) else { return false };
-    let pr = w.codex.practice(practice);
-    // From the pocket, as much as it takes to see them through (a few handfuls at one sitting, not a bite every
-    // quarter hour), as far as the larder goes.
-    let mut reps = 1u32;
-    if firm.is_none() && carried.is_none() {
-        let y: f32 = pr.yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum();
-        let hh = &w.households[w.persons[p.ix()].household.ix()];
-        let can = pr.inputs.iter().map(|(g, q)| (hh.has(*g) / q.max(1e-3)).floor() as u32).min().unwrap_or(1);
-        let want = ((70.0 - w.persons[p.ix()].wants[Want::Sustenance as usize]) / y.max(1.0)).ceil() as u32;
-        reps = want.min(can).clamp(1, 6);
-    }
-    let slots = pr.slots.max(1) as u32 * reps;
-    w.persons[p.ix()].mind.intent = Intent::Practice { practice, firm, host: None, slots: slots as u16 };
-    let doing = if w.is_fork() { String::new() } else if w.persons[p.ix()].jobs.is_empty() { super::voice::doing_line(w, p, pr, place, None) } else { format!("{} (a break from work)", super::voice::doing_line(w, p, pr, place, None)) };
-    set_out(w, p, place, Plan { activity: Activity::Practice(practice), slots, doing, arg: 0 });
+    let Some((opt, rate)) = best else { return false };
+    if rate <= crate::npu::slot_worth(w, p) { return false; }
+    super::plan::carry_out(w, &c, opt);
     true
 }

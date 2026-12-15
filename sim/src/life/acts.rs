@@ -108,7 +108,7 @@ fn begin_practice(w: &mut World, p: PersonId, practice: PracticeId, firm: Option
     let hh = w.persons[p.ix()].household;
     // A cooked meal carried from home, eaten away from it: its goods left the larder when it was put up.
     let carried = w.persons[p.ix()].mind.carried.is_some_and(|(x, _)| x == practice) && w.home_of(p) != Some(loc);
-    // A part of a helping left in the larder is eaten as a smaller meal (`plan::LEAST_HELPING`): its goods taken
+    // A part of a helping left in the larder is eaten as a smaller meal (`plan::helping`): its goods taken
     // in that part, and what it gives credited so when it ends.
     let part = match w.life.index.facts.get(practice.ix()) { Some(f) if f.n_goods > 0 && reps == 1 && !carried => super::plan::helping(w, hh, f), _ => 1.0 };
     w.persons[p.ix()].mind.portion = if part > 0.0 && part < 1.0 { part } else { 0.0 };
@@ -147,6 +147,16 @@ pub fn finish(w: &mut World, p: PersonId, cut: bool) {
     let per = &w.persons[p.ix()];
     let (activity, intent, began) = (per.activity, per.mind.intent, per.mind.began);
     let done = slot.saturating_sub(began);
+    use crate::demography::body as b;
+    let par = match activity {
+        Activity::Sleep => b::PAR_SLEEP,
+        Activity::Practice(id) => if w.life.index.facts.get(id.ix()).is_some_and(|f| f.long_rest) { b::PAR_SLEEP } else { b::PAR_EASE },
+        Activity::Travel | Activity::Shop | Activity::Seek => b::PAR_WALK,
+        Activity::Tend => match intent { Intent::Tend { parcel: Some(_), .. } | Intent::Raise { .. } => b::PAR_FIELD, _ => b::PAR_HANDWORK },
+        Activity::Work(_) | Activity::Gig(_) | Activity::Patrol | Activity::Corvee | Activity::Protest | Activity::Rebel | Activity::Crime => b::PAR_TRADE,
+        _ => b::PAR_EASE,
+    };
+    b::exert(w, p, par, done);
     match activity {
         Activity::Work(i) => {
             if done > 0 {
@@ -398,7 +408,7 @@ pub fn go_to_work(w: &mut World, p: PersonId, job: usize, ends: u32) -> bool {
     if crate::enforce::shift_terms(w, e.firm).is_some() {
         if let Some(post) = crate::enforce::post_for(w, p).filter(|x| x.ix() < w.places.len()) {
             // Between one posting and the next, hungry, with something in the pocket: a bite first.
-            if w.persons[p.ix()].activity == Activity::Patrol && !w.life.skeleton && errands::snack(w, p) { return true; }
+            if w.persons[p.ix()].activity == Activity::Patrol && !w.life.skeleton && errands::bite(w, p) { return true; }
             let walk = w.travel_slots_for(p, w.persons[p.ix()].loc, post);
             let until = w.persons[p.ix()].legal.post_until.min(ends).max(slot + walk + 1);
             let slots = until.saturating_sub(slot + walk).clamp(1, CHUNK);
@@ -410,7 +420,7 @@ pub fn go_to_work(w: &mut World, p: PersonId, job: usize, ends: u32) -> bool {
     }
     let here = w.persons[p.ix()].loc == place;
     // At the bench already, hungry, with something in the pocket: a bite first.
-    if here && !w.life.skeleton && errands::snack(w, p) { return true; }
+    if here && !w.life.skeleton && errands::bite(w, p) { return true; }
     let walk = w.travel_slots_for(p, w.persons[p.ix()].loc, place);
     let left = ends.saturating_sub(slot + walk);
     if left == 0 { return false; }

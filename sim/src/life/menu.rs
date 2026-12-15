@@ -66,7 +66,6 @@ pub fn of_age(pr: &Practice, age: f32) -> bool { age >= pr.min_age && age <= pr.
 pub fn draw(w: &World, p: PersonId) -> Vec<Entry> {
     let per = &w.persons[p.ix()];
     let age = per.age_on(w.day());
-    let hh = &w.households[per.household.ix()];
     let home = w.home_of(p);
     let from = home.unwrap_or(per.loc);
     let ix = &w.life.index;
@@ -107,23 +106,6 @@ pub fn draw(w: &World, p: PersonId) -> Vec<Entry> {
         let has_own = best.iter().any(|(_, e)| e.is_some_and(|e| e.firm.is_none() && !e.kit_missing && matches!(c.practice(e.practice).venue, Venue::Home | Venue::Anywhere)));
         let extra = if has_own { None } else { own.1.map(|e| (own.0, Some(e))) };
         for (s, e) in best.into_iter().chain(extra) { if let Some(e) = e { if !picked.iter().any(|(x, _)| x.practice == e.practice) { picked.push((e, s)); } } }
-        // What there is in the larder is eaten, whatever one would rather: the ways of eating at home that its
-        // goods allow are kept in mind too (a few, the most filling first).
-        if want == Want::Sustenance {
-            let mut n = 0;
-            // (Bounded by the practices answering hunger, a dozen or two.)
-            let mut ways: Vec<(f32, PracticeId)> = ix.by_want.get(want as usize).map(|v| v.as_slice()).unwrap_or(&[]).iter()
-                .map(|&id| (c.practice(id).yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum::<f32>(), id)).collect();
-            ways.sort_by(|a, b| b.0.total_cmp(&a.0));
-            for (_, id) in ways {
-                if n >= 3 { break; }
-                let pr = c.practice(id);
-                if picked.iter().any(|(x, _)| x.practice == id) || !of_age(pr, age) || pr.inputs.is_empty() || !matches!(pr.venue, Venue::Home | Venue::Anywhere) { continue; }
-                if pr.inputs.iter().any(|(g, q)| c.good(*g).class == GoodClass::Service || hh.has(*g) < *q * super::plan::LEAST_HELPING) || pr.kit.iter().any(|g| hh.has(*g) < 0.5) { continue; }
-                let e = match memo[id.ix()] { Some(x) => x, None => entry(w, p, pr, home, from) };
-                if let Some(e) = e { picked.push((e, 0.0)); n += 1; }
-            }
-        }
     }
     // Children of school age keep a lesson or two in mind (whether they go is the household's to decide each morning).
     if (5.0..ADULT_AGE).contains(&age) {
@@ -133,7 +115,6 @@ pub fn draw(w: &World, p: PersonId) -> Vec<Entry> {
             if let Some(e) = entry(w, p, pr, home, from) { picked.push((e, 0.0)); n += 1; }
         }
     }
-    let _ = hh;
     picked.into_iter().map(|(e, _)| e).collect()
 }
 
@@ -178,6 +159,7 @@ fn entry(w: &World, p: PersonId, pr: &Practice, home: Option<PlaceId>, from: Pla
 }
 
 /// Is the shortlist stale? (Drawn more than a week ago, for another home, or before the house's stock of kit changed.)
+/// What the larder holds is weighed apart from it, every time (`plan::best_two`).
 pub fn stale(w: &World, p: PersonId) -> bool {
     let per = &w.persons[p.ix()];
     let m = &per.mind;
@@ -186,17 +168,7 @@ pub fn stale(w: &World, p: PersonId) -> bool {
     let today = w.day() + 1;
     if m.menu_day == 0 || (m.menu.is_empty() && m.menu_day != today) || today - m.menu_day >= 7 || m.menu_home != w.home_of(p) { return true; }
     let stamp = w.life.hh.get(per.household.ix()).map(|h| h.stamp).unwrap_or(0);
-    if stamp != m.menu_stamp { return true; }
-    // What there is in the larder is eaten, whatever one would rather: someone going hungry whose list has no way of
-    // eating what the larder now holds (bought since the list was drawn) looks again.
-    if super::want_now(w, p, Want::Sustenance) >= 35.0 || w.home_of(p).is_none() { return false; }
-    let hh = &w.households[per.household.ix()];
-    let age = per.age_on(w.day());
-    let eats = |pr: &Practice| of_age(pr, age) && !pr.inputs.is_empty() && matches!(pr.venue, Venue::Home | Venue::Anywhere)
-        && pr.inputs.iter().all(|(g, q)| w.codex.good(*g).class != GoodClass::Service && hh.has(*g) >= *q * super::plan::LEAST_HELPING) && pr.kit.iter().all(|g| hh.has(*g) >= 0.5)
-        && pr.yields.iter().any(|(x, y)| *x == Want::Sustenance && *y > 0.0);
-    if m.menu.iter().any(|e| eats(w.codex.practice(e.practice))) { return false; }
-    w.life.index.by_want.get(Want::Sustenance as usize).is_some_and(|v| v.iter().any(|id| eats(w.codex.practice(*id))))
+    stamp != m.menu_stamp
 }
 
 /// Draw the shortlist if it is stale. Returns true if it was drawn.

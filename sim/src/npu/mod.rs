@@ -482,8 +482,10 @@ fn valuations(w: &World, p: PersonId) -> (Vec<Uses>, Vec<(GoodId, Ladder)>) {
     // What is kept is used later, when they stand where their futures showed them standing (as they stand now,
     // until a future has shown it).
     let points: Vec<f32> = ALL_WANTS.iter().map(|k| point_at(w, p, *k, expected_level(w, p, *k))).collect();
-    let session = |pr: &crate::codex::Practice| -> f32 { pr.yields.iter().map(|(k, y)| y * points[*k as usize]).sum() };
     let hour = slot_worth(w, p) * SLOTS_PER_HOUR as f32;
+    // What a session gives, less the time it takes (at what a slot of theirs is worth): a good is worth what using it
+    // adds over the hours using it takes, as a good made is worth what it adds over the hours making it takes.
+    let session = |pr: &crate::codex::Practice| -> f32 { pr.yields.iter().map(|(k, y)| y * points[*k as usize]).sum::<f32>() - pr.slots as f32 * hour / SLOTS_PER_HOUR as f32 };
     let d = delta(w, p);
     let doy = (w.day().max(0) as u32) % DAYS_PER_YEAR;
     let practices: Vec<&crate::codex::Practice> = c.practices.iter().filter(|x| c.practice_known(x.id) && !matches!(x.venue, Venue::At(_))).collect();
@@ -551,9 +553,11 @@ fn valuations(w: &World, p: PersonId) -> (Vec<Uses>, Vec<(GoodId, Ladder)>) {
         win = next_win;
         if settled { break; }
     }
-    // Scale each good's daily uses to what the house's futures showed it going through, where they showed it.
+    // Scale each good's daily uses to what the house's futures showed it going through, where they showed it going
+    // through any (a good held and left unused there says only that it was not worth using as it was valued then:
+    // its uses keep the pace its ways would take, or a house that once let a good lie would never value it again).
     for (g, uses) in u.iter_mut().enumerate() {
-        let Some(m) = house.belief.rate.get(g).filter(|x| x.1 > 0).map(|x| x.0.max(0.0)) else { continue };
+        let Some(m) = house.belief.rate.get(g).filter(|x| x.1 > 0 && x.0 > 0.0).map(|x| x.0) else { continue };
         let sum: f32 = uses.iter().filter(|x| x.1 > 0.0).map(|x| x.1).sum();
         if sum <= 0.0 { continue; }
         for x in uses.iter_mut().filter(|x| x.1 > 0.0) { x.1 *= m / sum; if x.1 <= 0.0 { *x = (0.0, 0.0); } }
@@ -576,13 +580,17 @@ fn valuations(w: &World, p: PersonId) -> (Vec<Uses>, Vec<(GoodId, Ladder)>) {
     }).collect();
     let mut ladders = Vec::new();
     for g in 0..n {
-        let rate: f32 = u[g].iter().filter(|x| x.1 > 0.0).map(|x| x.1).sum();
-        let v = u[g].iter().filter(|x| x.1 > 0.0).map(|x| x.0).fold(0.0f32, f32::max);
+        // Each daily use at its own worth and pace: a unit goes to the use and the day it saves most on, so a use
+        // worth much but taking little (a few units a day) lifts only those few.
+        let uses: Vec<(f32, f32)> = u[g].iter().filter(|x| x.1 > 0.0 && x.0 > 0.0).copied().collect();
+        let rate: f32 = uses.iter().map(|x| x.1).sum();
         let makes: Vec<&(GoodId, f32, RecipeId)> = base.iter().filter(|b| b.0.ix() == g).collect();
-        if rate <= 0.0 || v <= 0.0 || makes.is_empty() { continue; }
+        if rate <= 0.0 || makes.is_empty() { continue; }
         let keep = (1.0 - c.goods[g].perish).clamp(1e-6, 1.0);
-        let (mut e, mut cheapest, mut disc, mut fk) = (Vec::with_capacity(year), f32::INFINITY, 1.0f32, 1.0f32);
-        e.push(v);
+        // (worth, units)
+        let mut e: Vec<(f32, f32)> = Vec::with_capacity(year * uses.len() + 1);
+        e.extend(uses.iter().copied());
+        let (mut cheapest, mut disc, mut fk) = (f32::INFINITY, 1.0f32, 1.0f32);
         for t in 1..year {
             disc *= d;
             fk *= f[g];
@@ -590,17 +598,29 @@ fn valuations(w: &World, p: PersonId) -> (Vec<Uses>, Vec<(GoodId, Ladder)>) {
             let cost = makes.iter().map(|b| { let m = house.belief.season_mult(c, c.recipe(b.2), day); if m > 0.0 { b.1 / m } else { f32::INFINITY } }).fold(f32::INFINITY, f32::min);
             cheapest = (cheapest / keep).min(cost * disc);
             // A unit held now comes to `keep^t` of one by then; one won later need only be kept from then.
-            e.push((v * fk).min(cheapest * keep.powi(t as i32)));
+            for (v, r) in &uses { e.push(((v * fk).min(cheapest * keep.powi(t as i32)), *r)); }
         }
         // What the house must hold now to come through its lean stretch (`Lean`): those units cannot wait to be won
-        // later, its hours being too few then; each is worth its use when the stretch comes.
+        // later, its hours being too few then; each is worth its chief use when the stretch comes.
         if let Some(l) = w.expect.lean.get(hh.ix()).filter(|l| l.good == Some(GoodId(g as u16)) && l.store > 0.0 && l.points > 0.0) {
-            let days = (l.store / l.points / rate).ceil() as usize;
-            let at = v * f[g].powf(l.ahead);
-            e.extend(std::iter::repeat(at).take(days.min(4 * year)));
+            let chief = uses.iter().copied().fold((0.0f32, 0.0f32), |a, x| if x.1 > a.1 { x } else { a });
+            e.push((chief.0 * f[g].powf(l.ahead), (l.store / l.points).min(4.0 * year as f32 * rate)));
         }
-        e.sort_by(|a, b| b.total_cmp(a));
-        let steps: Vec<f32> = e.chunks(week).map(|x| x.iter().sum::<f32>() / x.len() as f32).collect();
+        e.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // A week's use to a step, each step the mean worth of the units in it.
+        let span = rate * week as f32;
+        let mut steps = Vec::with_capacity(year / week + 2);
+        let (mut sum, mut fill) = (0.0f32, 0.0f32);
+        for (v, mut q) in e {
+            while q > 0.0 {
+                let take = q.min(span - fill);
+                sum += v * take;
+                fill += take;
+                q -= take;
+                if fill >= span * (1.0 - 1e-6) { steps.push(sum / span); sum = 0.0; fill = 0.0; }
+            }
+        }
+        if fill > 0.0 { steps.push(sum / fill); }
         ladders.push((GoodId(g as u16), Ladder { rate, steps }));
     }
     (u, ladders)
@@ -630,7 +650,7 @@ pub fn morning(w: &mut World) {
 /// The rate a household goes through a good, a day: what its futures showed, or, before they have shown anything,
 /// what its own ways would need of it.
 pub fn rate(w: &World, hh: HouseholdId, g: GoodId) -> f32 {
-    if let Some(r) = w.households[hh.ix()].belief.rate.get(g.ix()).filter(|x| x.1 > 0) { return r.0.max(0.0); }
+    if let Some(r) = w.households[hh.ix()].belief.rate.get(g.ix()).filter(|x| x.1 > 0 && x.0 > 0.0) { return r.0; }
     need_rate(w, g, 0) * heads(w, hh)
 }
 fn need_rate(w: &World, g: GoodId, depth: usize) -> f32 {
@@ -782,8 +802,8 @@ pub fn look(w: &mut World) {
             x
         };
         let mut fare = vec![(0.0f32, 0u32); w.persons.len()];
-        let start: Vec<(Vec<f32>, Vec<f32>)> = ctrl.households.iter().map(|h| (h.stock.clone(), h.used.clone())).collect();
-        let mut held_any: Vec<Vec<bool>> = ctrl.households.iter().map(|h| h.stock.iter().map(|x| *x > 0.0).collect()).collect();
+        let start: Vec<Vec<f32>> = ctrl.households.iter().map(|h| h.used.clone()).collect();
+        let mut held_days: Vec<Vec<u32>> = ctrl.households.iter().map(|h| vec![0; h.stock.len()]).collect();
         let np = w.persons.len();
         let mut lv = vec![[0.0f32; N_WANT]; np];
         let mut lv_n = vec![0u32; np];
@@ -802,7 +822,7 @@ pub fn look(w: &mut World) {
             }
             for (j, pr) in probes.iter().enumerate() { haz_c[j] += crate::demography::death_hazard(&ctrl, pr.0); }
             for (i, f) in fare.iter_mut().enumerate().take(ctrl.persons.len()) { if ctrl.persons[i].present { f.0 += ctrl.persons[i].wellbeing.total; f.1 += 1; } }
-            for (h, v) in ctrl.households.iter().zip(held_any.iter_mut()) { for (g, x) in h.stock.iter().enumerate() { if *x > 0.0 { if let Some(b) = v.get_mut(g) { *b = true; } } } }
+            for (h, v) in ctrl.households.iter().zip(held_days.iter_mut()) { for (g, x) in h.stock.iter().enumerate() { if *x > 0.0 { if let Some(b) = v.get_mut(g) { *b += 1; } } } }
             for g in 0..goods.min(ctrl.stats.price.len()) { price_sum[g] += ctrl.stats.price[g] as f64; }
             price_n += 1;
             for _ in 0..SLOTS_PER_DAY {
@@ -863,16 +883,18 @@ pub fn look(w: &mut World) {
             }
             learn_seen(&mut w.expect.survive[*ib], (haz_c[j] - haz_p[j]) / pts, cfg.window * per_state[*ib].max(1));
         }
-        // How fast each house went through each good, where it held or used any.
+        // How fast each house went through each good while it had any to go through (a day it held none says
+        // nothing of how fast it would use one), where it held or used any.
         for h in 0..nh.min(ctrl.households.len()) {
-            let (s0, u0) = &start[h];
+            let u0 = &start[h];
             let u1 = &ctrl.households[h].used;
             let v = &mut seen_rate[h];
             v.resize(goods, (0.0, 0));
             for g in 0..goods {
                 let used = u1.get(g).copied().unwrap_or(0.0) - u0.get(g).copied().unwrap_or(0.0);
-                if used > 0.0 || held_any[h].get(g).copied().unwrap_or(false) || s0.get(g).is_some_and(|x| *x > 0.0) {
-                    v[g].0 += used / horizon as f32;
+                let days = held_days[h].get(g).copied().unwrap_or(0);
+                if used > 0.0 || days > 0 {
+                    v[g].0 += used / days.max(1) as f32;
                     v[g].1 += 1;
                 }
             }

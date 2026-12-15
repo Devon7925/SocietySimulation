@@ -40,6 +40,23 @@ const HEIGHT_CV: f32 = 0.04;
 /// What a body making up a deficit will eat at most, against plain need (therapeutic refeeding: 150-220 kcal/kg a
 /// day against about 100, WHO 1999).
 const REFEED_MAX: f32 = 2.0;
+/// How far hunger falls back as a body carries more than a well-fed weight, a day's need of surplus at a time:
+/// appetite is 1 / (1 + this x days of need laid on). Young men overfed about 1,000 kcal a day for 21 days (about
+/// nine days' need laid on, less what they burned) then ate 2.1 MJ a day (about a fifth) less than before, until
+/// the gain was gone (Roberts et al. 1990; 1994): 1 / (1 + 9k) = 0.78. Satiety signalling (leptin) rising with fat.
+const RESTRAINT: f32 = 0.031;
+/// Energy spent a slot, as a multiple of the basal rate, by what is being done (physical activity ratios, FAO/WHO/UNU
+/// 2004, Annex 5, rounded): asleep 1.0; sitting, eating, at ease 1.5; cooking and handwork at home 2.1; standing
+/// work and the trades 2.5; walking at an ordinary pace 3.2; gathering and field work 4.1.
+pub const PAR_SLEEP: f32 = 1.0;
+pub const PAR_EASE: f32 = 1.5;
+pub const PAR_HANDWORK: f32 = 2.1;
+pub const PAR_TRADE: f32 = 2.5;
+pub const PAR_WALK: f32 = 3.2;
+pub const PAR_FIELD: f32 = 4.1;
+/// The activity level of the people the day's need (`codex::bands::KCAL_A_DAY`) was measured on: Hadza adults by
+/// doubly labelled water, about 2.3 for men and 1.8 for women (Pontzer et al. 2012).
+const PAL_MEASURED: f32 = 2.0;
 /// A mother's extra need: milk at full feeding (FAO/WHO/UNU 2004: 505 kcal a day over the first six months), and
 /// a pregnancy's mean over its trimesters (85, 285, 475 kcal a day, the same).
 const MILK_KCAL: f32 = 505.0;
@@ -82,11 +99,16 @@ pub struct Body {
     /// The appetite and need reckoned for the coming day, taken up when the person is next brought up to date (so
     /// that hunger already fallen is not refigured).
     pub next: (f32, f32),
+    /// Energy spent since the last reckoning, as basal slots (activity ratio times slots), and the slots counted.
+    pub exert: (f32, f32),
 }
 impl Body {
     /// The multiple of the plain rate at which hunger returns.
     pub fn appetite(&self) -> f32 { if self.appetite > 0.0 { self.appetite } else { 1.0 } }
     fn need_mult(&self) -> f32 { if self.need > 0.0 { self.need } else { 1.0 } }
+    /// How much more (or less) than plain need hunger asks, the body's state alone: making up a loss, or held back by
+    /// what it carries (`RESTRAINT`). The pleasure of eating follows it (`life::relish`).
+    pub fn drive(&self) -> f32 { self.appetite() / self.need_mult() }
     /// Take up the appetite reckoned for the coming day (`life::catch_up`, with wants just brought up to date).
     pub fn take_up(&mut self) { if self.next.0 > 0.0 { (self.appetite, self.need) = self.next; self.next = (0.0, 0.0); } }
 }
@@ -178,14 +200,23 @@ pub(super) fn reckon(w: &mut World) {
                 b.stunted += (b.wasted / WASTED_LIMIT).min(1.0) * rel * (day - b.day) as f32 / DAYS_PER_YEAR as f32;
             }
         }
-        // Hunger: plain need with a mother's extra, and making up a deficit at up to the refeeding ceiling.
-        let need = 1.0 + mothering / kcal_a_day;
-        let deficit_days = b.wasted.max(0.0) / waste_a_day(age);
-        b.next = (need * (1.0 + deficit_days).min(REFEED_MAX), need);
+        // Hunger: what the body spent (its activity against the measured day's, `PAL_MEASURED`) with a mother's
+        // extra, making up a deficit at up to the refeeding ceiling, or held back by a surplus (`RESTRAINT`).
+        let pal = if b.exert.1 > 0.0 { b.exert.0 / b.exert.1 } else { PAL_MEASURED };
+        b.exert = (0.0, 0.0);
+        let need = pal / PAL_MEASURED + mothering / kcal_a_day;
+        let days = b.wasted / waste_a_day(age);
+        let drive = if days >= 0.0 { (1.0 + days).min(REFEED_MAX) } else { 1.0 / (1.0 - RESTRAINT * days) };
+        b.next = (need * drive, need);
         b.drew = drew;
         b.unmet_mark = unmet;
         b.day = day.max(1);
     }
+}
+
+/// Spent `slots` at an activity ratio of `par` (`PAR_*`).
+pub fn exert(w: &mut World, p: PersonId, par: f32, slots: u32) {
+    if let Some(per) = w.persons.get_mut(p.ix()) { per.body.exert.0 += par * slots as f32; per.body.exert.1 += slots as f32; }
 }
 
 /// The body's hazard ratios today: (want of food, cold), each a multiple of the hazard it would have well fed and

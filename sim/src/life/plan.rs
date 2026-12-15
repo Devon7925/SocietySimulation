@@ -132,23 +132,19 @@ pub fn own_night(w: &World, p: PersonId) -> (f32, f32) {
     (bed.rem_euclid(24.0), rise.rem_euclid(24.0))
 }
 
-/// The least of a helping that is still sat down to: what is left in the larder of a meal's goods (a part kept
-/// over, or what spoiled of it overnight) is eaten as a smaller meal - in its share of the time, for its share of
-/// what it gives - rather than thrown out for want of a whole one.
-pub const LEAST_HELPING: f32 = 0.3;
-
-/// The part of a helping of a practice the household's larder holds (1 a whole one or more), for a way of eating;
-/// a practice that does not feed is had whole or not at all.
+/// The part of a helping of a practice the household's larder holds (1 a whole one or more), for a way of eating:
+/// what is left of a meal's goods is eaten as a smaller meal, in its share of the time, for its share of what it
+/// gives (worth what it is, `score_practice`); a practice that does not feed is had whole or not at all.
 pub fn helping(w: &World, hh: HouseholdId, f: &super::index::Facts) -> f32 {
     let h = &w.households[hh.ix()];
     let mut part = 1.0f32;
     for (g, q) in f.goods() { part = part.min(h.has(*g) / q.max(1e-4)); }
     if part >= 1.0 - 1e-4 { return 1.0; }
     let feeds = f.yields().iter().any(|(x, y)| *x == Want::Sustenance && *y > 0.0);
-    if feeds && part >= LEAST_HELPING { part } else { 0.0 }
+    if feeds && part > 0.0 { part } else { 0.0 }
 }
 
-fn context(w: &World, p: PersonId) -> Ctx {
+pub(super) fn context(w: &World, p: PersonId) -> Ctx {
     let per = &w.persons[p.ix()];
     let slot = w.slot;
     let hour = w.hour();
@@ -412,9 +408,7 @@ fn bound(w: &mut World, p: PersonId) -> bool {
             return true;
         }
         // A crowd they mean to join: asked once a day, in the day; the law has its say before they go.
-        // (Not on an empty stomach with food in the house: they eat first, and are asked again after.)
-        let famished = super::want_now(w, p, Want::Sustenance) < 25.0 && errands::food_in_house(w, w.persons[p.ix()].household) >= 1.0;
-        if !rising && !famished && flags & flag::PROTEST_ASKED == 0 && (10.0..18.0).contains(&hour) {
+        if !rising && flags & flag::PROTEST_ASKED == 0 && (10.0..18.0).contains(&hour) {
             w.persons[p.ix()].mind.flags |= flag::PROTEST_ASKED;
             if crate::gov::wants_to_protest(w, p) {
                 let heart = w.map.heart;
@@ -428,12 +422,10 @@ fn bound(w: &mut World, p: PersonId) -> bool {
             }
         }
     }
-    // Off a stint in the field and hungry: a meal there from what they brought, as at the bench.
-    if w.persons[p.ix()].activity == Activity::Tend && errands::snack(w, p) { return true; }
-    // A small child with no grown-up of the house at home goes where one of them is; away from home and hungry, they
-    // have a bite from the pocket first, as the grown-up has at work (`errands::snack`).
+    // A small child with no grown-up of the house at home goes where one of them is; away from home, they eat there
+    // first if that is worth more, as the grown-up does at work (`errands::bite`).
     if age < 6.0 {
-        if w.home_of(p).is_some_and(|h| h != w.persons[p.ix()].loc) && errands::snack(w, p) { return true; }
+        if w.home_of(p).is_some_and(|h| h != w.persons[p.ix()].loc) && errands::bite(w, p) { return true; }
         if errands::tag_along(w, p) { return true; }
     }
     false
@@ -458,6 +450,12 @@ pub fn best_two(w: &World, c: &Ctx) -> (Opt, f32, f32) {
         if w.life.index.facts.get(e.practice.ix()).is_some_and(|f| f.long_rest) { had_sleep = true; }
         put(&mut best, opt, rate);
     }
+    // Every way of eating what the larder holds, beside the shortlist: what to eat, in what form, is weighed afresh
+    // each time (bounded by the practices answering hunger, a dozen or two).
+    for e in larder_ways(w, c) {
+        if per.mind.blocked.contains(&e.practice) { continue; }
+        if let Some((opt, rate)) = score_practice(w, c, &e, avail, small) { put(&mut best, opt, rate); }
+    }
     // Sleep where they lie, when no practice of sleep can be begun.
     if !had_sleep {
         if let Some((opt, rate)) = plain_sleep(w, c, avail) { put(&mut best, opt, rate); }
@@ -466,6 +464,19 @@ pub fn best_two(w: &World, c: &Ctx) -> (Opt, f32, f32) {
         for e in errands::options(w, c, avail).iter() { put(&mut best, Opt::Errand(e.0), e.1); }
     }
     (best.0, best.1, next)
+}
+
+/// The ways of eating from the larder not on their shortlist (done at home or anywhere, the house's kit to hand),
+/// as entries to be weighed.
+pub(super) fn larder_ways<'a>(w: &'a World, c: &'a Ctx) -> impl Iterator<Item = menu::Entry> + 'a {
+    let per = &w.persons[c.p.ix()];
+    let hh = &w.households[c.hh.ix()];
+    w.life.index.by_want.get(Want::Sustenance as usize).map(|v| v.as_slice()).unwrap_or(&[]).iter().copied().filter_map(move |id| {
+        let pr = w.codex.practice(id);
+        if !errands::feeds_from_larder(w, pr) || per.mind.menu.iter().any(|e| e.practice == id) { return None; }
+        if pr.kit.iter().any(|g| hh.has(*g) < menu::KIT_HELD) || pr.inputs.iter().any(|(g, _)| hh.has(*g) <= 0.0) { return None; }
+        Some(menu::Entry { practice: id, place: None, firm: None, price: 0.0, kit_missing: false, walk: u16::MAX })
+    })
 }
 
 /// The rest a practice gives per slot (for sleep without a practice, set against the best sleep they know).
@@ -499,14 +510,14 @@ fn hearth(w: &World, c: &Ctx) -> PlaceId { if w.places.get(c.loc.ix()).is_some_a
 
 /// Score one shortlisted practice for now, or None if it cannot be begun. Reads the practice's facts as laid out
 /// in the index (see `index::Facts`), not the codex's entry.
-fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) -> Option<(Opt, f32)> {
+pub(super) fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) -> Option<(Opt, f32)> {
     let f = w.life.index.facts.get(e.practice.ix())?;
     if !in_hours(c.hour, f.from, f.to) { return None; }
     if f.rest_day_only && !c.rest_day { return None; }
     if f.seasons & (1u64 << (c.season as u64).min(63)) == 0 { return None; }
     if c.age < f.min_age || c.age > f.max_age || !f.known || (f.lesson && c.age < ADULT_AGE) { return None; } // a child's lessons are bound (see `errands::to_lesson`)
     // Its goods must be in the larder (services are bought where it is done); a part of a helping left over is
-    // eaten as a smaller meal (see `LEAST_HELPING`).
+    // eaten as a smaller meal (see `helping`).
     let mut part = 1.0f32;
     if f.n_goods > 0 {
         part = helping(w, c.hh, f);
@@ -593,6 +604,10 @@ pub fn explain(w: &mut World, p: PersonId) -> String {
         if e.kit_missing { rows.push((f32::NEG_INFINITY, format!("{name} (lacks its kit)"))); continue; }
         match score_practice(w, &c, e, avail, c.age < 6.0) { Some((_, r)) => rows.push((r, name)), None => rows.push((f32::NEG_INFINITY, format!("{name} (not now)"))) }
     }
+    for e in larder_ways(w, &c) {
+        let name = w.codex.practice(e.practice).name.clone();
+        match score_practice(w, &c, &e, avail, c.age < 6.0) { Some((_, r)) => rows.push((r, name)), None => rows.push((f32::NEG_INFINITY, format!("{name} (not now)"))) }
+    }
     if let Some((_, r)) = plain_sleep(w, &c, avail) { rows.push((r, "sleep where they lie".into())); }
     for (e, r) in errands::options(w, &c, avail).iter() { rows.push((r, format!("{e:?}"))); }
     rows.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -602,7 +617,7 @@ pub fn explain(w: &mut World, p: PersonId) -> String {
 }
 
 /// Set them about the chosen option.
-fn carry_out(w: &mut World, c: &Ctx, o: Opt) {
+pub(super) fn carry_out(w: &mut World, c: &Ctx, o: Opt) {
     let p = c.p;
     match o {
         Opt::Idle => idle(w, c),
