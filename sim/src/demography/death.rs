@@ -7,15 +7,15 @@ use crate::types::*;
 use crate::{decide, economy, housing, law, life};
 
 // The species' biology. The codex says nothing of how long its people live, so these are the constants of the
-// one kind of body there is. Years are short (28 days): a day's hazard at 60 of 0.003 is about 8% a year.
+// one kind of body there is, each a yearly hazard spread over the year's days.
 
-/// Chance a day of dying of nothing in particular, at any age.
-pub const BACKGROUND_HAZARD: f32 = 0.00012;
-/// Extra chance a day for a newborn, falling away over the first years (`INFANT_YEARS`).
-pub const INFANT_HAZARD: f32 = 0.0012;
+/// Chance a day of dying of nothing in particular, at any age (about 0.34% a year).
+pub const BACKGROUND_HAZARD: f32 = 0.00336 / DAYS_PER_YEAR as f32;
+/// Extra chance a day for a newborn (3.4% a year at birth), falling away over the first years (`INFANT_YEARS`).
+pub const INFANT_HAZARD: f32 = 0.0336 / DAYS_PER_YEAR as f32;
 const INFANT_YEARS: f32 = 0.8;
-/// The hazard of age at sixty, and how fast it grows (doubling about every six years).
-pub const SENESCENCE_AT_60: f32 = 0.003;
+/// The hazard of age at sixty (8.4% a year), and how fast it grows (doubling about every six years).
+pub const SENESCENCE_AT_60: f32 = 0.084 / DAYS_PER_YEAR as f32;
 pub const GOMPERTZ_RATE: f32 = 0.12;
 /// Health a sound body keeps; below it the hazard is multiplied by 1 + `FRAILTY` x (shortfall / `SOUND_HEALTH`)^2,
 /// so at death's door (health 0) by 1 + `FRAILTY`.
@@ -23,7 +23,8 @@ const SOUND_HEALTH: f32 = 75.0;
 pub const FRAILTY: f32 = 3.0;
 
 /// Chance a day that someone in their prime falls ill of the ordinary run of sickness: more with age, more where
-/// sickness passes easily (`PlaceEffect::Contagion` at home), less with the town's healing.
+/// sickness passes easily (`PlaceEffect::Contagion` at home), less with the town's healing. A day's chance, as
+/// sickness runs by the day (about one bout and a half a year in the prime).
 pub const ILLNESS_RATE: f32 = 0.004;
 
 fn healing(w: &World) -> f32 { 1.0 + 0.5 * w.codex.level(Capability::Healing) as f32 }
@@ -275,7 +276,7 @@ pub(super) fn banish(w: &mut World, p: PersonId, jur: JurId, why: &str) {
     } else {
         // Going alone, they take their share of what the house has put by, up to what a month's living costs.
         let purse = w.households[h.ix()].money.max(0.0);
-        let share = if adult && purse > 0.0 { (purse / w.adults_of(h).len().max(1) as f32).min(DAYS_PER_YEAR as f32 * w.stats.cost_of_living.max(0.5)) / purse } else { 0.0 };
+        let share = if adult && purse > 0.0 { (purse / w.adults_of(h).len().max(1) as f32).min(DAYS_PER_YEAR as f32 / 12.0 * w.stats.cost_of_living.max(0.5)) / purse } else { 0.0 };
         let surname = w.households[h.ix()].name.clone();
         super::kin::split_off(w, &[p], &surname, share);
         after_loss(w, h);

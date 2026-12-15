@@ -4,12 +4,14 @@
 use super::clamp01;
 use crate::types::*;
 
+/// Weeks in a year: the pulls below are a year's, taken a week at a time.
+const WEEKS: f32 = DAYS_PER_YEAR as f32 / DAYS_PER_WEEK as f32;
 /// Weekly pull of a child's upbringing toward the adults at home, their friends, and the schoolteachers.
-pub const HOME_PULL: f32 = 0.012;
-pub const PEER_PULL: f32 = 0.006;
-pub const SCHOOL_PULL: f32 = 0.008;
+pub const HOME_PULL: f32 = 0.048 / WEEKS;
+pub const PEER_PULL: f32 = 0.024 / WEEKS;
+pub const SCHOOL_PULL: f32 = 0.032 / WEEKS;
 /// Weekly pull of a child's taste toward their household's table.
-pub const TABLE_PULL: f32 = 0.01;
+pub const TABLE_PULL: f32 = 0.04 / WEEKS;
 /// Ages at which children are at their lessons.
 const SCHOOL_AGES: std::ops::Range<f32> = 6.0..ADULT_AGE;
 

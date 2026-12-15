@@ -261,17 +261,20 @@ impl Gen {
     /// The tongue, the calendar, the customary day, and who comes to trade.
     fn culture(&mut self) {
         let rng = &mut self.rng;
-        // Seasons: two to five, sharing out the 28 days, none shorter than four.
+        // Seasons: two to five, sharing out the year, none shorter than a seventh of it; uneven by steps of a
+        // twenty-eighth (four weeks less a third).
+        let year = crate::types::DAYS_PER_YEAR as u16;
+        let (step, least) = (year / 28, year / 7);
         let n = [2usize, 3, 3, 4, 4, 4, 5, 5][rng.index(8)];
-        let mut len = vec![28 / n as u16; n];
-        for i in 0..(28 - (28 / n) * n) {
+        let mut len = vec![year / n as u16; n];
+        for i in 0..(year - (year / n as u16) * n as u16) as usize {
             len[i] += 1;
         }
         for _ in 0..n * 3 {
             let (a, b) = (rng.index(n), rng.index(n));
-            if a != b && len[a] > 4 {
-                len[a] -= 1;
-                len[b] += 1;
+            if a != b && len[a] >= least + step {
+                len[a] -= step;
+                len[b] += step;
             }
         }
         let phase = rng.range(0.0, std::f32::consts::TAU);

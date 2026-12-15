@@ -9,7 +9,9 @@
 //!    adults of a band knowing one another; each band camped at a spot of dry ground (near water where there is any),
 //!    each household under a shelter of the codex's (`Codex::landmarks.house`, which `codex::bands` makes the
 //!    foragers'), raised on a plot of its own;
-//!  * **nothing else**: no firms, no coin, no stock, no statutes, no offices; one jurisdiction over the land, empty.
+//!  * **what their life has put by**: the store of the food they mostly live by that the day of the year finds them
+//!    holding, and that way's tools (see `found`);
+//!  * **nothing else**: no firms, no coin, no statutes, no offices; one jurisdiction over the land, empty.
 //!
 //! The numbers here are the world's setting, not anyone's decisions:
 //!  * [`BAND`]: foraging bands in the ethnographic record hold about 25 to 50 people (Marlowe 2005, mean about 30),
@@ -29,10 +31,9 @@ pub const SLACK: f32 = 3.0;
 /// Tiles a side of a parcel of open country.
 pub const CELL: i32 = 8;
 
-/// What the foragers' ways could feed from a tile of land on this codex, a year round, on average: each resource's
-/// share of the land (`ResourceDef::abundance`) times what a tile of it renews a day, turned into sustenance by the
-/// best known way from it to a meal, over a person's daily draw (`health::carrying`, per tile, before the land is laid).
-pub fn capacity_per_tile(c: &Codex) -> f32 {
+/// Points of sustenance a unit of each good comes to by the best known way from it to a meal: eaten as it is, or
+/// after one step of handwork.
+fn food_points(c: &Codex) -> Vec<f32> {
     let mut pts = vec![0.0f32; c.goods.len()];
     for pr in c.practices.iter().filter(|p| c.practice_known(p.id)) {
         let y: f32 = pr.yields.iter().filter(|(k, _)| *k == Want::Sustenance).map(|(_, y)| *y).sum();
@@ -45,6 +46,15 @@ pub fn capacity_per_tile(c: &Codex) -> f32 {
         let v: f32 = r.outputs.iter().map(|(o, n)| pts[o.ix()] * n).sum::<f32>() * mean_season(r) / q.max(1e-6);
         if v > per[g.ix()] { per[g.ix()] = v; }
     }
+    per
+}
+
+/// What the foragers' ways could feed from a tile of land on this codex, a year round, on average: each resource's
+/// share of the land (`ResourceDef::abundance`) times what a tile of it renews a day, turned into sustenance by the
+/// best known way from it to a meal, over a person's daily draw (`health::carrying`, per tile, before the land is laid).
+pub fn capacity_per_tile(c: &Codex) -> f32 {
+    let mean_season = |r: &crate::codex::Recipe| if r.season.is_empty() { 1.0 } else { r.season.iter().sum::<f32>() / r.season.len() as f32 };
+    let per = food_points(c);
     let mut total = 0.0;
     for res in c.resources.iter().take(32) {
         if res.renewal <= 0.0 { continue; }
@@ -54,6 +64,20 @@ pub fn capacity_per_tile(c: &Codex) -> f32 {
         total += res.abundance.clamp(0.0, 0.6) * res.renewal * best;
     }
     total / c.want_fall[Want::Sustenance as usize].max(1e-6)
+}
+
+/// The way of winning food the bands mostly live by: the known gathering whose food comes to the most points of
+/// sustenance an hour, at the rate a store kept from its good seasons lets it be drawn on all year
+/// (`planner::kept_season`); with the points a unit of its chief output comes to.
+fn living(c: &Codex) -> Option<(RecipeId, f32)> {
+    let per = food_points(c);
+    c.recipes.iter().filter(|r| c.recipe_known(r.id) && r.site.is_some() && r.inputs.is_empty() && !r.outputs.is_empty()).filter_map(|r| {
+        let (_, n0) = r.outputs[0];
+        let pts = r.outputs.iter().map(|(o, n)| per[o.ix()] * n).sum::<f32>() / n0.max(1e-6);
+        let hours: f32 = r.labour.iter().map(|(_, q)| *q).sum();
+        let rate = pts * n0 * planner::kept_season(c, r) / hours.max(1e-6);
+        (pts > 0.0 && rate > 0.0).then_some((r.id, pts, rate))
+    }).max_by(|a, b| a.2.total_cmp(&b.2)).map(|(r, pts, _)| (r, pts))
 }
 
 /// Found bands of about `settings.population` people on a codex (see the module comment). Deterministic in
@@ -148,6 +172,23 @@ pub fn found(codex: Codex, seed: u64, settings: &Settings) -> World {
     w.map.heart = camp_places[0];
     w.map.centre = camps[0];
     w.map.streets.push((land, camp_places[0]));
+
+    // The bands are found living as they have lived for years, not arriving: each household holds what that life
+    // has put by on this day of the year - the store of the food it mostly lives by, kept from its good seasons for
+    // its lean ones as `planner::kept_store` reckons it, enough to draw on at the kept rate for its people's need -
+    // and the tools that way of winning it takes.
+    if let Some((rid, pts)) = living(&w.codex) {
+        let r = w.codex.recipe(rid).clone();
+        let (days, kept) = (planner::kept_store(&w.codex, &r, w.day_of_year()), planner::kept_season(&w.codex, &r));
+        let need = w.codex.want_fall[Want::Sustenance as usize];
+        let g = r.outputs[0].0;
+        for h in 0..w.households.len() {
+            let hid = HouseholdId(h as u32);
+            let n = w.households[h].members.len() as f32;
+            crate::economy::give_stock(&mut w, hid, g, days * n * need / (pts * kept).max(1e-6));
+            for &(t, q) in &r.tools { crate::economy::give_stock(&mut w, hid, t, q); }
+        }
+    }
 
     // Everyone in a band knows the band's adults: each adult befriends a few at random (more by chance than by
     // choice), and is known back.

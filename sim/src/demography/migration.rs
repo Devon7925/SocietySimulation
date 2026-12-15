@@ -8,8 +8,9 @@ use crate::{housing, law};
 
 /// How people fare, on the whole, in an ordinary town elsewhere: the bar this town is set against from outside.
 const OUTSIDE_WELLBEING: f32 = 0.0;
-/// Households a day that turn up at the gates per hundred of the town, when it looks as good as it can.
-const ARRIVALS_PER_HUNDRED: f32 = 0.04;
+/// Households a day that turn up at the gates per hundred of the town, when it looks as good as it can (about one
+/// a year).
+const ARRIVALS_PER_HUNDRED: f32 = 1.12 / DAYS_PER_YEAR as f32;
 /// A share of vacant dwellings (of households) at which newcomers count on finding a roof.
 const ROOM_TO_SPARE: f32 = 0.03;
 /// Unemployment ordinary anywhere.

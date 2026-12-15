@@ -246,8 +246,8 @@ pub fn reference() -> Codex {
     buildings[GREEN as usize].serves = vec![Effect::Amenity { factor: 1.12 }];
     buildings[GREEN as usize].reach = 26;
     let seasons = vec![
-        SeasonDef { id: SeasonId(0), name: "the long light".into(), start: 0, days: 14, harshness: 0.2, going: 1.0 },
-        SeasonDef { id: SeasonId(1), name: "the frost".into(), start: 14, days: 14, harshness: -0.4, going: 0.9 },
+        SeasonDef { id: SeasonId(0), name: "the long light".into(), start: 0, days: 182, harshness: 0.2, going: 1.0 },
+        SeasonDef { id: SeasonId(1), name: "the frost".into(), start: 182, days: 182, harshness: -0.4, going: 0.9 },
     ];
     let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let culture = Culture {

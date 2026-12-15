@@ -100,7 +100,7 @@ pub fn guest_worth(w: &World, h: HouseholdId, unit: UnitId, people: usize, board
 }
 
 /// How many days of the future a household looks to when it weighs a cost now against coins a day later (a
-/// purchase, a move, a building): from about a year for the impatient to six for the patient. Years here are short.
+/// purchase, a move, a building): from about a year for the impatient to six for the patient.
 pub fn horizon_days(w: &World, h: HouseholdId) -> f32 {
     let patience = w.head_of(h).map(|p| w.person(p).prefs[Pref::Patience]).unwrap_or(0.5);
     DAYS_PER_YEAR as f32 * (1.0 + 5.0 * patience)

@@ -15,11 +15,10 @@ pub const MOTHER_MIN_AGE: f32 = 17.0;
 pub const MOTHER_MAX_AGE: f32 = 44.0;
 const PRIME_END: f32 = 32.0;
 /// Chance that a menstrual cycle in which a couple lie together ends in a conception (fecundability): about a fifth
-/// for couples doing nothing to prevent it (Bongaarts & Potter 1983, ch. 2; Wood 1994, ch. 7). The length of a
-/// cycle, and of a year, in real days: a day of the world stands for `YEAR_DAYS / DAYS_PER_YEAR` of them.
+/// for couples doing nothing to prevent it (Bongaarts & Potter 1983, ch. 2; Wood 1994, ch. 7), and the length of a
+/// cycle in days.
 const FECUNDABILITY: f32 = 0.2;
 const CYCLE_DAYS: f32 = 29.5;
-pub(super) const YEAR_DAYS: f32 = 365.25;
 
 /// Free to act on their own account: here and not jailed.
 fn can_act(p: &Person) -> bool { p.present && p.jailed_until.is_none() }
@@ -79,8 +78,7 @@ pub(super) fn conception_chance(w: &World, a: PersonId, b: PersonId) -> f32 {
     let fert = fertility(m.age_on(w.day())) * m.fertility(w.slot);
     // Carrying, nursing and short of food she does not ovulate (`body::ovulating`).
     if fert <= 0.0 || !super::body::ovulating(w, m.id) { return 0.0; }
-    let cycles = YEAR_DAYS / DAYS_PER_YEAR as f32 / CYCLE_DAYS;
-    fert * (1.0 - (1.0 - FECUNDABILITY).powf(cycles))
+    fert * (1.0 - (1.0 - FECUNDABILITY).powf(1.0 / CYCLE_DAYS))
 }
 
 /// See `demography::lay_together`.

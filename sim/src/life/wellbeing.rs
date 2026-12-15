@@ -41,13 +41,29 @@ const LET_DOWN_FADES: f32 = 0.99;
 #[inline]
 fn lvl(x: f32) -> f32 { let short = (1.0 - x / 100.0).clamp(0.0, 1.0); 1.0 - 2.0 * short * short }
 
+/// How deep want of a basic need weighs, beyond its share of ordinary comfort: each need's shortfall `s` (0 met,
+/// 1 wholly unmet, on the want curve `lvl`) costs its share of comfort times `s`, as before, and also the rest of
+/// comfort times `s` to this power, so that want of any one of them wholly unmet takes comfort to its floor whatever
+/// the others and whatever its share, while a need nearly met costs little more than its share. Plenty of rest does
+/// not make up for an empty belly; and each need's worth stays its own, so a deeper want of one does not silence
+/// the worth of meeting another (a power mean of the shortfalls, which does, fed people worse). Four puts moderate
+/// hunger (a want level near 30) at about a twentieth of the range of wellbeing and severe hunger (near 10) at about
+/// a fourteenth, the size of a threefold difference in income in the Gallup World Poll (sources in the design
+/// notes, section 15).
+const DEEP_POWER: f32 = 4.0;
+
 /// The comfort part from the body's want levels and how well they are housed (home quality 0..~1, or None for
-/// nobody's roof), each term weighed as this person weighs it (`Within::comfort`): the term every estimator of
+/// nobody's roof), each term weighed as this person weighs it (`Within::comfort`), with deep want weighing beyond
+/// its share (`DEEP_POWER`); below -1 where more than one basic need is wholly unmet. The term every estimator of
 /// comfort shares.
 pub fn comfort_part_with(within: &Within, levels: &[f32; N_WANT], housed: Option<f32>) -> f32 {
     let roof = match housed { Some(q) => (0.2 + 0.8 * q).min(1.0), None => -1.0 };
     let t = [lvl(levels[Want::Sustenance as usize]), lvl(levels[Want::Rest as usize]), lvl(levels[Want::Health as usize]), lvl(levels[Want::Comfort as usize]), roof, lvl(levels[Want::Safety as usize])];
-    (0..t.len()).map(|k| within.comfort[k] * t[k]).sum::<f32>().clamp(-1.0, 1.0)
+    let short: f32 = (0..t.len()).map(|k| {
+        let (w, s) = (within.comfort[k], (0.5 * (1.0 - t[k])).clamp(0.0, 1.0));
+        w * s + (1.0 - w) * s.powf(DEEP_POWER)
+    }).sum();
+    (1.0 - 2.0 * short).min(1.0)
 }
 
 /// The comfort part as anyone would weigh it on average (all its terms alike).

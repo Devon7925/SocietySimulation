@@ -30,8 +30,8 @@ pub(crate) fn var_doc(scope: &str, name: &str) -> Option<&'static str> {
         ("town", "weekday") => "day of the week, 0 to 6 (names in the glossary)",
         ("town", "weekday_name") => "the day's name",
         ("town", "day") => "days since the founding, from 1",
-        ("town", "year") => "year, from 1 (a year is 28 days)",
-        ("town", "day_of_year") => "1 to 28",
+        ("town", "year") => "year, from 1 (a year is 364 days)",
+        ("town", "day_of_year") => "1 to 364",
         ("town", "season") => "the season's name",
         ("town", "is_night") => "from 16 hours after the customary rising until it",
         ("town", "is_restday") => "a customary day of rest",
@@ -217,7 +217,7 @@ const INTRO: &str = r#"# Drafting statutes
 
 You turn a proposal in plain English into ONE statute: a JSON object that the simulation executes exactly as written. What cannot be expressed goes in `unmodeled`; choices you made go in `notes`. Talk with the proposer about what can and cannot be done before you answer, if the proposal is unclear. Names of goods, recipes, practices, crafts, building types, fields, discoveries, districts, offices and bodies are this world's own (see THE WORLD at the end): use them exactly. A name that exists nowhere is refused with the nearest real ones suggested.
 
-Units: coins. Wages are coins an HOUR; salaries, stipends, budgets and rents are coins a DAY; interest is a rate a DAY; a year is 28 days, a week 7. Shares are fractions (0.15, or 15%).
+Units: coins. Wages are coins an HOUR; salaries, stipends, budgets and rents are coins a DAY; interest is a rate a DAY; a year is 364 days (52 weeks), a week 7. Shares are fractions (0.15, or 15%).
 
 ## The statute
 
@@ -473,7 +473,7 @@ pub fn manual_examples(w: &World) -> Vec<Example> {
     ], "");
     if let Some(f) = &p.field { ex("research", format!("Scholars in {f}"), "The Learning Act", &[format!(r#"{{"type":"research","field":{},"per_day":{}}}"#, q(f), coins(wage * 2.0))], ""); }
     ex("statute", "A republic: an elected council of seven, half by district and half by list, makes the law".into(), "The Republic Act", &[
-        r#"{"type":"body","name":"Council","term_days":56,"salary":2,"groups":[{"name":"district seats","seats":3,"selection":{"by":"election"},"constituency":{"kind":"at_large"}},{"name":"list seats","seats":4,"compensatory":true,"selection":{"by":"election","method":{"proportional":{"formula":"sainte_lague","threshold":0.05}}}}]}"#.to_string(),
+        r#"{"type":"body","name":"Council","term_days":728,"salary":2,"groups":[{"name":"district seats","seats":3,"selection":{"by":"election"},"constituency":{"kind":"at_large"}},{"name":"list seats","seats":4,"compensatory":true,"selection":{"by":"election","method":{"proportional":{"formula":"sainte_lague","threshold":0.05}}}}]}"#.to_string(),
         r#"{"type":"office","name":"Speaker","powers":["command"],"selection":{"by":"appointment","appointer":"Council"},"removal":[{"step":"body","name":"Council"}],"removal_by":[{"who":"body","name":"Council"}]}"#.to_string(),
         r#"{"type":"procedure","proposers":[{"who":"body","name":"Council"},{"who":"initiative","signatures":0.2}],"steps":[{"step":"body","name":"Council"}],"veto":{"office":"Speaker","overrides":[["Council",0.667]]}}"#.to_string(),
         r#"{"type":"procedure","constitutional":true,"proposers":[{"who":"body","name":"Council"}],"steps":[{"step":"body","name":"Council","threshold":0.667},{"step":"referendum","threshold":0.5}]}"#.to_string(),

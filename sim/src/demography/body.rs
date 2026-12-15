@@ -2,14 +2,8 @@
 //! up takes (a refeeding appetite), what milk and a pregnancy cost a mother, what cold does to the sheltered and the
 //! unsheltered, and what all of it does to the chance of dying. World facts, set from physiology and epidemiology
 //! (sources in the design notes, section 14), not decisions.
-//!
-//! Time: the body's slow processes run on the year's clock, like ageing: a day of the world stands for
-//! `real_days()` days of a body's life (a year of `DAYS_PER_YEAR` days stands for a real one), while a want falls
-//! by the day lived. So a day's food missed is `real_days()` days of the same shortfall to the body.
+//! A day of the world is a day of the body's life.
 use crate::types::*;
-
-/// Real days a day of the world stands for in the body's slow processes.
-pub fn real_days() -> f32 { super::family::YEAR_DAYS / DAYS_PER_YEAR as f32 }
 
 /// Energy in a kilogram of body mass lost or regained, mixed fat and lean (Hall 2008).
 const KCAL_A_KG: f32 = 7_000.0;
@@ -104,9 +98,8 @@ fn ratio(t: &[(f32, f32); 4], x: f32) -> f32 {
     (a.1.ln() + (b.1.ln() - a.1.ln()) * (x - a.0) / (b.0 - a.0)).exp()
 }
 
-/// Share of body mass a day's full need missed costs a body of this age (a day of the world being `real_days()` of
-/// the body's).
-pub fn waste_a_day(age: f32) -> f32 { real_days() * interp(&NEED_A_KG, age.max(0.0)) / KCAL_A_KG }
+/// Share of body mass a day's full need missed costs a body of this age.
+pub fn waste_a_day(age: f32) -> f32 { interp(&NEED_A_KG, age.max(0.0)) / KCAL_A_KG }
 
 /// The body's reserve, in points of sustenance: what it would take to make good what it has lost (negative or 0).
 pub fn reserve(w: &World, p: PersonId) -> f32 {

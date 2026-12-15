@@ -36,7 +36,8 @@ pub const SLOT_MINUTES: u32 = 15;
 pub const SLOTS_PER_HOUR: u32 = 4;
 pub const SLOTS_PER_DAY: u32 = 96;
 pub const DAYS_PER_WEEK: u32 = 7;
-pub const DAYS_PER_YEAR: u32 = 28;
+/// A real year: 52 weeks, so that a week and the calendar keep step (four seasons of 91 days where a codex has four).
+pub const DAYS_PER_YEAR: u32 = 364;
 pub const ADULT_AGE: f32 = 16.0;
 pub const ELDER_AGE: f32 = 60.0;
 /// The slot of day 0 at which a newly founded world's clock stands (06:00).

@@ -52,13 +52,13 @@ fn season_pattern(g: &mut Gen, strength: f32) -> Vec<f32> {
             (-strength * (2.2 * (g.c.seasons[i].harshness - g.c.seasons[peak].harshness).abs() + 1.6 * round)).exp().max(0.04)
         })
         .collect();
-    let mean: f32 = v.iter().zip(&g.c.seasons).map(|(x, s)| x * s.days as f32).sum::<f32>() / 28.0;
+    let mean: f32 = v.iter().zip(&g.c.seasons).map(|(x, s)| x * s.days as f32).sum::<f32>() / crate::types::DAYS_PER_YEAR as f32;
     for x in v.iter_mut() {
         *x = round2(*x / mean);
     }
     // Rounding must not move the year's mean: the last season takes up the slack.
     let rest: f32 = v.iter().zip(&g.c.seasons).take(n - 1).map(|(x, s)| x * s.days as f32).sum();
-    v[n - 1] = ((28.0 - rest) / g.c.seasons[n - 1].days as f32).max(0.0);
+    v[n - 1] = ((crate::types::DAYS_PER_YEAR as f32 - rest) / g.c.seasons[n - 1].days as f32).max(0.0);
     v
 }
 

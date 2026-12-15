@@ -392,8 +392,8 @@ pub fn pref_means(w: &World) -> [f32; N_PREFS] {
 // ------------------------------------------------------------ reckoning worth
 
 /// A lasting change in wellbeing of this much, as coins: what a coin a day is worth to them (`decide::daily_scale`)
-/// times `WELLBEING_DAYS` days per point of wellbeing, over the days they look to (a season for the impatient,
-/// two years for the patient). What goes into an `Act::value` the law weighs.
+/// times `WELLBEING_DAYS` days per point of wellbeing, over the days they look to (half a year for the
+/// impatient, two years for the patient). What goes into an `Act::value` the law weighs.
 pub(crate) fn in_coins(w: &World, p: PersonId, wellbeing: f32) -> f32 {
     let Some(per) = w.get_person(p) else { return 0.0 };
     let horizon = DAYS_PER_YEAR as f32 * (0.5 + 1.5 * per.prefs[Pref::Patience]);
