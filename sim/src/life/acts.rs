@@ -257,13 +257,19 @@ pub fn company_factor(w: &World, p: PersonId, company: Company, place: PlaceId, 
 /// someone below a sound body's health (75) - so the fed and rested keep their health and get over an illness
 /// in a few nights, the hungry do not. (The codex's practices that yield health - physic, a bath - come on top.)
 fn mend(w: &mut World, p: PersonId, slots: u32, quality: f32) {
-    if slots == 0 { return; }
+    let g = mend_gain(w, p, slots, quality);
+    if g > 0.0 { super::add_want(w, p, Want::Health, g); }
+}
+
+/// The health `slots` of sleep in a bed of quality `quality` would give back (see `mend`).
+pub(super) fn mend_gain(w: &World, p: PersonId, slots: u32, quality: f32) -> f32 {
+    if slots == 0 { return 0.0; }
     let fall = w.codex.want_fall[Want::Health as usize];
     // Fed: as they have eaten over the day so far (a body goes to bed with the day's last meal some hours behind it).
     let fed = super::fed(w, p);
     let short = ((75.0 - super::want_now(w, p, Want::Health)) / 75.0).clamp(0.0, 1.0);
     let night = (slots as f32 / (8 * SLOTS_PER_HOUR) as f32).min(1.25);
-    super::add_want(w, p, Want::Health, fall * night * fed * quality.max(0.0) * (1.0 + short));
+    fall * night * fed * quality.max(0.0) * (1.0 + short)
 }
 
 /// A practice is done (or a long one cut short): its yields, its effects, what it teaches, the company kept.

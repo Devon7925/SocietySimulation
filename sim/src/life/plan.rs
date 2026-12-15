@@ -310,7 +310,7 @@ pub fn choose(w: &mut World, p: PersonId) {
         }
     }
     let (best, rate) = best_option(w, &c);
-    let _ = rate;
+    if w.is_fork() { crate::npu::chose(w, p, rate); }
     carry_out(w, &c, best);
     // Whatever happened, they have something to do that ends in the future.
     if w.persons[p.ix()].until <= slot { w.wake_at(p, slot + 1); }
@@ -468,7 +468,8 @@ fn plain_sleep(w: &World, c: &Ctx, avail: u32) -> Option<(Opt, f32)> {
     let slots = sleep_slots(c, per_slot, u32::MAX, avail);
     let place = c.home.unwrap_or_else(|| hearth(w, c));
     let walk = c.walk(w, place);
-    let value = crate::npu::want_worth(w, c.p, Want::Rest, per_slot * slots as f32);
+    let bed = if rough { 0.5 } else { c.q_home.min(1.2) };
+    let value = crate::npu::want_worth(w, c.p, Want::Rest, per_slot * slots as f32) + crate::npu::want_worth(w, c.p, Want::Health, super::acts::mend_gain(w, c.p, slots, bed));
     Some((Opt::Sleep { place, slots }, value / (slots + walk) as f32))
 }
 
@@ -538,6 +539,8 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
         if matches!(want, Want::Diversion | Want::Company | Want::Comfort) { y *= liked; }
         value += crate::npu::want_worth(w, c.p, *want, y);
     }
+    // A long rest mends the body (`acts::mend`).
+    if f.slots >= 12 { value += crate::npu::want_worth(w, c.p, Want::Health, super::acts::mend_gain(w, c.p, slots, q_home.min(1.2))); }
     // Less what it uses up: the larder's goods (worth what they are to the house), and the coin its service costs.
     for (g, q) in f.goods() { value -= crate::npu::cost(w, c.p, crate::npu::Holding::Good(*g), q * part); }
     if e.price > 0.0 { value -= crate::npu::cost(w, c.p, crate::npu::Holding::Coin, e.price); }

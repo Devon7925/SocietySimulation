@@ -840,9 +840,12 @@ pub fn give_stock(w: &mut World, h: HouseholdId, good: GoodId, qty: f32) {
 /// what was taken. `life` calls this for every practice's inputs. REAL.
 pub fn take_stock(w: &mut World, h: HouseholdId, good: GoodId, qty: f32) -> f32 {
     if qty.is_nan() || qty <= 0.0 { return 0.0; }
-    let Some(s) = w.households.get_mut(h.ix()).and_then(|h| h.stock.get_mut(good.ix())) else { return 0.0 };
+    let Some(hh) = w.households.get_mut(h.ix()) else { return 0.0 };
+    let Some(s) = hh.stock.get_mut(good.ix()) else { return 0.0 };
     let took = qty.min(s.max(0.0));
     *s -= took;
+    if hh.used.len() <= good.ix() { hh.used.resize(good.ix() + 1, 0.0); }
+    hh.used[good.ix()] += took;
     took
 }
 /// As `give_stock` / `take_stock`, for a firm's stock (an agency's granary, a seizure, a builder's materials). REAL.

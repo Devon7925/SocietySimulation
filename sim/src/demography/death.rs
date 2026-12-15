@@ -66,6 +66,7 @@ pub(super) fn mortality(w: &mut World) {
         if r_death < hazard(w, id) {
             let health = life::want_now(w, id, Want::Health);
             let cause = if life::want_now(w, id, Want::Sustenance) < 5.0 && health < 40.0 { "hunger" }
+                else if life::want_now(w, id, Want::Comfort) < 5.0 && health < 40.0 { "exposure" }
                 else if health < 40.0 { "illness" }
                 else if age >= ELDER_AGE { "old age" }
                 else if age < 3.0 { "a childhood fever" }

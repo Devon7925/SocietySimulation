@@ -533,10 +533,14 @@ pub struct Household {
     /// What the house believes of prices, from its own dealings (`npu::Belief`).
     #[serde(default)]
     pub belief: crate::npu::Belief,
+    /// Units of each good the house has drawn from its stock, ever (eaten, used up, given or taken): what `npu`
+    /// reads its drawdown from.
+    #[serde(default)]
+    pub used: Vec<f32>,
 }
 impl Household {
     pub fn new(id: HouseholdId, name: &str, n_goods: usize) -> Household {
-        Household { id, name: name.to_string(), members: Vec::new(), money: 0.0, stock: vec![0.0; n_goods], housing: Housing::Rough, deposits: Vec::new(), loans: Vec::new(), holdings: Holdings::default(), firms: Vec::new(), wealth: 0.0, wealth_rank: 0, wealth_pct: 50.0, econ: Default::default(), home: Default::default(), belief: Default::default() }
+        Household { id, name: name.to_string(), members: Vec::new(), money: 0.0, stock: vec![0.0; n_goods], housing: Housing::Rough, deposits: Vec::new(), loans: Vec::new(), holdings: Holdings::default(), firms: Vec::new(), wealth: 0.0, wealth_rank: 0, wealth_pct: 50.0, econ: Default::default(), home: Default::default(), belief: Default::default(), used: Vec::new() }
     }
     pub fn has(&self, g: GoodId) -> f32 { self.stock.get(g.ix()).copied().unwrap_or(0.0) }
     pub fn deposited(&self) -> f32 { self.deposits.iter().map(|(_, v)| *v).sum() }

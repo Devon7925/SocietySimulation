@@ -50,13 +50,23 @@ pub fn generate(seed: u64, opt: GenOptions) -> Codex {
     let opt = GenOptions { goods: opt.goods.clamp(40, 220), strangeness: if opt.strangeness.is_finite() { opt.strangeness.clamp(0.0, 1.0) } else { 0.5 } };
     let mut last = None;
     for attempt in 0..12u64 {
-        let c = attempt_world(seed, attempt, opt).c;
+        let mut c = attempt_world(seed, attempt, opt).c;
         if planner::liveability(&c).problems.is_empty() && validate(&c).is_empty() {
-            return c;
+            // The world as its first people find it: bands of foragers (`codex::bands`), who must be able to eat
+            // from the land with their hands alone.
+            super::bands::wild(&mut c);
+            if forager_fed(&c) { return c; }
         }
         last = Some(c);
     }
     last.unwrap_or_default()
+}
+
+/// Whether the foragers' ways feed: some known practice yielding sustenance, whose goods some known recipe makes.
+pub fn forager_fed(c: &Codex) -> bool {
+    c.practices.iter().filter(|p| c.practice_known(p.id) && p.yields.iter().any(|(w, y)| *w == Want::Sustenance && *y > 0.0)).any(|p| {
+        p.inputs.iter().all(|(g, _)| c.recipes.iter().any(|r| c.recipe_known(r.id) && r.outputs.iter().any(|(o, _)| o == g)))
+    })
 }
 
 fn attempt_world(seed: u64, attempt: u64, opt: GenOptions) -> Gen {

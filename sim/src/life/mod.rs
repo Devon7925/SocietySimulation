@@ -55,6 +55,7 @@ mod acts;
 mod errands;
 mod index;
 mod menu;
+pub use menu::KIT_HELD;
 mod opinion;
 mod plan;
 mod sense;
@@ -70,7 +71,7 @@ pub use menu::Entry;
 pub use errands::larder_days;
 pub use plan::explain;
 pub use trace::trace;
-pub use wellbeing::{comfort_at, comfort_part, part_slope, free_slope, roof_slope, parts_now, shield, ward};
+pub use wellbeing::{comfort_at, comfort_part, part_slope, part_slope_at, free_slope, roof_slope, parts_now, shield, ward};
 pub use sense::{broke, hear, saw};
 
 /// Points a day each want falls by of itself on a world that does not say otherwise (the test fixture's rates).

@@ -13,6 +13,7 @@
 //! `TechDef::progress`, which research moves.
 use serde::{Deserialize, Serialize};
 
+pub mod bands;
 pub mod gen;
 pub mod reference;
 

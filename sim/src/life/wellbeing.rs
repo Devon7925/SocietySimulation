@@ -38,9 +38,10 @@ const BROKEN: f32 = 0.03;
 const MADE_GOOD: f32 = 0.15;
 /// How the memory of a broken promise not made good fades, a night.
 const LET_DOWN_FADES: f32 = 0.99;
-/// A want level 0..100 as a part's term in -1..1 (50 is neither here nor there).
+/// A want level 0..100 as a part's term in -1..1: the more of a want is met, the less a point more adds, and a
+/// want wholly met takes no more (the term's slope falls evenly from the empty end to nothing at the full).
 #[inline]
-fn lvl(x: f32) -> f32 { ((x - 50.0) / 50.0).clamp(-1.0, 1.0) }
+fn lvl(x: f32) -> f32 { let short = (1.0 - x / 100.0).clamp(0.0, 1.0); 1.0 - 2.0 * short * short }
 
 /// The comfort part from the four material want levels and how well they are housed (home quality 0..~1, or
 /// None for nobody's roof): the term every estimator of comfort shares.
@@ -180,11 +181,15 @@ pub fn roof_slope(w: &World, p: PersonId, q: f32) -> [f32; N_PARTS] {
 
 /// What a point more of a want, held for a day, adds to each of this person's parts as things stand (the slope of
 /// the parts in the want's level: what `npu` seeds its first look ahead with).
-pub fn part_slope(w: &World, p: PersonId, want: Want) -> [f32; N_PARTS] {
+pub fn part_slope(w: &World, p: PersonId, want: Want) -> [f32; N_PARTS] { part_slope_at(w, p, want, super::want_now(w, p, want)) }
+
+/// As `part_slope`, with the want at `level` (the rest as they stand).
+pub fn part_slope_at(w: &World, p: PersonId, want: Want, level: f32) -> [f32; N_PARTS] {
     if w.get_person(p).is_none() { return [0.0; N_PARTS]; }
     let mut l = [0.0; N_WANT];
     for x in ALL_WANTS { l[x as usize] = super::want_now(w, p, x); }
     let i = want as usize;
+    l[i] = level.clamp(0.0, 100.0);
     let (lo, hi) = (l[i].min(99.0), l[i].min(99.0) + 1.0);
     l[i] = lo;
     let a = parts(w, p, Some(l));

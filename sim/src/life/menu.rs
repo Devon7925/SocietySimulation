@@ -10,6 +10,9 @@ use crate::types::*;
 use serde::{Deserialize, Serialize};
 
 /// One practice on a person's shortlist.
+/// Kit serves while the house holds half a unit of it or more (a worn tool still serves).
+pub const KIT_HELD: f32 = 0.5;
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub practice: PracticeId,
@@ -168,7 +171,7 @@ fn entry(w: &World, p: PersonId, pr: &Practice, home: Option<PlaceId>, from: Pla
             }
         }
     }
-    let kit_missing = pr.kit.iter().any(|g| hh.has(*g) < 0.5);
+    let kit_missing = pr.kit.iter().any(|g| hh.has(*g) < KIT_HELD);
     let walk = match (home, place) { (Some(h), Some(pl)) => w.travel_slots(h, pl).min(u16::MAX as u32 - 1) as u16, _ => u16::MAX };
     Some(Entry { practice: pr.id, place, firm, price, kit_missing, walk })
 }

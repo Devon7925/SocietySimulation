@@ -223,6 +223,8 @@ pub struct Parcel {
 }
 impl Parcel {
     pub fn deposit(&self, res: ResourceId) -> f32 { self.resources.iter().find(|d| d.res == res).map(|d| d.amount).unwrap_or(0.0) }
+    /// The most of a resource the parcel holds (None where it holds none).
+    pub fn deposit_cap(&self, res: ResourceId) -> Option<f32> { self.resources.iter().find(|d| d.res == res).map(|d| d.cap) }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
