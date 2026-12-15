@@ -20,7 +20,6 @@ use super::super::SeatRef;
 use super::*;
 use crate::polity::Actor;
 use crate::statute::*;
-use crate::decide::MIN_GRIEVANCE;
 use crate::{decide, demography, enforce, law, scope};
 use std::cmp::Ordering;
 
@@ -389,7 +388,7 @@ pub fn follows(w: &World, follower: PersonId, commander: PersonId) -> bool {
 /// Has this person still a quarrel worth standing in the square for?
 fn has_quarrel(w: &World, p: PersonId) -> bool {
     let held = grudges(w, p);
-    stake_in_change(w, p, &held) >= 0.0 && (!held.is_empty() || grievance(w, p) >= MIN_GRIEVANCE)
+    stake_in_change(w, p, &held) >= 0.0 && (!held.is_empty() || grievance(w, p) > 0.0)
 }
 
 /// The day after the town rose: who is still in it, and how it ends.

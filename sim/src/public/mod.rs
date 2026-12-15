@@ -328,8 +328,7 @@ pub fn start_of_day(w: &mut World) {
     rebuild_reach(w);
     hazards::morning(w);
     agencies::morning(w);
-    monetary::morning(w);
-    subscribe::morning(w);
+    // (The money's stance and subscriptions to public works are decisions not yet rebuilt: inert until their step.)
 }
 
 /// What the agencies of `jur` will ask of its treasury this morning to make up their day's budgets (as

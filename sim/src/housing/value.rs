@@ -105,6 +105,3 @@ pub fn horizon_days(w: &World, h: HouseholdId) -> f32 {
     let patience = w.head_of(h).map(|p| w.person(p).prefs[Pref::Patience]).unwrap_or(0.5);
     DAYS_PER_YEAR as f32 * (1.0 + 5.0 * patience)
 }
-
-/// What coming and going costs: packing up and the bother of it, as days of what a roof is worth to them.
-pub const MOVE_BOTHER_DAYS: f32 = 2.0;

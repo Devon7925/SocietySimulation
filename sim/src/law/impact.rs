@@ -580,11 +580,8 @@ fn jobs_gain(v: &View, c: &Clause, jur: JurId) -> f32 {
 /// How many adults are subject to a jurisdiction.
 fn subjects(w: &World, jur: JurId) -> f32 { residents(w, jur).into_iter().filter(|p| w.is_adult(*p)).count() as f32 }
 
-/// What a household has beyond its needs (what a forced loan reaches).
-fn spare_of(w: &World, h: HouseholdId) -> f32 {
-    let hh = &w.households[h.ix()];
-    (hh.money - 2.0 * decide::cushion(w, hh)).max(0.0)
-}
+/// What a forced loan reaches of a household: what it holds.
+fn spare_of(w: &World, h: HouseholdId) -> f32 { w.households[h.ix()].money.max(0.0) }
 
 /// Borrowing, to one person: while the treasury is failing to pay transfers, what it lets be paid of theirs (for as
 /// long as the borrowing lasts, set against how short the treasury runs); and if the loan is forced, what lending

@@ -302,9 +302,7 @@ pub fn start_of_day(w: &mut World) {
     w.econ.turned.clear();
     let n = w.codex.goods.len();
     if w.econ.wants.len() != n { w.econ.wants.resize(n, Wanted::default()); }
-    trade::morning(w);
     market::rebuild_sellers(w);
-    market::rebuild_spare(w);
     bank::rebuild_banks(w);
     let mut home = vec![false; w.codex.goods.len()];
     for p in w.codex.practices.iter().filter(|p| w.codex.practice_known(p.id)) { for (g, _) in &p.inputs { if let Some(x) = home.get_mut(g.ix()) { *x = w.codex.good(*g).class != crate::codex::GoodClass::Service; } } }
@@ -312,28 +310,10 @@ pub fn start_of_day(w: &mut World) {
     lapse_seasons(w);
     let weekly = day.rem_euclid(DAYS_PER_WEEK as i32) == 0;
     if weekly { plan_orders(w); }
-    for fi in 0..w.firms.len() {
-        if !w.firms[fi].open { continue; }
-        manage::plan(w, FirmId(fi as u32));
-    }
-    // Inputs once every firm has planned: a seller lets go its day's store only once it has opened for the day.
-    for fi in 0..w.firms.len() { if w.firms[fi].open { manage::buy_inputs(w, FirmId(fi as u32)); } }
-    if traders_in(w) {
-        // The traders deal with the firms in turn, starting somewhere different each call, while their holds have room.
-        let n = w.firms.len();
-        let start = if n > 0 { (day as usize * 7919) % n } else { 0 };
-        for k in 0..n {
-            let fi = (start + k) % n;
-            if w.firms[fi].open { manage::exports(w, FirmId(fi as u32)); }
-            if w.econ.hold_out <= 0.0 { break; }
-        }
-    }
+    // Firms' plans, inputs, exports and prices, founding and closing, and the outside traders' loading are
+    // decisions not yet rebuilt (`npu`): until their step nobody makes them.
     w.econ.hiring = w.firms.iter().filter(|f| f.open).flat_map(|f| f.wanted.iter().filter(|(_, n)| *n > 0).map(move |(s, _)| (f.id, *s))).collect();
-    if weekly {
-        bank::service(w);
-        bank::week(w);
-        enterprise::week(w);
-    }
+    if weekly { bank::service(w); }
 }
 
 /// Seasonal engagements that have run their course end. Walks firms' staff.
@@ -385,7 +365,6 @@ fn plan_orders(w: &mut World) {
 pub fn on_slot(w: &mut World) {
     let (from, slots) = book::work_slots(w);
     if w.slot % SLOTS_PER_DAY != from as u32 + slots as u32 / 2 { return; }
-    for fi in 0..w.firms.len() { if w.firms[fi].open { manage::buy_inputs(w, FirmId(fi as u32)); } }
 }
 
 /// The day's close: pay wages for the slots worked (`law::pay_income`, `law::payroll_tax`), profit to owners;
@@ -404,7 +383,6 @@ pub fn end_of_day(w: &mut World) {
         let profit = f.today.profit();
         if profit > 0.0 { crate::law::profit_tax(w, FirmId(fi as u32), profit); }
     }
-    for fi in 0..w.firms.len() { if w.firms[fi].open { manage::till(w, FirmId(fi as u32)); } }
     // What each firm delivered against its orders.
     for f in w.firms.iter_mut() {
         let sold = f.sold_today.clone();

@@ -158,7 +158,6 @@ pub fn home(w: &mut World, p: PersonId, rid: RecipeId, parcel: Option<ParcelId>,
     if begun <= 1e-5 { return 0.0; }
     for (g, q) in &r.inputs { super::take_stock(w, h, *g, begun * q * w.codex.thrift(rid, *g)); }
     for (g, q) in &r.tools { super::take_stock(w, h, *g, begun * q * (all / 8.0) / w.codex.good(*g).life_days.max(1.0)); }
-    let owner = parcel.map(|pc| w.parcels[pc.ix()].owner).filter(|o| *o != Owner::Household(h) && !matches!(o, Owner::None | Owner::State(_)));
     if let (Some((res, per)), Some(pc)) = (r.site, parcel) {
         if let Some(d) = w.parcels[pc.ix()].resources.iter_mut().find(|d| d.res == res) { d.amount = (d.amount - begun * per).max(0.0); }
         if !w.econ.drawn.contains(&pc) { w.econ.drawn.push(pc); }
@@ -176,10 +175,9 @@ pub fn home(w: &mut World, p: PersonId, rid: RecipeId, parcel: Option<ParcelId>,
     let mut kept = 0.0;
     for (i, (g, q)) in r.outputs.iter().enumerate() {
         let n = begun * made * q;
-        let share = if owner.is_some() { n * crate::decide::CROP_SHARE } else { 0.0 };
-        match owner { Some(Owner::Household(o)) => super::give_stock(w, o, *g, share), Some(Owner::Firm(f)) => super::give_firm_stock(w, f, *g, share), _ => {} }
-        super::give_stock(w, h, *g, n - share);
-        if i == 0 { kept = n - share; }
+        // (A share for the ground's holder is a bargain of the land market, not yet rebuilt: the grower keeps it all.)
+        super::give_stock(w, h, *g, n);
+        if i == 0 { kept = n; }
     }
     kept
 }

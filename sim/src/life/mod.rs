@@ -611,7 +611,7 @@ fn set_out(w: &mut World, p: PersonId, to: PlaceId, plan: Plan) {
     let from = w.persons[p.ix()].loc;
     if from == to && w.persons[p.ix()].travel.is_none() { begin(w, p, plan); return; }
     // Leaving home for a stint away (or a small child taken along): a cooked meal goes with them.
-    let away = matches!(plan.activity, Activity::Work(_) | Activity::Tend | Activity::Patrol | Activity::Gig(_)) || plan.activity == Activity::Idle && w.age(p) < 6.0;
+    let away = matches!(plan.activity, Activity::Work(_) | Activity::Tend | Activity::Patrol | Activity::Gig(_)) || plan.activity == Activity::Idle && w.age(p) < SMALL_CHILD_AGE;
     if away && w.persons[p.ix()].travel.is_none() && w.home_of(p) == Some(from) { pack(w, p, from); }
     let slot = w.slot;
     let n = w.travel_slots_for(p, from, to).max(1);
@@ -661,8 +661,8 @@ fn take_along(w: &mut World, p: PersonId, from: PlaceId, to: PlaceId) {
         let child = &w.persons[m.ix()];
         // At the place being left, or on the way to it.
         let there = (child.loc == from && child.travel.is_none()) || child.travel.is_some_and(|t| t.to == from);
-        if m == p || !child.present || child.age_on(day) >= 6.0 || !there || child.jailed_until.is_some() { continue; }
-        let minded = w.households[hh.ix()].members.iter().any(|o| { let x = &w.persons[o.ix()]; *o != p && *o != m && x.present && x.loc == from && x.travel.is_none() && x.age_on(day) >= 12.0 });
+        if m == p || !child.present || child.age_on(day) >= SMALL_CHILD_AGE || !there || child.jailed_until.is_some() { continue; }
+        let minded = w.households[hh.ix()].members.iter().any(|o| { let x = &w.persons[o.ix()]; *o != p && *o != m && x.present && x.loc == from && x.travel.is_none() && x.age_on(day) >= ALONE_AGE });
         if minded { continue; }
         catch_up(w, m);
         cut_short(w, m);
@@ -826,7 +826,6 @@ pub fn end_of_day(w: &mut World) {
     for per in w.persons.iter_mut().filter(|p| p.present) { tally(per, slot, &fall); }
     voice::evening_notes(w);
     crate::engine::probe("life night: tally, notes");
-    errands::kin_help(w);
     // What people did toward the statutes struck lately, while their views of them are still held.
     efficacy::settle(w, true);
     crate::engine::probe("life night: efficacy");

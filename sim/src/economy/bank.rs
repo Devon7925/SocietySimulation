@@ -19,16 +19,11 @@ const DOUBT: f32 = 0.1;
 const LOSS: f32 = 0.6;
 const LOSS_SECURED: f32 = 0.2;
 
-/// Banks in town (a short list, rebuilt each morning), and the households with coin to spare that would lend
-/// some of it: what they have beyond twice their cushion, more of it the more patient their head (as they would
-/// put it by in a bank).
+/// Banks in town (a short list, rebuilt each morning).
 pub fn rebuild_banks(w: &mut World) {
     w.econ.banks = w.firms.iter().filter(|f| f.open && f.bank.is_some()).map(|f| f.id).collect();
-    w.econ.lenders = w.households.iter().filter_map(|h| {
-        let head = w.head_of(h.id)?;
-        let spare = h.money - 2.0 * crate::decide::cushion(w, h);
-        (spare > 1.0).then(|| (h.id, spare * (0.3 + 0.5 * w.persons[head.ix()].prefs[Pref::Patience])))
-    }).collect();
+    // Households that would lend: a decision not yet rebuilt, so none until the banks' step.
+    w.econ.lenders.clear();
 }
 
 /// The least a household would lend at over a loan's term (`decide::lending_rate`: its head's patience and taste
@@ -209,70 +204,8 @@ pub fn default(w: &mut World, id: LoanId) {
     }
 }
 
-/// Weekly: each bank pays its depositors their interest (as income), reconsiders its rates and its reserve; each
-/// household with coin to spare weighs putting it by, and each depositor weighs whether its bank is safe.
-pub fn week(w: &mut World) {
-    for b in w.econ.banks.clone() {
-        let f = &w.firms[b.ix()];
-        let Some(bk) = f.bank.clone() else { continue };
-        // Interest to depositors, in coin while the till allows; else added to what is owed them.
-        for (o, amt) in bk.deposits.clone() {
-            let due = amt * bk.pays * 7.0;
-            if due <= 0.0 { continue; }
-            let paid = match o {
-                Owner::Household(h) => match w.head_of(h) { Some(p) => { let before = w.firms[b.ix()].cash; crate::law::pay_income(w, Owner::Firm(b), p, due, IncomeKind::Interest); before - w.firms[b.ix()].cash } None => 0.0 },
-                other => w.transfer(Owner::Firm(b), other, due),
-            };
-            w.firms[b.ix()].today.interest += paid;
-            if paid + 1e-4 < due { credit_claim(w, b, o, due - paid); }
-        }
-        // Rates and reserve, by what the week showed; never below what the law requires.
-        let floor = crate::law::reserve_floor(w, b);
-        let manager_risk = w.firms[b.ix()].manager.map(|m| w.persons[m.ix()].prefs[Pref::Risk]).unwrap_or(0.5);
-        let f = &mut w.firms[b.ix()];
-        let owed = f.bank.as_ref().map(|x| x.owed()).unwrap_or(0.0);
-        let bb = &mut f.ext.bank;
-        // The reserve it keeps: more the warier its manager and the more it has lately lost.
-        let fear = (bb.written_off / owed.max(1.0)).min(0.5);
-        bb.reserve = (0.12 + 0.25 * (1.0 - manager_risk) + fear).clamp(0.05, 0.9).max(floor);
-        let idle = f.cash - bb.reserve * owed;
-        let bank = f.bank.as_mut().expect("listed as a bank");
-        if bb.short > 0.0 { bank.charges *= 1.05; bank.pays *= 1.05; } else if idle > 0.3 * owed.max(1.0) { bank.charges *= 0.97; bank.pays *= 0.95; }
-        bank.charges = bank.charges.clamp(0.0001, 0.05);
-        bank.pays = bank.pays.clamp(0.0, bank.charges * 0.8);
-        bb.short = 0.0;
-        bb.refused = 0.0;
-        bb.failed *= 0.5;
-        bb.written_off *= 0.8;
-    }
-    // Households: put by, or take out, or flee a bank they fear.
-    if w.econ.banks.is_empty() { return; }
-    for hi in 0..w.households.len() {
-        if w.households[hi].members.is_empty() { continue; }
-        let h = HouseholdId(hi as u32);
-        let Some(head) = w.head_of(h) else { continue };
-        let me = Owner::Household(h);
-        // Fear of each bank it uses.
-        for (bank, amt) in w.households[hi].deposits.clone() {
-            if fears(w, head, bank, amt) { let got = super::withdraw(w, me, bank, amt); if got > 0.0 { w.note(head, "money", format!("Took {:.0} out of {} for fear it would fail.", got, w.firms[bank.ix()].name)); } }
-        }
-        let hh = &w.households[hi];
-        let cushion = crate::decide::cushion(w, hh);
-        let spare = hh.money - 2.0 * cushion;
-        if spare > 0.0 {
-            // The bank paying best among those it does not fear.
-            let pick = w.econ.banks.iter().copied().filter(|b| !fears(w, head, *b, spare)).max_by(|a, b| {
-                let (x, y) = (w.firms[a.ix()].bank.as_ref().map(|k| k.pays).unwrap_or(0.0), w.firms[b.ix()].bank.as_ref().map(|k| k.pays).unwrap_or(0.0));
-                x.total_cmp(&y).then(b.cmp(a))
-            });
-            let patience = w.persons[head.ix()].prefs[Pref::Patience];
-            if let Some(b) = pick { if w.firms[b.ix()].bank.as_ref().is_some_and(|k| k.pays > 0.0) { super::deposit(w, me, b, spare * (0.3 + 0.5 * patience)); } }
-        } else if hh.money < cushion && hh.deposited() > 0.0 {
-            let need = cushion * 1.5 - hh.money;
-            for (bank, amt) in w.households[hi].deposits.clone() { let got = super::withdraw(w, me, bank, amt.min(need)); if got >= need { break; } }
-        }
-    }
-}
+/// Households' deposits and withdrawals. Inert until the banks' step.
+pub fn week(_: &mut World) {}
 
 /// Does a depositor fear for what they have in a bank? What they can see: a bank that has lately failed to pay
 /// someone (word of it travels at once), or loans lately written off against what it owes, and - as far as the
@@ -293,12 +226,6 @@ pub fn fears(w: &World, p: PersonId, bank: FirmId, amount: f32) -> bool {
     let expected_loss = p_fail * amount * 0.5;
     let interest = amount * bk.pays * 28.0;
     expected_loss * (1.5 - risk) > interest + 0.02 * amount
-}
-
-/// Add to what a bank owes a depositor, without coin moving (interest it could not pay in coin).
-fn credit_claim(w: &mut World, bank: FirmId, who: Owner, amount: f32) {
-    if let Some(b) = w.firms[bank.ix()].bank.as_mut() { match b.deposits.iter_mut().find(|(o, _)| *o == who) { Some(e) => e.1 += amount, None => b.deposits.push((who, amount)) } }
-    if let Owner::Household(h) = who { let d = &mut w.households[h.ix()].deposits; match d.iter_mut().find(|(b, _)| *b == bank) { Some(e) => e.1 += amount, None => d.push((bank, amount)) } }
 }
 
 /// The bank lends what it can spare to firms and households that come asking (they call `seek_loan`); a bank

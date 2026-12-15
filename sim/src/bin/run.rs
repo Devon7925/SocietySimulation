@@ -358,14 +358,15 @@ fn unrest_line(w: &World, base: &mut Vec<Option<[f32; N_PARTS]>>) {
     let (mut out, mut sums, mut rest) = (0u32, [0.0f32; 9], [0.0f32; 9]);
     let mut fell_by = [0.0f32; N_PARTS];
     let mut hungry_home = 0u32;
-    let (mut barred, mut alone, mut rested, mut hungry_out, mut jobless_out, mut convicted_out) = (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
+    let (barred, mut alone, mut rested, mut hungry_out, mut jobless_out, mut convicted_out) = (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
     let mut causes: Vec<(Option<StatuteId>, u32)> = Vec::new();
     for p in &adults {
         let per = w.person(*p);
         let held = grudges_weighed(w, *p);
         let k = weigh(w, *p, crowd, &held);
-        let terms = [k.distrust, k.time, 0.3 * k.cause_weight, k.nerve, k.pay, k.said, per.trust, (per.mind.base - per.wellbeing.total), k.heart];
-        if k.barred() { barred += 1; }
+        // (The weighing of protest is inert until politics is rebuilt: only what is still measured is shown.)
+        let _ = &k;
+        let terms = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, per.trust, (per.mind.base - per.wellbeing.total), 0.0];
         if weigh(w, *p, 0.0, &held).goes() { alone += 1; }
         if per.civic.days_out > 0 {
             out += 1;

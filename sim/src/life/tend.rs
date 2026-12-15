@@ -27,11 +27,6 @@ pub struct Tend {
     pub worth: f32,
 }
 
-/// The share of what is grown on a parcel that the grower keeps.
-fn kept_share(w: &World, hh: HouseholdId, parcel: Option<ParcelId>) -> f32 {
-    match parcel.map(|p| w.parcels[p.ix()].owner) { Some(Owner::Household(h)) if h != hh => 1.0 - crate::decide::CROP_SHARE, Some(Owner::Firm(_)) => 1.0 - crate::decide::CROP_SHARE, _ => 1.0 }
-}
-
 /// Where a recipe can be worked by this household: at home, or for land-work, on its own ground holding the
 /// resource and the nearest few parcels of ground open to it (`Index::land`). Bounded by its holdings and three.
 fn sites(w: &World, c: &Ctx, r: &Recipe, mut f: impl FnMut(Option<ParcelId>, PlaceId)) {
@@ -62,7 +57,7 @@ enum Use { Keep, Sell(f32) }
 fn stint(w: &World, c: &Ctx, r: &Recipe, good: GoodId, parcel: Option<ParcelId>, place: PlaceId, most_slots: u32, use_: Use) -> Option<(f32, u32, f32)> {
     let out = r.outputs.iter().find(|(g, _)| *g == good).map(|(_, q)| *q)?;
     let (begun, made, most) = crate::economy::produce::home_rate(w, c.p, r, parcel, place);
-    let per_batch = made * out * kept_share(w, c.hh, parcel);
+    let per_batch = made * out;
     if begun <= 1e-6 || per_batch <= 1e-6 { return None; }
     let slots = most_slots.min((most / begun).floor().min(u32::MAX as f32 / 2.0) as u32);
     if slots < 1 { return None; }
@@ -139,8 +134,8 @@ pub fn option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
 /// daubing, thatching), not the builder's craft, at their vigour and a household's pace (`economy::produce::HOME_PACE`).
 fn hands_per_slot(w: &World, p: PersonId) -> f32 { w.persons[p.ix()].vigour(w.slot) * crate::economy::produce::HOME_PACE / SLOTS_PER_HOUR as f32 }
 
-/// A stint on the house's roof (`housing::works_for`), worth what its hours are worth to the house (in coin, as
-/// `housing` reckons it until it is rebuilt), a slot at a time: no longer than the work wants or they have free.
+/// A stint on the house's roof (`housing::works_for`), worth what its hours are worth to the house less the worth
+/// of the stuff they use up, a slot at a time: no longer than the work wants or they have free.
 fn works_option(w: &World, c: &Ctx, avail: u32, most: u32) -> Option<(Errand, f32)> {
     let wk = crate::housing::works_for(w, c.hh)?;
     let e = hands_per_slot(w, c.p);
@@ -148,7 +143,8 @@ fn works_option(w: &World, c: &Ctx, avail: u32, most: u32) -> Option<(Errand, f3
     let walk = c.walk(w, wk.place);
     let slots = ((wk.hours / e).ceil() as u32).min(most).min(avail.saturating_sub(walk + 1));
     if slots < 1 { return None; }
-    let value = npu::worth(w, c.p, Holding::Coin, wk.hour * e * slots as f32);
+    let hours = e * slots as f32;
+    let value = wk.worth_hour * hours - wk.uses_hour.iter().map(|(g, q)| npu::cost(w, c.p, Holding::Good(*g), q * hours)).sum::<f32>();
     let rate = value / (slots + 2 * walk) as f32;
     (rate > 0.0).then_some((Errand::Raise { parcel: wk.parcel, place: wk.place, slots }, rate))
 }

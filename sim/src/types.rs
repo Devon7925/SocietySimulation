@@ -40,6 +40,11 @@ pub const DAYS_PER_WEEK: u32 = 7;
 pub const DAYS_PER_YEAR: u32 = 364;
 pub const ADULT_AGE: f32 = 16.0;
 pub const ELDER_AGE: f32 = 60.0;
+/// The age from which a child goes about on its own, minds the younger ones and runs errands: a custom of the
+/// world, as `ADULT_AGE` is.
+pub const ALONE_AGE: f32 = 12.0;
+/// Under this age a child cannot be left without someone old enough to mind it: a fact of the body.
+pub const SMALL_CHILD_AGE: f32 = 6.0;
 /// The slot of day 0 at which a newly founded world's clock stands (06:00).
 pub const FOUNDING_SLOT: u32 = 6 * SLOTS_PER_HOUR;
 

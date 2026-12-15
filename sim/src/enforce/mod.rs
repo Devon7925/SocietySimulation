@@ -528,11 +528,10 @@ pub fn start_of_day(w: &mut World) {
     let slot = w.slot;
     w.enforce.directed.retain(|d| d.until > slot);
     instruments::refresh(w, true);
-    detect::morning(w);
     punish::morning(w);
-    units::morning(w);
     chain::forget(w);
-    instruments::run_searches(w);
+    // Detecting, patrolling and searching are decisions of the officers not yet rebuilt (`npu`): inert until their
+    // step.
 }
 /// Every slot: prisoners due out; reports waiting to be acted on; checkpoints manned (people at those places,
 /// bounded); once an hour where the watch stands and what that does for those around them; every two hours,
@@ -540,11 +539,6 @@ pub fn start_of_day(w: &mut World) {
 pub fn on_slot(w: &mut World) {
     instruments::refresh(w, false);
     if w.enforce.next_release != 0 && w.slot >= w.enforce.next_release { punish::releases(w); }
-    if !w.enforce.losses.is_empty() { chain::discover(w); }
-    if !w.enforce.pending.is_empty() { chain::resolve_pending(w); }
-    if !w.enforce.docket.is_empty() && w.slot.is_multiple_of(SLOTS_PER_HOUR) { chain::sit(w); }
-    if w.polity.squads.iter().all(|s| s.disbanded) { return; }
-    if w.enforce.cache.any_checkpoint { instruments::man_checkpoints(w); }
-    if w.slot.is_multiple_of(SLOTS_PER_HOUR) { units::hourly(w); }
-    if w.enforce.cache.by_results && w.slot % 8 == 5 { chain::consider_charges(w); }
+    // Discovering losses, reporting, charging, judging, manning checkpoints and patrolling are decisions not yet
+    // rebuilt (`npu`): inert until their step.
 }

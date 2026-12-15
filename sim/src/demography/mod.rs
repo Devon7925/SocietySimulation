@@ -422,7 +422,7 @@ pub fn start_of_day(w: &mut World) {
     family::courtship(w);
     family::divorces(w);
     family::leaving_home(w);
-    migration::immigration(w);
+    // (Who comes from outside is a decision of people elsewhere, not yet rebuilt on `npu`: nobody arrives.)
     if w.weekday() == 0 { upbringing::upbringing(w); }
 }
 

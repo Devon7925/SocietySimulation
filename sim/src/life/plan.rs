@@ -195,7 +195,7 @@ fn partner_expected(w: &World, p: PersonId, hour: f32) -> f32 {
 fn small_ones_at_home(w: &World, hh: HouseholdId) -> bool {
     let day = w.day();
     let Some(home) = w.home_place_of(hh) else { return false };
-    w.households[hh.ix()].members.iter().any(|m| { let o = &w.persons[m.ix()]; o.present && o.age_on(day) < 6.0 && o.loc == home })
+    w.households[hh.ix()].members.iter().any(|m| { let o = &w.persons[m.ix()]; o.present && o.age_on(day) < SMALL_CHILD_AGE && o.loc == home })
 }
 
 /// The slot by which they must set out for the next thing that binds them today: a stint (from the next start of
@@ -253,24 +253,18 @@ pub fn morning(w: &mut World) {
         m.wards.retain(|(_, u)| *u > slot);
         m.recent.retain(|(_, s)| slot.saturating_sub(*s) < 3 * SLOTS_PER_DAY);
     }
-    // Households: a minder for the small children, and the children's lessons.
+    // Households: a minder for the small children - whichever of those old enough to mind them gives up least by
+    // it (whose slot is worth least to them: `npu::slot_worth`). (Lessons are kept by firms and agencies, inert
+    // until their step.)
     for h in 0..w.households.len() {
         let hid = HouseholdId(h as u32);
         let members = w.members(hid);
         if members.is_empty() { continue; }
-        let small = members.iter().any(|m| w.age(*m) < 6.0);
+        let small = members.iter().any(|m| w.age(*m) < SMALL_CHILD_AGE);
         let minder = if small {
-            // Whoever of the grown-ups is least bound today: fewest hours of work, then the eldest.
-            members.iter().copied().filter(|m| w.age(*m) >= 12.0).min_by_key(|m| {
-                let hours: u32 = w.persons[m.ix()].jobs.iter().filter(|e| e.terms.works_on(day)).map(|e| e.terms.hours().1 as u32).sum();
-                (hours, w.persons[m.ix()].birth_day)
-            })
+            members.iter().copied().filter(|m| w.age(*m) >= ALONE_AGE).min_by(|a, b| crate::npu::slot_worth(w, *a).total_cmp(&crate::npu::slot_worth(w, *b)))
         } else { None };
         w.life.hh[h].minder = minder;
-        for m in members {
-            let age = w.age(m);
-            if (5.0..ADULT_AGE).contains(&age) && errands::send_to_lessons(w, m) { w.persons[m.ix()].mind.flags |= flag::SCHOOL; }
-        }
     }
     super::wellbeing::apply_dispositions(w);
 }
@@ -306,7 +300,7 @@ pub fn choose(w: &mut World, p: PersonId) {
     let mut c = context(w, p);
     remember(w, &c);
     // What the house lacks, looked into by one of them at most every hour or two (and again once someone has shopped).
-    if c.age >= 12.0 {
+    if c.age >= ALONE_AGE {
         let quiet = w.life.hh.get(c.hh.ix()).map(|h| h.quiet_until).unwrap_or(0);
         if slot >= quiet {
             let pick;
@@ -424,7 +418,7 @@ fn bound(w: &mut World, p: PersonId) -> bool {
     }
     // A small child with no grown-up of the house at home goes where one of them is; away from home, they eat there
     // first if that is worth more, as the grown-up does at work (`errands::bite`).
-    if age < 6.0 {
+    if age < SMALL_CHILD_AGE {
         if w.home_of(p).is_some_and(|h| h != w.persons[p.ix()].loc) && errands::bite(w, p) { return true; }
         if errands::tag_along(w, p) { return true; }
     }
@@ -441,7 +435,7 @@ pub fn best_two(w: &World, c: &Ctx) -> (Opt, f32, f32) {
     let mut next = 0.0f32;
     let mut put = |best: &mut (Opt, f32), opt: Opt, rate: f32| { if rate > best.1 { next = next.max(best.1); *best = (opt, rate); } else { next = next.max(rate); } };
     let avail = c.deadline.map(|d| d.saturating_sub(c.slot)).unwrap_or(u32::MAX);
-    let small = c.age < 6.0;
+    let small = c.age < SMALL_CHILD_AGE;
     let mut had_sleep = false;
     // Bounded by the shortlist (a couple of dozen entries).
     for e in &per.mind.menu {
@@ -602,11 +596,11 @@ pub fn explain(w: &mut World, p: PersonId) -> String {
     for e in &per.mind.menu {
         let name = w.codex.practice(e.practice).name.clone();
         if e.kit_missing { rows.push((f32::NEG_INFINITY, format!("{name} (lacks its kit)"))); continue; }
-        match score_practice(w, &c, e, avail, c.age < 6.0) { Some((_, r)) => rows.push((r, name)), None => rows.push((f32::NEG_INFINITY, format!("{name} (not now)"))) }
+        match score_practice(w, &c, e, avail, c.age < SMALL_CHILD_AGE) { Some((_, r)) => rows.push((r, name)), None => rows.push((f32::NEG_INFINITY, format!("{name} (not now)"))) }
     }
     for e in larder_ways(w, &c) {
         let name = w.codex.practice(e.practice).name.clone();
-        match score_practice(w, &c, &e, avail, c.age < 6.0) { Some((_, r)) => rows.push((r, name)), None => rows.push((f32::NEG_INFINITY, format!("{name} (not now)"))) }
+        match score_practice(w, &c, &e, avail, c.age < SMALL_CHILD_AGE) { Some((_, r)) => rows.push((r, name)), None => rows.push((f32::NEG_INFINITY, format!("{name} (not now)"))) }
     }
     if let Some((_, r)) = plain_sleep(w, &c, avail) { rows.push((r, "sleep where they lie".into())); }
     for (e, r) in errands::options(w, &c, avail).iter() { rows.push((r, format!("{e:?}"))); }
