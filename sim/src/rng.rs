@@ -21,6 +21,13 @@ impl Rng {
     pub fn for_slot(luck: u64, slot: u32) -> Self {
         Rng::new(luck ^ (slot as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
     }
+    /// The stream for one part of one slot (`key`: a phase of the step, or the person being woken), begun afresh
+    /// from the run's luck: what one part of the step draws does not shift what the next part draws. Two copies of a
+    /// world that differ only in what one person did then draw alike for everyone else (common random numbers), so a
+    /// small change to one person shows in the futures as that change, not as a reshuffle of everyone's luck.
+    pub fn keyed(luck: u64, slot: u32, key: u64) -> Self {
+        Rng::new(luck ^ (slot as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (key.wrapping_add(1)).wrapping_mul(0xD6E8_FEB8_6659_FD93))
+    }
     /// splitmix64
     pub fn next_u64(&mut self) -> u64 {
         self.s = self.s.wrapping_add(0x9E37_79B9_7F4A_7C15);

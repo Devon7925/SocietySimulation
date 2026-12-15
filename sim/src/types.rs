@@ -112,18 +112,28 @@ pub enum Pref {
     Temperance,
     /// Appetite for company.
     Sociability,
+    // Of the people they care for (sampled like the rest; read once wellbeing has its Empathy part and children
+    // their wish: see the design of `npu`).
+    /// The wish to have and raise children of one's own (each further child worth less).
+    Children,
+    /// How steeply their feeling for others falls off with closeness: high, only the closest few matter; low,
+    /// everyone they know counts nearly alike, down to the town at large.
+    Closeness,
+    /// How close a newborn child of theirs starts out to them (closeness then grows or fades as they live).
+    Bond,
 }
-pub const N_PREFS: usize = 16;
+pub const N_PREFS: usize = 19;
 pub const ALL_PREFS: [Pref; N_PREFS] = [
     Pref::Comfort, Pref::Leisure, Pref::Wealth, Pref::Family, Pref::Community, Pref::Autonomy, Pref::Fairness, Pref::Security,
     Pref::Continuity, Pref::Esteem, Pref::Risk, Pref::Patience, Pref::Conformity, Pref::Diligence, Pref::Temperance, Pref::Sociability,
+    Pref::Children, Pref::Closeness, Pref::Bond,
 ];
 /// The first ten preferences are the weights on the ten parts of wellbeing.
 /// (v1 called this `N_WANTS`; renamed so as not to be taken for the codex's eight material wants, `N_WANT`.)
 pub const N_PARTS: usize = 10;
 impl Pref {
     pub fn name(self) -> &'static str {
-        ["comfort", "leisure", "wealth", "family", "community", "autonomy", "fairness", "security", "continuity", "esteem", "risk", "patience", "conformity", "diligence", "temperance", "sociability"][self as usize]
+        ["comfort", "leisure", "wealth", "family", "community", "autonomy", "fairness", "security", "continuity", "esteem", "risk", "patience", "conformity", "diligence", "temperance", "sociability", "children", "closeness", "bond"][self as usize]
     }
     pub fn from_name(s: &str) -> Option<Pref> { ALL_PREFS.iter().copied().find(|p| p.name() == s) }
 }
@@ -520,10 +530,13 @@ pub struct Household {
     pub econ: crate::economy::HouseholdExt,
     #[serde(default)]
     pub home: crate::housing::HouseholdExt,
+    /// What the house believes of prices, from its own dealings (`npu::Belief`).
+    #[serde(default)]
+    pub belief: crate::npu::Belief,
 }
 impl Household {
     pub fn new(id: HouseholdId, name: &str, n_goods: usize) -> Household {
-        Household { id, name: name.to_string(), members: Vec::new(), money: 0.0, stock: vec![0.0; n_goods], housing: Housing::Rough, deposits: Vec::new(), loans: Vec::new(), holdings: Holdings::default(), firms: Vec::new(), wealth: 0.0, wealth_rank: 0, wealth_pct: 50.0, econ: Default::default(), home: Default::default() }
+        Household { id, name: name.to_string(), members: Vec::new(), money: 0.0, stock: vec![0.0; n_goods], housing: Housing::Rough, deposits: Vec::new(), loans: Vec::new(), holdings: Holdings::default(), firms: Vec::new(), wealth: 0.0, wealth_rank: 0, wealth_pct: 50.0, econ: Default::default(), home: Default::default(), belief: Default::default() }
     }
     pub fn has(&self, g: GoodId) -> f32 { self.stock.get(g.ix()).copied().unwrap_or(0.0) }
     pub fn deposited(&self) -> f32 { self.deposits.iter().map(|(_, v)| *v).sum() }
@@ -565,10 +578,14 @@ pub struct Settings {
     pub population: u32,
     /// How large and how strange a world the codex generator is asked for.
     pub gen: crate::codex::gen::GenOptions,
+    /// How the townspeople look ahead to learn what things are worth to them (`npu`): the futures run, how far,
+    /// how often, and how many are probed. The only numbers the valuation of anything rests on besides the world's
+    /// own facts and each person's preferences.
+    pub foresight: crate::npu::Foresight,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { heritability: 0.5, forecast: ForecastMode::Blend { horizon_days: 14, samples: 1 }, forecast_noise: 0.35, npc_legislation: true, immigration: true, population: 2000, gen: Default::default() }
+        Settings { heritability: 0.5, forecast: ForecastMode::Blend { horizon_days: 14, samples: 1 }, forecast_noise: 0.35, npc_legislation: true, immigration: true, population: 2000, gen: Default::default(), foresight: Default::default() }
     }
 }
 
@@ -890,6 +907,9 @@ pub struct World {
     // protest reckonings, the programme of a rising (`gov::politics::PoliticsState`).
     #[serde(default)]
     pub politics: crate::gov::politics::PoliticsState,
+    /// What the townspeople have learned from the futures about what things are worth to them (`npu`).
+    #[serde(default)]
+    pub expect: crate::npu::ExpectState,
     // engine: where each person stands in their place's list in `here` (a hint kept by `set_loc`, checked before
     // it is trusted, so that moving someone out of a crowded street is not a search of it). Not saved.
     #[serde(skip)]
@@ -937,7 +957,7 @@ impl World {
             stats, history: Vec::new(), chronicle: Vec::new(), day_begun: -1,
             econ: Default::default(), housing: Default::default(), public: Default::default(), law: Default::default(), enforce: Default::default(), gov: Default::default(),
             life: Default::default(), demo: Default::default(), research: Default::default(), forecast: Default::default(),
-            politics: Default::default(), here_ix: Vec::new(), place_road: Vec::new(), wish_clean: Vec::new(), ledger: Default::default(), gig_board: Default::default(),
+            politics: Default::default(), expect: Default::default(), here_ix: Vec::new(), place_road: Vec::new(), wish_clean: Vec::new(), ledger: Default::default(), gig_board: Default::default(),
         }
     }
     /// As `new`, with an empty codex (for tests of things that need no codex).

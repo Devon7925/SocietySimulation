@@ -21,6 +21,16 @@ pub fn daily_scale(w: &World, pid: PersonId) -> f32 {
     (if inc > 0.05 * going { inc } else { going }).max(0.25 * going).max(1e-3)
 }
 
+/// The planner's old units (a day's income was worth `LEGACY_UNITS` of them, as heavily as coin weighed with
+/// someone: `dearness`), for the decisions not yet rebuilt on measured worth (seeking work or a roof, asking kin,
+/// theft): what such a worth comes to in utility, read as the coin it stood for and valued as coin is (`npu`).
+/// To go when those are rebuilt.
+pub const LEGACY_UNITS: f32 = 70.0;
+pub fn legacy_worth(w: &World, pid: PersonId, units: f32) -> f32 {
+    let coin = units * daily_scale(w, pid) / (LEGACY_UNITS * dearness(w, pid));
+    crate::npu::worth(w, pid, crate::npu::Holding::Coin, coin)
+}
+
 /// How much heavier a coin weighs with this person than it would if their
 /// household had a comfortable sum put by: 1 with some days' living in the
 /// purse for everyone in the house, rising to 4 with nothing. What a thing is
@@ -512,31 +522,6 @@ pub fn venture_surplus(w: &World, pid: PersonId, gain: f32, spread: f32, cost: f
     let means = (h.money + h.deposited()).max(1e-3);
     staked_value(w, pid, gain, spread, wait_days, cost.max(0.0) / means) - cost.max(0.0)
 }
-
-// provisioning: food laid by, bought or made.
-/// What laying by food is worth to someone, per point of sustenance it holds, in the planner's units: as pressing as
-/// eating is to them now (never less than a quarter of how much they care for it: `weight`), as they like the dish
-/// (`liking`), and by how short the household's larder stands of what it means to hold (`short`, 0..=1) - a little
-/// even when it is full. The one measure whether the food is bought (`life::errands::shopping`) or made with their
-/// own hands (`life::tend`): set beside wage work, a stint of making is worth this times what it yields a slot.
-pub fn provision_worth(urgency: f32, weight: f32, liking: f32, short: f32) -> f32 { urgency.max(0.25 * weight) * liking * (0.3 + 2.0 * short.clamp(0.0, 1.0)) }
-
-/// Days of eating a house lays in of food that spoils `spoils` a night (0..1): no more than loses about a third of
-/// itself a night (`0.35 / spoils`), but never so little that a night's spoiling leaves less than a day's eating and
-/// half a day besides - what sees a house that shops once a day, after work, through to the next time.
-pub fn fresh_days(spoils: f32) -> f32 { (0.35 / spoils.max(1e-3)).max(1.0 / (1.0 - spoils).max(0.3) + 0.5).clamp(1.0, 4.0) }
-
-/// Making a thing oneself is worth no more than buying it: a unit made with one's own hands is worth what having it
-/// is worth (`worth`, planner units), or, where someone sells it (`price`) and the purse bears it, what buying it
-/// would cost them, as dear as coin is to them (`coin`, planner units a coin) - whichever is less.
-pub fn made_worth(worth: f32, price: Option<f32>, coin: f32) -> f32 { price.map_or(worth, |p| worth.min(p * coin)) }
-
-/// Where it could be bought instead, making a thing oneself is weighed as work for a wage: an hour of it earns what
-/// it makes (`an_hour` units) at what buying that would cost (`price`), and is worth their while only if that comes
-/// to the least they would work an hour for (`reserve`: `economy::reservation_wage`). A house that can buy its bread
-/// for less than its hours are worth to it buys it, and spends the hours as it likes. What cannot be had for coin
-/// (`price` None) is made whatever the hour earns.
-pub fn worth_making(an_hour: f32, price: Option<f32>, reserve: f32) -> bool { price.is_none_or(|p| p * an_hour >= reserve) }
 
 /// The most a firm pays for a unit of a tool its line works with: the output the tool adds to a batch (`added`
 /// coins) over the units of it a batch wears out (`wear`) - what having it is worth - and never more than the

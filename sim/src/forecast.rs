@@ -426,7 +426,7 @@ fn snapshot(w: &World) -> World {
 }
 
 /// A copy of the world fit to run ahead in.
-fn fork_of(w: &World, luck: u64) -> World {
+pub(crate) fn fork_of(w: &World, luck: u64) -> World {
     let mut f = snapshot(w);
     f.depth = w.depth + 1;
     f.luck = luck;

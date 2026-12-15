@@ -2,12 +2,10 @@
 //! costs, drawn now and then (weekly, and when their home or what the house owns changes) so that choosing at each
 //! waking is arithmetic over a dozen or two entries, never a walk over everything the world holds.
 //!
-//! What goes on it is their own: practices whose taste sits near theirs, vices as far as they are intemperate,
-//! company as far as they are sociable, rites as far as custom holds them, and a liking of their own for each
-//! (a stable quirk, so that two people in one street turn to different things and one person to the same things
-//! from week to week).
+//! What goes on it is their own: for each want, the practices worth most to them a slot (`npu`), as their taste,
+//! their household's holdings and what each would use up of them stand.
 use super::errands;
-use crate::codex::{Company, GoodClass, Practice, Venue};
+use crate::codex::{GoodClass, Practice, Venue};
 use crate::types::*;
 use serde::{Deserialize, Serialize};
 
@@ -20,10 +18,8 @@ pub struct Entry {
     pub place: Option<PlaceId>,
     /// Who they would buy its service from.
     pub firm: Option<FirmId>,
-    /// Coins it costs each time: the service bought, and what its goods would cost to replace.
+    /// Coins its service costs each time (its goods come from the larder, and are valued as the house holds them).
     pub price: f32,
-    /// Their standing liking for it, as a multiple (taste, vice, company, custom, their own quirk).
-    pub mult: f32,
     /// The household lacks a durable it needs (it is on the list as something to save toward, not to do).
     pub kit_missing: bool,
     /// Slots of walking from home to its place at an ordinary pace (`u16::MAX`: not known, or not from home).
@@ -44,36 +40,10 @@ pub fn hash01(a: u32, b: u32, c: u32) -> f32 {
     ((x >> 40) as f32) / ((1u64 << 24) as f32)
 }
 
-/// How much each want matters to this person, by their preferences: the scale on which a point of each is weighed.
-pub fn weights(prefs: &Prefs, child: bool) -> [f32; N_WANT] {
-    let pr = |p: Pref| prefs[p];
-    let mut wt = [0.0; N_WANT];
-    wt[Want::Sustenance as usize] = 1.1 + 0.3 * pr(Pref::Comfort);
-    wt[Want::Rest as usize] = 1.0 + 0.3 * pr(Pref::Comfort);
-    wt[Want::Company as usize] = 0.3 + 0.9 * pr(Pref::Sociability) + 0.3 * pr(Pref::Leisure);
-    wt[Want::Diversion as usize] = 0.3 + 0.8 * pr(Pref::Leisure) + if child { 0.4 } else { 0.0 };
-    wt[Want::Health as usize] = 1.0 + 0.4 * pr(Pref::Comfort);
-    wt[Want::Comfort as usize] = 0.4 + 0.8 * pr(Pref::Comfort);
-    wt[Want::Standing as usize] = 0.15 + 0.9 * pr(Pref::Esteem);
-    wt[Want::Safety as usize] = 0.3 + 0.9 * pr(Pref::Security);
-    wt
-}
-
 /// How near a thing's flavour sits to what they like best, 0..1.
 pub fn liking(a: &Taste, b: &Taste) -> f32 {
     let d: f32 = a.iter().zip(b.iter()).map(|(x, y)| (x - y) * (x - y)).sum();
     (-d / 2.0).exp()
-}
-
-/// The standing multiple on a practice for one person: taste, vice, company, custom and their own quirk.
-pub fn standing_mult(per: &Person, pr: &Practice, vice: f32) -> f32 {
-    let prefs = &per.prefs;
-    let soc = prefs[Pref::Sociability] - 0.5;
-    let mut m = 0.6 + 0.8 * liking(&per.taste, &pr.taste);
-    m *= (1.0 + vice * (0.9 - 1.8 * prefs[Pref::Temperance])).max(0.05);
-    m *= match pr.company { Company::Alone => 1.0 - 0.5 * soc, Company::Household => 1.0 + 0.3 * soc, Company::Friends => 1.0 + 0.7 * soc, Company::Crowd => 1.0 + 0.9 * soc };
-    if pr.rite { m *= (0.6 + 0.8 * (prefs[Pref::Continuity] + prefs[Pref::Conformity]) * 0.5 + 0.2).max(0.3); }
-    m * (0.75 + 0.5 * hash01(per.id.0, pr.id.0 as u32, 0x51))
 }
 
 /// How far a practice is a vice: its own mark, or that of what it uses up.
@@ -96,7 +66,6 @@ pub fn draw(w: &World, p: PersonId) -> Vec<Entry> {
     let hh = &w.households[per.household.ix()];
     let home = w.home_of(p);
     let from = home.unwrap_or(per.loc);
-    let wt = weights(&per.prefs, age < ADULT_AGE);
     let ix = &w.life.index;
     let c = &w.codex;
     let mut picked: Vec<(Entry, f32)> = Vec::with_capacity(N_WANT * PER_WANT + 4);
@@ -115,9 +84,18 @@ pub fn draw(w: &World, p: PersonId) -> Vec<Entry> {
             if age < ADULT_AGE && is_lesson(pr) { continue; } // a child's lessons are chosen for them (see `plan::morning`)
             let e = match memo[id.ix()] { Some(x) => x, None => { let x = entry(w, p, pr, home, from); memo[id.ix()] = Some(x); x } };
             let Some(e) = e else { continue };
-            let gain: f32 = pr.yields.iter().map(|(x, y)| y.max(0.0) * wt[*x as usize]).sum();
-            let score = e.mult * gain / (pr.slots.max(1) as f32 + 2.0) - e.price / w.day_wage().max(0.1) * 30.0;
-            let s = if e.kit_missing { score * 0.5 } else { score };
+            // What it would be worth to them as they stand, a slot of it with the walk there (`plan::score_practice`
+            // weighs it exactly at the time).
+            let liked = super::acts::liked(w, p, &pr.taste);
+            let mut value: f32 = pr.yields.iter().map(|(x, y)| {
+                let y = if matches!(x, Want::Diversion | Want::Company | Want::Comfort) { y * liked } else { *y };
+                crate::npu::want_worth(w, p, *x, y)
+            }).sum();
+            for (g, q) in pr.inputs.iter().filter(|(g, _)| c.good(*g).class != GoodClass::Service) { value -= crate::npu::cost(w, p, crate::npu::Holding::Good(*g), *q); }
+            if e.price > 0.0 { value -= crate::npu::cost(w, p, crate::npu::Holding::Coin, e.price); }
+            let walk = if e.walk == u16::MAX { 0.0 } else { 2.0 * e.walk as f32 };
+            let score = value / (pr.slots.max(1) as f32 + walk);
+            let s = score;
             // (Only what can be done as things stand: kit the house lacks is no way of meeting the want today.)
             if matches!(pr.venue, Venue::Home | Venue::Anywhere) && e.firm.is_none() && !e.kit_missing && score > own.0 { own = (score, Some(e)); }
             if let Some(k) = (0..PER_WANT).min_by(|a, b| best[*a].0.total_cmp(&best[*b].0)) { if s > best[k].0 { best[k] = (s, Some(e)); } }
@@ -190,14 +168,9 @@ fn entry(w: &World, p: PersonId, pr: &Practice, home: Option<PlaceId>, from: Pla
             }
         }
     }
-    for (g, q) in &pr.inputs {
-        if w.codex.good(*g).class == GoodClass::Service { continue; }
-        price += crate::economy::market_price(w, *g) * q;
-    }
     let kit_missing = pr.kit.iter().any(|g| hh.has(*g) < 0.5);
-    let vice = vice_of(w, pr);
     let walk = match (home, place) { (Some(h), Some(pl)) => w.travel_slots(h, pl).min(u16::MAX as u32 - 1) as u16, _ => u16::MAX };
-    Some(Entry { practice: pr.id, place, firm, price, mult: standing_mult(per, pr, vice), kit_missing, walk })
+    Some(Entry { practice: pr.id, place, firm, price, kit_missing, walk })
 }
 
 /// Is the shortlist stale? (Drawn more than a week ago, for another home, or before the house's stock of kit changed.)

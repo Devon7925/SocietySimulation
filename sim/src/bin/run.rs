@@ -98,6 +98,7 @@ fn main() {
         Some("digest") => return digest(&args[1..]),
         Some("fcast") => return fcast(&args[1..]),
         Some("clonecost") => return clonecost(&args[1..]),
+        Some("npu") => return npu_report(&args[1..]),
         Some("platforms") => return platforms(&args[1..]),
         Some("budget") => return budget(&args[1..]),
         Some("trend") => return trend(&args[1..]),
@@ -1852,5 +1853,61 @@ fn agencies_probe(args: &[String]) {
             println!("  {} open {} staff {}/{} wanted {:?} offers {:?} jobs {:?} till {:.0} budget {:.1} granted {:.1} wages {:.1} revenue {:.1} a day", a.def.name, f.open, f.staff.len(), a.def.staff, f.wanted, offers, jobs, f.cash, a.def.budget, grant[i] / k, wages[i] / k, revenue[i] / k);
             grant[i] = 0.0; wages[i] = 0.0; revenue[i] = 0.0;
         }
+    }
+}
+
+/// `run npu [seed] [population] [days] [mint_day] [mint_x] [--town reference]`: a town lived day by day, each
+/// day what the futures say things are worth to a middling adult (utility per unit, and per what a unit costs),
+/// the time each day takes, and - from `mint_day` - every household's coin multiplied by `mint_x` (by the mint).
+fn npu_report(args: &[String]) {
+    use society::npu;
+    let arg = |i: usize, default: f64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population, days, mint_day, mint_x) = (arg(0, 1.0) as u64, arg(1, 600.0) as u32, arg(2, 14.0) as u32, arg(3, -1.0) as i32, arg(4, 1.0) as f32);
+    let reference = args.windows(2).any(|x| x[0] == "--town" && x[1] == "reference");
+    let t = Instant::now();
+    let mut w = society::health::found(seed, population, reference);
+    println!("founded in {:.0} ms; {} people", t.elapsed().as_secs_f64() * 1000.0, w.present().len());
+    let t = Instant::now();
+    npu::on_step(&mut w);
+    println!("warm-up of {} looks: {:.0} ms", w.expect.looks, t.elapsed().as_secs_f64() * 1000.0);
+    let food: Vec<GoodId> = { let mut v: Vec<(f32, GoodId)> = society::health::food_points(&w).iter().enumerate().filter(|(_, p)| **p > 0.0).map(|(i, _)| (w.stats.sold.get(i).copied().unwrap_or(0.0), GoodId(i as u16))).collect(); v.sort_by(|a, b| b.0.total_cmp(&a.0)); v.into_iter().map(|x| x.1).take(3).collect() };
+    for day in 0..days {
+        if day as i32 == mint_day {
+            for h in 0..w.households.len() { let m = w.households[h].money * (mint_x - 1.0); w.mint(Owner::Household(HouseholdId(h as u32)), m, Door::Mint); }
+            println!("  -- minted: every purse x{mint_x}");
+        }
+        let t = Instant::now();
+        engine::run_days(&mut w, 1);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        // A middling adult: the median by household coin among adults.
+        let mut adults: Vec<PersonId> = w.present_adults();
+        adults.sort_by(|a, b| w.hh_of(*a).money.total_cmp(&w.hh_of(*b).money));
+        let p = adults[adults.len() / 2];
+        let fit_n = |k: npu::Kind| w.expect.fits.get(k.ix()).map_or(0.0, |f| f.n);
+        let coin = npu::mv(&w, p, npu::Kind::Coin, 0.0);
+        let mut line = format!("day {:>3} {:>7.0} ms  coin {:.2e} (n {:.0}, hh {:.1})", w.day(), ms, coin, fit_n(npu::Kind::Coin), w.hh_of(p).money);
+        for want in [Want::Sustenance, Want::Rest, Want::Diversion] { line += &format!("  {} {:.2e} (n {:.0}, at {:.0})", want.name(), npu::mv(&w, p, npu::Kind::Want(want), 0.0), fit_n(npu::Kind::Want(want)), life::want_now(&w, p, want)); }
+        for g in &food {
+            let v = npu::mv(&w, p, npu::Kind::Good(*g), 0.0);
+            let price = society::economy::market_price(&w, *g);
+            line += &format!("  {} {:.2e}/u = {:.1} coin (p {:.2}, exp {:.2}, n {:.0}, has {:.1})", w.codex.good(*g).name, v, if coin > 0.0 { v / coin } else { f32::NAN }, price, npu::expected_price(&w, *g), fit_n(npu::Kind::Good(*g)), w.hh_of(p).has(*g));
+        }
+        println!("{line}");
+        // The town: the median adult's worth of a coin and of a day of their own spending, and each kind's probes
+        // over the window (n, mean weight, mean and spread of the pref-weighted target per unit).
+        let mut mvc: Vec<f32> = adults.iter().map(|q| npu::mv(&w, *q, npu::Kind::Coin, 0.0)).collect();
+        mvc.sort_by(|a, b| a.total_cmp(b));
+        let mut day_worth: Vec<f32> = adults.iter().map(|q| npu::mv(&w, *q, npu::Kind::Coin, 0.0) * npu::spend_per_head(&w, w.persons[q.ix()].household)).collect();
+        day_worth.sort_by(|a, b| a.total_cmp(b));
+        let mut d = format!("    median coin {:.2e}  a day's spending {:.2e}  town spend/head {:.2}  price idx", mvc[mvc.len() / 2], day_worth[day_worth.len() / 2], w.expect.spend);
+        for g in &food { d += &format!(" {:.2}", society::economy::market_price(&w, *g)); }
+        d += "  |";
+        let mut kinds = vec![npu::Kind::Coin, npu::Kind::Want(Want::Sustenance), npu::Kind::Want(Want::Rest)];
+        kinds.extend(food.iter().map(|g| npu::Kind::Good(*g)));
+        for k in kinds {
+            let (n, r, m, sd) = npu::diagnostics(&w, k);
+            d += &format!(" {:?}: n {:.0} w {:.2} y {:.1e}±{:.1e}", k, n, r, m, sd);
+        }
+        println!("{d}");
     }
 }

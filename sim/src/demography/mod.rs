@@ -159,9 +159,13 @@ pub fn new_person(w: &mut World, household: HouseholdId, sex: Option<Sex>, age_y
     let loc = w.home_place_of(household).unwrap_or(w.map.heart);
     let mut p = Person::new(PersonId(0), &name, surname, sex, birth_day, household, loc);
     for i in 0..N_PREFS {
-        let g = clamp01(w.rng.gauss(0.5, GENE_SD));
+        // (The preferences for others and for children are drawn from a stream of their own, keyed by the person
+        // to be: adding them left every town's people otherwise as they were.)
+        let mut own = crate::rng::Rng::keyed(w.seed, w.persons.len() as u32, 0xC4_11D0 + i as u64);
+        let r = if i < PREFS_OF_OLD { &mut w.rng } else { &mut own };
+        let g = clamp01(r.gauss(0.5, GENE_SD));
         p.genes.0[i] = g;
-        p.prefs.0[i] = clamp01(g + w.rng.gauss(0.0, 0.08));
+        p.prefs.0[i] = clamp01(g + r.gauss(0.0, 0.08));
     }
     for t in p.taste.iter_mut() { *t = w.rng.range(-1.0, 1.0); }
     p.wants[Want::Sustenance as usize] = w.rng.range(60.0, 90.0);
@@ -175,6 +179,9 @@ pub fn new_person(w: &mut World, household: HouseholdId, sex: Option<Sex>, age_y
 /// Genes and expressed preferences for a child of these parents under `Settings::heritability`: genes are the
 /// mean of the parents' plus mutation; expressed preferences are that share of the genes and the rest upbringing,
 /// which starts as the parents' own expressed ways plus chance. REAL (as v1).
+/// The preferences people had before those for others and for children were added (drawn from the world's stream).
+const PREFS_OF_OLD: usize = 16;
+
 pub fn inherit(w: &mut World, mother: PersonId, father: Option<PersonId>) -> (Prefs, Prefs) {
     let h = w.settings.heritability.clamp(0.0, 1.0);
     let of = |w: &World, id: PersonId| w.persons.get(id.ix()).map(|p| (p.genes, p.prefs));
@@ -186,8 +193,10 @@ pub fn inherit(w: &mut World, mother: PersonId, father: Option<PersonId>) -> (Pr
             Some((fg, fp)) => (0.5 * (mg.0[i] + fg.0[i]), 0.5 * (mp.0[i] + fp.0[i]), MUTATION_SD),
             None => (mg.0[i], mp.0[i], LONE_MUTATION_SD),
         };
-        let g = clamp01(w.rng.gauss(gene_mid, sd));
-        let ways = clamp01(w.rng.gauss(ways_mid, UPBRINGING_SD));
+        let mut own = crate::rng::Rng::keyed(w.seed ^ w.slot as u64, w.persons.len() as u32 ^ (mother.0 << 8), 0xC4_11D0 + i as u64);
+        let r = if i < PREFS_OF_OLD { &mut w.rng } else { &mut own };
+        let g = clamp01(r.gauss(gene_mid, sd));
+        let ways = clamp01(r.gauss(ways_mid, UPBRINGING_SD));
         genes.0[i] = g;
         prefs.0[i] = clamp01(h * g + (1.0 - h) * ways);
     }

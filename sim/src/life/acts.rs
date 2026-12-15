@@ -216,6 +216,10 @@ fn add_free(w: &mut World, p: PersonId, done: u32) { let m = &mut w.persons[p.ix
 /// How a home's quality scales what resting and taking one's ease there gives: about 1 for an ordinary home,
 /// less for a poor or crowded one, more for a good one; and the neighbourhood's pleasantness.
 /// Read once a day per household (kept by `plan`, which reads it first).
+/// How much more (or less) a practice gives of diversion, company and comfort to someone, by how near its flavour
+/// sits to their taste.
+pub fn liked(w: &World, p: PersonId, taste: &Taste) -> f32 { 0.85 + 0.3 * super::menu::liking(&w.persons[p.ix()].taste, taste) }
+
 pub fn home_factor(w: &World, hh: HouseholdId, place: PlaceId) -> f32 {
     if let Some(m) = w.life.hh.get(hh.ix()) { if m.q_home.0 == w.day() + 1 { return m.q_home.1; } }
     let q = crate::housing::home_quality(w, hh);
@@ -278,7 +282,7 @@ fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<P
     let (loc, hh) = (w.persons[p.ix()].loc, w.persons[p.ix()].household);
     let q_home = if venue == Venue::Home { home_factor(w, hh, loc) } else { 1.0 };
     let q_company = company_factor(w, p, company, loc, host, hh);
-    let liked = 0.85 + 0.3 * super::menu::liking(&w.persons[p.ix()].taste, &taste);
+    let liked = liked(w, p, &taste);
     for (want, y) in &yields[..ny] {
         let mut y = *y * share;
         if matches!(want, Want::Rest | Want::Comfort) { y *= q_home; }

@@ -5,7 +5,7 @@
 //! |---|---|
 //! | comfort | sustenance, rest, health and comfort levels over the day, and having a roof (its quality) |
 //! | leisure | company and diversion levels over the day, and the hours that were their own |
-//! | wealth | household coin, deposits and property per adult against two months' living (`wealth_part`) |
+//! | wealth | nothing: money and property are worth what they do for the other parts (`npu`); standing among others is esteem's. The place is kept until the preferences are laid out afresh |
 //! | family | mean `own` wellbeing of the household and close kin |
 //! | community | mean `own` wellbeing of friends (by affinity), those they work beside and neighbours under their roof, as last heard (`Mind::fellows`); their own as a prior |
 //! | autonomy | minus what rules stopped them doing or made them do (`Felt::constrained`) and being watched |
@@ -82,7 +82,9 @@ fn take_town(w: &mut World) {
 
 /// The ten parts for one person as things stand: from the day's average want levels (`day`, if given) or the
 /// levels now, `Felt` so far today, the household and kin as last night, the town as last night. Cheap.
-fn parts(w: &World, pid: PersonId, day_levels: Option<[f32; N_WANT]>) -> [f32; N_PARTS] {
+fn parts(w: &World, pid: PersonId, day_levels: Option<[f32; N_WANT]>) -> [f32; N_PARTS] { parts_with(w, pid, day_levels, 0.0) }
+
+fn parts_with(w: &World, pid: PersonId, day_levels: Option<[f32; N_WANT]>, extra_free: f32) -> [f32; N_PARTS] {
     let p = &w.persons[pid.ix()];
     let h = &w.households[p.household.ix()];
     let today = w.day();
@@ -96,10 +98,10 @@ fn parts(w: &World, pid: PersonId, day_levels: Option<[f32; N_WANT]>) -> [f32; N
     out[Pref::Comfort as usize] = comfort_part(&levels, housed);
 
     // leisure: company, diversion, hours of one's own (judged against a day's waking hours).
-    let free = if p.mind.day == today { (p.mind.free as f32 / (10.0 * SLOTS_PER_HOUR as f32)).min(1.5) } else { 0.6 };
+    let free = if p.mind.day == today { ((p.mind.free as f32 + extra_free) / (10.0 * SLOTS_PER_HOUR as f32)).min(1.5) } else { 0.6 };
     out[Pref::Leisure as usize] = (0.35 * lvl(levels[Want::Company as usize]) + 0.35 * lvl(levels[Want::Diversion as usize]) + 0.3 * (free - 0.5) * 1.6).clamp(-1.0, 1.0);
 
-    // wealth: the household's coin, deposits and property per adult.
+    // (Household size and kin for family, below.)
     let (mut n, mut adults) = (0.0f32, 0.0f32);
     let (mut fam, mut fam_w) = (0.0f32, 0.0f32);
     for &m in h.members.iter().take(32) {
@@ -109,10 +111,11 @@ fn parts(w: &World, pid: PersonId, day_levels: Option<[f32; N_WANT]>) -> [f32; N
         if o.age_on(today) >= ADULT_AGE { adults += 1.0; }
         if m != pid { fam += o.wellbeing.own; fam_w += 1.0; }
     }
-    let _ = n;
-    let owned: f32 = h.holdings.buildings.iter().filter_map(|b| w.buildings.get(b.ix())).map(|b| b.value).sum::<f32>()
-        + h.holdings.parcels.iter().filter_map(|x| w.parcels.get(x.ix())).map(|x| x.land_value).sum::<f32>();
-    out[Pref::Wealth as usize] = super::wealth_part((h.money + h.deposited() + owned) / adults.max(1.0), w.stats.cost_of_living.max(0.01));
+    let _ = (n, adults);
+    // Wealth is no part of wellbeing: money and property are worth only what they do for the other parts (what
+    // more of either is worth to anyone is measured in the town's futures: `npu`), and standing among others is
+    // esteem's. The part's place is kept, at nothing, until the preferences are laid out afresh.
+    out[Pref::Wealth as usize] = 0.0;
 
     // family: household and close kin.
     for k in [p.spouse, p.mother, p.father].into_iter().flatten().chain(p.children.iter().copied().take(12)) {
@@ -152,6 +155,43 @@ fn parts(w: &World, pid: PersonId, day_levels: Option<[f32; N_WANT]>) -> [f32; N
     let place = if p.jobs.iter().any(|e| e.owner) { 0.12 } else if !p.jobs.is_empty() { 0.05 } else if age >= ADULT_AGE && age < ELDER_AGE { -0.12 } else { 0.0 };
     let friends: f32 = p.friends.iter().take(24).map(|f| f.affinity).sum();
     out[Pref::Esteem as usize] = (0.3 * lvl(levels[Want::Standing as usize]) + 0.25 * (h.wealth_pct - 50.0) / 50.0 + 0.2 * sat(friends / 2.0) + if office { 0.3 } else { 0.0 } + 0.4 * sat(f.honored) + place - 0.12 * p.convictions.min(4) as f32).clamp(-1.0, 1.0);
+    out
+}
+
+/// What a free slot more today adds to each of this person's parts (the leisure of hours of one's own).
+pub fn free_slope(w: &World, p: PersonId) -> [f32; N_PARTS] {
+    if w.get_person(p).is_none() { return [0.0; N_PARTS]; }
+    let (a, b) = (parts_with(w, p, None, 0.0), parts_with(w, p, None, 1.0));
+    let mut out = [0.0; N_PARTS];
+    for k in 0..N_PARTS { out[k] = b[k] - a[k]; }
+    out
+}
+
+/// What a roof (of quality `q`) over them adds to each of this person's parts, for a day, against sleeping rough.
+pub fn roof_slope(w: &World, p: PersonId, q: f32) -> [f32; N_PARTS] {
+    let mut out = [0.0; N_PARTS];
+    let Some(per) = w.get_person(p) else { return out };
+    let _ = per;
+    let mut l = [0.0; N_WANT];
+    for x in ALL_WANTS { l[x as usize] = super::want_now(w, p, x); }
+    out[Pref::Comfort as usize] = comfort_part(&l, Some(q)) - comfort_part(&l, None);
+    out
+}
+
+/// What a point more of a want, held for a day, adds to each of this person's parts as things stand (the slope of
+/// the parts in the want's level: what `npu` seeds its first look ahead with).
+pub fn part_slope(w: &World, p: PersonId, want: Want) -> [f32; N_PARTS] {
+    if w.get_person(p).is_none() { return [0.0; N_PARTS]; }
+    let mut l = [0.0; N_WANT];
+    for x in ALL_WANTS { l[x as usize] = super::want_now(w, p, x); }
+    let i = want as usize;
+    let (lo, hi) = (l[i].min(99.0), l[i].min(99.0) + 1.0);
+    l[i] = lo;
+    let a = parts(w, p, Some(l));
+    l[i] = hi;
+    let b = parts(w, p, Some(l));
+    let mut out = [0.0; N_PARTS];
+    for k in 0..N_PARTS { out[k] = b[k] - a[k]; }
     out
 }
 
@@ -265,6 +305,8 @@ pub fn nightly(w: &mut World) {
         if !p.present { today.push([0.0; N_PARTS]); continue; }
         today.push(parts(w, PersonId(i as u32), day_levels(p)));
     }
+    // The futures keep each person's day, part by part (`npu`): the realised utility they are measured by.
+    if w.life.record_days { w.life.day_parts = today.clone(); }
     for i in 0..n {
         if !w.persons[i].present { continue; }
         let pid = PersonId(i as u32);

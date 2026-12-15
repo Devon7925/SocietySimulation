@@ -70,7 +70,7 @@ pub use menu::Entry;
 pub use errands::larder_days;
 pub use plan::explain;
 pub use trace::trace;
-pub use wellbeing::{comfort_at, comfort_part, parts_now, shield, ward};
+pub use wellbeing::{comfort_at, comfort_part, part_slope, free_slope, roof_slope, parts_now, shield, ward};
 pub use sense::{broke, hear, saw};
 
 /// Points a day each want falls by of itself on a world that does not say otherwise (the test fixture's rates).
@@ -122,6 +122,12 @@ pub struct LifeState {
     /// The same by way of eating (practice index), kept only while a diagnostic has sized it. Not saved.
     #[serde(skip)]
     pub eaten_by: Vec<f32>,
+    /// In a future run to measure what things are worth (`npu`): keep each night's day, part by part, for everyone
+    /// (`day_parts`, by person; absent people's rows are zeros). Never set in the real world.
+    #[serde(skip)]
+    pub record_days: bool,
+    #[serde(skip)]
+    pub day_parts: Vec<[f32; N_PARTS]>,
 }
 
 /// What a household's members settle among themselves without a word: who is out buying, what the house is
