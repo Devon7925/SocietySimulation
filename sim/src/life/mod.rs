@@ -261,6 +261,15 @@ pub struct Mind {
     /// How those they deal with fare and what trouble they tell of, as last heard (wellbeing's community and
     /// security parts read it).
     pub fellows: Fellows,
+    /// Points of sustenance the body has taken in (up to full) since they came into the town: what they ate; and
+    /// what it has drawn as of `Person::wants_at` (at the rate it falls for them, floor or no floor): what they
+    /// needed. `health::FedBook` reads both a day at a time (`ate`, `drawn`).
+    pub ate: f32,
+    pub drew: f32,
+    /// A cooked meal carried from home to be eaten away (a lunch pail; a small child's carried for them): the way of
+    /// eating it is the meal of, and the home whose pot it was cooked in. Its goods left the larder when it was put
+    /// up (`pack`); it is eaten away from home when hunger comes (`errands::snack`), and kept till then.
+    pub carried: Option<(PracticeId, PlaceId)>,
 }
 
 /// What someone has gathered of how the people they deal with see one statute.
@@ -357,6 +366,12 @@ pub fn fed(w: &World, p: PersonId) -> f32 {
     let lately = if ticks >= 4 * SLOTS_PER_HOUR { sum / ticks as f32 } else { 0.0 };
     (level_at(per, s, w.slot, fall).max(lately) / 40.0).clamp(0.0, 1.0)
 }
+/// Sustenance a person's body has drawn since they came into the town, as of now (`Mind::drew`, brought up to date).
+pub fn drawn(w: &World, p: PersonId) -> f32 { w.get_person(p).map_or(0.0, |per| drawn_at(per, w.slot, &w.codex.want_fall)) }
+fn drawn_at(per: &Person, slot: u32, fall: &[f32; N_WANT]) -> f32 {
+    let s = Want::Sustenance;
+    per.mind.drew + fall[s as usize] * per.want_rate(s, slot) * slot.saturating_sub(per.wants_at) as f32 / SLOTS_PER_DAY as f32
+}
 /// For `health`'s account of who goes unfed: the practices that fed them so far today, whether the larder holds a
 /// helping of any way of eating on their shortlist, and the slots of the day they have toiled.
 pub fn meals_today(w: &World, p: PersonId) -> (u32, bool, u16) {
@@ -413,6 +428,7 @@ pub fn catch_up(w: &mut World, p: PersonId) {
     if per.wants_at >= slot && per.doses.iter().all(|d| d.until > slot) { return; }
     // The day as lived: each want's mean over the interval (it falls in a straight line) goes into the day's sums.
     tally(per, slot, &fall);
+    per.mind.drew = drawn_at(per, slot, &fall);
     per.wants = levels_at(per, slot, &fall);
     per.wants_at = slot;
     per.doses.retain(|d| d.until > slot);
@@ -422,7 +438,12 @@ pub fn catch_up(w: &mut World, p: PersonId) {
 /// outside the planner that feeds or harms someone directly: a hand-out eaten, a hazard's hurt, a beating. REAL.
 pub fn add_want(w: &mut World, p: PersonId, want: Want, points: f32) {
     catch_up(w, p);
-    if let Some(per) = w.persons.get_mut(p.ix()) { let v = &mut per.wants[want as usize]; *v = (*v + points).clamp(0.0, 100.0); }
+    if let Some(per) = w.persons.get_mut(p.ix()) {
+        let v = &mut per.wants[want as usize];
+        let was = *v;
+        *v = (*v + points).clamp(0.0, 100.0);
+        if want == Want::Sustenance { per.mind.ate += (*v - was).max(0.0); }
+    }
 }
 
 /// Something begins to work on a person: a good's or a practice's effect, a sickness, a derangement. Effects that
@@ -514,6 +535,9 @@ fn set_out(w: &mut World, p: PersonId, to: PlaceId, plan: Plan) {
     }
     let from = w.persons[p.ix()].loc;
     if from == to && w.persons[p.ix()].travel.is_none() { begin(w, p, plan); return; }
+    // Leaving home for a stint away (or a small child taken along): a cooked meal goes with them.
+    let away = matches!(plan.activity, Activity::Work(_) | Activity::Tend | Activity::Patrol | Activity::Gig(_)) || plan.activity == Activity::Idle && w.age(p) < 6.0;
+    if away && w.persons[p.ix()].travel.is_none() && w.home_of(p) == Some(from) { pack(w, p, from); }
     let slot = w.slot;
     let n = w.travel_slots_for(p, from, to).max(1);
     let street = w.street_of(w.jur_of_place(to));
@@ -525,6 +549,28 @@ fn set_out(w: &mut World, p: PersonId, to: PlaceId, plan: Plan) {
     w.set_loc(p, street);
     w.wake_at(p, slot + n);
     take_along(w, p, from, to);
+}
+
+/// A cooked meal put up at `home` to be eaten away (`Mind::carried`): the most filling way of eating on their
+/// shortlist done at home with the house's own kit, its goods taken from the larder now - if the larder holds them
+/// over a helping for each of the house staying in. Nothing if they carry one already. Bounded by the shortlist.
+fn pack(w: &mut World, p: PersonId, home: PlaceId) {
+    let per = &w.persons[p.ix()];
+    if per.mind.carried.is_some() || w.life.skeleton { return; }
+    let h = &w.households[per.household.ix()];
+    let stay = h.members.iter().take(16).filter(|m| **m != p && w.persons[m.ix()].loc == home && w.persons[m.ix()].travel.is_none()).count() as f32;
+    let sus = |pr: &crate::codex::Practice| pr.yields.iter().filter(|(x, _)| *x == Want::Sustenance).map(|(_, y)| *y).sum::<f32>();
+    let mut pick: Option<(f32, PracticeId)> = None;
+    for e in per.mind.menu.iter().filter(|e| !e.kit_missing) {
+        let pr = w.codex.practice(e.practice);
+        if pr.venue != crate::codex::Venue::Home || pr.kit.is_empty() || pr.inputs.is_empty() || pr.slots > 4 || sus(pr) <= 3.0 || pick.is_some_and(|b| b.0 >= sus(pr)) { continue; }
+        let kit = pr.kit.iter().all(|k| h.has(*k) >= 0.5);
+        if kit && pr.inputs.iter().all(|(g, q)| w.codex.good(*g).class != crate::codex::GoodClass::Service && h.has(*g) >= q * (1.0 + stay)) { pick = Some((sus(pr), pr.id)); }
+    }
+    let Some((_, x)) = pick else { return };
+    let hh = per.household;
+    for (g, q) in w.codex.practice(x).inputs.clone() { crate::economy::take_stock(w, hh, g, q); }
+    w.persons[p.ix()].mind.carried = Some((x, home));
 }
 
 /// A grown-up of the house going out takes along any small child of the house who would otherwise be left with no

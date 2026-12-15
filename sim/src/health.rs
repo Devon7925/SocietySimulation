@@ -3,10 +3,12 @@
 //! A worldgen town, every module real and the Sovereign left in charge as founded, is lived day by day and read
 //! once a day. A year is `DAYS_PER_YEAR` days. Per year:
 //!
-//! * **fed**: the mean over the year's days of the share of people present who were fed that day by the body's
-//!   own rule (`life::fed` at 1, the rule a night's sleep mends by: sustenance now, or on average over the day,
-//!   at 40 or above), read in the day's last slot. (A snapshot of sustenance at 22:00 misreads both ways: about
-//!   one in twenty marked hungry had eaten well earlier, and more marked fed had gone short all day until supper.)
+//! * **fed**: the mean over the year's days of the share of people present who were fed that day by what they ate
+//!   (`FedBook`): over the last seven days (fewer at the start of the run or of their life in town), the sustenance
+//!   they took in at least 90% of what their bodies drew. Read in the day's last slot. (By the level of sustenance
+//!   at the day's end, or its mean over the day - `level`, kept beside it - a fifth of those read unfed had eaten a
+//!   full day's need having begun the day depleted, small children asleep with their level falling among them, and a
+//!   fifth of those read fed had eaten under 90% of theirs.)
 //! * **hunger**: deaths of hunger in the year (as the chronicle tells them, counted the day they happen), over
 //!   the people present on the year's first morning.
 //! * **pop**: the fewest and the most people present at any day's end in the year, against the founding.
@@ -37,13 +39,17 @@ pub struct Year {
     /// inputs, otherwise idle (a day of rest); and food batches made a day.
     pub cap: [f32; 16],
     /// Who went unfed and how (`show unfed`), in person-days, for households under four days of living [0] and
-    /// with four or more [1]: see `UNFED_COLS`.
-    pub unfed: [[u32; UNFED_COLS.len()]; 2],
+    /// with four or more [1], and the same circumstances counted over everyone, fed or not [2]: see `UNFED_COLS`.
+    pub unfed: [[u32; UNFED_COLS.len()]; 3],
     /// Who was without a lasting roof (sleeping rough or by the night) and how they came to be (`show roof`), in
     /// person-days, and the housing stock a day: see `ROOF_COLS`.
     pub roof: [f32; ROOF_COLS.len()],
     pub year: u32,
     pub fed: f32,
+    /// Fed by the level of sustenance (`level_now`): not judged, kept to set beside `fed`. And person-days by the
+    /// two readings: [unfed by both, fed by the level only, fed by what was eaten only, fed by both].
+    pub level: f32,
+    pub cross: [u32; 4],
     pub hunger: u32,
     /// People present on the year's first morning; fewest and most at a day's end.
     pub pop0: u32,
@@ -96,6 +102,54 @@ pub fn food_points(w: &World) -> Vec<f32> {
     pts
 }
 
+/// Days of eating a person is judged fed over, and the share of their need they must have eaten in them.
+pub const FED_DAYS: usize = 7;
+pub const FED_SHARE: f32 = 0.9;
+
+/// What each person ate against what their body drew, a day at a time, over the last `FED_DAYS` days (fewer at the
+/// start of a run or of their life in town). Read once a day, at the same slot (`read`).
+#[derive(Clone, Debug, Default)]
+pub struct FedBook {
+    /// By person: what they had eaten and drawn (`Mind::ate`, `life::drawn`) at the last read; the last days'
+    /// (eaten, drawn), by read modulo `FED_DAYS`.
+    last: Vec<(f32, f32)>,
+    days: Vec<[(f32, f32); FED_DAYS]>,
+    reads: usize,
+}
+
+impl FedBook {
+    pub fn new(w: &World) -> FedBook {
+        FedBook { last: w.persons.iter().map(|p| (p.mind.ate, life::drawn(w, p.id))).collect(), days: vec![[(0.0, 0.0); FED_DAYS]; w.persons.len()], reads: 0 }
+    }
+    /// A day's read: what each person present ate since the last read, and what they needed - the sustenance their
+    /// body drew (`Codex::want_fall` a day, the same at every age, at the rate it falls for them: quickened by
+    /// sickness, slowed by what curbs hunger). Returns each person's eaten over needed across the days kept (by id; 1
+    /// for those not present).
+    pub fn read(&mut self, w: &World) -> Vec<f32> {
+        let n = w.persons.len();
+        self.last.resize(n, (0.0, 0.0));
+        self.days.resize(n, [(0.0, 0.0); FED_DAYS]);
+        let k = self.reads % FED_DAYS;
+        let mut out = vec![1.0f32; n];
+        for p in w.persons.iter().filter(|p| p.present) {
+            let (i, now) = (p.id.ix(), (p.mind.ate, life::drawn(w, p.id)));
+            self.days[i][k] = (now.0 - self.last[i].0, now.1 - self.last[i].1);
+            self.last[i] = now;
+            let (ate, need) = self.days[i].iter().fold((0.0, 0.0), |a, d| (a.0 + d.0, a.1 + d.1));
+            out[i] = if need > 0.0 { ate / need } else { 1.0 };
+        }
+        self.reads += 1;
+        out
+    }
+}
+
+/// The share of people present fed by what they ate (`FedBook::read`'s figures at `FED_SHARE`).
+pub fn fed_share(w: &World, eaten: &[f32]) -> f32 {
+    let (mut n, mut fed) = (0u32, 0u32);
+    for p in w.persons.iter().filter(|p| p.present) { n += 1; fed += (eaten[p.id.ix()] >= FED_SHARE) as u32; }
+    fed as f32 / n.max(1) as f32
+}
+
 /// Food made yesterday by firms' lines (their principal outputs) and food in firms' stock, in days of the drain.
 fn food_at_firms(w: &World, pts: &[f32]) -> (f32, f32) {
     let drain = (w.present().len() as f32 * w.codex.want_fall[Want::Sustenance as usize]).max(1.0);
@@ -132,28 +186,37 @@ pub fn food_goods(w: &World) -> Vec<bool> {
     v
 }
 
-/// The columns of `Year::unfed`: people; unfed; of the unfed, near the line (fed 0.875 or more), with hunger
-/// quickened (sick), children, elders, roofless, toiled eight hours or more, a helping in the larder now, and the
-/// feeding practices done today (0, 1, 2, 3 or more); then the same count of practices for the fed.
-pub const UNFED_COLS: [&str; 17] = ["people", "unfed", "near", "sick", "child", "elder", "roofless", "toil8h", "larder", "ate0", "ate1", "ate2", "ate3+", "fed:ate0", "fed:ate1", "fed:ate2", "fed:ate3+"];
+/// The columns of `Year::unfed`: people; unfed; of the unfed, near the line (ate 80% of their need or more), ate
+/// under half of it, with hunger quickened (sick), children, small children (under 6), elders, roofless, toiled
+/// eight hours or more today, adults of working age with no engagement, a helping in the larder now, a day's food
+/// in the larder now, the larder bare at 13:00 (under a tenth of a day's food), fed by the level of sustenance
+/// (`level_now`), and the feeding practices done today (0, 1, 2, 3 or more); then the same count of practices for
+/// the fed.
+pub const UNFED_COLS: [&str; 23] = ["people", "unfed", "near", "half", "sick", "child", "small", "elder", "roofless", "toil8h", "idle", "larder", "lday", "bare13", "level", "ate0", "ate1", "ate2", "ate3+", "fed:ate0", "fed:ate1", "fed:ate2", "fed:ate3+"];
 
-/// One day's reading into `Year::unfed`, at the slot fed is read at.
-fn unfed_day(w: &World, t: &mut [[u32; UNFED_COLS.len()]; 2]) {
-    let (day, col) = (w.day(), w.stats.cost_of_living.max(0.1));
+/// One day's reading into `Year::unfed`, at the slot fed is read at; `eaten` is `FedBook::read`'s, `bare` whether
+/// each person's larder was bare at 13:00.
+fn unfed_day(w: &World, eaten: &[f32], bare: &[bool], t: &mut [[u32; UNFED_COLS.len()]; 3]) {
+    let (day, col, f0) = (w.day(), w.stats.cost_of_living.max(0.1), UNFED_COLS.len() - 8);
     for p in w.persons.iter().filter(|p| p.present) {
         let hh = &w.households[p.household.ix()];
-        let b = &mut t[(hh.money >= 4.0 * col * hh.members.len() as f32) as usize];
-        b[0] += 1;
-        let fed = life::fed(w, p.id);
+        let band = (hh.money >= 4.0 * col * hh.members.len() as f32) as usize;
+        let e = eaten[p.id.ix()];
         let (ate, larder, toil) = life::meals_today(w, p.id);
         let ate = ate.min(3) as usize;
-        if fed >= 1.0 { b[13 + ate] += 1; continue; }
-        b[1] += 1;
         let age = p.age_on(day);
-        for (k, on) in [fed >= 0.875, p.want_rate(Want::Sustenance, w.slot) > 1.05, age < ADULT_AGE, age >= ELDER_AGE, hh.housing == Housing::Rough, toil >= 8 * SLOTS_PER_HOUR as u16, larder].into_iter().enumerate() {
-            if on { b[2 + k] += 1; }
+        let idle = (ADULT_AGE..ELDER_AGE).contains(&age) && p.jobs.is_empty();
+        let flags = [e >= 0.8, e < 0.5, p.want_rate(Want::Sustenance, w.slot) > 1.05, age < ADULT_AGE, age < 6.0, age >= ELDER_AGE, hh.housing == Housing::Rough, toil >= 8 * SLOTS_PER_HOUR as u16, idle, larder, life::larder_days(w, p.household) >= 1.0, bare.get(p.id.ix()).copied().unwrap_or(false), life::fed(w, p.id) >= 1.0];
+        let fed = e >= FED_SHARE;
+        for (b, on) in [(band, !fed), (2, true)] {
+            if !on { continue; }
+            let r = &mut t[b];
+            r[0] += 1;
+            r[1] += !fed as u32;
+            for (k, f) in flags.iter().enumerate() { r[2 + k] += *f as u32; }
+            r[f0 + ate] += 1;
         }
-        b[9 + ate] += 1;
+        if fed { t[band][0] += 1; t[band][f0 + 4 + ate] += 1; }
     }
 }
 
@@ -166,7 +229,7 @@ fn unfed_day(w: &World, t: &mut [[u32; UNFED_COLS.len()]; 2]) {
 pub const ROOF_COLS: [&str; 22] = ["people", "rough", "found", "new", "evict", "left", "fell", "sold", "putout", "hostgone", "leftown", "land", "canrent", "unfed", "kids", "nohut", "vacant", "dwell", "hh", "roughhh", "built", "hsites"];
 
 /// One day's reading into `Year::roof`; `memo` holds each household's housing as last seen (kind, cause, in arrears).
-fn roof_day(w: &World, memo: &mut Vec<(u8, u8, bool, u32)>, t: &mut [f32; ROOF_COLS.len()], first: bool) {
+fn roof_day(w: &World, eaten: &[f32], memo: &mut Vec<(u8, u8, bool, u32)>, t: &mut [f32; ROOF_COLS.len()], first: bool) {
     memo.resize(w.households.len(), (0, 0, false, 0));
     let day = w.day();
     let dwelling = |u: &Unit| u.kind == UnitKind::Dwelling && w.buildings[u.building.ix()].standing;
@@ -201,7 +264,7 @@ fn roof_day(w: &World, memo: &mut Vec<(u8, u8, bool, u32)>, t: &mut [f32; ROOF_C
         if hh.holdings.parcels.iter().any(|p| w.parcels[p.ix()].building.is_none()) { t[11] += n; }
         let income: f32 = here.iter().filter(|p| p.age_on(day) >= ADULT_AGE).map(|p| p.income.avg).sum();
         if cheapest < f32::MAX && (income * 0.6 >= cheapest || hh.money >= cheapest * 21.0) { t[12] += n; }
-        t[13] += here.iter().filter(|p| life::fed(w, p.id) < 1.0).count() as f32;
+        t[13] += here.iter().filter(|p| eaten[p.id.ix()] < FED_SHARE).count() as f32;
         t[14] += here.iter().filter(|p| p.age_on(day) < 4.0).count() as f32;
         if !hut { t[15] += n; }
     }
@@ -209,8 +272,9 @@ fn roof_day(w: &World, memo: &mut Vec<(u8, u8, bool, u32)>, t: &mut [f32; ROOF_C
     t[21] += w.housing.sites.iter().filter(|s| s.hands).count() as f32;
 }
 
-/// Share of people present fed by the body's rule (`life::fed` at 1) so far today.
-pub fn fed_now(w: &World) -> f32 {
+/// Share of people present fed by the level of their sustenance (`life::fed` at 1, the rule a night's sleep mends
+/// by: sustenance now, or on average over the day so far, at 40 or above): `Year::level`, beside `fed`.
+pub fn level_now(w: &World) -> f32 {
     let (mut n, mut fed) = (0u32, 0u32);
     for p in w.persons.iter().filter(|p| p.present) {
         n += 1;
@@ -282,25 +346,34 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
     let mut prev: Vec<f32> = Vec::new();
     capacity_day(&w, &food, w.day(), &mut prev, &mut [0.0; 16]);
     let mut memo: Vec<(u8, u8, bool, u32)> = Vec::new();
-    roof_day(&w, &mut memo, &mut [0.0; ROOF_COLS.len()], true);
+    roof_day(&w, &vec![1.0; w.persons.len()], &mut memo, &mut [0.0; ROOF_COLS.len()], true);
+    let mut book = FedBook::new(&w);
+    let mut level_sum = 0.0f32;
+    let mut bare: Vec<bool> = Vec::new();
     for day in 0..days {
         if day % DAYS_PER_YEAR as u32 == 0 {
             let pop = w.present().len() as u32;
             y = Year { year: day / DAYS_PER_YEAR as u32 + 1, pop0: pop, pop_min: pop, pop_max: pop, ..Default::default() };
             (y.entered, y.exited, y.grew, y.loans) = (w.econ.founded, w.econ.closed, w.econ.expanded, w.loans.len() as u32);
-            (fed_sum, pbe_sum, pbe_n, n) = (0.0, 0.0, 0, 0);
+            (fed_sum, level_sum, pbe_sum, pbe_n, n) = (0.0, 0.0, 0.0, 0, 0);
             net0 = w.flows.net();
             (made_sum, held_sum) = (0.0, 0.0);
         }
         let start = w.slot;
         let d0 = w.day();
         if day % DAYS_PER_YEAR as u32 == 0 { y.cap[0] = prev.iter().sum(); }
-        let mut fed = None;
         for _ in 0..SLOTS_PER_DAY {
-            if w.slot % SLOTS_PER_DAY == READ_SLOT { fed = Some(fed_now(&w)); unfed_day(&w, &mut y.unfed); roof_day(&w, &mut memo, &mut y.roof, false); }
+            if w.slot % SLOTS_PER_DAY == 52 { bare = w.persons.iter().map(|p| p.present && life::larder_days(&w, p.household) < 0.1).collect(); }
+            if w.slot % SLOTS_PER_DAY == READ_SLOT {
+                let eaten = book.read(&w);
+                fed_sum += fed_share(&w, &eaten);
+                level_sum += level_now(&w);
+                for p in w.persons.iter().filter(|p| p.present) { y.cross[2 * (eaten[p.id.ix()] >= FED_SHARE) as usize + (life::fed(&w, p.id) >= 1.0) as usize] += 1; }
+                unfed_day(&w, &eaten, &bare, &mut y.unfed);
+                roof_day(&w, &eaten, &mut memo, &mut y.roof, false);
+            }
             engine::step(&mut w);
         }
-        fed_sum += fed.unwrap_or_else(|| fed_now(&w));
         n += 1;
         y.hunger += w.chronicle.iter().rev().take_while(|c| c.slot >= start).filter(|c| c.kind == "people" && c.text.ends_with("died of hunger.")).count() as u32;
         capacity_day(&w, &food, d0, &mut prev, &mut y.cap);
@@ -315,6 +388,7 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
         if let Some(h) = w.history.last() { y.deaths += h.deaths; y.births += h.births; y.came += h.arrivals; y.left += h.departures; }
         if (day + 1) % DAYS_PER_YEAR as u32 == 0 || day + 1 == days {
             y.fed = fed_sum / n.max(1) as f32;
+            y.level = level_sum / n.max(1) as f32;
             y.pbe = pbe_sum / pbe_n.max(1) as f32;
             y.firms = w.firms.iter().filter(|f| f.open).count() as u32;
             y.cap[1] = prev.iter().sum();
@@ -414,10 +488,10 @@ pub fn capacity_line(y: &Year) -> String {
 
 /// The table, a line a year.
 pub fn header() -> String {
-    format!("{:>4} {:>6} {:>6} {:>5} {:>5} {:>5} {:>6} {:>5} {:>4} {:>4} {:>4} {:>5} {:>3} {:>6} {:>5} {:>6} {:>5} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>7} {:>5} {:>5} {:>5} {:>5} {:>7} {:>7} {:>5}", "year", "fed", "hunger", "pop0", "min", "max", "p/be", "firms", "new", "shut", "grew", "loans", "bk", "wage", "idle", "wellb", "died", "born", "came", "left", "hh$", "firm$", "state$", "in$", "poor", "top10", "made", "held", "earned", "unearnd", "earn%")
+    format!("{:>4} {:>6} {:>6} {:>6} {:>5} {:>5} {:>5} {:>6} {:>5} {:>4} {:>4} {:>4} {:>5} {:>3} {:>6} {:>5} {:>6} {:>5} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>7} {:>5} {:>5} {:>5} {:>5} {:>7} {:>7} {:>5}", "year", "fed", "level", "hunger", "pop0", "min", "max", "p/be", "firms", "new", "shut", "grew", "loans", "bk", "wage", "idle", "wellb", "died", "born", "came", "left", "hh$", "firm$", "state$", "in$", "poor", "top10", "made", "held", "earned", "unearnd", "earn%")
 }
 pub fn line(y: &Year) -> String {
-    format!("{:>4} {:>6.3} {:>6} {:>5} {:>5} {:>5} {:>6.2} {:>5} {:>4} {:>4} {:>4} {:>5} {:>3} {:>6.2} {:>5.2} {:>6.3} {:>5} {:>5} {:>5} {:>5} {:>7.0} {:>7.0} {:>7.0} {:>+7.0} {:>5.2} {:>5.2} {:>5.2} {:>5.1} {:>7.0} {:>7.0} {:>5.2}", y.year, y.fed, y.hunger, y.pop0, y.pop_min, y.pop_max, y.pbe, y.firms, y.entered, y.exited, y.grew, y.loans, y.banks, y.wage, y.idle, y.wellbeing, y.deaths, y.births, y.came, y.left, y.coin_hh, y.coin_firms, y.coin_state, y.coin_in, y.poor, y.top10, y.made, y.held, y.earned, y.unearned, y.earned / (y.earned + y.unearned).max(1e-6))
+    format!("{:>4} {:>6.3} {:>6.3} {:>6} {:>5} {:>5} {:>5} {:>6.2} {:>5} {:>4} {:>4} {:>4} {:>5} {:>3} {:>6.2} {:>5.2} {:>6.3} {:>5} {:>5} {:>5} {:>5} {:>7.0} {:>7.0} {:>7.0} {:>+7.0} {:>5.2} {:>5.2} {:>5.2} {:>5.1} {:>7.0} {:>7.0} {:>5.2}", y.year, y.fed, y.level, y.hunger, y.pop0, y.pop_min, y.pop_max, y.pbe, y.firms, y.entered, y.exited, y.grew, y.loans, y.banks, y.wage, y.idle, y.wellbeing, y.deaths, y.births, y.came, y.left, y.coin_hh, y.coin_firms, y.coin_state, y.coin_in, y.poor, y.top10, y.made, y.held, y.earned, y.unearned, y.earned / (y.earned + y.unearned).max(1e-6))
 }
 
 /// One line for a run: fed early (year 1) and late (years 3 on), hunger deaths, people at the end, food p/be early
@@ -433,4 +507,10 @@ pub fn summary(years: &[Year]) -> (f32, f32, u32, u32, f32, f32, u32) {
     let pop = years.last().map(|y| y.pop_min).unwrap_or(0);
     let fall = years.iter().find(|y| y.fed < 0.6).map(|y| y.year).unwrap_or(0);
     (fe, fl, hunger, pop, pe, pl, fall)
+}
+
+/// Fed by the level of sustenance (`Year::level`), year 1 and years 3 on, to set beside `summary`'s.
+pub fn level_summary(years: &[Year]) -> (f32, f32) {
+    let late: Vec<f32> = years.iter().skip(2).map(|y| y.level).collect();
+    (years.first().map(|y| y.level).unwrap_or(0.0), late.iter().sum::<f32>() / late.len().max(1) as f32)
 }
