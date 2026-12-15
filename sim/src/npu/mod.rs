@@ -80,8 +80,9 @@ pub struct ExpectState {
     /// Each person's want levels as their futures went, on the hour (mean over looks, and how many it rests on):
     /// where they can expect to stand when what they keep now comes to be used.
     pub level: Vec<([f32; N_WANT], u32)>,
-    /// What a slot of each person's time was worth in their futures: the worth a slot of what they chose to do, over
-    /// the time they gave it (mean over looks, and how many it rests on).
+    /// What a slot of each person's time was worth in their futures at the margin: the worth a slot of the best thing
+    /// they could have done instead of what they chose, over the time they gave it (mean over looks, and how many it
+    /// rests on).
     pub slot: Vec<(f32, u32)>,
     /// Within a future: each person's last choice (its worth a slot, and when), and the worth and slots so far.
     #[serde(skip)]
@@ -166,7 +167,8 @@ fn weigh(w: &World, p: PersonId, parts: &[f32; N_PARTS]) -> f32 {
     (0..N_PARTS).map(|j| wt[j] * parts[j]).sum()
 }
 
-/// In a future, someone chose something worth `rate` a slot: the slots since their last choice go to that one.
+/// In a future, someone chose, and the best thing they passed over was worth `rate` a slot: the slots since their
+/// last choice are priced at that.
 pub fn chose(w: &mut World, p: PersonId, rate: f32) {
     let slot = w.slot;
     let n = w.persons.len();
@@ -177,8 +179,8 @@ pub fn chose(w: &mut World, p: PersonId, rate: f32) {
     *e = (rate, slot, e.2, e.3);
 }
 
-/// What a slot of this person's time is worth: what their futures showed a slot of what they chose to be worth
-/// (until one has, what an hour of their own is worth to them).
+/// What a slot of this person's time is worth at the margin: what their futures showed the best use they passed over
+/// to be worth a slot (until one has, what an hour of their own is worth to them).
 pub fn slot_worth(w: &World, p: PersonId) -> f32 {
     match w.expect.slot.get(p.ix()).filter(|x| x.1 > 0) { Some(x) => x.0.max(0.0), None => free_slot(w, p) }
 }
@@ -224,13 +226,27 @@ fn point_at(w: &World, p: PersonId, want: Want, level: f32) -> f32 {
         Some(c) => c[want as usize],
         None => continuation(w, p)[want as usize],
     };
-    let v = flow_at(w, p, want, level) + cont;
+    // A point more of a want cannot leave them worse off after the horizon: they could live on as though they had
+    // not had it. A continuation measured below nothing is the probes' noise and the confounding of what the
+    // probed did instead, not worth; it counts for nothing.
+    let v = flow_at(w, p, want, level) + cont.max(0.0);
     if v.is_finite() { v } else { 0.0 }
 }
 
-/// What a point adds to the parts over the horizon while it lasts (discounted).
+/// What being alive is worth to this person against being dead, a day at a time and held as long as they look
+/// ahead: their utility as they fare (`Wellbeing::total`) against death's, which takes away all that every part
+/// measures (each at its least, -1), discounted by their patience and by their chance of living on.
+pub fn life_worth(w: &World, p: PersonId) -> f32 {
+    let Some(per) = w.get_person(p) else { return 0.0 };
+    let h = crate::demography::death_hazard(w, p).clamp(0.0, 1.0);
+    let v = (1.0 + per.wellbeing.total.clamp(-1.0, 1.0)) / (1.0 - delta(w, p) * (1.0 - h)).max(1e-6);
+    if v.is_finite() { v } else { 0.0 }
+}
+
+/// What a point adds to the parts over the horizon while it lasts (discounted), and to their chance of living on
+/// (the body's hazard in that want, at the worth of their life).
 fn flow_at(w: &World, p: PersonId, want: Want, level: f32) -> f32 {
-    let slope = weigh(w, p, &crate::life::part_slope_at(w, p, want, level));
+    let slope = weigh(w, p, &crate::life::part_slope_at(w, p, want, level)) + crate::demography::hazard_slope(w, p, want, level) * life_worth(w, p);
     let h = w.settings.foresight.horizon_days.max(1);
     let rho = carried(w, want as usize, want as usize).clamp(0.0, 1.0).powf(1.0 / h as f32);
     let x = delta(w, p) * rho;

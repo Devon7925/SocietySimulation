@@ -1,55 +1,31 @@
 //! Children, courtship and marriage, divorce, coming of age, the young leaving home.
 //!
-//! Every choice here is the chooser's own arithmetic over the parts of their wellbeing (`super::worth_of`), put
-//! to the law (`law::attempt`) with its worth in coins (`super::in_coins`), and done only if the law allows or
-//! they are willing to defy it.
+//! Every choice here is the chooser's net present utility (`npu`): what it does to the parts of their wellbeing,
+//! weighed by their own preferences, held as long as they look ahead; put to the law (`law::attempt`) with its
+//! worth in coins (`super::in_coins`), and done only if the law allows or they are willing to defy it. Children
+//! are not chosen here: they come of lying together (`lay_together`), the body's facts deciding.
 use super::kin::*;
-use super::{in_coins, worth_of};
+use super::in_coins;
 use crate::statute::{Act, Action, Clause, EventKind, Pick, Purse, Trigger};
 use crate::types::*;
-use crate::{housing, law, life, scope};
+use crate::{housing, law, scope};
 
 /// A woman can bear children from this age until `MOTHER_MAX_AGE`, most readily before `PRIME_END`.
 pub const MOTHER_MIN_AGE: f32 = 17.0;
 pub const MOTHER_MAX_AGE: f32 = 44.0;
 const PRIME_END: f32 = 32.0;
-/// Chance a day that a woman who keenly wants a child (and is free to) conceives one. Calibrated so that a
-/// marriage of middling tastes, in a decent town, has two or three over its fertile years.
-const CONCEPTION: f32 = 0.02;
-/// How much a child must be worth (in wellbeing) for its parents to want one keenly; less, and they leave it more to chance.
-const KEEN: f32 = 0.03;
-/// A mother with no husband at home has a child this much less readily.
-const LONE: f32 = 0.15;
-/// What a first child adds to the family part of wellbeing, and how fast that falls with each child they have.
-const FAMILY_JOY: f32 = 1.0;
-const CHILD_FADE: f32 = 0.6;
-/// What minding a small child takes from the leisure part.
-const MINDING: f32 = 0.08;
-/// A child's keep as a share of an adult's day's living, over a childhood.
-const KEEP_SHARE: f32 = 0.5;
-/// How hard going short to keep a child bears on the comfort part, when nothing they hold can make it up.
-const HARDSHIP: f32 = 0.8;
-/// Share of a child's keep that, even when their spare income covers it, they count as coin they would otherwise
-/// have put by.
-const PUT_BY: f32 = 0.1;
-const CHILDHOOD_DAYS: f32 = ADULT_AGE * DAYS_PER_YEAR as f32;
-
-/// Friends court once each holds the other at least this dear ("friends or acquaintances").
-pub const COURT_AFFINITY: f32 = 0.4;
-/// Chance a day that a pair who would each gain by marrying get round to it.
-const PROPOSAL_CHANCE: f32 = 0.05;
-/// What the company of a spouse adds to the family part, for one held entirely dear; and the freedom given up.
-const COMPANY: f32 = 0.6;
-const FREEDOM: f32 = 0.15;
-/// The least fondness a marriage holds whatever the friendship records: what a spouse is to someone until `life`
-/// says otherwise (it tends friendships, a marriage's among them).
-const MARRIED_BOND: f32 = 0.5;
-/// Chance a day that a married person weighs their marriage afresh, and how far below nothing it must have
-/// fallen for them to end it.
-const RECONSIDER: f32 = 0.02;
-const DIVORCE_BAR: f32 = 0.01;
-/// Chance a day that a grown child who would be better off in a home of their own sets about finding one.
-const LEAVE_URGE: f32 = 0.05;
+/// Chance that a menstrual cycle in which a couple lie together ends in a conception (fecundability): about a fifth
+/// for couples doing nothing to prevent it (Bongaarts & Potter 1983, ch. 2; Wood 1994, ch. 7). The length of a
+/// cycle, and of a year, in real days: a day of the world stands for `YEAR_DAYS / DAYS_PER_YEAR` of them.
+const FECUNDABILITY: f32 = 0.2;
+const CYCLE_DAYS: f32 = 29.5;
+const YEAR_DAYS: f32 = 365.25;
+/// A child is born the day it is conceived here, so the forty weeks it is carried come before, not after: a
+/// mother cannot conceive again until her youngest is that old plus the months a nursing mother does not
+/// ovulate (lactational amenorrhoea; !Kung interbirth intervals of 3.7-4.1 years, Howell 1979; Konner &
+/// Worthman 1980, less the gestation and the cycles waited).
+const GESTATION_YEARS: f32 = 0.75;
+const AMENORRHOEA_YEARS: f32 = 2.5;
 
 /// Free to act on their own account: here and not jailed.
 fn can_act(p: &Person) -> bool { p.present && p.jailed_until.is_none() }
@@ -65,14 +41,6 @@ fn living_children(w: &World, p: PersonId) -> (usize, f32) {
         youngest = youngest.min(x.age_on(day));
     }
     (n, youngest)
-}
-
-/// Her husband, if he lives with her and could father a child.
-fn husband_at_home(w: &World, m: PersonId) -> Option<PersonId> {
-    let me = &w.persons[m.ix()];
-    let s = me.spouse?;
-    let f = w.persons.get(s.ix())?;
-    (f.present && f.household == me.household && f.sex == Sex::Male && !f.sterile).then_some(s)
 }
 
 // ------------------------------------------------------------------ births
@@ -101,123 +69,152 @@ pub(super) fn birth_rules(w: &World, mother: PersonId, father: Option<PersonId>)
     net
 }
 
-/// See `demography::child_worth`.
-pub(super) fn child_worth(w: &World, mother: PersonId) -> f32 {
-    let Some(m) = w.get_person(mother) else { return 0.0 };
-    if !m.present { return 0.0; }
-    let day = w.day();
-    let father = husband_at_home(w, mother);
-    let n = living_children(w, mother).0.max(father.map(|f| living_children(w, f).0).unwrap_or(0)) as f32;
-    let h = m.household;
-    let hh = &w.households[h.ix()];
-    let (mut adults, mut young, mut income) = (0.0f32, 0.0f32, 0.0f32);
-    for id in &hh.members {
-        let q = &w.persons[id.ix()];
-        if !q.present { continue; }
-        if q.age_on(day) >= ADULT_AGE { adults += 1.0 } else { young += 1.0 }
-        income += q.income.avg.max(0.0);
-    }
-    let adults = adults.max(1.0);
-    let cost = w.stats.cost_of_living.max(0.1);
-    let rent = match hh.housing { Housing::Unit { unit } => match w.units.get(unit.ix()).map(|u| u.tenure) { Some(Tenure::Lease { rent, .. }) => rent, _ => 0.0 }, _ => 0.0 };
-    let spare = income - cost * (adults + 0.5 * young) - rent;
-    let keep = KEEP_SHARE * cost;
-    // How much of a childhood's keep they weigh, as patient people weigh more of it; what their spare income does
-    // not cover comes out of what they hold, and even what it covers is coin they would otherwise have put by.
-    let patience = 0.5 * (m.prefs[Pref::Patience] + father.map(|f| w.persons[f.ix()].prefs[Pref::Patience]).unwrap_or(m.prefs[Pref::Patience]));
-    let days = CHILDHOOD_DAYS * (0.3 + 0.7 * patience);
-    let deficit = (keep - spare.max(0.0)).max(0.0);
-    let drawn = (deficit + PUT_BY * keep.min(spare.max(0.0))) * days;
-    let law_coin = birth_rules(w, mother, father);
-    let held = hh.wealth.max(hh.money).max(0.0);
-    let wealth = life::wealth_part((held - drawn + law_coin).max(0.0) / adults, cost) - life::wealth_part(held / adults, cost);
-    // What they hold cannot cover - the keep their income does not, and anything the law takes - comes off
-    // everyone's table: hardship, as deep as the shortfall is against a year of the household's keep.
-    let short = (drawn - law_coin - held).max(0.0);
-    let hardship = HARDSHIP * (short / (cost * (adults + 0.5 * young) * DAYS_PER_YEAR as f32)).min(1.0);
-    // Room: a crowded home is worse for one more; a borrowed roof or none worse still.
-    let room = match hh.housing {
-        Housing::Rough => -0.4,
-        Housing::Guest { .. } | Housing::Nightly { .. } => -0.2,
-        Housing::Unit { unit } => {
-            let people = housing::crowding(w, unit) * 4.0;
-            let q = |k: f32| 1.0 / (k / 4.0).max(1.0).sqrt();
-            0.5 * (q(people + 1.0) - q(people))
-        }
-    };
-    let family = FAMILY_JOY / (1.0 + CHILD_FADE * n);
-    let delta = [(Pref::Family, family), (Pref::Wealth, wealth), (Pref::Leisure, -MINDING), (Pref::Comfort, room - hardship)];
-    let mine = worth_of(w, mother, &delta);
-    match father { Some(f) => 0.5 * (mine + worth_of(w, f, &delta)), None => mine }
-}
-
 /// How readily a woman of this age conceives, 0..1.
 fn fertility(age: f32) -> f32 {
     if !(MOTHER_MIN_AGE..MOTHER_MAX_AGE).contains(&age) { return 0.0; }
     if age <= PRIME_END { 1.0 } else { (1.0 - 0.85 * (age - PRIME_END) / (MOTHER_MAX_AGE - PRIME_END)).max(0.0) }
 }
 
-/// Each morning, each woman for whom another child is worth it (with her husband, or alone) has a chance of one -
-/// if the law allows, or they are willing to defy it, or a licence can be had and is worth its fee. Walks the
-/// people once; the reckoning is for women of an age to bear.
-pub(super) fn births(w: &mut World) {
+/// The chance a couple's lying together today ends in a child: her fecundability over the cycles a day stands for,
+/// by her age and health; nothing while she is still nursing her youngest (or either cannot). REAL.
+pub(super) fn conception_chance(w: &World, a: PersonId, b: PersonId) -> f32 {
+    let (Some(pa), Some(pb)) = (w.get_person(a), w.get_person(b)) else { return 0.0 };
+    let (m, f) = if pa.sex == Sex::Female { (pa, pb) } else { (pb, pa) };
+    if m.sex != Sex::Female || f.sex != Sex::Male || m.sterile || f.sterile || !can_act(m) || !can_act(f) { return 0.0; }
+    let fert = fertility(m.age_on(w.day())) * m.fertility(w.slot);
+    if fert <= 0.0 || living_children(w, m.id).1 < GESTATION_YEARS + AMENORRHOEA_YEARS { return 0.0; }
+    let cycles = YEAR_DAYS / DAYS_PER_YEAR as f32 / CYCLE_DAYS;
+    fert * (1.0 - (1.0 - FECUNDABILITY).powf(cycles))
+}
+
+/// See `demography::lay_together`.
+pub(super) fn lay_together(w: &mut World, a: PersonId, b: PersonId) {
+    let (m, f) = if w.persons[a.ix()].sex == Sex::Female { (a, b) } else { (b, a) };
+    // A day's chance once a day, however often they lie together in it.
+    if w.persons[m.ix()].felt.lain > 0.0 { return; }
+    w.persons[m.ix()].felt.lain = 1.0;
+    let p = conception_chance(w, m, f);
+    if p <= 0.0 || !w.rng.chance(p) { return; }
+    let place = w.home_of(m).unwrap_or(w.persons[m.ix()].loc);
+    let mut act = Act::new(Action::HaveChild, place, in_coins(w, m, child_worth(w, m, f)));
+    act.other = Some(f);
+    if law::binding_ban(w, m, &act).is_some() {
+        if let Some(l) = law::licence_for(w, m, &act) { if l.fee < act.value { law::buy_licence(w, m, &l); } }
+    }
+    if !law::attempt(w, m, &act).proceeds() { return; }
+    super::birth(w, m, Some(f));
+}
+
+/// See `demography::child_worth`.
+pub(super) fn child_worth(w: &World, a: PersonId, b: PersonId) -> f32 {
+    let (m, f) = if w.persons[a.ix()].sex == Sex::Female { (a, b) } else { (b, a) };
+    let mut sum = 0.0;
+    let mut n = 0.0;
+    for p in [m, f] { if w.persons[p.ix()].present { sum += child_worth_to(w, p, m, f); n += 1.0; } }
+    if n > 0.0 { sum / n } else { 0.0 }
+}
+
+/// What a child of `m` and `f` would be worth to `p` (one of them), in their utility: the wish for children met
+/// (their meaning, each child adding less), a person more to care for, as close as they start out (`Pref::Bond`)
+/// and faring as the young of their house fare, held for as long as they look ahead; against what a child goes
+/// through of the household's goods over a childhood, at what those goods are worth to `p`, and what the law pays
+/// or takes at a birth, at what a coin is worth to them.
+pub(super) fn child_worth_to(w: &World, p: PersonId, m: PersonId, f: PersonId) -> f32 {
+    let per = &w.persons[p.ix()];
+    let wt = crate::npu::weights(&per.prefs);
+    let d = crate::npu::delta(w, p);
+    let ever = 1.0 / (1.0 - d).max(1e-6);
+    let h = per.household;
     let day = w.day();
-    let mut mothers: Vec<(PersonId, Option<PersonId>, f32)> = Vec::new();
-    for m in &w.persons {
-        if m.sex != Sex::Female || m.sterile || !can_act(m) { continue; }
-        let f = fertility(m.age_on(day)) * m.fertility(w.slot);
-        if f <= 0.0 { continue; }
-        // Still nursing the last.
-        if living_children(w, m.id).1 < 1.0 { continue; }
-        mothers.push((m.id, husband_at_home(w, m.id), f));
-    }
-    for (m, f, fert) in mothers {
-        let worth = child_worth(w, m);
-        if worth <= 0.0 { continue; }
-        let p = CONCEPTION * fert * (worth / KEEN).min(1.0) * if f.is_some() { 1.0 } else { LONE };
-        if !w.rng.chance(p) { continue; }
-        let place = w.home_of(m).unwrap_or(w.persons[m.ix()].loc);
-        let mut act = Act::new(Action::HaveChild, place, in_coins(w, m, worth));
-        act.other = f;
-        if law::binding_ban(w, m, &act).is_some() {
-            if let Some(l) = law::licence_for(w, m, &act) { if l.fee < act.value { law::buy_licence(w, m, &l); } }
-        }
-        if !law::attempt(w, m, &act).proceeds() { continue; }
-        super::birth(w, m, f);
-    }
+    let n = living_children(w, p).0 as f32;
+    let meaning = crate::life::children_term(per, n + 1.0) - crate::life::children_term(per, n);
+    let young: Vec<f32> = w.households[h.ix()].members.iter().map(|q| &w.persons[q.ix()]).filter(|q| q.present && q.age_on(day) < ADULT_AGE).map(|q| q.wellbeing.own).collect();
+    let fares = if young.is_empty() { per.wellbeing.own } else { young.iter().sum::<f32>() / young.len() as f32 };
+    let empathy = crate::life::empathy_with(w, per, per.prefs[Pref::Bond], fares) - crate::life::empathy(w, per);
+    let gain = (wt[Pref::Meaning as usize] * meaning + wt[Pref::Empathy as usize] * empathy) * ever;
+    let heads = w.households[h.ix()].members.iter().filter(|q| w.persons[q.ix()].present).count().max(1) as f32;
+    let keep_day: f32 = (0..w.codex.goods.len()).map(|g| { let g = GoodId(g as u16); crate::npu::rate(w, h, g) / heads * crate::npu::mv(w, p, crate::npu::Kind::Good(g), 0.0) }).sum();
+    let childhood = ADULT_AGE * DAYS_PER_YEAR as f32;
+    let keep = keep_day * (1.0 - d.powf(childhood)) * ever;
+    let law = birth_rules(w, m, Some(f)) * crate::npu::mv(w, p, crate::npu::Kind::Coin, 0.0);
+    let v = gain - keep + law;
+    if v.is_finite() { v } else { 0.0 }
 }
 
 // ---------------------------------------------------------------- marriage
 
-/// Wealth per adult a household holds (as `stats` last reckoned it, or its purse if more).
-fn per_adult(w: &World, h: HouseholdId) -> f32 {
+/// What a change in who shares a household's holdings is worth to `p`: their house as it stands would hold
+/// `per_head` of each good (and coin) for each of its present members, instead of what it holds now (`after`
+/// gives, per good, what the house of `p` would hold a head; the last entry is coin). Valued as the change their
+/// house would need to leave each of them as well off, at what those holdings are worth to `p`.
+fn holdings_worth(w: &World, p: PersonId, after: &[f32]) -> f32 {
+    let h = w.persons[p.ix()].household;
     let hh = &w.households[h.ix()];
-    hh.wealth.max(hh.money).max(0.0) / w.adults_of(h).len().max(1) as f32
+    let n = hh.members.iter().filter(|q| w.persons[q.ix()].present).count().max(1) as f32;
+    let goods = w.codex.goods.len();
+    let mut v = 0.0;
+    for g in 0..goods.min(after.len()) {
+        let d = n * after[g] - hh.has(GoodId(g as u16));
+        if d.abs() > 1e-6 { v += crate::npu::worth(w, p, crate::npu::Holding::Good(GoodId(g as u16)), d); }
+    }
+    if let Some(c) = after.get(goods) { let d = n * c - hh.money.max(0.0); if d.abs() > 1e-6 { v += crate::npu::worth(w, p, crate::npu::Holding::Coin, d); } }
+    if v.is_finite() { v } else { 0.0 }
+}
+
+/// What each present member of the households `hs` would hold a head, of each good and of coin (the last entry),
+/// were all of it pooled among `heads`.
+fn pooled(w: &World, hs: &[(HouseholdId, f32)], heads: f32) -> Vec<f32> {
+    let goods = w.codex.goods.len();
+    let mut out = vec![0.0; goods + 1];
+    for (h, share) in hs {
+        let hh = &w.households[h.ix()];
+        for g in 0..goods { out[g] += share * hh.has(GoodId(g as u16)).max(0.0); }
+        out[goods] += share * hh.money.max(0.0);
+    }
+    for x in out.iter_mut() { *x /= heads.max(1.0); }
+    out
+}
+
+fn present_heads(w: &World, h: HouseholdId) -> f32 { w.households[h.ix()].members.iter().filter(|q| w.persons[q.ix()].present).count() as f32 }
+
+/// The intimacy those with a partner keep, and those without, as the town's grown people stand this morning (mean
+/// levels): what a partner is found to make of it, measured rather than assumed.
+fn intimacy_kept(w: &World) -> (f32, f32) {
+    let (day, i) = (w.day(), Want::Intimacy as usize);
+    let (mut a, mut na, mut b, mut nb) = (0.0, 0.0, 0.0, 0.0);
+    for p in w.persons.iter().filter(|p| p.present && p.age_on(day) >= ADULT_AGE) {
+        if p.spouse.is_some() { a += p.wants[i]; na += 1.0; } else { b += p.wants[i]; nb += 1.0; }
+    }
+    (if na > 0.0 { a / na } else { 0.0 }, if nb > 0.0 { b / nb } else { 0.0 })
+}
+
+/// What a partner's intimacy is worth to `p` held as long as they look ahead: their wellbeing's slope in the want
+/// over the levels the paired and the unpaired keep, weighed by their preferences.
+fn partner_worth(w: &World, p: PersonId, kept: (f32, f32)) -> f32 {
+    let (with, without) = kept;
+    if with <= without { return 0.0; }
+    let per = &w.persons[p.ix()];
+    let wt = crate::npu::weights(&per.prefs);
+    let slope = crate::life::part_slope_at(w, p, Want::Intimacy, 0.5 * (with + without));
+    let day: f32 = (0..N_PARTS).map(|k| wt[k] * slope[k]).sum::<f32>() * (with - without);
+    let v = day / (1.0 - crate::npu::delta(w, p)).max(1e-6);
+    if v.is_finite() { v } else { 0.0 }
 }
 
 /// See `demography::marriage_gain`.
-pub(super) fn marriage_gain(w: &World, a: PersonId, b: PersonId) -> f32 {
+pub(super) fn marriage_gain(w: &World, a: PersonId, b: PersonId) -> f32 { marriage_gain_with(w, a, b, intimacy_kept(w)) }
+
+fn marriage_gain_with(w: &World, a: PersonId, b: PersonId, kept: (f32, f32)) -> f32 {
     if a.ix() >= w.persons.len() || b.ix() >= w.persons.len() || close_kin_or_self(w, a, b) { return -1.0; }
-    let day = w.day();
     let (pa, pb) = (&w.persons[a.ix()], &w.persons[b.ix()]);
-    let cost = w.stats.cost_of_living.max(0.1);
-    let gap = ((pa.age_on(day) - pb.age_on(day)).abs() - 8.0).max(0.0);
-    // Husband and wife are fond of each other at least as `MARRIED_BOND`, whatever their friendship says.
-    let fond = if pa.spouse == Some(b) { pa.affinity(b).max(MARRIED_BOND) } else { pa.affinity(b) };
-    let family = COMPANY * fond - 0.02 * gap;
-    let (wealth, comfort) = if pa.household == pb.household { (0.0, 0.0) } else {
-        let (mine, theirs) = (per_adult(w, pa.household), per_adult(w, pb.household));
-        // The children the other brings, and keeps under the shared roof.
-        let brought = pb.children.iter().filter(|c| w.persons.get(c.ix()).is_some_and(|c| c.present && c.household == pb.household && c.age_on(day) < ADULT_AGE && !pa.children.contains(&c.id))).count() as f32;
-        let keep = brought * KEEP_SHARE * cost * CHILDHOOD_DAYS * 0.25;
-        let pooled = 0.5 * (mine + theirs) - 0.5 * keep;
-        let wealth = life::wealth_part(pooled, cost) - life::wealth_part(mine, cost);
-        // They would live under the better roof of the two.
-        let better = if housing_rank(w, pb.household) > housing_rank(w, pa.household) { pb.household } else { pa.household };
-        let comfort = 0.4 * (housing::home_quality(w, better) - housing::home_quality(w, pa.household)).clamp(-1.0, 1.0);
-        (wealth, comfort)
+    let partner = partner_worth(w, a, kept);
+    // Pooled under one roof: what the two houses hold, shared among all of them (nothing changes for a married pair).
+    let pool = if pa.household == pb.household { 0.0 } else {
+        let (ha, hb) = (pa.household, pb.household);
+        let heads = present_heads(w, ha) + present_heads(w, hb);
+        holdings_worth(w, a, &pooled(w, &[(ha, 1.0), (hb, 1.0)], heads))
     };
-    worth_of(w, a, &[(Pref::Family, family), (Pref::Autonomy, -FREEDOM), (Pref::Wealth, wealth), (Pref::Comfort, comfort)])
+    partner + pool
 }
 
 fn close_kin_or_self(w: &World, a: PersonId, b: PersonId) -> bool { super::close_kin(w, a, b) }
@@ -235,11 +232,11 @@ pub(super) fn courtship(w: &mut World) {
         // The dearest friend who feels the same.
         let mut best: Option<(f32, PersonId)> = None;
         for f in &a.friends {
-            if f.affinity < COURT_AFFINITY || spoken.get(f.id.ix()).copied().unwrap_or(true) { continue; }
+            if f.affinity <= 0.0 || spoken.get(f.id.ix()).copied().unwrap_or(true) { continue; }
             let Some(b) = w.persons.get(f.id.ix()) else { continue };
             if b.sex == a.sex || !free_to_marry(b, day) { continue; }
             let mutual = f.affinity.min(b.affinity(a.id));
-            if mutual < COURT_AFFINITY || super::close_kin(w, a.id, b.id) { continue; }
+            if mutual <= 0.0 || super::close_kin(w, a.id, b.id) { continue; }
             if best.is_none_or(|x| mutual > x.0) { best = Some((mutual, b.id)); }
         }
         if let Some((_, b)) = best {
@@ -248,9 +245,9 @@ pub(super) fn courtship(w: &mut World) {
             spoken[b.ix()] = true;
         }
     }
+    let kept = intimacy_kept(w);
     for (a, b) in pairs {
-        if !w.rng.chance(PROPOSAL_CHANCE) { continue; }
-        let (gain_a, gain_b) = (marriage_gain(w, a, b), marriage_gain(w, b, a));
+        let (gain_a, gain_b) = (marriage_gain_with(w, a, b, kept), marriage_gain_with(w, b, a, kept));
         if gain_a <= 0.0 || gain_b <= 0.0 { continue; }
         let mut act = Act::new(Action::Marry, w.persons[a.ix()].loc, in_coins(w, a, gain_a));
         act.other = Some(b);
@@ -276,6 +273,7 @@ fn join_household(w: &mut World, mover: PersonId, into: HouseholdId) {
     if adults.iter().all(|a| *a == mover) { merge_households(w, from, into); return; }
     let share = w.households[from.ix()].money.max(0.0) / adults.len().max(1) as f32;
     w.transfer(Owner::Household(from), Owner::Household(into), share);
+    move_goods(w, from, into, 1.0 / adults.len().max(1) as f32);
     let kids = own_young(w, mover, from, day);
     move_person(w, mover, into);
     for k in kids { move_person(w, k, into); }
@@ -338,11 +336,12 @@ pub(super) fn divorces(w: &mut World) {
         if !can_act(p) || s < p.id { continue; }
         out.push((p.id, s, 0.0));
     }
+    let kept = intimacy_kept(w);
     for (a, b, _) in out {
-        if !w.rng.chance(RECONSIDER) { continue; }
-        let (ga, gb) = (marriage_gain(w, a, b), marriage_gain(w, b, a));
+        if !reconsiders(w, a) { continue; }
+        let (ga, gb) = (marriage_gain_with(w, a, b, kept), marriage_gain_with(w, b, a, kept));
         let (leaver, other, g) = if ga <= gb { (a, b, ga) } else { (b, a, gb) };
-        if g >= -DIVORCE_BAR { continue; }
+        if g >= 0.0 { continue; }
         let mut act = Act::new(Action::Divorce, w.persons[leaver.ix()].loc, in_coins(w, leaver, -g));
         act.other = Some(other);
         if !law::attempt(w, leaver, &act).proceeds() { continue; }
@@ -401,20 +400,24 @@ fn a_home_on_offer(w: &mut World) -> Option<f32> {
     best
 }
 
+/// Whether `p` looks again today at a standing choice of their life (whom they live with): every
+/// `Foresight::cadence_days`, on a day of their own.
+fn reconsiders(w: &World, p: PersonId) -> bool {
+    let c = w.settings.foresight.cadence_days.max(1) as i64;
+    (w.day() as i64 + p.0 as i64).rem_euclid(c) == 0
+}
+
 /// Grown children under a parent's roof set up on their own (with a spouse and their children, if they have them)
-/// once it would better their lives: the freedom of a home of their own and room to live, against leaving the
-/// family hearth and paying rent out of what they earn - and only while what they earn would keep them. They take
-/// half an equal share of the purse for each adult going, and look for a home through `housing::seek`; if they
-/// find no roof of their own, they stay. Walks the people once.
+/// when it is worth it to them: what the house's holdings would come to a head, taking their share with them,
+/// against what they come to now, and the rent of a home on offer at what a coin is worth to them, held as long as
+/// they look ahead. They take an equal share of purse and larder for each going, and look for a home through
+/// `housing::seek`; if they find no roof of their own, they stay. Walks the people once.
 pub(super) fn leaving_home(w: &mut World) {
     let day = w.day();
-    let cost = w.stats.cost_of_living.max(0.1);
-    let mut candidates: Vec<(Vec<PersonId>, f32)> = Vec::new();
+    let mut candidates: Vec<Vec<PersonId>> = Vec::new();
     let mut counted = vec![false; w.persons.len()];
     for p in &w.persons {
-        if counted[p.id.ix()] || !can_act(p) { continue; }
-        let age = p.age_on(day);
-        if !(ADULT_AGE + 1.0..40.0).contains(&age) || !with_parent(w, p.id) { continue; }
+        if counted[p.id.ix()] || !can_act(p) || p.age_on(day) < ADULT_AGE || !with_parent(w, p.id) || !reconsiders(w, p.id) { continue; }
         // Those who would go together: a spouse under the same roof, and their young children.
         let mut unit = vec![p.id];
         if let Some(s) = p.spouse { if w.persons[s.ix()].present && w.persons[s.ix()].household == p.household { unit.push(s); } }
@@ -422,30 +425,22 @@ pub(super) fn leaving_home(w: &mut World) {
         for i in 0..grown { unit.extend(own_young(w, unit[i], p.household, day)); }
         unit.sort();
         unit.dedup();
-        let income: f32 = unit.iter().map(|q| w.persons[q.ix()].income.avg.max(0.0)).sum();
-        let needs = cost * (grown as f32 + 0.5 * (unit.len() - grown) as f32);
-        if income < 1.1 * needs { continue; }
         for q in &unit { counted[q.ix()] = true; }
-        candidates.push((unit, income));
+        candidates.push(unit);
     }
-    for (unit, income) in candidates {
-        if !w.rng.chance(LEAVE_URGE) { continue; }
-        let Some(rent) = a_home_on_offer(w) else { continue };
-        if rent > 0.4 * income { continue; }
+    for unit in candidates {
         let first = unit[0];
         let old = w.persons[first.ix()].household;
-        let grown = unit.iter().filter(|q| w.persons[q.ix()].age_on(day) >= ADULT_AGE).count() as f32;
-        let adults_before = w.adults_of(old).len().max(1) as f32;
-        // What it is worth to them: a home of their own and room, against the family hearth and the rent.
-        let crowd = |k: f32| 1.0 / (k / 4.0).max(1.0).sqrt();
-        let under = (w.households[old.ix()].members.len() + w.households[old.ix()].home.guests.len()) as f32;
-        let room = 0.5 * (crowd(unit.len() as f32) - crowd(under));
-        let held = per_adult(w, old) * 0.5;
-        let wealth = life::wealth_part(held - rent * DAYS_PER_YEAR as f32 * 0.5, cost) - life::wealth_part(held, cost);
-        let worth = worth_of(w, first, &[(Pref::Autonomy, 0.25), (Pref::Family, -0.08), (Pref::Comfort, room), (Pref::Wealth, wealth)]);
+        let (n, k) = (present_heads(w, old).max(1.0), unit.len() as f32);
+        if k >= n { continue; }
+        let rent = a_home_on_offer(w).unwrap_or(0.0);
+        let share = k / n;
+        let mine = holdings_worth(w, first, &pooled(w, &[(old, share)], k));
+        let d = crate::npu::delta(w, first);
+        let worth = mine - rent * crate::npu::mv(w, first, crate::npu::Kind::Coin, 0.0) / (1.0 - d).max(1e-6);
         if worth <= 0.0 { continue; }
         let surname = w.persons[first.ix()].surname.clone();
-        let new = split_off(w, &unit, &surname, 0.5 * grown / adults_before);
+        let new = split_off(w, &unit, &surname, share);
         housing::seek(w, new);
         if !matches!(w.households[new.ix()].housing, Housing::Unit { .. }) {
             // Nothing to be had after all: they stay where they were.

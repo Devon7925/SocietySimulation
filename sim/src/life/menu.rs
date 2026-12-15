@@ -87,10 +87,11 @@ pub fn draw(w: &World, p: PersonId) -> Vec<Entry> {
             if age < ADULT_AGE && is_lesson(pr) { continue; } // a child's lessons are chosen for them (see `plan::morning`)
             let e = match memo[id.ix()] { Some(x) => x, None => { let x = entry(w, p, pr, home, from); memo[id.ix()] = Some(x); x } };
             let Some(e) = e else { continue };
-            // What it would be worth to them as they stand, a slot of it with the walk there (`plan::score_practice`
-            // weighs it exactly at the time).
+            // What it would be worth to them as a way of meeting this want, as they stand, a slot of it with the walk
+            // there (`plan::score_practice` weighs all it gives exactly at the time): what it gives of other wants
+            // has its own lists, so that a practice given chiefly to one want does not crowd out the ways of another.
             let liked = super::acts::liked(w, p, &pr.taste);
-            let mut value: f32 = pr.yields.iter().map(|(x, y)| {
+            let mut value: f32 = pr.yields.iter().filter(|(x, _)| *x == want).map(|(x, y)| {
                 let y = if matches!(x, Want::Diversion | Want::Company | Want::Comfort) { y * liked } else { *y };
                 crate::npu::want_worth(w, p, *x, y)
             }).sum();

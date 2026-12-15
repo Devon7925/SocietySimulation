@@ -44,7 +44,7 @@ cid!(SeasonId);
 /// What every person wants from the material world, whatever world it is.
 /// These are the only fixed points: a codex decides what satisfies them.
 /// (What people want from each other and from their government is the
-/// business of the sixteen preferences and of wellbeing, not of the codex.)
+/// business of the preferences and of wellbeing, not of the codex.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[repr(usize)]
@@ -65,11 +65,13 @@ pub enum Want {
     Standing,
     /// Protection of body and property.
     Safety,
+    /// Closeness and sex with a partner.
+    Intimacy,
 }
-pub const N_WANT: usize = 8;
-pub const ALL_WANTS: [Want; N_WANT] = [Want::Sustenance, Want::Rest, Want::Company, Want::Diversion, Want::Health, Want::Comfort, Want::Standing, Want::Safety];
+pub const N_WANT: usize = 9;
+pub const ALL_WANTS: [Want; N_WANT] = [Want::Sustenance, Want::Rest, Want::Company, Want::Diversion, Want::Health, Want::Comfort, Want::Standing, Want::Safety, Want::Intimacy];
 impl Want {
-    pub fn name(self) -> &'static str { ["sustenance", "rest", "company", "diversion", "health", "comfort", "standing", "safety"][self as usize] }
+    pub fn name(self) -> &'static str { ["sustenance", "rest", "company", "diversion", "health", "comfort", "standing", "safety", "intimacy"][self as usize] }
     pub fn from_name(s: &str) -> Option<Want> { ALL_WANTS.iter().copied().find(|w| w.name() == s) }
 }
 
@@ -242,6 +244,8 @@ pub enum Company {
     Friends,
     /// Among whoever else is there.
     Crowd,
+    /// With one's partner, alone together.
+    Partner,
 }
 
 /// Something a person does with their own time that answers a want: a meal,
@@ -370,7 +374,7 @@ pub enum Effect {
     Mortality { factor: f32, days: f32 },
     /// Chance of conceiving, multiplied.
     Fertility { factor: f32, days: f32 },
-    /// One of the sixteen preferences pushed up or down while it lasts (index into `ALL_PREFS`).
+    /// One of the preferences pushed up or down while it lasts (index into `ALL_PREFS`).
     /// `heritable`: it is the inborn disposition that moves, and children take after it.
     Disposition { pref: u8, shift: f32, days: f32, heritable: bool },
     /// Work done at this multiple of the usual pace (a stimulant) or worse (a stupor).

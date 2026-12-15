@@ -2,7 +2,7 @@
 //! whom, and how their wants stood before and after. Runs the world forward to do it.
 use crate::types::*;
 
-const ABBR: [&str; N_WANT] = ["food", "rest", "comp", "fun", "health", "comf", "stand", "safe"];
+const ABBR: [&str; N_WANT] = ["food", "rest", "comp", "fun", "health", "comf", "stand", "safe", "intim"];
 
 fn clock(slot: u32) -> String { let s = slot % SLOTS_PER_DAY; format!("{:02}:{:02}", s / 4, (s % 4) * 15) }
 

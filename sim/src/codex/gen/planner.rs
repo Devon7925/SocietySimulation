@@ -33,7 +33,7 @@ pub const HOUSEHOLD: f32 = 4.0;
 pub const STATION_HOURS: f32 = 8.0;
 /// The share of each want's daily fall that the subsistence standard makes good with goods
 /// (the body's needs in full; health mostly mends with rest; the others are kept around two-thirds).
-pub const STANDARD: [f32; N_WANT] = [1.0, 1.0, 0.65, 0.65, 0.35, 0.65, 0.65, 0.65];
+pub const STANDARD: [f32; N_WANT] = [1.0, 1.0, 0.65, 0.65, 0.35, 0.65, 0.65, 0.65, 0.0];
 /// The share of the town's labour the founding plan puts into services and comforts beyond subsistence.
 pub const COMFORT_SHARE: f32 = 0.25;
 /// The share of households the founding plan supposes to hold the kit for each comfort that needs one.

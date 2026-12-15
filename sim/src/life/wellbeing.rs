@@ -1,28 +1,24 @@
-//! Wellbeing: ten parts, each about -1..=1, weighed by the person's own preferences into the one number they try
-//! to raise (as v1). The material parts are now built from the eight wants:
+//! Wellbeing: eight parts, each about -1..=1, weighed by the person's own preferences (the first eight `Pref`s)
+//! into the one number they try to raise:
 //!
 //! | part | from |
 //! |---|---|
-//! | comfort | sustenance, rest, health and comfort levels over the day, and having a roof (its quality) |
-//! | leisure | company and diversion levels over the day, and the hours that were their own |
-//! | wealth | nothing: money and property are worth what they do for the other parts (`npu`); standing among others is esteem's. The place is kept until the preferences are laid out afresh |
-//! | family | mean `own` wellbeing of the household and close kin |
-//! | community | mean `own` wellbeing of friends (by affinity), those they work beside and neighbours under their roof, as last heard (`Mind::fellows`); their own as a prior |
+//! | comfort | sustenance, rest, health, comfort and safety levels over the day, and a roof (its quality), each weighed as the person weighs them (`Within::comfort`) |
+//! | leisure | company, diversion and intimacy levels over the day, and the hours that were their own (`Within::leisure`) |
+//! | empathy | how those they are close to fare: a closeness-weighted sum of their own wellbeing, bent so each more counts for less (`empathy`) |
 //! | autonomy | minus what rules stopped them doing or made them do (`Felt::constrained`) and being watched |
-//! | fairness | minus inequality (gini) and being singled out by a rule (`Felt::slighted`) |
-//! | security | the safety level over the day, minus theft suffered lately, disorder seen, punishment, offences in their district and those the people they deal with tell of |
-//! | continuity | minus how much the rules and their own circumstances have lately changed; plus custom kept (rites) |
-//! | esteem | the standing level, `Felt::honored`, office, a place of work, wealth rank, friends, minus convictions |
+//! | continuity | minus how much the rules and their own circumstances have lately changed; plus custom kept |
+//! | esteem | the standing level, wealth rank, honours |
+//! | curiosity | what they learned today |
+//! | meaning | rites kept, and the wish for children met (`children_term`) |
 //!
 //! Also trust in the government (as v1) and the weekly tending of friendships.
 use crate::codex::{Effect, GoodClass, Venue};
 use crate::decide;
-use crate::polity::Actor;
 use crate::public::PlaceEffect;
 use crate::types::*;
 
 /// How much a person's own wellbeing counts in how they take those they deal with to fare, beside a close friend.
-const OWN_PRIOR: f32 = 0.5;
 /// Nightly smoothing: parts settle over about a week.
 const SMOOTH: f32 = 1.0 / 6.0;
 /// "How they used to fare" is an average over about a month.
@@ -39,16 +35,60 @@ const MADE_GOOD: f32 = 0.15;
 /// How the memory of a broken promise not made good fades, a night.
 const LET_DOWN_FADES: f32 = 0.99;
 /// A want level 0..100 as a part's term in -1..1: the more of a want is met, the less a point more adds, and a
-/// want wholly met takes no more (the term's slope falls evenly from the empty end to nothing at the full).
+/// want wholly met takes no more (the term's slope falls evenly from the empty end to nothing at the full). An
+/// isoelastic term (the shape found for the utility of income, elasticity about 1.26) was tried in its place and
+/// fed people worse: steep only at the very bottom, it had them eat a mouthful whenever a want touched empty.
 #[inline]
 fn lvl(x: f32) -> f32 { let short = (1.0 - x / 100.0).clamp(0.0, 1.0); 1.0 - 2.0 * short * short }
 
-/// The comfort part from the four material want levels and how well they are housed (home quality 0..~1, or
-/// None for nobody's roof): the term every estimator of comfort shares.
-pub fn comfort_part(levels: &[f32; N_WANT], housed: Option<f32>) -> f32 {
+/// The comfort part from the body's want levels and how well they are housed (home quality 0..~1, or None for
+/// nobody's roof), each term weighed as this person weighs it (`Within::comfort`): the term every estimator of
+/// comfort shares.
+pub fn comfort_part_with(within: &Within, levels: &[f32; N_WANT], housed: Option<f32>) -> f32 {
     let roof = match housed { Some(q) => (0.2 + 0.8 * q).min(1.0), None => -1.0 };
-    (0.28 * lvl(levels[Want::Sustenance as usize]) + 0.2 * lvl(levels[Want::Rest as usize]) + 0.24 * lvl(levels[Want::Health as usize]) + 0.16 * lvl(levels[Want::Comfort as usize]) + 0.12 * roof).clamp(-1.0, 1.0)
+    let t = [lvl(levels[Want::Sustenance as usize]), lvl(levels[Want::Rest as usize]), lvl(levels[Want::Health as usize]), lvl(levels[Want::Comfort as usize]), roof, lvl(levels[Want::Safety as usize])];
+    (0..t.len()).map(|k| within.comfort[k] * t[k]).sum::<f32>().clamp(-1.0, 1.0)
 }
+
+/// The comfort part as anyone would weigh it on average (all its terms alike).
+pub fn comfort_part(levels: &[f32; N_WANT], housed: Option<f32>) -> f32 { comfort_part_with(&Within::default(), levels, housed) }
+
+/// Empathy: how the people they are close to are faring, as a sum with diminishing returns. Each person on their
+/// list counts by closeness raised to the steepness their `Closeness` preference sets (its odds: at an even
+/// preference, as close as they are; near one, only the closest; near nothing, all nearly alike), times how that
+/// person is faring (their own wellbeing); the sum is bent so that each more counts for less: `s / (1 + |s|)`.
+pub fn empathy(w: &World, p: &Person) -> f32 { let s = empathy_sum(w, p); s / (1.0 + s.abs()) }
+
+/// The empathy part with one person more on their list, as close as `closeness`, faring as `fares`.
+pub fn empathy_with(w: &World, p: &Person, closeness: f32, fares: f32) -> f32 {
+    let s = empathy_sum(w, p) + closeness.clamp(0.0, 1.0).powf(steepness(p)) * fares;
+    s / (1.0 + s.abs())
+}
+
+/// The closeness-weighted sum the empathy part bends.
+fn empathy_sum(w: &World, p: &Person) -> f32 {
+    let k = steepness(p);
+    p.friends.iter().take(32).filter_map(|f| {
+        let o = w.persons.get(f.id.ix()).filter(|o| o.present)?;
+        Some(f.affinity.clamp(0.0, 1.0).powf(k) * o.wellbeing.own)
+    }).sum()
+}
+
+/// The steepness of a person's care with closeness (the odds of their `Closeness` preference).
+pub fn steepness(p: &Person) -> f32 { let c = p.prefs[Pref::Closeness].clamp(1e-3, 1.0 - 1e-3); c / (1.0 - c) }
+
+/// What a unit more of someone's own wellbeing is worth to `p`'s empathy part: the slope of the bent sum, at that
+/// person's closeness.
+pub fn empathy_slope(w: &World, p: &Person, of: PersonId) -> f32 {
+    let c = p.affinity(of);
+    if c <= 0.0 { return 0.0; }
+    c.clamp(0.0, 1.0).powf(steepness(p)) / (1.0 + empathy_sum(w, p).abs()).powi(2)
+}
+
+/// The wish for children met, as a term of the meaning part (-1..1): nothing wished, nothing; wished, the more of
+/// their own children living the better, each adding less (`sat`), weighed by how much they wish for them
+/// (`Pref::Children`) against the rest of what gives their life meaning.
+pub fn children_term(p: &Person, n: f32) -> f32 { p.prefs[Pref::Children].clamp(0.0, 1.0) * (2.0 * sat(n) - 1.0) }
 
 /// An estimate, for anyone weighing a large change, of the comfort part this person would have living in a home of
 /// quality `home` (None: sleeping rough) on `income` coins a day: how well fed they could keep themselves on it
@@ -68,6 +108,8 @@ pub fn comfort_at(w: &World, p: PersonId, home: Option<f32>, income: f32) -> f32
 
 /// What everyone in town shares - how much the law has lately changed, which is proclaimed (taken nightly; read
 /// by every person's wellbeing without walking the town).
+fn t_churn(w: &World) -> f32 { w.life.town.churn }
+
 fn take_town(w: &mut World) {
     let today = w.day();
     let mut churn = 0.0;
@@ -90,72 +132,35 @@ fn parts_with(w: &World, pid: PersonId, day_levels: Option<[f32; N_WANT]>, extra
     let h = &w.households[p.household.ix()];
     let today = w.day();
     let daily = decide::daily_scale(w, pid);
-    let t = &w.life.town;
     let levels = day_levels.unwrap_or_else(|| { let mut l = [0.0; N_WANT]; for want in ALL_WANTS { l[want as usize] = super::want_now(w, pid, want); } l });
     let mut out = [0.0f32; N_PARTS];
 
-    // comfort
+    // comfort: the body's needs, a roof, feeling safe.
     let housed = w.home_unit_of(p.household).map(|_| crate::housing::home_quality(w, p.household));
-    out[Pref::Comfort as usize] = comfort_part(&levels, housed);
+    out[Pref::Comfort as usize] = comfort_part_with(&p.within, &levels, housed);
 
-    // leisure: company, diversion, hours of one's own (judged against a day's waking hours).
+    // leisure: company, amusement, intimacy, hours of one's own (judged against a day's waking hours).
     let free = if p.mind.day == today { ((p.mind.free as f32 + extra_free) / (10.0 * SLOTS_PER_HOUR as f32)).min(1.5) } else { 0.6 };
-    out[Pref::Leisure as usize] = (0.35 * lvl(levels[Want::Company as usize]) + 0.35 * lvl(levels[Want::Diversion as usize]) + 0.3 * (free - 0.5) * 1.6).clamp(-1.0, 1.0);
+    let t = [lvl(levels[Want::Company as usize]), lvl(levels[Want::Diversion as usize]), lvl(levels[Want::Intimacy as usize]), ((free - 0.5) * 1.6).clamp(-1.0, 1.0)];
+    out[Pref::Leisure as usize] = (0..t.len()).map(|k| p.within.leisure[k] * t[k]).sum::<f32>().clamp(-1.0, 1.0);
 
-    // (Household size and kin for family, below.)
-    let (mut n, mut adults) = (0.0f32, 0.0f32);
-    let (mut fam, mut fam_w) = (0.0f32, 0.0f32);
-    for &m in h.members.iter().take(32) {
-        let o = &w.persons[m.ix()];
-        if !o.present { continue; }
-        n += 1.0;
-        if o.age_on(today) >= ADULT_AGE { adults += 1.0; }
-        if m != pid { fam += o.wellbeing.own; fam_w += 1.0; }
-    }
-    let _ = (n, adults);
-    // Wealth is no part of wellbeing: money and property are worth only what they do for the other parts (what
-    // more of either is worth to anyone is measured in the town's futures: `npu`), and standing among others is
-    // esteem's. The part's place is kept, at nothing, until the preferences are laid out afresh.
-    out[Pref::Wealth as usize] = 0.0;
-
-    // family: household and close kin.
-    for k in [p.spouse, p.mother, p.father].into_iter().flatten().chain(p.children.iter().copied().take(12)) {
-        let Some(o) = w.persons.get(k.ix()) else { continue };
-        if o.present && o.household != p.household { fam += 0.6 * o.wellbeing.own; fam_w += 0.6; }
-    }
-    out[Pref::Family as usize] = if fam_w > 0.0 { (fam / fam_w).clamp(-1.0, 1.0) } else { 0.0 };
-
-    // community: how those they deal with beyond household and kin fare - friends by closeness, those they work
-    // beside, neighbours under their roof - as last heard; they take others to fare as they do, the fewer they know.
-    let fl = &p.mind.fellows;
-    out[Pref::Community as usize] = ((OWN_PRIOR * p.wellbeing.own + fl.weight.max(0.0) * fl.wellbeing) / (OWN_PRIOR + fl.weight.max(0.0))).clamp(-1.0, 1.0);
+    // empathy: how those they are close to fare.
+    out[Pref::Empathy as usize] = empathy(w, p);
 
     // autonomy
     let f = &p.felt;
     out[Pref::Autonomy as usize] = (0.5 - 1.5 * sat(f.constrained / daily + 0.15 * f.watched.max(0.0))).clamp(-1.0, 1.0);
 
-    // fairness
-    out[Pref::Fairness as usize] = (0.6 - 1.6 * w.stats.gini - sat(f.slighted / daily)).clamp(-1.0, 1.0);
-
-    // security: the safety they feel, theft suffered lately, disorder seen, punishment, the lawlessness of the
-    // district they live in (`enforce::disorder_at`), what the people they deal with tell of (offences they saw or
-    // suffered: `Mind::fellows`), a watch seen about the district.
-    let here = w.home_of(p.id).unwrap_or(p.loc);
-    let district = crate::enforce::disorder_at(w, here);
-    let watch = crate::enforce::watch_in(w, w.jur_of_place(here)).min(5) as f32;
-    out[Pref::Security as usize] = (0.25 + 0.45 * lvl(levels[Want::Safety as usize]) - 0.8 * sat(p.mind.robbed + f.victimized / daily) - 0.8 * sat(f.punished / daily)
-        - (0.1 * f.disorder).min(0.5) - 0.6 * district - (0.15 * fl.trouble).min(0.3) + 0.03 * watch * (0.5 + district)).clamp(-1.0, 1.0);
-
     // continuity: rules and circumstances changing; custom kept.
-    out[Pref::Continuity as usize] = (0.4 - 0.3 * t.churn - p.mind.upheaval + 0.15 * p.mind.custom.min(2.0)).clamp(-1.0, 1.0);
+    out[Pref::Continuity as usize] = (0.4 - 0.3 * t_churn(w) - p.mind.upheaval + 0.15 * p.mind.custom.min(2.0)).clamp(-1.0, 1.0);
 
-    // esteem: the standing they keep, honours, office, a place of work, rank, friends, a clean name.
-    let me = Actor::Person(pid);
-    let office = w.polity.holds_any(me);
-    let age = p.age_on(today);
-    let place = if p.jobs.iter().any(|e| e.owner) { 0.12 } else if !p.jobs.is_empty() { 0.05 } else if age >= ADULT_AGE && age < ELDER_AGE { -0.12 } else { 0.0 };
-    let friends: f32 = p.friends.iter().take(24).map(|f| f.affinity).sum();
-    out[Pref::Esteem as usize] = (0.3 * lvl(levels[Want::Standing as usize]) + 0.25 * (h.wealth_pct - 50.0) / 50.0 + 0.2 * sat(friends / 2.0) + if office { 0.3 } else { 0.0 } + 0.4 * sat(f.honored) + place - 0.12 * p.convictions.min(4) as f32).clamp(-1.0, 1.0);
+    // esteem: the standing they keep among others and their rank in what they hold, and honours paid them.
+    out[Pref::Esteem as usize] = (0.5 * (lvl(levels[Want::Standing as usize]) + (h.wealth_pct - 50.0) / 50.0) + sat(f.honored)).clamp(-1.0, 1.0);
+
+    // curiosity: what they learned today; meaning: the rites they kept.
+    out[Pref::Curiosity as usize] = 2.0 * sat(f.learned) - 1.0;
+    let kids = p.children.iter().filter(|c| w.persons.get(c.ix()).is_some_and(|c| c.alive)).count() as f32;
+    out[Pref::Meaning as usize] = (1.0 - p.prefs[Pref::Children].clamp(0.0, 1.0)) * (2.0 * sat(f.rites) - 1.0) + children_term(p, kids);
     out
 }
 

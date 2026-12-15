@@ -50,16 +50,25 @@ pub fn generate(seed: u64, opt: GenOptions) -> Codex {
     let opt = GenOptions { goods: opt.goods.clamp(40, 220), strangeness: if opt.strangeness.is_finite() { opt.strangeness.clamp(0.0, 1.0) } else { 0.5 } };
     let mut last = None;
     for attempt in 0..12u64 {
-        let mut c = attempt_world(seed, attempt, opt).c;
-        if planner::liveability(&c).problems.is_empty() && validate(&c).is_empty() {
-            // The world as its first people find it: bands of foragers (`codex::bands`), who must be able to eat
-            // from the land with their hands alone.
-            super::bands::wild(&mut c);
-            if forager_fed(&c) { return c; }
-        }
+        let g = attempt_world(seed, attempt, opt);
+        let kinds = g.gk.clone();
+        let mut c = g.c;
+        let sound = planner::liveability(&c).problems.is_empty() && validate(&c).is_empty();
+        // The world as its first people find it: bands of foragers (`codex::bands`), who must be able to eat from
+        // the land with their hands alone, at the rates foragers are found to win food.
+        super::bands::wild(&mut c);
+        forage_rates(&mut c, &kinds);
+        if sound && forager_fed(&c) { return c; }
         last = Some(c);
     }
     last.unwrap_or_default()
+}
+
+/// The generator's kinds of wild food, as the foraging record knows them (`bands::Forage`).
+fn forage_rates(c: &mut Codex, kinds: &[K]) {
+    use super::bands::Forage as F;
+    let of: Vec<Option<F>> = kinds.iter().map(|k| match k { K::Root => Some(F::Root), K::Grain => Some(F::Seed), K::Fruit => Some(F::Fruit), K::Sap => Some(F::Sap), K::Fungus => Some(F::Fungus), _ => None }).collect();
+    super::bands::forage_rates(c, |g| of.get(g.ix()).copied().flatten());
 }
 
 /// Whether the foragers' ways feed: some known practice yielding sustenance, whose goods some known recipe makes.
@@ -317,7 +326,7 @@ impl Gen {
         };
         self.c.base_wage = [1.0, 2.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0][rng.index(8)];
         // What a day takes out of each want here.
-        let fall = [100.0, 100.0, 34.0, 32.0, 6.0, 28.0, 12.0, 10.0];
+        let fall = [100.0, 100.0, 34.0, 32.0, 6.0, 28.0, 12.0, 10.0, 20.0];
         for (i, f) in fall.iter().enumerate() {
             self.c.want_fall[i] = if i < 2 { *f } else { (f * rng.range(0.8, 1.25) * 10.0).round() / 10.0 };
         }

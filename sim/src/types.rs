@@ -78,27 +78,23 @@ id_type!(SquadId);
 #[serde(rename_all = "snake_case")]
 #[repr(usize)]
 pub enum Pref {
-    // What they want (weights on the components of wellbeing).
-    /// Being fed, rested, well, sheltered and furnished.
+    // What they want (weights on the parts of wellbeing).
+    /// The body's needs met: food, rest, health, warmth, a roof, feeling safe.
     Comfort = 0,
-    /// Free time, fun and company.
+    /// Company, amusement, intimacy and time of one's own.
     Leisure,
-    /// Accumulated money and property.
-    Wealth,
-    /// The wellbeing of their own household and close kin.
-    Family,
-    /// The wellbeing of friends, neighbours and townsfolk at large.
-    Community,
+    /// How the people they are close to are faring (`life::wellbeing`'s closeness-weighted sum).
+    Empathy,
     /// Not being commanded, forbidden, or watched.
     Autonomy,
-    /// Dislike of inequality and of rules that treat people unequally.
-    Fairness,
-    /// Dislike of crime, disorder and danger.
-    Security,
-    /// Dislike of change from the customs and rules they grew up with.
+    /// Custom and habit kept; the discomfort of upheaval.
     Continuity,
-    /// Standing in the eyes of others: office, rank, respect.
+    /// Standing in the eyes of others, relative standing among them included.
     Esteem,
+    /// Learning, novelty, understanding.
+    Curiosity,
+    /// Feeling one's life matters: rites kept, something greater belonged to.
+    Meaning,
     // How they decide.
     /// Willingness to gamble on uncertain outcomes.
     Risk,
@@ -112,28 +108,37 @@ pub enum Pref {
     Temperance,
     /// Appetite for company.
     Sociability,
-    // Of the people they care for (sampled like the rest; read once wellbeing has its Empathy part and children
-    // their wish: see the design of `npu`).
+    // Of the people they care for.
     /// The wish to have and raise children of one's own (each further child worth less).
     Children,
     /// How steeply their feeling for others falls off with closeness: high, only the closest few matter; low,
-    /// everyone they know counts nearly alike, down to the town at large.
+    /// everyone they know counts nearly alike.
     Closeness,
     /// How close a newborn child of theirs starts out to them (closeness then grows or fades as they live).
     Bond,
 }
-pub const N_PREFS: usize = 19;
+pub const N_PREFS: usize = 17;
 pub const ALL_PREFS: [Pref; N_PREFS] = [
-    Pref::Comfort, Pref::Leisure, Pref::Wealth, Pref::Family, Pref::Community, Pref::Autonomy, Pref::Fairness, Pref::Security,
-    Pref::Continuity, Pref::Esteem, Pref::Risk, Pref::Patience, Pref::Conformity, Pref::Diligence, Pref::Temperance, Pref::Sociability,
+    Pref::Comfort, Pref::Leisure, Pref::Empathy, Pref::Autonomy, Pref::Continuity, Pref::Esteem, Pref::Curiosity, Pref::Meaning,
+    Pref::Risk, Pref::Patience, Pref::Conformity, Pref::Diligence, Pref::Temperance, Pref::Sociability,
     Pref::Children, Pref::Closeness, Pref::Bond,
 ];
-/// The first ten preferences are the weights on the ten parts of wellbeing.
-/// (v1 called this `N_WANTS`; renamed so as not to be taken for the codex's eight material wants, `N_WANT`.)
-pub const N_PARTS: usize = 10;
+/// The first eight preferences are the weights on the eight parts of wellbeing.
+pub const N_PARTS: usize = 8;
+/// Parts of the old wellbeing that are gone, read by the decision families not yet rebuilt as the part each was
+/// folded into (family and community into empathy, fairness into empathy, security's felt fear into comfort,
+/// wealth's standing into esteem). Transitional: each goes when the last reader of it is ported.
+#[allow(non_upper_case_globals)]
+impl Pref {
+    pub const Family: Pref = Pref::Empathy;
+    pub const Community: Pref = Pref::Empathy;
+    pub const Fairness: Pref = Pref::Empathy;
+    pub const Security: Pref = Pref::Comfort;
+    pub const Wealth: Pref = Pref::Esteem;
+}
 impl Pref {
     pub fn name(self) -> &'static str {
-        ["comfort", "leisure", "wealth", "family", "community", "autonomy", "fairness", "security", "continuity", "esteem", "risk", "patience", "conformity", "diligence", "temperance", "sociability", "children", "closeness", "bond"][self as usize]
+        ["comfort", "leisure", "empathy", "autonomy", "continuity", "esteem", "curiosity", "meaning", "risk", "patience", "conformity", "diligence", "temperance", "sociability", "children", "closeness", "bond"][self as usize]
     }
     pub fn from_name(s: &str) -> Option<Pref> { ALL_PREFS.iter().copied().find(|p| p.name() == s) }
 }
@@ -152,6 +157,32 @@ impl std::ops::Index<Pref> for Prefs {
 impl std::ops::IndexMut<Pref> for Prefs {
     #[inline]
     fn index_mut(&mut self, p: Pref) -> &mut f32 { &mut self.0[p as usize] }
+}
+
+/// How a person weighs the terms within the comfort and leisure parts (each set sums to one): drawn for each person
+/// with every weighing equally likely (a flat Dirichlet), so that some care most for their stomach and some for
+/// their rest, some for company and some for their own hours.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Within {
+    /// Food, rest, health, warmth, a roof, feeling safe.
+    pub comfort: [f32; 6],
+    /// Company, amusement, intimacy, hours of one's own.
+    pub leisure: [f32; 4],
+}
+impl Default for Within {
+    fn default() -> Self { Within { comfort: [1.0 / 6.0; 6], leisure: [0.25; 4] } }
+}
+impl Within {
+    pub fn draw(rng: &mut crate::rng::Rng) -> Within {
+        fn flat<const N: usize>(rng: &mut crate::rng::Rng) -> [f32; N] {
+            let mut x = [0.0f32; N];
+            for v in x.iter_mut() { *v = -(rng.f32().max(1e-6)).ln(); }
+            let s: f32 = x.iter().sum();
+            for v in x.iter_mut() { *v /= s.max(1e-9); }
+            x
+        }
+        Within { comfort: flat::<6>(rng), leisure: flat::<4>(rng) }
+    }
 }
 
 /// A person's wellbeing, component by component. Components are roughly in
@@ -190,6 +221,15 @@ pub struct Felt {
     /// coin-equivalent (written by `public` when a strike falls on them).
     #[serde(default)]
     pub stricken: f32,
+    /// What they learned today: lessons taken, ways tried for the first time (a count).
+    #[serde(default)]
+    pub learned: f32,
+    /// Rites kept today (a count).
+    #[serde(default)]
+    pub rites: f32,
+    /// Lain with their partner today (her day's chance of conceiving is taken once).
+    #[serde(default)]
+    pub lain: f32,
 }
 
 // ----------------------------------------------------------------- people
@@ -332,6 +372,9 @@ pub struct Person {
     pub genes: Prefs,
     /// Expressed base preferences: genes shaped by upbringing, lessons and peers. (Owner: `demography`.)
     pub prefs: Prefs,
+    /// How they weigh the terms within comfort and leisure.
+    #[serde(default)]
+    pub within: Within,
     /// The corner of flavour space they like best: partly inherited, partly picked up at home. (Owner: `demography`.)
     #[serde(default)]
     pub taste: Taste,
@@ -418,7 +461,7 @@ impl Person {
     pub fn new(id: PersonId, name: &str, surname: &str, sex: Sex, birth_day: i32, household: HouseholdId, loc: PlaceId) -> Person {
         Person {
             id, name: name.to_string(), surname: surname.to_string(), sex, birth_day, alive: true, present: true, household,
-            genes: Prefs::default(), prefs: Prefs::default(), taste: [0.0; TASTE_DIMS],
+            genes: Prefs::default(), prefs: Prefs::default(), within: Within::default(), taste: [0.0; TASTE_DIMS],
             wants: [75.0; N_WANT], wants_at: 0, education: 0.0, skills: Vec::new(), jobs: Vec::new(), doses: Vec::new(),
             loc, activity: Activity::Idle, until: 0, doing: String::new(), thought: String::new(), travel: None, next: None,
             spouse: None, mother: None, father: None, children: Vec::new(), friends: Vec::new(),

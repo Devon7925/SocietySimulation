@@ -309,8 +309,8 @@ pub fn choose(w: &mut World, p: PersonId) {
             c.need_offer = h.need_offer;
         }
     }
-    let (best, rate) = best_option(w, &c);
-    if w.is_fork() { crate::npu::chose(w, p, rate); }
+    let (best, _, instead) = best_two(w, &c);
+    if w.is_fork() { crate::npu::chose(w, p, instead); }
     carry_out(w, &c, best);
     // Whatever happened, they have something to do that ends in the future.
     if w.persons[p.ix()].until <= slot { w.wake_at(p, slot + 1); }
@@ -424,9 +424,13 @@ fn bound(w: &mut World, p: PersonId) -> bool {
 
 /// The best thing to do now, and what it is worth per slot of their time (in utility, `npu`). Doing nothing much
 /// is worth nothing beyond the hours, which every pastime gives as well.
-pub fn best_option(w: &World, c: &Ctx) -> (Opt, f32) {
+/// The best option, its worth a slot, and the worth a slot of the best other thing they could do instead (what
+/// the slot costs them at the margin).
+pub fn best_two(w: &World, c: &Ctx) -> (Opt, f32, f32) {
     let per = &w.persons[c.p.ix()];
     let mut best = (Opt::Idle, 0.0);
+    let mut next = 0.0f32;
+    let mut put = |best: &mut (Opt, f32), opt: Opt, rate: f32| { if rate > best.1 { next = next.max(best.1); *best = (opt, rate); } else { next = next.max(rate); } };
     let avail = c.deadline.map(|d| d.saturating_sub(c.slot)).unwrap_or(u32::MAX);
     let small = c.age < 6.0;
     let mut had_sleep = false;
@@ -435,16 +439,16 @@ pub fn best_option(w: &World, c: &Ctx) -> (Opt, f32) {
         if e.kit_missing || per.mind.blocked.contains(&e.practice) { continue; }
         let Some((opt, rate)) = score_practice(w, c, e, avail, small) else { continue };
         if w.life.index.facts.get(e.practice.ix()).is_some_and(|f| f.long_rest) { had_sleep = true; }
-        if rate > best.1 { best = (opt, rate); }
+        put(&mut best, opt, rate);
     }
     // Sleep where they lie, when no practice of sleep can be begun.
     if !had_sleep {
-        if let Some((opt, rate)) = plain_sleep(w, c, avail) { if rate > best.1 { best = (opt, rate); } }
+        if let Some((opt, rate)) = plain_sleep(w, c, avail) { put(&mut best, opt, rate); }
     }
     if !small {
-        for e in errands::options(w, c, avail).iter() { if e.1 > best.1 { best = (Opt::Errand(e.0), e.1); } }
+        for e in errands::options(w, c, avail).iter() { put(&mut best, Opt::Errand(e.0), e.1); }
     }
-    best
+    (best.0, best.1, next)
 }
 
 /// The rest a practice gives per slot (for sleep without a practice, set against the best sleep they know).
@@ -521,6 +525,8 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
     if walk > 0 && !in_hours(wrap24(c.hour + walk as f32 / SLOTS_PER_HOUR as f32), f.from, f.to) { return None; }
     // A night out of doors is for those without a roof (its exposure is felt when it is done: see `acts::finish`).
     if f.long_rest && matches!(f.venue, Venue::Outdoors) && c.home.is_some() { return None; }
+    // What is done with one's partner wants them there.
+    if f.company == Company::Partner && !super::acts::partner_here(w, c.p, place) { return None; }
     let slots = if f.long_rest { sleep_slots(c, f.rest_per_slot, f.slots as u32, avail.saturating_sub(walk)) } else if part < 1.0 { ((f.slots as f32 * part).ceil() as u32).max(1) } else { f.slots.max(1) as u32 };
     if walk + slots > avail { return None; }
     // What it gives of each want, as they would have it (as `acts::finish` gives it): a home's quality in rest and
@@ -539,6 +545,8 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
         if matches!(want, Want::Diversion | Want::Company | Want::Comfort) { y *= liked; }
         value += crate::npu::want_worth(w, c.p, *want, y);
     }
+    // What may come of lying with one's partner.
+    if f.company == Company::Partner { value += crate::demography::lying_together_worth(w, c.p); }
     // A long rest mends the body (`acts::mend`).
     if f.slots >= 12 { value += crate::npu::want_worth(w, c.p, Want::Health, super::acts::mend_gain(w, c.p, slots, q_home.min(1.2))); }
     // Less what it uses up: the larder's goods (worth what they are to the house), and the coin its service costs.

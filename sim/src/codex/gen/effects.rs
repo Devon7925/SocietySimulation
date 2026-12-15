@@ -6,9 +6,10 @@
 use super::*;
 use K::*;
 
-/// The sixteen preferences by name, in the order of `types::ALL_PREFS` (`Effect::Disposition::pref` indexes it).
-pub(crate) const PREFS: [&str; 16] = [
-    "comfort", "leisure", "wealth", "family", "community", "autonomy", "fairness", "security", "continuity", "esteem", "risk", "patience", "conformity",
+/// The preferences a disposition may shift, by name, in the order of `types::ALL_PREFS` (`Effect::Disposition::pref`
+/// indexes it): those that weigh wellbeing's parts and how people decide (not those for others and for children).
+pub(crate) const PREFS: [&str; 14] = [
+    "comfort", "leisure", "empathy", "autonomy", "continuity", "esteem", "curiosity", "meaning", "risk", "patience", "conformity",
     "diligence", "temperance", "sociability",
 ];
 
@@ -91,7 +92,7 @@ fn draw(g: &mut Gen, k: Kind, c: Carrier) -> Effect {
             // Only what is taken into the body reaches the blood.
             let heritable = c == Carrier::Dose && rng.chance(0.3);
             let sign = if rng.chance(0.5) { 1.0 } else { -1.0 };
-            Effect::Disposition { pref: rng.index(16) as u8, shift: round2(sign * rng.range(0.08, 0.3) * if heritable { 0.4 } else { 1.0 } * mild.max(0.6)), days: if heritable && lasting { 28.0 } else { days(rng, 1.0, 7.0) }, heritable }
+            Effect::Disposition { pref: rng.index(PREFS.len()) as u8, shift: round2(sign * rng.range(0.08, 0.3) * if heritable { 0.4 } else { 1.0 } * mild.max(0.6)), days: if heritable && lasting { 28.0 } else { days(rng, 1.0, 7.0) }, heritable }
         }
         Kind::Vigour => {
             let f = if c == Carrier::Nuisance || rng.chance(0.15) { rng.range(0.7, 0.92) } else { rng.range(1.1, 1.4) };
@@ -376,7 +377,7 @@ fn span(days: f32) -> String {
 pub(crate) fn phrase(e: &Effect, c: &Codex) -> String {
     match *e {
         Effect::WantRate { want, factor, days } => {
-            let need = ["hunger", "the need for sleep", "loneliness", "boredom", "ill health", "the want of comfort", "the hunger for standing", "fear for one's safety"][want as usize];
+            let need = ["hunger", "the need for sleep", "loneliness", "boredom", "ill health", "the want of comfort", "the hunger for standing", "fear for one's safety", "the want of intimacy"][want as usize];
             if (0.45..=0.55).contains(&factor) {
                 format!("halves how fast {need} returns{}", span(days))
             } else if factor < 1.0 {
@@ -389,7 +390,7 @@ pub(crate) fn phrase(e: &Effect, c: &Codex) -> String {
         Effect::Mortality { factor, days } => format!("death is {}% {} likely{}", pct(factor), if factor < 1.0 { "less" } else { "more" }, span(days)),
         Effect::Fertility { factor, days } => if factor >= 1.0 { format!("conceiving is {factor:.1} times as likely{}", span(days)) } else { format!("conceiving is {}% less likely{}", pct(factor), span(days)) },
         Effect::Disposition { pref, shift, days, heritable } => {
-            let p = PREFS[(pref as usize) % 16];
+            let p = PREFS[(pref as usize) % PREFS.len()];
             let dir = if shift >= 0.0 { "more" } else { "less" };
             if heritable {
                 format!("makes one {dir} given to {p}, in the blood: children take after it")

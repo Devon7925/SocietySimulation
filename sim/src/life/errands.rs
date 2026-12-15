@@ -51,6 +51,8 @@ pub enum Errand {
     TakeGig { gig: GigId },
     SeekHome { place: PlaceId },
     Ask { place: PlaceId },
+    /// Taking food to someone they care for, at their home.
+    Give { to: PersonId, place: PlaceId },
     Steal { from: Mark, place: PlaceId, good: Option<GoodId>, value: f32 },
     Tend { recipe: RecipeId, parcel: Option<ParcelId>, place: PlaceId, slots: u32 },
     /// Work with their own hands on the house's roof: raising it, or mending it (`housing::works_for`).
@@ -73,6 +75,7 @@ pub fn options(w: &World, c: &Ctx, avail: u32) -> Few {
     if c.age >= 10.0 && flags & flag::ASKED == 0 && !c.in_bed_hours && !can_eat(w, c) {
         if let Some(x) = ask_option(w, c, avail) { out.push(x); }
     }
+    if c.age >= ADULT_AGE && !c.in_bed_hours { if let Some(x) = give_option(w, c, avail) { out.push(x); } }
     if let Some(x) = super::tend::option(w, c, avail) { out.push(x); }
     if c.age >= 12.0 && flags & flag::STOLE == 0 {
         if let Some(x) = theft_option(w, c, avail, need) { out.push(x); }
@@ -276,6 +279,58 @@ fn kin_with_food(w: &World, p: PersonId) -> Option<(HouseholdId, PlaceId)> {
     best.map(|(_, h, pl)| (h, pl))
 }
 
+/// What giving `q` of good `g` from their own house to `to`'s is worth to `giver`: what it does for `to` (its worth
+/// to them, at their house's holdings), felt through the giver's empathy - their weight on it, how close `to` is
+/// and how the rest of those they care for fare (`life::empathy_slope`), on `to`'s own wellbeing (which leaves out
+/// their own empathy) - against what giving it up costs the giver's house. Positive when it is worth giving.
+pub fn gift_worth(w: &World, giver: PersonId, to: PersonId, g: GoodId, q: f32) -> f32 {
+    let (Some(a), Some(b)) = (w.get_person(giver), w.get_person(to)) else { return 0.0 };
+    if a.household == b.household || q <= 0.0 { return 0.0; }
+    let slope = crate::life::empathy_slope(w, a, to);
+    if slope <= 0.0 { return f32::NEG_INFINITY; }
+    let (wa, wb) = (crate::npu::weights(&a.prefs), crate::npu::weights(&b.prefs));
+    let own = 1.0 / (1.0 - wb[Pref::Empathy as usize]).max(1e-6);
+    let theirs = crate::npu::worth(w, to, crate::npu::Holding::Good(g), q) * own;
+    let mine = crate::npu::cost(w, giver, crate::npu::Holding::Good(g), q);
+    let v = wa[Pref::Empathy as usize] * slope * theirs - mine;
+    if v.is_finite() { v } else { 0.0 }
+}
+
+/// The helping of food the giver's house could best give `to` (good, quantity: one use of it by a practice that
+/// feeds), and what giving it is worth to the giver. Bounded by the practices that answer hunger.
+pub fn best_gift(w: &World, giver: PersonId, to: PersonId) -> Option<(GoodId, f32, f32)> {
+    let h = w.persons[giver.ix()].household;
+    let eats = w.life.index.by_want.get(Want::Sustenance as usize).map(|v| v.as_slice()).unwrap_or(&[]);
+    let mut best: Option<(GoodId, f32, f32)> = None;
+    for id in eats.iter().take(16) {
+        for (g, q) in &w.codex.practice(*id).inputs {
+            if w.codex.good(*g).class == GoodClass::Service || w.households[h.ix()].has(*g) < *q { continue; }
+            let v = gift_worth(w, giver, to, *g, *q);
+            if best.is_none_or(|b| v > b.2) { best = Some((*g, *q, v)); }
+        }
+    }
+    best
+}
+
+/// Taking food to someone they care for in another house: the best such gift among those they hold dear, worth its
+/// giving over the walk there and back. Bounded by their friend list and the practices that answer hunger.
+fn give_option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
+    if food_in(w, c.hh) <= 0.0 { return None; }
+    let per = &w.persons[c.p.ix()];
+    let mut best: Option<(f32, PersonId, PlaceId)> = None;
+    for f in per.friends.iter().take(16) {
+        let Some(o) = w.persons.get(f.id.ix()).filter(|o| o.present && o.household != c.hh) else { continue };
+        let Some(home) = w.home_place_of(o.household) else { continue };
+        let Some((_, _, v)) = best_gift(w, c.p, o.id) else { continue };
+        if v <= 0.0 { continue; }
+        let walk = c.walk(w, home);
+        if 2 * walk + 1 > avail { continue; }
+        let r = v / (2 * walk + 1) as f32;
+        if best.is_none_or(|b| r > b.0) { best = Some((r, o.id, home)); }
+    }
+    best.map(|(r, to, place)| (Errand::Give { to, place }, r))
+}
+
 /// Units of goods in a household that some known practice eats (a rough count of food in the house).
 pub(super) fn food_in_house(w: &World, h: HouseholdId) -> f32 { food_in(w, h) }
 
@@ -395,6 +450,10 @@ pub fn carry_out(w: &mut World, c: &Ctx, e: Errand) {
             w.persons[p.ix()].mind.flags |= flag::ASKED;
             w.persons[p.ix()].mind.intent = Intent::Ask;
             set_out(w, p, place, Plan { activity: Activity::Seek, slots: 2, doing: if fork { String::new() } else { "Asking kin for something to eat".into() }, arg: 0 });
+        }
+        Errand::Give { to, place } => {
+            w.persons[p.ix()].mind.intent = Intent::Give { to };
+            set_out(w, p, place, Plan { activity: Activity::Seek, slots: 1, doing: if fork { String::new() } else { "Taking food to kin and friends".into() }, arg: 0 });
         }
         Errand::Tend { recipe, parcel, place, slots } => {
             w.persons[p.ix()].mind.intent = Intent::Tend { recipe, parcel, place };
@@ -581,32 +640,41 @@ pub fn seek_done(w: &mut World, p: PersonId, intent: Intent) {
     }
 }
 
-/// At kin's door, asking for food: they give if they care enough and can spare it.
+/// At kin's or a friend's door, asking for food: whoever of that house is in gives what it is worth their giving
+/// (`gift_worth`), a helping at a time, while it is.
 pub fn ask(w: &mut World, p: PersonId) {
     let loc = w.persons[p.ix()].loc;
     let mine = w.persons[p.ix()].household;
-    let Some(host) = w.people_at(loc).iter().copied().find(|o| w.persons[o.ix()].household != mine && w.is_adult(*o)) else {
+    let hosts: Vec<PersonId> = w.people_at(loc).iter().copied().filter(|o| w.persons[o.ix()].household != mine && w.is_adult(*o)).collect();
+    let Some(host) = hosts.iter().copied().max_by(|a, b| w.persons[a.ix()].affinity(p).total_cmp(&w.persons[b.ix()].affinity(p))) else {
         super::voice::nobody_home(w, p);
         return;
     };
-    let kh = w.persons[host.ix()].household;
-    let care = crate::decide::regard(w, host, p);
-    if !w.rng.chance((0.2 + care).min(0.95)) { super::voice::refused(w, p, host); return; }
-    // Bounded by the practices that answer hunger and their inputs.
-    let mut gave = 0.0;
-    let eats: Vec<PracticeId> = w.life.index.by_want.get(Want::Sustenance as usize).cloned().unwrap_or_default();
-    for id in eats.into_iter().take(16) {
-        let inputs = w.codex.practice(id).inputs.clone();
-        for (g, q) in inputs {
-            if w.codex.good(g).class == GoodClass::Service || gave >= 3.0 { continue; }
-            let spare = (w.households[kh.ix()].has(g) * 0.25).min(q * 2.0);
-            if spare <= 0.0 { continue; }
-            let took = economy::take_stock(w, kh, g, spare);
-            economy::give_stock(w, mine, g, took);
-            gave += took;
-        }
-    }
+    let gave = give_while_worth(w, host, p);
     if gave > 0.0 { super::voice::given_food(w, p, host, gave); } else { super::voice::refused(w, p, host); }
+}
+
+/// Bringing food to someone's house: as much as is worth giving, a helping at a time.
+pub fn give(w: &mut World, p: PersonId, to: PersonId) {
+    let gave = give_while_worth(w, p, to);
+    if gave > 0.0 { super::voice::given_food(w, to, p, gave); }
+}
+
+/// Give `to` the best helping while giving it is worth it to `giver`; what was given. Each helping given makes the
+/// next worth less to both, so it ends; the count is only a guard.
+fn give_while_worth(w: &mut World, giver: PersonId, to: PersonId) -> f32 {
+    let (from, into) = (w.persons[giver.ix()].household, w.persons[to.ix()].household);
+    if from == into { return 0.0; }
+    let mut gave = 0.0;
+    for _ in 0..256 {
+        let Some((g, q, v)) = best_gift(w, giver, to) else { break };
+        if v <= 0.0 { break; }
+        let took = economy::take_stock(w, from, g, q);
+        if took <= 0.0 { break; }
+        economy::give_stock(w, into, g, took);
+        gave += took;
+    }
+    gave
 }
 
 // ------------------------------------------------------------ the household's small decisions

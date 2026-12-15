@@ -224,6 +224,12 @@ pub(crate) fn build(g: &mut Gen) {
     (p.from_hour, p.to_hour) = (10.0, 18.0);
     add(g, p);
 
+    // ---- intimacy: a couple's, at home, of an evening or the night.
+    let mut p = base("lying together".into(), "lay together".into(), "Lying together", Venue::Home, Company::Partner, 2, &[(W::Intimacy, 70.0), (W::Rest, 2.0)]);
+    (p.from_hour, p.to_hour) = (evening.0, night.1);
+    p.min_age = crate::types::ADULT_AGE;
+    add(g, p);
+
     // ---- company
     let mut p = base(format!("talk on the {square}"), format!("talked on the {square}"), "Talking at {place}", Venue::Outdoors, Company::Crowd, 4, &[(W::Company, 11.0)]);
     (p.from_hour, p.to_hour) = (cu.rise, 21.0);

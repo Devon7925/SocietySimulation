@@ -70,6 +70,7 @@ pub fn on_begin(w: &mut World, p: PersonId) {
         }
         (Activity::Crime, Intent::Steal { from, good, value }) => errands::steal_now(w, p, from, good, value),
         (Activity::Seek, Intent::Ask) => errands::ask(w, p),
+        (Activity::Seek, Intent::Give { to }) => errands::give(w, p, to),
         (Activity::Gig(g), _) => {
             let skill = w.gig(g).map(|x| x.skill).unwrap_or(w.codex.common);
             let pay = w.gig(g).map(|x| x.pay).unwrap_or(0.0);
@@ -227,12 +228,25 @@ pub fn home_factor(w: &World, hh: HouseholdId, place: PlaceId) -> f32 {
     ((0.55 + 0.9 * q) * amenity.sqrt()).clamp(0.3, 1.6)
 }
 
+/// Their partner (spouse), if at `place` and not on the way somewhere.
+pub fn partner_here(w: &World, p: PersonId, place: PlaceId) -> bool { partner_free(w, p, place).is_some() }
+
+/// Their partner, if at `place` and free to join them: idle there, or about something of their leisure there (not
+/// asleep, not at work).
+pub fn partner_free(w: &World, p: PersonId, place: PlaceId) -> Option<PersonId> {
+    let s = w.persons[p.ix()].spouse.and_then(|s| w.persons.get(s.ix()))?;
+    let free = match s.activity { Activity::Idle => true, Activity::Practice(x) => { let x = w.codex.practice(x); x.venue == Venue::Home && x.slots < 12 } _ => false };
+    (s.present && s.loc == place && s.travel.is_none() && s.jailed_until.is_none() && free).then_some(s.id)
+}
+
 /// How much company a practice will give, as a multiple, by who is there: the household at home, the friend
 /// visited, a crowd at the venue.
 pub fn company_factor(w: &World, p: PersonId, company: Company, place: PlaceId, host: Option<PersonId>, hh: HouseholdId) -> f32 {
     let here = w.people_at(place);
     match company {
         Company::Alone => 1.0,
+        // Only with one's partner there.
+        Company::Partner => if partner_here(w, p, place) { 1.0 } else { 0.0 },
         Company::Household => {
             // Bounded by the household's members (a handful), whoever else is there.
             let n = w.households.get(hh.ix()).map(|h| h.members.iter().take(16).filter(|o| **o != p && w.persons[o.ix()].loc == place && w.persons[o.ix()].travel.is_none()).count()).unwrap_or(0);
@@ -297,8 +311,23 @@ fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<P
         if *want == Want::Sustenance && y > 0.0 { let room = (100.0 - super::want_now(w, p, Want::Sustenance)).max(0.0); w.life.eaten += y.min(room); if let Some(x) = w.life.eaten_by.get_mut(practice.ix()) { *x += y.min(room); } }
         super::add_want(w, p, *want, y);
     }
+    // What is done with one's partner is done by both: an idle partner shares in it (one about it themselves has
+    // their own), and a child may come of it.
+    if company == Company::Partner && !cut {
+        // They were together when it began (`plan` asks it): whether the partner shares the yield now depends on
+        // what they are about; a child may come of it either way.
+        let spouse = w.persons[p.ix()].spouse.filter(|s| w.persons.get(s.ix()).is_some_and(|x| x.present && x.loc == loc && x.travel.is_none()));
+        if let Some(s) = spouse {
+            let theirs = matches!(w.persons[s.ix()].activity, Activity::Practice(x) if w.codex.practice(x).company == Company::Partner);
+            if !theirs && partner_free(w, p, loc).is_some() { for (want, y) in &yields[..ny] { super::add_want(w, s, *want, *y * share); } }
+            crate::demography::lay_together(w, p, s);
+        }
+    }
     // A night's sleep mends the body, as far as the sleeper is fed.
     if long { mend(w, p, done.min(slots as u32), q_home.min(1.2)); }
+    // What it taught them, and the rites they kept (curiosity and meaning).
+    if teaches.is_some() { w.persons[p.ix()].felt.learned += share; }
+    if rite { w.persons[p.ix()].felt.rites += share; }
     if !cut {
         if has_effects { let effects = w.codex.practice(practice).effects.clone(); for e in effects { apply_effect(w, p, e); } }
         // What its goods do beyond the practice that uses them (a draught, a balm).

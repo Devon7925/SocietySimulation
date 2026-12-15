@@ -40,9 +40,12 @@
 //!  * **Each act the law may care about** goes to `law::attempt`: `HaveChild`, `Marry`, `Immigrate`. Events are emitted with `law::emit`: Birth, Death, Marriage, ComingOfAge, Immigration.
 //!    (There is no `Divorce` action yet: a divorce is put to the law as `Marry` with `quantity` -1, so that a
 //!    clause may speak to it with `quantity < 0`.)
-//!  * **What things are worth** to people is reckoned the one way: the parts of their wellbeing a step would move,
-//!    weighed by `life::reweigh` with and without (`worth_of`). A value the law must weigh (an `Act::value`) is
-//!    that, in coins: so many days of what a coin a day is worth to them (`in_coins`).
+//!  * **What things are worth** to people is reckoned the one way, by `npu`: what a step does to the parts of
+//!    their wellbeing, weighed by their own preferences and held as long as they look ahead (a partner's intimacy,
+//!    a child, holdings pooled or split). A value the law must weigh (an `Act::value`) is put in coins
+//!    (`in_coins`) until the law is rebuilt on the same footing.
+//!  * **Children come of lying together** (`lay_together`): a world fact of the body (fecundability, age,
+//!    nursing), not a decision rule; what a child would be worth weighs on the choice to lie together.
 //!  * **Inheritance of preferences** (`inherit`): the only way the distribution of desires in the town changes.
 //!
 //! Cost: everything here runs once a morning and may walk all people; nothing walks all pairs. Deaths and
@@ -57,7 +60,7 @@ mod migration;
 mod upbringing;
 
 pub use death::{BACKGROUND_HAZARD, GOMPERTZ_RATE, ILLNESS_RATE, INFANT_HAZARD, SENESCENCE_AT_60};
-pub use family::{COURT_AFFINITY, MOTHER_MAX_AGE, MOTHER_MIN_AGE};
+pub use family::{MOTHER_MAX_AGE, MOTHER_MIN_AGE};
 pub use upbringing::{gene_means, pref_means_of, taste_means};
 
 /// Spread of heritable values among people drawn at random.
@@ -168,6 +171,7 @@ pub fn new_person(w: &mut World, household: HouseholdId, sex: Option<Sex>, age_y
         p.prefs.0[i] = clamp01(g + r.gauss(0.0, 0.08));
     }
     for t in p.taste.iter_mut() { *t = w.rng.range(-1.0, 1.0); }
+    p.within = Within::draw(&mut crate::rng::Rng::keyed(w.seed ^ 0x5717_4D1E, w.persons.len() as u32, 0x317));
     p.wants[Want::Sustenance as usize] = w.rng.range(60.0, 90.0);
     p.wants[Want::Rest as usize] = w.rng.range(70.0, 100.0);
     p.wants[Want::Health as usize] = w.rng.gauss(85.0 - (age - 45.0).max(0.0) * 0.6, 8.0).clamp(30.0, 100.0);
@@ -180,7 +184,7 @@ pub fn new_person(w: &mut World, household: HouseholdId, sex: Option<Sex>, age_y
 /// mean of the parents' plus mutation; expressed preferences are that share of the genes and the rest upbringing,
 /// which starts as the parents' own expressed ways plus chance. REAL (as v1).
 /// The preferences people had before those for others and for children were added (drawn from the world's stream).
-const PREFS_OF_OLD: usize = 16;
+const PREFS_OF_OLD: usize = 14;
 
 pub fn inherit(w: &mut World, mother: PersonId, father: Option<PersonId>) -> (Prefs, Prefs) {
     let h = w.settings.heritability.clamp(0.0, 1.0);
@@ -287,13 +291,36 @@ fn gone(w: &mut World, p: PersonId, why: &str) {
 /// them (`Person::mortality`). 0 for anyone not here. O(1). REAL.
 pub fn death_hazard(w: &World, p: PersonId) -> f32 { death::hazard(w, p) }
 
-/// What one more child would be worth to a couple, in wellbeing (the change in `Wellbeing::total`, averaged over
-/// the mother and, if she has one under her roof, her husband): the family part for their care for family
-/// (less with each child they have), against the wealth part for what keeping a child costs over a childhood
-/// (out of what the household earns beyond its needs, and out of what it holds), what the law would pay or take
-/// at the birth (`law`'s birth rules as they would fall on them), the leisure a small child takes, and the room
-/// they have (a crowded home, or none). Negative when it is not worth it. REAL.
-pub fn child_worth(w: &World, mother: PersonId) -> f32 { family::child_worth(w, mother) }
+/// How much a point more of a want, at `level`, lowers this person's chance of dying today (the slope of
+/// `death_hazard` in that want; positive where a point more helps). O(1). REAL.
+pub fn hazard_slope(w: &World, p: PersonId, want: Want, level: f32) -> f32 {
+    let lo = level.clamp(0.0, 99.0);
+    let d = death::hazard_at(w, p, Some((want, lo))) - death::hazard_at(w, p, Some((want, lo + 1.0)));
+    if d.is_finite() { d } else { 0.0 }
+}
+
+/// What one more child would be worth to a mother and her husband (averaged over them; to her alone if she has
+/// none), in their utility: the wish for children met, a person more to care for (empathy), against the household's
+/// goods a child goes through over a childhood at what they are worth to them, and what the law pays or takes at
+/// a birth. Negative when it is not worth it. What weighs on lying together while a child may come of it. REAL.
+pub fn child_worth(w: &World, mother: PersonId) -> f32 {
+    let f = w.persons[mother.ix()].spouse.filter(|s| w.persons[s.ix()].present).unwrap_or(mother);
+    family::child_worth(w, mother, f)
+}
+
+/// A couple lay together today: whether a child comes of it (her fecundability, once a day; `law::attempt`
+/// `HaveChild`, and if it proceeds, `birth`). Called when a practice done with one's partner ends. REAL.
+pub fn lay_together(w: &mut World, a: PersonId, b: PersonId) { family::lay_together(w, a, b); }
+
+/// What lying with their partner now is worth to `p` for the child it may bring: the chance of one, times what a
+/// child would be worth to them. REAL.
+pub fn lying_together_worth(w: &World, p: PersonId) -> f32 {
+    let Some(s) = w.persons[p.ix()].spouse else { return 0.0 };
+    let chance = family::conception_chance(w, p, s);
+    if chance <= 0.0 { return 0.0; }
+    let (m, f) = if w.persons[p.ix()].sex == Sex::Female { (p, s) } else { (s, p) };
+    chance * family::child_worth_to(w, p, m, f)
+}
 
 /// What marrying `b` would be worth to `a`, in wellbeing (the change in `a`'s `Wellbeing::total`): the company of
 /// someone dear to them as far as they care for family, against the freedom given up, what pooling purses does
@@ -306,6 +333,16 @@ pub fn marriage_gain(w: &World, a: PersonId, b: PersonId) -> f32 { family::marri
 /// already here fare against an ordinary life elsewhere. Above zero, it looks better than staying away. Reads
 /// `stats` only: O(1). REAL.
 pub fn town_appeal(w: &World) -> f32 { migration::town_appeal(w) }
+
+/// A parent and their child start out as close as the parent's `Pref::Bond` (each to the other); from there the
+/// tie grows or fades as they live. REAL.
+pub fn bond(w: &mut World, parent: PersonId, child: PersonId) {
+    let b = w.persons[parent.ix()].prefs[Pref::Bond].clamp(0.0, 1.0);
+    for (x, y) in [(parent, child), (child, parent)] {
+        let have = w.persons[x.ix()].affinity(y);
+        if b > have { w.persons[x.ix()].befriend(y, b - have); }
+    }
+}
 
 /// A child is born to this mother (and father, if known): makes the person (`inherit`, `inherit_taste`), ties
 /// the kin, `law::emit(Birth)`, counts it. The decision and `law::attempt(HaveChild)` come before. REAL.
@@ -331,6 +368,7 @@ pub fn birth(w: &mut World, mother: PersonId, father: Option<PersonId>) -> Optio
     c.wants[Want::Health as usize] = health;
     w.persons[mother.ix()].children.push(child);
     if let Some(f) = father { if let Some(x) = w.persons.get_mut(f.ix()) { x.children.push(child); } }
+    for parent in [Some(mother), father].into_iter().flatten() { bond(w, parent, child); }
     w.demo.births += 1;
     w.demo.births_today += 1;
     if !w.is_fork() {
@@ -360,19 +398,6 @@ pub fn pref_means(w: &World) -> [f32; N_PREFS] {
 
 // ------------------------------------------------------------ reckoning worth
 
-/// What a step would be worth to someone, in wellbeing: their `Wellbeing::parts` as they stand, moved by
-/// `delta` (part, change), weighed by their own preferences (`life::reweigh`) against the parts unmoved.
-pub(crate) fn worth_of(w: &World, p: PersonId, delta: &[(Pref, f32)]) -> f32 {
-    let Some(per) = w.get_person(p) else { return 0.0 };
-    let base = per.wellbeing.parts;
-    let mut with = base;
-    for (k, d) in delta {
-        let i = *k as usize;
-        if i < N_PARTS && d.is_finite() { with[i] = (with[i] + d).clamp(-1.0, 1.0); }
-    }
-    crate::life::reweigh(&per.prefs, with).total - crate::life::reweigh(&per.prefs, base).total
-}
-
 /// A lasting change in wellbeing of this much, as coins: what a coin a day is worth to them (`decide::daily_scale`)
 /// times `WELLBEING_DAYS` days per point of wellbeing, over the days they look to (a season for the impatient,
 /// two years for the patient). What goes into an `Act::value` the law weighs.
@@ -387,7 +412,7 @@ pub const WELLBEING_DAYS: f32 = 10.0;
 
 // ------------------------------------------------------------ time
 
-/// Morning (first of the modules, after `stats`): mortality (and everyday sickness); coming of age; births;
+/// Morning (first of the modules, after `stats`): mortality (and everyday sickness); coming of age;
 /// courtship and marriage, and divorce; the young leaving home; immigration when the town looks better than the
 /// world outside (if `Settings::immigration`); weekly, the slow shaping of the young by family, lessons and friends (preferences and taste). Walks the people
 /// a few times and the households once or twice; nothing walks pairs. REAL.
@@ -400,7 +425,6 @@ pub fn start_of_day(w: &mut World) {
     w.demo.divorces_today = 0;
     death::mortality(w);
     family::coming_of_age(w);
-    family::births(w);
     family::courtship(w);
     family::divorces(w);
     family::leaving_home(w);

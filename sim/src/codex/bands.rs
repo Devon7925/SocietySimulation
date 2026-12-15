@@ -17,6 +17,48 @@
 //! capabilities and the multipliers on yields and inputs are reckoned again from the techs still known.
 use super::*;
 
+/// What a day of an adult forager's food comes to, in kilocalories: about 2,250 (energy expenditure of Hadza adults
+/// 1,900-2,600 by doubly labelled water, Pontzer et al. 2012; the 2,000-2,500 Kelly 2013, ch. 4, takes for
+/// foragers' needs).
+pub const KCAL_A_DAY: f32 = 2250.0;
+
+/// Kinds of wild food, as the foraging record sorts them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Forage { Root, Seed, Fruit, Sap, Fungus }
+
+/// What foragers win of each kind of wild food eaten as gathered, in kilocalories an hour of work once it is found
+/// and in season, its handling included: middling values of the post-encounter return rates compiled by Kelly
+/// (2013, The Lifeways of Hunter-Gatherers, 2nd ed., table 3-3; from Simms 1987, O'Connell & Hawkes 1981, Hawkes,
+/// Hill & O'Connell 1982, Hurtado & Hill 1990 and others): roots and tubers 1,000-6,000 (1,500 taken), seeds and
+/// grains 100-1,700 (600), fruits and nuts 600-4,700 (1,500), honey and sap 1,000-3,300 (2,000); fungi, for which
+/// the compilations give nothing, as greens, a few hundred (500).
+pub fn forage_kcal_an_hour(k: Forage) -> f32 {
+    match k { Forage::Root => 1500.0, Forage::Seed => 600.0, Forage::Fruit => 1500.0, Forage::Sap => 2000.0, Forage::Fungus => 500.0 }
+}
+
+/// Set how long winning each wild food from the land takes from what foragers are found to win
+/// (`forage_kcal_an_hour`, by `kind`): a unit's food is what eating it as gathered yields of a day's need
+/// (`KCAL_A_DAY`); the work a batch takes is set so that one at a household's pace (`economy::produce::HOME_PACE`),
+/// with the recipe's tools, in its best season, wins that many kilocalories an hour. Nothing else changes.
+pub fn forage_rates(c: &mut Codex, kind: impl Fn(GoodId) -> Option<Forage>) {
+    let kcal_a_point = KCAL_A_DAY / c.want_fall[Want::Sustenance as usize].max(1e-3);
+    for r in 0..c.recipes.len() {
+        let rec = &c.recipes[r];
+        if rec.site.is_none() || !rec.inputs.is_empty() || !c.recipe_known(rec.id) { continue; }
+        let Some(&(g, out)) = rec.outputs.first() else { continue };
+        let Some(k) = kind(g) else { continue };
+        // Points of sustenance a unit gives eaten as it comes.
+        let points = c.practices.iter().filter(|p| p.inputs.len() == 1 && p.inputs[0].0 == g && p.kit.is_empty())
+            .filter_map(|p| p.yields.iter().find(|(w, _)| *w == Want::Sustenance).map(|(_, y)| y / p.inputs[0].1.max(1e-3))).fold(0.0f32, f32::max);
+        let peak = if rec.season.is_empty() { 1.0 } else { rec.season.iter().copied().fold(0.0f32, f32::max) };
+        let hours: f32 = rec.labour.iter().map(|(_, q)| *q).sum();
+        if points <= 0.0 || hours <= 0.0 || out <= 0.0 || peak <= 0.0 { continue; }
+        let want = crate::economy::produce::HOME_PACE * out * peak * points * kcal_a_point / forage_kcal_an_hour(k);
+        let f = want / hours;
+        for (_, q) in c.recipes[r].labour.iter_mut() { *q *= f; }
+    }
+}
+
 /// What the bands know: which goods, recipes, practices and building types are theirs at the founding.
 pub struct Foraging {
     pub goods: Vec<bool>,

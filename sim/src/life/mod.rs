@@ -71,7 +71,7 @@ pub use menu::Entry;
 pub use errands::larder_days;
 pub use plan::explain;
 pub use trace::trace;
-pub use wellbeing::{comfort_at, comfort_part, part_slope, part_slope_at, free_slope, roof_slope, parts_now, shield, ward};
+pub use wellbeing::{children_term, empathy, empathy_slope, empathy_with, comfort_at, comfort_part, part_slope, part_slope_at, free_slope, roof_slope, parts_now, shield, ward};
 pub use sense::{broke, hear, saw};
 
 /// Points a day each want falls by of itself on a world that does not say otherwise (the test fixture's rates).
@@ -85,6 +85,7 @@ pub const WANT_FALL: [f32; N_WANT] = [
     10.0, // comfort
     6.0,  // standing
     4.0,  // safety
+    20.0, // intimacy: a couple's two or three times a week (Westoff 1974)
 ];
 
 /// The most doses one person carries at once (the oldest is dropped).
@@ -341,6 +342,8 @@ pub enum Intent {
     Steal { from: Mark, good: Option<GoodId>, value: f32 },
     /// Asking kin and friends for food.
     Ask,
+    /// Taking food to someone they care for.
+    Give { to: PersonId },
     /// Working a recipe for the household (`tend`): at home, or on a parcel.
     Tend { recipe: RecipeId, parcel: Option<ParcelId>, place: PlaceId },
     /// Raising or mending the house's roof with their own hands (`tend::works_option`).
@@ -719,7 +722,7 @@ pub fn reweigh(prefs: &Prefs, parts: [f32; N_PARTS]) -> Wellbeing {
         let wt = prefs.0[k].max(0.0);
         total += wt * parts[k];
         total_w += wt;
-        if k != Pref::Family as usize && k != Pref::Community as usize { own += wt * parts[k]; own_w += wt; }
+        if k != Pref::Empathy as usize { own += wt * parts[k]; own_w += wt; }
     }
     Wellbeing { parts, own: if own_w > 1e-6 { own / own_w } else { 0.0 }, total: if total_w > 1e-6 { total / total_w } else { 0.0 } }
 }

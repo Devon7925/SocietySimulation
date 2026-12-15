@@ -323,7 +323,7 @@ pub fn run(seed: u64, population: u32, days: u32, each: impl FnMut(&Year)) -> Ve
 /// and people (`codex::reference`), through the same founding either way.
 pub fn found(seed: u64, population: u32, reference: bool) -> World {
     let settings = Settings { population, ..Settings::default() };
-    if reference { worldgen::found(crate::codex::reference::reference(), seed, &settings) } else { worldgen::generate(seed, &settings) }
+    if reference { worldgen::found(crate::codex::reference::land(), seed, &settings) } else { worldgen::generate(seed, &settings) }
 }
 
 /// A town with no capital to start from, for the rule that survival must not need it: every private firm shut at

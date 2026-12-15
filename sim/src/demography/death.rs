@@ -34,14 +34,18 @@ pub const ILLNESS_RATE: f32 = 0.004;
 fn healing(w: &World) -> f32 { 1.0 + 0.5 * w.codex.level(Capability::Healing) as f32 }
 
 /// See `demography::death_hazard`.
-pub(super) fn hazard(w: &World, p: PersonId) -> f32 {
+pub(super) fn hazard(w: &World, p: PersonId) -> f32 { hazard_at(w, p, None) }
+
+/// As `hazard`, with one want at the level given.
+pub(super) fn hazard_at(w: &World, p: PersonId, at: Option<(Want, f32)>) -> f32 {
     let Some(per) = w.get_person(p) else { return 0.0 };
     if !per.present { return 0.0; }
     let age = per.age_on(w.day()).max(0.0);
     let base = BACKGROUND_HAZARD + INFANT_HAZARD * (-age / INFANT_YEARS).exp() + SENESCENCE_AT_60 * (GOMPERTZ_RATE * (age - 60.0)).exp();
-    let health = life::want_now(w, p, Want::Health);
+    let level = |want: Want| match at { Some((k, x)) if k == want => x, _ => life::want_now(w, p, want) };
+    let health = level(Want::Health);
     let frail = ((SOUND_HEALTH - health) / SOUND_HEALTH).clamp(0.0, 1.0);
-    let short = |want: Want| ((WANTING - life::want_now(w, p, want)) / WANTING).clamp(0.0, 1.0);
+    let short = |want: Want| ((WANTING - level(want)) / WANTING).clamp(0.0, 1.0);
     let (hunger, exposure) = (short(Want::Sustenance), short(Want::Comfort));
     let h = base * (1.0 + FRAILTY * frail * frail) * (1.0 + HUNGER * hunger * hunger) * (1.0 + EXPOSURE * exposure * exposure) / healing(w) * per.mortality(w.slot);
     if h.is_finite() { h.clamp(0.0, 1.0) } else { 0.0 }
