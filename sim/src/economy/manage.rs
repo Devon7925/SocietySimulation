@@ -661,7 +661,9 @@ pub fn buy_inputs(w: &mut World, firm: FirmId) {
         for (g, q) in &r.tools {
             let need = q * l.stations.max(1) as f32 * 1.2;
             let wear = q * l.stations.max(1) as f32 * hours_a_day(&t) / 8.0 / w.codex.good(*g).life_days.max(1.0);
-            if f.has(*g) < need * 0.8 { want.push((*g, need - f.has(*g), super::market_price(w, *g) * 2.5, wear)); }
+            let added = per_batch_v * (1.0 - super::produce::tool_pace(0.0));
+            let cap = crate::decide::tool_bid(added, q * all / 8.0 / w.codex.good(*g).life_days.max(1.0), super::trade::import_ask(w, *g));
+            if f.has(*g) < need * 0.8 { want.push((*g, need - f.has(*g), cap.max(super::market_price(w, *g)), wear)); }
         }
     }
     for (g, q, cap, per_day) in want {

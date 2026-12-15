@@ -123,6 +123,20 @@ pub fn weigh(w: &World, c: &Ctx) -> Option<Tend> {
             for &r in w.life.index.makes.get(g.ix()).map(|v| v.as_slice()).unwrap_or(&[]) { consider(w, c, w.codex.recipe(r), *g, worth, *want, 0, &mut best); }
         }
     }
+    // What buyers in town want and cannot have of a good no house uses up itself (a tool a trade works with, a
+    // material): made to be sold to whoever bids for it (`economy::market::rebuild_spare`), worth what it would
+    // fetch, as much as buyers stand short of and the traders are bringing in, less what is held for sale already.
+    for (i, x) in w.econ.wants.iter().enumerate() {
+        let g = GoodId(i as u16);
+        let asked = x.short + HOLD_DAYS * (x.flow + x.imported);
+        if asked <= 0.05 || (w.codex.good(g).class != crate::codex::GoodClass::Service && w.life.index.uses.get(i).is_some_and(|v| v.iter().any(|p| w.codex.practice(*p).inputs.iter().any(|x| x.0 == g)))) { continue; }
+        let sp = &w.econ.spare[w.econ.spare.partition_point(|s| s.1 < g)..];
+        let want = asked - sp.iter().take_while(|s| s.1 == g).map(|s| s.2).sum::<f32>().max(hh.has(g));
+        if want <= 0.05 { continue; }
+        let fetch = crate::economy::market_price(w, g);
+        let worth = if x.bid > 0.0 { fetch.min(x.bid) } else { fetch } * c.coin;
+        for &r in w.life.index.makes.get(i).map(|v| v.as_slice()).unwrap_or(&[]) { consider(w, c, w.codex.recipe(r), g, worth, want, 0, &mut best); }
+    }
     best.map(|b| b.1)
 }
 
