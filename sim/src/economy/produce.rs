@@ -116,7 +116,7 @@ fn make(w: &mut World, firm: FirmId, ix: usize) -> f32 {
 }
 
 /// A station without its set of tools works at a third of the pace; with part of a set, between.
-fn tool_pace(cover: f32) -> f32 { 0.3 + 0.7 * cover.clamp(0.0, 1.0) }
+pub fn tool_pace(cover: f32) -> f32 { 0.3 + 0.7 * cover.clamp(0.0, 1.0) }
 
 /// What a batch yields as a multiple, today, worked at a place on a parcel: the season, what the town knows, and
 /// for land-work what is done for the place and any blight on the ground.

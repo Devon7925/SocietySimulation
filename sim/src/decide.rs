@@ -538,6 +538,11 @@ pub fn made_worth(worth: f32, price: Option<f32>, coin: f32) -> f32 { price.map_
 /// (`price` None) is made whatever the hour earns.
 pub fn worth_making(an_hour: f32, price: Option<f32>, reserve: f32) -> bool { price.is_none_or(|p| p * an_hour >= reserve) }
 
+/// The most a firm pays for a unit of a tool its line works with: the output the tool adds to a batch (`added`
+/// coins) over the units of it a batch wears out (`wear`) - what having it is worth - and never more than the
+/// traders ask for it where they carry it (`import`): no one pays a neighbour more than it could have elsewhere.
+pub fn tool_bid(added: f32, wear: f32, import: Option<f32>) -> f32 { let worth = added / wear.max(1e-6); import.map_or(worth, |a| worth.min(a)) }
+
 /// The share of the crop the holder of idle ground takes from whoever works it with no coin passing (on shares):
 /// half, the custom of the country. A holder lets idle ground on these terms to anyone who asks: any share beats the
 /// nothing idle ground brings in. (Ground a firm's line works is not idle.)
