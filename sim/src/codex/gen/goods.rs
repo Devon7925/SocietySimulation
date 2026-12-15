@@ -40,6 +40,28 @@ fn natures(kind: ResKind, strange: f32) -> Vec<(K, f32)> {
     }
 }
 
+/// How strongly what the land gives of each kind of food rises and falls through the year (the range the strength
+/// of its season is drawn from, `season_pattern`, whose shape also deepens with the world's coldest season, as
+/// plant foods die back where winters are hard: Binford 2001), from what foragers are recorded to find:
+///  * roots and tubers are there all year, the food people fall back on when others fail (Hadza tubers are
+///    continuously available, Marlowe & Berbesque 2009): weak;
+///  * game is hunted all year, best when beasts gather (the share of meat in the Hadza diet runs from about a
+///    tenth to over half through the year, Marlowe & Berbesque 2009): moderate;
+///  * fish run in their seasons but are taken through most of the year: moderate;
+///  * fruits, berries, seeds and honey come in a few months and are scarce or gone the rest (berries
+///    "super-abundant" in season; honey scarce five to seven months of the year; Marlowe & Berbesque 2009): strong;
+///  * greens and fungi with the rains: between.
+fn food_season(k: K) -> Option<(f32, f32)> {
+    match k {
+        Root => Some((0.05, 0.2)),
+        Beast => Some((0.1, 0.35)),
+        Fish => Some((0.15, 0.5)),
+        Grain | Fruit | Sap => Some((0.7, 1.1)),
+        Leaf | Fungus => Some((0.5, 0.9)),
+        _ => None,
+    }
+}
+
 /// Output through the year for work on a holding: best in the weather it likes, and the more so the stronger its season.
 fn season_pattern(g: &mut Gen, strength: f32) -> Vec<f32> {
     let likes = g.rng.range(-0.4, 0.6);
@@ -116,6 +138,12 @@ pub(crate) fn land(g: &mut Gen) {
     if has(&raws, &[Root, Grain, Fungus]) == 0 {
         raws.push((soil, if g.rng.chance(0.5) { Root } else { Grain }));
     }
+    // And game: no people has lived by plants alone (animal foods are a third to two thirds of what foragers eat,
+    // Cordain et al. 2000). It ranges over open grazing, else the woods, else the open ground.
+    if has(&raws, &[Beast]) == 0 {
+        let at = home(&kinds, ResKind::Run).or(home(&kinds, ResKind::Stand)).unwrap_or(soil);
+        raws.push((at, Beast));
+    }
     if has(&raws, &[Wood, Reed]) == 0 {
         match home(&kinds, ResKind::Stand) {
             Some(st) if g.rng.chance(0.7) => raws.push((st, Wood)),
@@ -135,7 +163,7 @@ pub(crate) fn land(g: &mut Gen) {
         raws.push((home(&kinds, ResKind::Air).unwrap_or(seam), Potent));
     }
     // A raw good or two that nobody here yet knows how to win.
-    let essentials: [&[K]; 6] = [&[Root, Grain, Fruit, Fungus], &[Root, Grain, Fungus], &[Wood, Reed], &[Stone, Clay], &[Reed, Fleece, Leaf], &[Leaf, Fungus, Root, Sap, Fruit]];
+    let essentials: [&[K]; 7] = [&[Root, Grain, Fruit, Fungus], &[Root, Grain, Fungus], &[Wood, Reed], &[Stone, Clay], &[Reed, Fleece, Leaf], &[Leaf, Fungus, Root, Sap, Fruit], &[Beast]];
     let mut hidden: Vec<usize> = Vec::new();
     let n_hidden = [0usize, 0, 1, 1, 1, 2, 2][g.rng.index(7)];
     let mut order: Vec<usize> = (0..raws.len()).collect();
@@ -212,13 +240,16 @@ pub(crate) fn land(g: &mut Gen) {
         let noun = spec(k).nouns[g.rng.index(spec(k).nouns.len())];
         let id = g.add_good(k, name.clone(), name, noun, founding, true, None);
         g.gres[id.ix()] = Some(ResourceId(r as u16));
-        let strength = match kinds[r] {
+        let strength = match food_season(k) {
+            Some((lo, hi)) => g.rng.range(lo, hi),
+            None => match kinds[r] {
             ResKind::Soil => g.rng.range(0.7, 1.1),
             ResKind::Stand => g.rng.range(0.2, 0.6),
             ResKind::Water => g.rng.range(0.1, 0.4),
             ResKind::Run => g.rng.range(0.1, 0.5),
             ResKind::Seam => if g.rng.chance(0.7) { 0.0 } else { 0.2 },
             ResKind::Air => g.rng.range(0.5, 1.0),
+            },
         };
         let season = if strength > 0.0 { season_pattern(g, strength) } else { vec![1.0; g.c.seasons.len()] };
         let hours = round2(4.0 * g.rng.range(0.8, 1.25));
@@ -419,6 +450,51 @@ fn recipe_for(g: &mut Gen, k: K, f: &Fill, out: GoodId, better: f32, room: bool)
         nuisance: Vec::new(),
         tech: None,
     }
+}
+
+/// What foragers eat besides plants, and how they keep food, which every world's first people know
+/// (`codex::bands`): game is cut up and fish cleaned to be eaten (animal foods are a third to two thirds of forager
+/// diets, Cordain et al. 2000), and food is dried or smoked to keep through the lean months, as foragers do where
+/// the seasons are strong (Testart 1982; Binford 1980). Where the network left a world without these, they are
+/// added: flesh from each founding beast and fish, and a food that keeps made from the founding food that rots
+/// fastest that can be kept at all.
+pub(crate) fn forager_food(g: &mut Gen) {
+    let founding = |g: &Gen, ks: &[K]| (0..g.gk.len()).filter(|i| ks.contains(&g.gk[*i]) && g.gfound[*i]).map(|i| GoodId(i as u16)).collect::<Vec<_>>();
+    let prey: Vec<GoodId> = founding(g, &[Beast, Fish]).into_iter().filter(|x| g.gres[x.ix()].is_some()).collect();
+    for prey in prey {
+        let cut = g.c.recipes.iter().enumerate().any(|(ri, r)| g.rfound[ri] && r.inputs.first().is_some_and(|x| x.0 == prey) && g.gk[r.outputs[0].0.ix()] == Flesh);
+        if !cut {
+            made_from(g, Flesh, prey);
+        }
+    }
+    let kept = g.c.recipes.iter().enumerate().any(|(ri, r)| g.rfound[ri] && g.gk[r.outputs[0].0.ix()] == Preserve);
+    if !kept {
+        let mut foods = founding(g, &[Flesh, Fish, Fruit, Fungus, Root]);
+        foods.sort_by(|a, b| g.c.goods[b.ix()].perish.total_cmp(&g.c.goods[a.ix()].perish).then(a.cmp(b)));
+        for f in foods {
+            if made_from(g, Preserve, f).is_some() {
+                break;
+            }
+        }
+    }
+}
+
+/// A new good of a form made at the founding from `input` by one of its routes that takes nothing else but heat
+/// (`None` if no such route takes it).
+fn made_from(g: &mut Gen, k: K, input: GoodId) -> Option<GoodId> {
+    let s = spec(k);
+    let f = (0..8).filter_map(|_| fill(g, k, true, false, &[], Some(input))).find(|f| f.ins.len() == 1 && f.ins[0].0 == input)?;
+    let rt = &s.routes[f.ri];
+    let root = g.groot[input.ix()].clone();
+    let name = g.nm.derive(&mut g.rng, &root, k as usize);
+    let noun = if rt.noun.is_empty() { s.nouns[g.rng.index(s.nouns.len())] } else { rt.noun };
+    let id = g.add_good(k, name, root, noun, true, f.local, Some(input));
+    let tier = f.ins.iter().map(|x| x.0).chain(f.heat).map(|x| g.c.goods[x.ix()].tier).max().unwrap_or(0) + 1;
+    g.c.goods[id.ix()].tier = tier.min(5);
+    let rec = recipe_for(g, k, &f, id, 1.0, false);
+    let rid = g.add_recipe(rec, true, rt.verb, rt.craft, Some(rt), false);
+    g.gmade[id.ix()] = Some(rid);
+    Some(id)
 }
 
 /// A new good of a form, with its first recipe. `first`: the world's first of this form.

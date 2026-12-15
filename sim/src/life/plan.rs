@@ -564,6 +564,7 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
         if *want == Want::Company { y *= q_company; }
         if matches!(want, Want::Diversion | Want::Company | Want::Comfort) { y *= liked; }
         value += crate::npu::want_worth(w, c.p, *want, y * q_partner);
+        if *want == Want::Sustenance && y > 0.0 { value += crate::npu::relish_worth(w, c.p, super::relish(w, c.p, pr, y)); }
     }
     // What may come of lying with one's partner.
     if f.company == Company::Partner { value += q_partner * crate::demography::lying_together_worth(w, c.p); }

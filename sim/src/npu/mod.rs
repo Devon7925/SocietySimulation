@@ -108,6 +108,71 @@ pub struct ExpectState {
     /// Everyone's use-value of each good this morning (by person; empty for the absent), and the day reckoned.
     pub values: Vec<Vec<Uses>>,
     pub valued_day: i32,
+    /// Everyone's ladder for each good they could win by their own hands this morning (by person; see `ladder`).
+    pub ladders: Vec<Vec<(GoodId, Ladder)>>,
+    /// Each household's lean stretch as it believes it this morning (by household; see `lean`).
+    pub lean: Vec<Lean>,
+}
+
+/// What a household believes it must hold today to see its people through the lean stretch ahead: its seasonal
+/// round (`codex::bands::round_with`) on what it believes each way of winning food yields on each day of the year
+/// (`Belief::season_mult`), its people's need, and the hours its adults can give a day at a forager's ordinary
+/// pace (`codex::bands::FORAGING_HOURS`, a fact of how people live by the land, not a choice): the least store
+/// that carries it through, in points of sustenance; the good it is best kept in; and the days until the first
+/// day its hours will fall short.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Lean { pub store: f32, pub good: Option<GoodId>, pub points: f32, pub ahead: f32 }
+
+/// Each household's `Lean` this morning.
+fn leans(w: &World) -> Vec<Lean> {
+    let c = &w.codex;
+    let ways = crate::codex::bands::ways(c);
+    if ways.is_empty() { return vec![Lean::default(); w.households.len()]; }
+    let doy = (w.day().max(0) as u32 % DAYS_PER_YEAR) as usize;
+    let need = c.want_fall[Want::Sustenance as usize];
+    let day = w.day();
+    (0..w.households.len()).map(|h| {
+        let house = &w.households[h];
+        let present: Vec<&Person> = house.members.iter().map(|m| &w.persons[m.ix()]).filter(|p| p.present).collect();
+        if present.is_empty() { return Lean::default(); }
+        let adults = present.iter().filter(|p| p.age_on(day) >= ADULT_AGE).count() as f32;
+        let hours = crate::codex::bands::FORAGING_HOURS * adults / present.len() as f32;
+        let mults: Vec<Vec<f32>> = c.recipes.iter().map(|r| if r.site.is_some() && r.inputs.is_empty() { (0..DAYS_PER_YEAR).map(|d| house.belief.season_mult(c, r, d)).collect() } else { Vec::new() }).collect();
+        let rd = crate::codex::bands::round_with(c, &ways, need, hours, &mults);
+        let k = rd.kept.get(doy).copied().flatten().map(|k| &ways[k]);
+        Lean { store: rd.store.get(doy).copied().unwrap_or(0.0) * present.len() as f32, good: k.map(|k| k.eaten), points: k.map_or(0.0, |k| k.points), ahead: rd.ahead.get(doy).copied().unwrap_or(0.0) }
+    }).collect()
+}
+
+/// When a good held will be used, and what it will save then, over the year ahead: the worth of a unit held on
+/// each week's worth of the household's use of it, best first (see `valuations`), and the units a day it uses.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Ladder { pub rate: f32, pub steps: Vec<f32> }
+impl Ladder {
+    /// The unit at the margin with `held` before it.
+    fn at(&self, held: f32, f: f32) -> f32 {
+        if self.rate <= 0.0 || self.steps.is_empty() { return 0.0; }
+        let span = self.rate * DAYS_PER_WEEK as f32;
+        let k = (held.max(0.0) / span) as usize;
+        match self.steps.get(k) { Some(v) => *v, None => self.steps.last().copied().unwrap_or(0.0) * f.powf((held - span * self.steps.len() as f32).max(0.0) / self.rate) }
+    }
+    /// `q` more after `held`: the steps it spans, each at its worth.
+    fn worth(&self, held: f32, q: f32, f: f32) -> f32 {
+        if q <= 0.0 { return 0.0; }
+        let span = (self.rate * DAYS_PER_WEEK as f32).max(1e-9);
+        let (mut x, mut sum) = (held.max(0.0), 0.0);
+        let end = held.max(0.0) + q;
+        // Past the year's steps the rest goes at the last step's worth, waiting on.
+        for _ in 0..self.steps.len() + 1 {
+            if x >= end - 1e-9 { break; }
+            let next = ((x / span).floor() + 1.0) * span;
+            let to = next.min(end);
+            sum += (to - x) * self.at(x, f);
+            x = to;
+        }
+        if x < end - 1e-9 { sum += (end - x) * self.at(x, f); }
+        if sum.is_finite() { sum } else { 0.0 }
+    }
 }
 
 /// What a household believes of the world beyond its door, from its own dealings and its own futures: prices it has
@@ -118,8 +183,33 @@ pub struct Belief {
     pub price: Vec<(GoodId, f32, i32)>,
     /// Units of each good it went through a day in its futures (by good), and looks each rests on.
     pub rate: Vec<(f32, u32)>,
+    /// What working each recipe it has worked yields in each season, as a multiple of its plain yield: the mean of
+    /// what it found, and the days that rests on (see `season_mult`).
+    pub season: Vec<(RecipeId, Vec<(f32, f32)>)>,
 }
 impl Belief {
+    /// What the house believes working a recipe yields on a day of the year, as a multiple of its plain yield: the
+    /// seasonal round its way of life remembers (the codex's seasons, as one year's days of experience of each),
+    /// moved by what it has itself found working it since (`found`). A belief, held and revised like any other.
+    pub fn season_mult(&self, c: &crate::codex::Codex, r: &crate::codex::Recipe, doy: u32) -> f32 {
+        let s = c.season_on(doy % DAYS_PER_YEAR).ix();
+        let remembered = if r.season.len() == c.seasons.len() { r.season.get(s).copied().unwrap_or(1.0) } else { 1.0 };
+        match self.season.iter().find(|x| x.0 == r.id).and_then(|x| x.1.get(s)).filter(|x| x.1 > 0.0) { Some(x) => x.0, None => remembered }
+    }
+    /// The house found working a recipe on a day of the year yield `x` times its plain yield, over `days` of work.
+    pub fn found(&mut self, c: &crate::codex::Codex, r: &crate::codex::Recipe, doy: u32, x: f32, days: f32) {
+        if !(x.is_finite() && days > 0.0) { return; }
+        let n = c.seasons.len().max(1);
+        let s = c.season_on(doy % DAYS_PER_YEAR).ix().min(n - 1);
+        let i = match self.season.iter().position(|e| e.0 == r.id) { Some(i) => i, None => { self.season.push((r.id, Vec::new())); self.season.len() - 1 } };
+        let row = &mut self.season[i].1;
+        if row.len() != n {
+            *row = (0..n).map(|k| (if r.season.len() == n { r.season[k] } else { 1.0 }, c.seasons[k].days as f32)).collect();
+        }
+        let e = &mut row[s];
+        e.1 += days;
+        e.0 += (x - e.0) * days / e.1;
+    }
     /// The price they believe a good goes for, if they have seen it.
     pub fn price(&self, g: GoodId) -> Option<f32> { self.price.iter().find(|x| x.0 == g).map(|x| x.1) }
     /// They saw (or paid) a price.
@@ -290,6 +380,28 @@ fn carried(w: &World, i: usize, j: usize) -> f32 {
 /// The worth to this person of what a point of each want leaves at the horizon: the discounted sum over wants of
 /// what it leaves times that want's worth, each want's worth being its flow plus its own continuation (solved).
 pub fn continuation(w: &World, p: PersonId) -> [f32; N_WANT] {
+    let dh = delta(w, p).powi(w.settings.foresight.horizon_days.max(1) as i32);
+    let v = worths(w, p);
+    let mut out = [0.0f32; N_WANT];
+    for i in 0..N_WANT {
+        let x: f32 = dh * (0..STATES).map(|j| carried(w, i, j) * v[j]).sum::<f32>();
+        out[i] = if x.is_finite() { x } else { 0.0 };
+    }
+    out
+}
+
+/// What a point of the body's reserve is worth to this person: its own flow and what it leaves at the horizon.
+pub fn reserve_worth(w: &World, p: PersonId) -> f32 { let v = worths(w, p)[RESERVE]; if v.is_finite() { v } else { 0.0 } }
+
+/// What relishing `servings` more of food today is worth to this person (the pleasure of eating, `life::relish`):
+/// a day's leisure, weighed by their preferences.
+pub fn relish_worth(w: &World, p: PersonId, servings: f32) -> f32 {
+    let v = weigh(w, p, &crate::life::relish_slope(w, p, servings));
+    if v.is_finite() { v } else { 0.0 }
+}
+
+/// The worth of a point of each want and of the reserve, flow and what it leaves, solved together.
+fn worths(w: &World, p: PersonId) -> Vec<f32> {
     let h = w.settings.foresight.horizon_days.max(1);
     let dh = delta(w, p).powi(h as i32);
     let mut a = [0.0f32; STATES];
@@ -305,13 +417,7 @@ pub fn continuation(w: &World, p: PersonId) -> [f32; N_WANT] {
         if m[c][c].abs() < 1e-9 { ok = false; break; }
         for r in 0..STATES { if r != c { let f = m[r][c] / m[c][c]; for k in c..=STATES { m[r][k] -= f * m[c][k]; } } }
     }
-    let v: Vec<f32> = (0..STATES).map(|i| if ok { (m[i][STATES] / m[i][i]) as f32 } else { a[i] }).collect();
-    let mut out = [0.0f32; N_WANT];
-    for i in 0..N_WANT {
-        let x: f32 = dh * (0..STATES).map(|j| carried(w, i, j) * v[j]).sum::<f32>();
-        out[i] = if x.is_finite() { x } else { 0.0 };
-    }
-    out
+    (0..STATES).map(|i| if ok { (m[i][STATES] / m[i][i]) as f32 } else { a[i] }).collect()
 }
 
 /// A day's sessions of a practice one person would keep to for the want it chiefly answers (that want's fall a
@@ -362,11 +468,14 @@ fn keeps(w: &World, p: PersonId, g: GoodId) -> f32 { (delta(w, p) * (1.0 - w.cod
 /// the margin or what it would take to win another from the land, whichever is less; what a recipe makes counts
 /// at its worth as the house holds it (a second pot is worth nothing to a house with one). How fast the house
 /// would put a good to each use is what its members' ways need, scaled to what its futures showed it going through.
-pub fn use_values(w: &World, p: PersonId) -> Vec<Uses> {
+pub fn use_values(w: &World, p: PersonId) -> Vec<Uses> { valuations(w, p).0 }
+
+/// `use_values`, and the ladder of each good the house could win by its own hands (`Ladder`).
+fn valuations(w: &World, p: PersonId) -> (Vec<Uses>, Vec<(GoodId, Ladder)>) {
     let c = &w.codex;
     let n = c.goods.len();
     let mut u = vec![[(0.0f32, 0.0f32); USES]; n];
-    let Some(per) = w.get_person(p).filter(|x| x.present) else { return u };
+    let Some(per) = w.get_person(p).filter(|x| x.present) else { return (u, Vec::new()) };
     let hh = per.household;
     let house = &w.households[hh.ix()];
     let heads = heads(w, hh);
@@ -382,7 +491,7 @@ pub fn use_values(w: &World, p: PersonId) -> Vec<Uses> {
     let f: Vec<f32> = (0..n).map(|g| keeps(w, p, GoodId(g as u16))).collect();
     let held: Vec<f32> = (0..n).map(|g| house.has(GoodId(g as u16))).collect();
     let pace = crate::economy::produce::HOME_PACE;
-    let season = |r: &crate::codex::Recipe| crate::economy::book::season_on(w, r, doy) * c.yield_now(r.id);
+    let season = |r: &crate::codex::Recipe| house.belief.season_mult(c, r, doy) * c.yield_now(r.id);
     // Hours a batch takes them at home, slowed for want of the house's tools (`economy::produce::home_rate`).
     let bare = crate::economy::produce::HOME_BARE;
     let hours_of = |r: &crate::codex::Recipe| {
@@ -449,15 +558,73 @@ pub fn use_values(w: &World, p: PersonId) -> Vec<Uses> {
         if sum <= 0.0 { continue; }
         for x in uses.iter_mut().filter(|x| x.1 > 0.0) { x.1 *= m / sum; if x.1 <= 0.0 { *x = (0.0, 0.0); } }
     }
-    u
+    // When what is held will be used, and what it saves then (`Ladder`). A unit held is used on some day of the year
+    // ahead, and on that day it saves winning one by their own hands (at what the house believes the work yields
+    // on that day of the year, `Belief::season_mult`, or by working it sooner and keeping it), or, where that would
+    // cost more than the use is worth, the use itself; on the day itself, the use (nothing else is to hand for
+    // today). Each unit goes to the day it saves most on, discounted by their patience and kept till then, a day's
+    // use of it to a day: so a store is worth most against the house's leanest stretch, as far ahead as that is,
+    // and no fixed stretch of days is laid by - only what the beliefs and the discount make worth the keeping.
+    // (The hours are charged at what the futures showed an hour of the house's work to be worth, `hour`: a later
+    // day's hours are not free, that day having its own needs to win, and the futures are what measure that.)
+    let (year, week) = (DAYS_PER_YEAR as usize, DAYS_PER_WEEK as usize);
+    let base: Vec<(GoodId, f32, RecipeId)> = recipes.iter().filter_map(|r| {
+        let (o, qo) = *r.outputs.first()?;
+        let y = qo * c.yield_now(r.id);
+        let inputs: f32 = r.inputs.iter().map(|(g, q)| q * c.thrift(r.id, *g) * unit_at(&u[g.ix()], held[g.ix()], f[g.ix()]).min(win[g.ix()])).sum();
+        (y > 0.0).then(|| (o, (inputs + hours_of(r) * hour) / y, r.id))
+    }).collect();
+    let mut ladders = Vec::new();
+    for g in 0..n {
+        let rate: f32 = u[g].iter().filter(|x| x.1 > 0.0).map(|x| x.1).sum();
+        let v = u[g].iter().filter(|x| x.1 > 0.0).map(|x| x.0).fold(0.0f32, f32::max);
+        let makes: Vec<&(GoodId, f32, RecipeId)> = base.iter().filter(|b| b.0.ix() == g).collect();
+        if rate <= 0.0 || v <= 0.0 || makes.is_empty() { continue; }
+        let keep = (1.0 - c.goods[g].perish).clamp(1e-6, 1.0);
+        let (mut e, mut cheapest, mut disc, mut fk) = (Vec::with_capacity(year), f32::INFINITY, 1.0f32, 1.0f32);
+        e.push(v);
+        for t in 1..year {
+            disc *= d;
+            fk *= f[g];
+            let day = (doy + t as u32) % DAYS_PER_YEAR;
+            let cost = makes.iter().map(|b| { let m = house.belief.season_mult(c, c.recipe(b.2), day); if m > 0.0 { b.1 / m } else { f32::INFINITY } }).fold(f32::INFINITY, f32::min);
+            cheapest = (cheapest / keep).min(cost * disc);
+            // A unit held now comes to `keep^t` of one by then; one won later need only be kept from then.
+            e.push((v * fk).min(cheapest * keep.powi(t as i32)));
+        }
+        // What the house must hold now to come through its lean stretch (`Lean`): those units cannot wait to be won
+        // later, its hours being too few then; each is worth its use when the stretch comes.
+        if let Some(l) = w.expect.lean.get(hh.ix()).filter(|l| l.good == Some(GoodId(g as u16)) && l.store > 0.0 && l.points > 0.0) {
+            let days = (l.store / l.points / rate).ceil() as usize;
+            let at = v * f[g].powf(l.ahead);
+            e.extend(std::iter::repeat(at).take(days.min(4 * year)));
+        }
+        e.sort_by(|a, b| b.total_cmp(a));
+        let steps: Vec<f32> = e.chunks(week).map(|x| x.iter().sum::<f32>() / x.len() as f32).collect();
+        ladders.push((GoodId(g as u16), Ladder { rate, steps }));
+    }
+    (u, ladders)
 }
+
+/// A person's ladder for a good this morning, if the house could win it by its own hands (`Ladder`).
+fn ladder_of(w: &World, p: PersonId, g: GoodId) -> Option<Ladder> {
+    match w.expect.ladders.get(p.ix()).filter(|_| w.expect.valued_day == w.day() && w.expect.values.get(p.ix()).is_some_and(|v| !v.is_empty())) {
+        Some(v) => v.iter().find(|x| x.0 == g).map(|x| x.1.clone()),
+        None => valuations(w, p).1.into_iter().find(|x| x.0 == g).map(|x| x.1),
+    }
+}
+
+/// The uses of a good other than its daily ones (kit, and one-off needs).
+fn once(uses: &Uses) -> Uses { let mut o = *uses; for x in o.iter_mut() { if x.1 > 0.0 { *x = (0.0, 0.0); } } o }
 
 /// Everyone's uses, reckoned for the day.
 pub fn morning(w: &mut World) {
     w.expect.valued_day = w.day();
+    w.expect.lean = leans(w);
     w.expect.cont = (0..w.persons.len()).map(|i| if w.persons[i].present { continuation(w, PersonId(i as u32)) } else { [0.0; N_WANT] }).collect();
-    let v: Vec<Vec<Uses>> = (0..w.persons.len()).map(|i| use_values(w, PersonId(i as u32))).collect();
+    let (v, l): (Vec<Vec<Uses>>, Vec<Vec<(GoodId, Ladder)>>) = (0..w.persons.len()).map(|i| valuations(w, PersonId(i as u32))).unzip();
     w.expect.values = v;
+    w.expect.ladders = l;
 }
 
 /// The rate a household goes through a good, a day: what its futures showed, or, before they have shown anything,
@@ -499,7 +666,10 @@ pub fn mv(w: &World, p: PersonId, k: Kind, extra: f32) -> f32 {
     let hh = per.household;
     let v = match k {
         Kind::Want(want) => point_at(w, p, want, (crate::life::want_now(w, p, want) + extra).clamp(0.0, 100.0)),
-        Kind::Good(g) => unit_at(&uses_of(w, p, g), w.households[hh.ix()].has(g) + extra, keeps(w, p, g)),
+        Kind::Good(g) => {
+            let (uses, held, f) = (uses_of(w, p, g), w.households[hh.ix()].has(g) + extra, keeps(w, p, g));
+            match ladder_of(w, p, g) { Some(l) => l.at(held, f).max(unit_at(&once(&uses), held, f)), None => unit_at(&uses, held, f) }
+        }
         Kind::Coin => {
             let b = &w.households[hh.ix()].belief;
             b.price.iter().filter(|(_, pr, _)| *pr > 0.0).map(|(g, pr, _)| mv(w, p, Kind::Good(*g), 0.0) / pr).fold(0.0f32, f32::max)
@@ -514,8 +684,10 @@ pub fn worth(w: &World, p: PersonId, h: Holding, qty: f32) -> f32 {
     if !qty.is_finite() || qty == 0.0 { return 0.0; }
     if let (Holding::Good(g), Some(per)) = (h, w.get_person(p)) {
         let (uses, held, f) = (uses_of(w, p, g), w.households[per.household.ix()].has(g), keeps(w, p, g));
+        let lad = ladder_of(w, p, g);
+        let of = |from: f32, q: f32| match &lad { Some(l) => l.worth(from, q, f).max(units_worth(&once(&uses), from, q, f)), None => units_worth(&uses, from, q, f) };
         // Giving up: the units from (held - qty) to held.
-        let v = if qty > 0.0 { units_worth(&uses, held, qty, f) } else { -units_worth(&uses, held + qty, -qty, f) };
+        let v = if qty > 0.0 { of(held, qty) } else { -of(held + qty, -qty) };
         return if v.is_finite() { v } else { 0.0 };
     }
     let k = h.kind();
@@ -526,14 +698,17 @@ pub fn worth(w: &World, p: PersonId, h: Holding, qty: f32) -> f32 {
 /// What giving up `qty` of a holding costs this person (positive).
 pub fn cost(w: &World, p: PersonId, h: Holding, qty: f32) -> f32 { -worth(w, p, h, -qty.max(0.0)) }
 
-/// The worth of `points` more of a want to this person, from where it stands now (capped at the top).
+/// The worth of `points` more of a want to this person, from where it stands now (capped at the top), and of what
+/// a body making up a loss takes up past it (`life::room`), at what a point of the body's reserve is worth.
 pub fn want_worth(w: &World, p: PersonId, want: Want, points: f32) -> f32 {
     let level = crate::life::want_now(w, p, want);
     let pts = points.min(100.0 - level).max(-level);
-    if pts == 0.0 { return 0.0; }
+    let beyond = if want == Want::Sustenance { (points - pts).max(0.0) } else { 0.0 };
+    let past = if beyond > 0.0 { beyond * reserve_worth(w, p) } else { 0.0 };
+    if pts == 0.0 { return past; }
     let k = Kind::Want(want);
     let (a, m, b) = (mv(w, p, k, 0.0), mv(w, p, k, 0.5 * pts), mv(w, p, k, pts));
-    pts * (a + 4.0 * m + b) / 6.0
+    pts * (a + 4.0 * m + b) / 6.0 + past
 }
 
 // ------------------------------------------------------------ looking ahead

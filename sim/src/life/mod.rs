@@ -71,7 +71,7 @@ pub use menu::Entry;
 pub use errands::larder_days;
 pub use plan::explain;
 pub use trace::trace;
-pub use wellbeing::{children_term, empathy, empathy_slope, empathy_with, comfort_at, comfort_part, part_slope, part_slope_at, free_slope, roof_slope, parts_now, shield, ward};
+pub use wellbeing::{children_term, empathy, empathy_slope, empathy_with, comfort_at, comfort_part, part_slope, part_slope_at, free_slope, relish_slope, roof_slope, parts_now, shield, ward};
 pub use sense::{broke, hear, saw};
 
 /// Points a day each want falls by of itself on a world that does not say otherwise (the test fixture's rates).
@@ -124,6 +124,13 @@ pub struct LifeState {
     /// The same by way of eating (practice index), kept only while a diagnostic has sized it. Not saved.
     #[serde(skip)]
     pub eaten_by: Vec<f32>,
+    /// Slots worked at winning things from the land for households since the counter was last cleared (a
+    /// diagnostic). Not saved.
+    #[serde(skip)]
+    pub gathered: f32,
+    /// What that work brought in, in points of sustenance by the best known way of eating each thing (a diagnostic).
+    #[serde(skip)]
+    pub gathered_pts: f32,
     /// In a future run to measure what things are worth (`npu`): keep each night's day, part by part, for everyone
     /// (`day_parts`, by person; absent people's rows are zeros). Never set in the real world.
     #[serde(skip)]
@@ -360,6 +367,39 @@ pub enum Mark { Firm(FirmId), Household(HouseholdId), Person(PersonId) }
 
 // ------------------------------------------------------------ wants and doses
 
+/// What a body making up a loss takes beyond a full stomach, in points of sustenance: what it lacks of a well-fed
+/// body (`demography::body::reserve`). Food eaten past fullness goes to that first: a wasted body feels hungrier
+/// (its hunger returns faster, `Body::appetite`) and eats past fullness while there is food at hand - the
+/// semi-starved of the Minnesota study ate 5,000 kcal and more a day once food was free (Keys et al. 1950), the
+/// hyperphagia of refeeding. Nothing for any other want.
+pub fn room(w: &World, p: PersonId, want: Want) -> f32 { if want == Want::Sustenance { (-crate::demography::body::reserve(w, p)).max(0.0) } else { 0.0 } }
+/// What eating `sust` points of sustenance by a practice gives this person in pleasure, apart from the relief of
+/// hunger: in customary meals' servings, by their taste for the way it is eaten (`acts::liked`: favoured food
+/// pleases more), and less for each serving of the same food already eaten today, the k-th pleasing 1/k as much
+/// (integrated over the helping, so it falls within a meal as well): a food's pleasantness falls as it is eaten
+/// while that of others holds (sensory-specific satiety; offered sandwiches of four fillings rather than one,
+/// people ate a third more, Rolls et al. 1981). The 1/k is the plainest falling form, not a measured curve. Cooked
+/// food's greater pleasure (Wobber, Hare & Wrangham 2008) is in the codex's own yields for its hot and dressed
+/// meals (comfort, diversion, company), not doubled here. Weighed in the leisure part (`Within::relish`).
+pub fn relish(w: &World, p: PersonId, pr: &crate::codex::Practice, sust: f32) -> f32 {
+    let Some(per) = w.get_person(p) else { return 0.0 };
+    let serving = w.codex.culture.meal.max(1e-3);
+    let s = (sust / serving).max(0.0);
+    if s <= 0.0 { return 0.0; }
+    let good = pr.inputs.first().map_or(0, |x| x.0.ix() as u32 + 1);
+    let had = if good != 0 && per.felt.ate_last.0 == good { per.felt.ate_last.1 } else { 0.0 };
+    acts::liked(w, p, &pr.taste) * ((1.0 + had + s) / (1.0 + had)).ln()
+}
+/// Eaten: the pleasure of it felt (`relish`), and the food counted for the next helping's.
+pub fn relished(w: &mut World, p: PersonId, pr: crate::codex::PracticeId, sust: f32) {
+    let pr = w.codex.practice(pr);
+    let r = relish(w, p, pr, sust);
+    let good = pr.inputs.first().map_or(0, |x| x.0.ix() as u32 + 1);
+    let s = (sust / w.codex.culture.meal.max(1e-3)).max(0.0);
+    let Some(per) = w.persons.get_mut(p.ix()) else { return };
+    per.felt.relished += r;
+    per.felt.ate_last = if good != 0 && per.felt.ate_last.0 == good { (good, per.felt.ate_last.1 + s) } else { (good, s) };
+}
 /// A want's level for a person as of this slot, without writing anything: the stored level less what has fallen
 /// since `wants_at` at the want's rate and whatever doses quicken or slow it. What anyone outside the planner
 /// should read (`scope`'s `health`, `demography`'s mortality, `stats`). REAL.
@@ -462,12 +502,17 @@ pub fn catch_up(w: &mut World, p: PersonId) {
 /// outside the planner that feeds or harms someone directly: a hand-out eaten, a hazard's hurt, a beating. REAL.
 pub fn add_want(w: &mut World, p: PersonId, want: Want, points: f32) {
     catch_up(w, p);
+    let mut beyond = 0.0;
     if let Some(per) = w.persons.get_mut(p.ix()) {
         let v = &mut per.wants[want as usize];
         let was = *v;
         *v = (*v + points).clamp(0.0, 100.0);
-        if want == Want::Sustenance { per.mind.ate += (*v - was).max(0.0); }
+        // Eaten past fullness goes to the body: making up a loss first (`room`), then laid on above a well-fed
+        // weight (`demography::body`).
+        if want == Want::Sustenance { beyond = (was + points - 100.0).max(0.0); }
+        if want == Want::Sustenance { per.mind.ate += (*v - was).max(0.0) + beyond; }
     }
+    if beyond > 0.0 { crate::demography::body::add_reserve(w, p, beyond); }
 }
 
 /// Something begins to work on a person: a good's or a practice's effect, a sickness, a derangement. Effects that

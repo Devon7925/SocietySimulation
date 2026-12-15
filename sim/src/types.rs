@@ -169,7 +169,17 @@ pub struct Within {
     pub comfort: [f32; 6],
     /// Company, amusement, intimacy, hours of one's own.
     pub leisure: [f32; 4],
+    /// The share of the leisure part that is the pleasure of eating, apart from the relief of hunger (`relish`).
+    #[serde(default = "relish_mean")]
+    pub relish: f32,
 }
+/// The pleasure of eating, as a share of the leisure part: on average one term beside its four others (eating ranks
+/// among the day's most enjoyed activities with company and relaxing, Kahneman et al. 2004; no measure puts it
+/// above or below them), spread across people as much as the Enjoyment of Food scale is (mean 4.00, SD 0.74 on
+/// 1..5, so an SD of a quarter of the mean once 1 is taken as none: Hunot et al. 2016).
+pub const RELISH_MEAN: f32 = 0.2;
+pub const RELISH_CV: f32 = 0.74 / 3.0;
+fn relish_mean() -> f32 { RELISH_MEAN }
 /// The mean weights of comfort's terms: the shares of a poor household's full day (its earnings and its hours) that
 /// go to each, as a Cobb-Douglas reading of it. Food two thirds of spending (56-78%, Banerjee & Duflo 2007),
 /// health a twentieth, fuel, light and clothing a tenth, housing a twentieth, of about eight hours' earnings; sleep
@@ -180,7 +190,7 @@ pub const COMFORT_MEANS: [f32; 6] = [0.3283, 0.4040, 0.0253, 0.0505, 0.0253, 0.1
 /// 0.11 around 0.65: Deaton 1997).
 pub const COMFORT_SPREAD: f32 = 18.0;
 impl Default for Within {
-    fn default() -> Self { Within { comfort: COMFORT_MEANS, leisure: [0.25; 4] } }
+    fn default() -> Self { Within { comfort: COMFORT_MEANS, leisure: [0.25; 4], relish: RELISH_MEAN } }
 }
 impl Within {
     pub fn draw(rng: &mut crate::rng::Rng) -> Within {
@@ -206,7 +216,9 @@ impl Within {
             x
         }
         let comfort = dirichlet(rng, COMFORT_MEANS.map(|m| m * COMFORT_SPREAD));
-        Within { comfort, leisure: dirichlet(rng, [1.0; 4]) }
+        let leisure = dirichlet(rng, [1.0; 4]);
+        let relish = (RELISH_MEAN * (1.0 + RELISH_CV * rng.gauss(0.0, 1.0))).clamp(0.0, 1.0);
+        Within { comfort, leisure, relish }
     }
 }
 
@@ -255,6 +267,12 @@ pub struct Felt {
     /// Lain with their partner today (her day's chance of conceiving is taken once).
     #[serde(default)]
     pub lain: f32,
+    /// The pleasure of today's eating, in servings as they relished them (`life::relish`).
+    #[serde(default)]
+    pub relished: f32,
+    /// The food they last ate today (its good's index + 1; 0 none yet) and the servings of it eaten so far today.
+    #[serde(default)]
+    pub ate_last: (u32, f32),
 }
 
 // ----------------------------------------------------------------- people

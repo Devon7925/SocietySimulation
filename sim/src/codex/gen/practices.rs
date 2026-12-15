@@ -154,6 +154,12 @@ pub(crate) fn build(g: &mut Gen) {
         p.inputs = vec![(r, 1.0)];
         add(g, p);
     }
+    // Meat and fish roasted over the fire, as foragers eat their kills.
+    for r in g.goods_of(&[Flesh, Fish]) {
+        let mut p = base(format!("a roast of {}", name(g, r)), format!("roasted and ate {}", name(g, r)), "Cooking and eating", Venue::Home, Company::Household, 2, &[(W::Sustenance, meal * 0.5)]);
+        p.inputs = vec![(r, 1.0)];
+        add(g, p);
+    }
     for d in of(g, Dish) {
         let mut p = base(format!("a plate of {}", name(g, d)), format!("dined on {}", name(g, d)), "Dining", Venue::Home, Company::Household, 3, &[(W::Sustenance, meal * 1.1), (W::Diversion, 3.0), (W::Company, 3.0)]);
         p.inputs = vec![(d, 1.0)];

@@ -165,6 +165,14 @@ pub fn home(w: &mut World, p: PersonId, rid: RecipeId, parcel: Option<ParcelId>,
     }
     let hours = slots as f32 / SLOTS_PER_HOUR as f32;
     for (s, q) in &r.labour { crate::life::learn(w, p, *s, hours * q / all / 8.0); }
+    // What the work yielded, against its plain yield at the pace it went: what the house now believes of the
+    // recipe's seasons (`npu::Belief::season_mult`), the land's running short and its bounty included.
+    if r.season.len() == w.codex.seasons.len() && rate > 0.0 {
+        let found = begun / (rate * slots as f32) * made / w.codex.yield_now(rid).max(1e-6);
+        let doy = w.day_of_year();
+        let c = &w.codex;
+        w.households[h.ix()].belief.found(c, &r, doy, found, hours / 8.0);
+    }
     let mut kept = 0.0;
     for (i, (g, q)) in r.outputs.iter().enumerate() {
         let n = begun * made * q;

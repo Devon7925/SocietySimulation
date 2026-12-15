@@ -1,16 +1,18 @@
 //! Founding as bands: people who live by what the land gives, on land of their own world's making, before any town.
 //!
 //! What it delivers (a `World` on which the engine runs as on any other):
-//!  * **the land**: terrain and the resources it holds (`terrain`), wide enough that the land's renewal by the
-//!    foragers' ways could feed about [`SLACK`] times the people founded (see below); all of it open country, cut into
+//!  * **the land**: terrain and the resources it holds (`terrain`), wide enough that the land's renewal could bear
+//!    about [`SLACK`] times what the bands' seasonal round (`codex::bands::round`) draws from it in the stretch of
+//!    the year it draws most, holding by holding (see `tiles_a_head`); all of it open country, cut into
 //!    parcels of [`CELL`] tiles a side that belong to no one, each its own place out of doors, each holding what lies
 //!    on its tiles as deposits that are drawn on and come back by `ResourceDef::renewal` (or never, for a seam);
 //!  * **the bands**: about [`BAND`] people each, households of families as `people::folk` draws them, kin tied, the
 //!    adults of a band knowing one another; each band camped at a spot of dry ground (near water where there is any),
 //!    each household under a shelter of the codex's (`Codex::landmarks.house`, which `codex::bands` makes the
 //!    foragers'), raised on a plot of its own;
-//!  * **what their life has put by**: the store of the food they mostly live by that the day of the year finds them
-//!    holding, and that way's tools (see `found`);
+//!  * **what their life has put by**: what their seasonal round has them holding in store on the day of the year
+//!    they are found, the tools and kit of the ways the round uses, and the craft of those ways that the years of
+//!    living by them have taught each adult (see `found`);
 //!  * **nothing else**: no firms, no coin, no statutes, no offices; one jurisdiction over the land, empty.
 //!
 //! The numbers here are the world's setting, not anyone's decisions:
@@ -18,8 +20,10 @@
 //!    the size at which everyone can know everyone and food can be shared through the camp;
 //!  * [`SLACK`]: foraging peoples were recorded at around a fifth to a third of what their land could have fed at
 //!    its best (Birdsell 1953; Hayden 1975), held there by lean seasons and bad years rather than by the mean year;
-//!    the land is laid out so that the mean year could feed three times the founding.
+//!    the land is laid out so that its leanest stretch could bear three times the founding's draw on it (Liebig's
+//!    law of the minimum: what is scarcest when it is scarcest sets the number).
 use super::people;
+use crate::codex::bands;
 use crate::codex::gen::planner;
 use crate::rng::Rng;
 use crate::types::*;
@@ -66,18 +70,24 @@ pub fn capacity_per_tile(c: &Codex) -> f32 {
     total / c.want_fall[Want::Sustenance as usize].max(1e-6)
 }
 
-/// The way of winning food the bands mostly live by: the known gathering whose food comes to the most points of
-/// sustenance an hour, at the rate a store kept from its good seasons lets it be drawn on all year
-/// (`planner::kept_season`); with the points a unit of its chief output comes to.
-fn living(c: &Codex) -> Option<(RecipeId, f32)> {
-    let per = food_points(c);
-    c.recipes.iter().filter(|r| c.recipe_known(r.id) && r.site.is_some() && r.inputs.is_empty() && !r.outputs.is_empty()).filter_map(|r| {
-        let (_, n0) = r.outputs[0];
-        let pts = r.outputs.iter().map(|(o, n)| per[o.ix()] * n).sum::<f32>() / n0.max(1e-6);
-        let hours: f32 = r.labour.iter().map(|(_, q)| *q).sum();
-        let rate = pts * n0 * planner::kept_season(c, r) / hours.max(1e-6);
-        (pts > 0.0 && rate > 0.0).then_some((r.id, pts, rate))
-    }).max_by(|a, b| a.2.total_cmp(&b.2)).map(|(r, pts, _)| (r, pts))
+/// Tiles of land a head of a band needs, by the law of the minimum: for each holding the round draws on, the tiles
+/// of land that renew what the round draws from it a day in the season it draws most from it (each tile holding
+/// it for its share of the land, `ResourceDef::abundance`, and regaining `ResourceDef::renewal` a day); the most of
+/// these. None where the round draws on nothing that comes back.
+pub fn tiles_a_head(c: &Codex, rd: &bands::Round) -> Option<f32> {
+    let mut most: Option<f32> = None;
+    for (ri, res) in c.resources.iter().enumerate() {
+        let per_tile = res.abundance.clamp(0.0, 0.6) * res.renewal;
+        if per_tile <= 0.0 { continue; }
+        for s in &c.seasons {
+            let days = (s.start as usize).min(rd.draws.len())..((s.start + s.days) as usize).min(rd.draws.len());
+            if days.is_empty() { continue; }
+            let n = days.len() as f32;
+            let draw: f32 = rd.draws[days].iter().map(|d| d.get(ri).copied().unwrap_or(0.0)).sum::<f32>() / n;
+            if draw > 0.0 { most = Some(most.unwrap_or(0.0).max(draw / per_tile)); }
+        }
+    }
+    most
 }
 
 /// Found bands of about `settings.population` people on a codex (see the module comment). Deterministic in
@@ -93,9 +103,12 @@ pub fn found(codex: Codex, seed: u64, settings: &Settings) -> World {
     let name = w.town_name.clone();
     let land = crate::gov::create_jurisdiction(&mut w, &name, None);
 
+    // The bands' seasonal round, for a head, at a forager's ordinary hours (`codex::bands`).
+    let ways = bands::ways(&w.codex);
+    let need = w.codex.want_fall[Want::Sustenance as usize];
+    let rd = bands::round(&w.codex, &ways, need, bands::FORAGING_HOURS * bands::WORKING_SHARE);
     // The land: enough of it.
-    let per_tile = capacity_per_tile(&w.codex).max(1e-6);
-    let tiles = SLACK * pop as f32 / per_tile;
+    let tiles = SLACK * pop as f32 * tiles_a_head(&w.codex, &rd).unwrap_or_else(|| 1.0 / capacity_per_tile(&w.codex).max(1e-6));
     // (Some of a map is water: a fifth more, on the mean of the maps the terrain makes.)
     let side = (1.2 * tiles).sqrt().round().clamp(48.0, 640.0) as i32;
     let mut t = super::terrain::raise(&mut w.rng, side, side);
@@ -173,20 +186,43 @@ pub fn found(codex: Codex, seed: u64, settings: &Settings) -> World {
     w.map.centre = camps[0];
     w.map.streets.push((land, camp_places[0]));
 
-    // The bands are found living as they have lived for years, not arriving: each household holds what that life
-    // has put by on this day of the year - the store of the food it mostly lives by, kept from its good seasons for
-    // its lean ones as `planner::kept_store` reckons it, enough to draw on at the kept rate for its people's need -
-    // and the tools that way of winning it takes.
-    if let Some((rid, pts)) = living(&w.codex) {
-        let r = w.codex.recipe(rid).clone();
-        let (days, kept) = (planner::kept_store(&w.codex, &r, w.day_of_year()), planner::kept_season(&w.codex, &r));
-        let need = w.codex.want_fall[Want::Sustenance as usize];
-        let g = r.outputs[0].0;
-        for h in 0..w.households.len() {
-            let hid = HouseholdId(h as u32);
-            let n = w.households[h].members.len() as f32;
-            crate::economy::give_stock(&mut w, hid, g, days * n * need / (pts * kept).max(1e-6));
-            for &(t, q) in &r.tools { crate::economy::give_stock(&mut w, hid, t, q); }
+    // The bands are found living as they have lived for years, not arriving: each household holds what its round
+    // has put by on this day of the year, for its people (`Round::store`, in the form it was put by in); the tools
+    // and kit of each way the round uses that the foragers can make; and each adult the craft of those ways that
+    // their years at it have taught them (`life::learn`'s curve, over the round's hours at each craft a year since
+    // they came of age, for every year they have lived by it).
+    let doy = (w.day_of_year() % DAYS_PER_YEAR) as usize;
+    let made: Vec<bool> = (0..w.codex.goods.len()).map(|g| w.codex.recipes.iter().any(|r| w.codex.recipe_known(r.id) && r.outputs.iter().any(|(o, _)| o.ix() == g))).collect();
+    let mut means: Vec<(GoodId, f32)> = Vec::new();
+    for (i, way) in ways.iter().enumerate() {
+        if !rd.uses(i) { continue; }
+        for (g, q) in way.means(&w.codex) {
+            if !made[g.ix()] { continue; }
+            match means.iter_mut().find(|m| m.0 == g) { Some(m) => m.1 = m.1.max(q), None => means.push((g, q)) }
+        }
+    }
+    let crafts = rd.crafts(&w.codex, &ways);
+    for h in 0..w.households.len() {
+        let hid = HouseholdId(h as u32);
+        let n = w.households[h].members.len() as f32;
+        if let (Some(k), Some(store)) = (rd.kept.get(doy).copied().flatten(), rd.store.get(doy)) {
+            let way = &ways[k];
+            crate::economy::give_stock(&mut w, hid, way.eaten, store * n / way.points.max(1e-6));
+        }
+        for &(g, q) in &means { crate::economy::give_stock(&mut w, hid, g, q); }
+    }
+    let day = w.day();
+    for p in 0..w.persons.len() {
+        let years = (w.persons[p].age_on(day) - ADULT_AGE as f32).max(0.0);
+        if years <= 0.0 { continue; }
+        let apt = w.persons[p].aptitude(w.slot);
+        for &(s, hours) in &crafts {
+            let Some(def) = w.codex.skills.get(s.ix()) else { continue };
+            if s == w.codex.common || def.learn_days <= 0.0 { continue; }
+            let practice = years * hours / bands::WORKING_SHARE / 8.0;
+            let m = 1.0 - (-practice * apt / def.learn_days).exp();
+            let per = &mut w.persons[p];
+            match per.skills.iter_mut().find(|(k, _)| *k == s) { Some(x) => x.1 = x.1.max(m), None => per.skills.push((s, m)) }
         }
     }
 

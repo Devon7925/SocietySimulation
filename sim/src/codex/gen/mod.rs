@@ -55,10 +55,11 @@ pub fn generate(seed: u64, opt: GenOptions) -> Codex {
         let mut c = g.c;
         let sound = planner::liveability(&c).problems.is_empty() && validate(&c).is_empty();
         // The world as its first people find it: bands of foragers (`codex::bands`), who must be able to eat from
-        // the land with their hands alone, at the rates foragers are found to win food.
+        // the land with their hands alone, at the rates foragers are found to win food, through every stretch of
+        // the year within a forager's ordinary hours (`bands::bands_fed`).
         super::bands::wild(&mut c);
         forage_rates(&mut c, &kinds);
-        if sound && forager_fed(&c) { return c; }
+        if sound && forager_fed(&c) && super::bands::bands_fed(&c) { return c; }
         last = Some(c);
     }
     last.unwrap_or_default()
@@ -67,7 +68,7 @@ pub fn generate(seed: u64, opt: GenOptions) -> Codex {
 /// The generator's kinds of wild food, as the foraging record knows them (`bands::Forage`).
 fn forage_rates(c: &mut Codex, kinds: &[K]) {
     use super::bands::Forage as F;
-    let of: Vec<Option<F>> = kinds.iter().map(|k| match k { K::Root => Some(F::Root), K::Grain => Some(F::Seed), K::Fruit => Some(F::Fruit), K::Sap => Some(F::Sap), K::Fungus => Some(F::Fungus), _ => None }).collect();
+    let of: Vec<Option<F>> = kinds.iter().map(|k| match k { K::Root => Some(F::Root), K::Grain => Some(F::Seed), K::Fruit => Some(F::Fruit), K::Sap => Some(F::Sap), K::Fungus => Some(F::Fungus), K::Beast => Some(F::Game), K::Fish => Some(F::Fish), _ => None }).collect();
     super::bands::forage_rates(c, |g| of.get(g.ix()).copied().flatten());
 }
 
@@ -85,6 +86,7 @@ fn attempt_world(seed: u64, attempt: u64, opt: GenOptions) -> Gen {
     techs::fields(&mut g);
     goods::land(&mut g);
     goods::network(&mut g);
+    goods::forager_food(&mut g);
     buildings::build(&mut g);
     practices::build(&mut g);
     hazards::build(&mut g);

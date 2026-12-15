@@ -5,7 +5,8 @@
 //!  * **gathering**: every way of winning a raw good from the land (a recipe on a resource, with no inputs), on its
 //!    own seasons, drawing on ground that comes back or does not (`ResourceDef::renewal`). Tools help where there are
 //!    any, but hands alone will do, more slowly (`economy::produce::home_rate`): the tools themselves may lie ahead;
-//!  * **handwork**: ways of making something from what is gathered (one step from the land), tools or none;
+//!  * **handwork**: ways of making something from what is gathered (one step from the land), tools or none, and the
+//!    ways of keeping food made so (drying, smoking: a step whose food keeps better than what went into it);
 //!  * **living**: the practices whose goods and kit are all of these, done at home, out of doors or anywhere (never at
 //!    premises someone keeps);
 //!  * **shelter**: the poorest dwelling whose stuff is all gathered or handmade - and, where the world has none, a
@@ -24,40 +25,288 @@ pub const KCAL_A_DAY: f32 = 2250.0;
 
 /// Kinds of wild food, as the foraging record sorts them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Forage { Root, Seed, Fruit, Sap, Fungus }
+pub enum Forage { Root, Seed, Fruit, Sap, Fungus, Game, Fish }
 
-/// What foragers win of each kind of wild food eaten as gathered, in kilocalories an hour of work once it is found
-/// and in season, its handling included: middling values of the post-encounter return rates compiled by Kelly
-/// (2013, The Lifeways of Hunter-Gatherers, 2nd ed., table 3-3; from Simms 1987, O'Connell & Hawkes 1981, Hawkes,
-/// Hill & O'Connell 1982, Hurtado & Hill 1990 and others): roots and tubers 1,000-6,000 (1,500 taken), seeds and
-/// grains 100-1,700 (600), fruits and nuts 600-4,700 (1,500), honey and sap 1,000-3,300 (2,000); fungi, for which
-/// the compilations give nothing, as greens, a few hundred (500).
+/// What foragers win of each kind of wild food, in kilocalories an hour of the work of getting it to where it can be
+/// eaten. Plant foods: middling values of the post-encounter return rates compiled by Kelly (2013, The Lifeways of
+/// Hunter-Gatherers, 2nd ed., table 3-3; from Simms 1987, O'Connell & Hawkes 1981, Hawkes, Hill & O'Connell 1982,
+/// Hurtado & Hill 1990 and others): roots and tubers 1,000-6,000 (1,500 taken), seeds and grains 100-1,700 (600),
+/// fruits and nuts 600-4,700 (1,500), honey and sap 1,000-3,300 (2,000); fungi, for which the compilations give
+/// nothing, as greens, a few hundred (500). Game, whose post-encounter rates (often over 10,000) say little of what
+/// hunting yields over the hours it takes: the long-run mean of Ache hunting with search included, about 830 (Hill,
+/// Hawkes, Hurtado & Kaplan 1987; Ache men's foraging of all kinds about 1,340). Fish: hook-and-line and reef
+/// foraging run from several hundred to a few thousand an hour (Meriam shellfishing about 1,500, Bird & Bliege Bird;
+/// Ache fishing over 2,000 where they fish at all, Hawkes, Hill & O'Connell 1982): 1,000 taken.
 pub fn forage_kcal_an_hour(k: Forage) -> f32 {
-    match k { Forage::Root => 1500.0, Forage::Seed => 600.0, Forage::Fruit => 1500.0, Forage::Sap => 2000.0, Forage::Fungus => 500.0 }
+    match k {
+        Forage::Root => 1500.0, Forage::Seed => 600.0, Forage::Fruit => 1500.0, Forage::Sap => 2000.0, Forage::Fungus => 500.0,
+        Forage::Game => 830.0, Forage::Fish => 1000.0,
+    }
 }
 
-/// Set how long winning each wild food from the land takes from what foragers are found to win
-/// (`forage_kcal_an_hour`, by `kind`): a unit's food is what eating it as gathered yields of a day's need
-/// (`KCAL_A_DAY`); the work a batch takes is set so that one at a household's pace (`economy::produce::HOME_PACE`),
-/// with the recipe's tools, in its best season, wins that many kilocalories an hour. Nothing else changes.
+/// Hours a day a forager works at getting food, on average over the year: "a few". Kelly (2013, table 1-1)
+/// compiles foraging time across living foragers at roughly two to six hours a day; Hadza women forage about four
+/// hours a day (Marlowe 2010), !Kung adults about two and a half on the days averaged over the week (Lee 1979).
+pub const FORAGING_HOURS: f32 = 4.0;
+/// The share of a band who do that work: among the Dobe !Kung about 65 per cent of the people (the adults short of
+/// old age) fed the rest (Lee 1968, "What hunters do for a living"; Lee 1979).
+pub const WORKING_SHARE: f32 = 0.65;
+
+/// Set how long winning each wild food takes from what foragers are found to win (`forage_kcal_an_hour`, by `kind`
+/// of what is gathered): a unit's food is what the best known way of eating it (as gathered, or after the one step
+/// of handwork it needs to be eaten at all, such as cutting up a kill) yields of a day's need (`KCAL_A_DAY`); the
+/// work - the gathering, and that step - is scaled so that at a household's pace (`economy::produce::HOME_PACE`),
+/// with the tools the foragers can make, it wins that many kilocalories an hour on average over the days it is
+/// gathered on, the days weighed by how much the land gives on them (returns are measured where and when people
+/// forage, which is when a food is in season: an in-season average, not the best day's). Nothing else changes.
 pub fn forage_rates(c: &mut Codex, kind: impl Fn(GoodId) -> Option<Forage>) {
     let kcal_a_point = KCAL_A_DAY / c.want_fall[Want::Sustenance as usize].max(1e-3);
+    let days = year_mults(c);
+    let mut scaled = vec![false; c.recipes.len()];
     for r in 0..c.recipes.len() {
         let rec = &c.recipes[r];
         if rec.site.is_none() || !rec.inputs.is_empty() || !c.recipe_known(rec.id) { continue; }
-        let Some(&(g, out)) = rec.outputs.first() else { continue };
+        let Some(&(g, _)) = rec.outputs.first() else { continue };
         let Some(k) = kind(g) else { continue };
-        // Points of sustenance a unit gives eaten as it comes.
-        let points = c.practices.iter().filter(|p| p.inputs.len() == 1 && p.inputs[0].0 == g && p.kit.is_empty())
-            .filter_map(|p| p.yields.iter().find(|(w, _)| *w == Want::Sustenance).map(|(_, y)| y / p.inputs[0].1.max(1e-3))).fold(0.0f32, f32::max);
-        let peak = if rec.season.is_empty() { 1.0 } else { rec.season.iter().copied().fold(0.0f32, f32::max) };
-        let hours: f32 = rec.labour.iter().map(|(_, q)| *q).sum();
-        if points <= 0.0 || hours <= 0.0 || out <= 0.0 || peak <= 0.0 { continue; }
-        let want = crate::economy::produce::HOME_PACE * out * peak * points * kcal_a_point / forage_kcal_an_hour(k);
-        let f = want / hours;
+        // The way the food is eaten with the least handwork, the best of those.
+        let ws: Vec<Way> = ways(c).into_iter().filter(|w| w.gather.ix() == r).collect();
+        let fewest = ws.iter().map(|w| w.steps.len()).min();
+        let Some(way) = ws.into_iter().filter(|w| Some(w.steps.len()) == fewest).max_by(|a, b| a.in_season(&days[r]).total_cmp(&b.in_season(&days[r]))) else { continue };
+        let target = forage_kcal_an_hour(k) / kcal_a_point;
+        let step = way.steps.first().copied().filter(|s| !scaled[s.ix()]);
+        // Points an hour, in season, with the work scaled by f (the gathering, and the step if it is this way's own).
+        let at = |f: f32| { let mut w = way.clone(); w.a *= f; if step.is_some() { w.b *= f; } w.in_season(&days[r]) };
+        let (mut lo, mut hi) = (1e-3f32.ln(), 1e3f32.ln());
+        if !(at(lo.exp()) > target && at(hi.exp()) < target) { continue; }
+        for _ in 0..40 { let mid = 0.5 * (lo + hi); if at(mid.exp()) > target { lo = mid; } else { hi = mid; } }
+        let f = (0.5 * (lo + hi)).exp();
         for (_, q) in c.recipes[r].labour.iter_mut() { *q *= f; }
+        if let Some(s) = step { for (_, q) in c.recipes[s.ix()].labour.iter_mut() { *q *= f; } scaled[s.ix()] = true; }
+        scaled[r] = true;
     }
 }
+
+/// Each recipe's multiplier on its yield for each day of the year (its season's; 1 where it knows no seasons).
+pub fn year_mults(c: &Codex) -> Vec<Vec<f32>> {
+    c.recipes.iter().map(|r| (0..crate::types::DAYS_PER_YEAR).map(|d| if r.season.len() == c.seasons.len() && !r.season.is_empty() { r.season[c.season_on(d).ix()].max(0.0) } else { 1.0 }).collect()).collect()
+}
+
+/// A way from the land to a meal that the foragers know: a gathering, the steps of handwork after it (none, one, or
+/// a step and then a way of keeping what it made), and the best known way of eating what comes of them.
+#[derive(Clone, Debug)]
+pub struct Way {
+    pub gather: RecipeId,
+    pub steps: Vec<RecipeId>,
+    /// What is eaten, and the points of sustenance a unit of it comes to.
+    pub eaten: GoodId,
+    pub points: f32,
+    /// The practice it is eaten by.
+    pub practice: PracticeId,
+    /// Units eaten for each unit gathered (the steps' yields on their inputs; 1 with no step).
+    pub per: f32,
+    /// Hours of gathering a unit gathered takes at a multiplier of one, and hours of handwork for a unit gathered,
+    /// both at a household's pace with the tools the foragers can make (bare hands where they cannot make them).
+    pub a: f32,
+    pub b: f32,
+    /// The handwork hours for a unit gathered, step by step (summing to `b`).
+    pub bs: Vec<f32>,
+    /// Share a day of the stock lost as it is kept, in the best-keeping of its forms.
+    pub perish: f32,
+    /// Ground drawn for a unit gathered at a multiplier of one, and the holding it is drawn from.
+    pub draw: f32,
+    pub res: ResourceId,
+}
+
+impl Way {
+    /// Points of sustenance an hour of the work wins on a day the land gives `m` times its mean.
+    pub fn rate(&self, m: f32) -> f32 { if m <= 0.0 { 0.0 } else { self.points * self.per / (self.a / m + self.b).max(1e-9) } }
+    /// Its rate on the days it is worked, weighed by what the land gives on them.
+    pub fn in_season(&self, mults: &[f32]) -> f32 {
+        let w: f32 = mults.iter().sum();
+        if w <= 0.0 { 0.0 } else { mults.iter().map(|m| m * self.rate(*m)).sum::<f32>() / w }
+    }
+    /// The tools and kit it takes: the gathering's and the steps' tools, and the eating's kit.
+    pub fn means(&self, c: &Codex) -> Vec<(GoodId, f32)> {
+        let mut v: Vec<(GoodId, f32)> = c.recipe(self.gather).tools.clone();
+        for s in &self.steps { v.extend(c.recipe(*s).tools.iter().copied()); }
+        v.extend(c.practice(self.practice).kit.iter().map(|g| (*g, 1.0)));
+        v
+    }
+}
+
+/// The ways from the land to a meal the foragers know (see `Way`).
+pub fn ways(c: &Codex) -> Vec<Way> {
+    use crate::economy::produce::{HOME_BARE, HOME_PACE};
+    let made: Vec<bool> = (0..c.goods.len()).map(|g| c.recipes.iter().any(|r| c.recipe_known(r.id) && r.outputs.iter().any(|(o, _)| o.ix() == g))).collect();
+    // A household's pace on a recipe: with tools where the foragers can make them all, at bare hands' otherwise.
+    let pace = |r: &Recipe| HOME_PACE * if r.tools.iter().all(|(t, _)| made[t.ix()]) { 1.0 } else { HOME_BARE };
+    let hours = |r: &Recipe| r.labour.iter().map(|(_, q)| *q).sum::<f32>();
+    // The best known way of eating each good.
+    let mut eat: Vec<Option<(f32, PracticeId)>> = vec![None; c.goods.len()];
+    for p in c.practices.iter().filter(|p| c.practice_known(p.id) && p.kit.iter().all(|g| made[g.ix()])) {
+        let y: f32 = p.yields.iter().filter(|(k, _)| *k == Want::Sustenance).map(|(_, y)| *y).sum();
+        let Some(&(g, q)) = p.inputs.first() else { continue };
+        if y > 0.0 && p.inputs.iter().skip(1).all(|(x, _)| made[x.ix()]) && eat[g.ix()].is_none_or(|e| y / q.max(1e-3) > e.0) { eat[g.ix()] = Some((y / q.max(1e-3), p.id)); }
+    }
+    // Handwork on a good: (recipe, what it makes, units made for each unit put in, hours for each unit put in).
+    let steps_on = |g: GoodId| -> Vec<(RecipeId, GoodId, f32, f32)> {
+        c.recipes.iter().filter(|s| c.recipe_known(s.id) && s.site.is_none() && s.inputs.first().is_some_and(|(x, _)| *x == g) && s.inputs.iter().skip(1).all(|(x, _)| made[x.ix()]))
+            .filter_map(|s| { let q = s.inputs[0].1 * c.thrift(s.id, g); let &(o, m) = s.outputs.first()?; (q > 0.0).then(|| (s.id, o, m * c.yield_now(s.id) / q, hours(s) / (pace(s) * q))) }).collect()
+    };
+    let mut out = Vec::new();
+    for r in c.recipes.iter().filter(|r| c.recipe_known(r.id) && r.inputs.is_empty()) {
+        let (Some((res, per_batch)), Some(&(g, n))) = (r.site, r.outputs.first()) else { continue };
+        let n = n * c.yield_now(r.id);
+        if n <= 0.0 { continue; }
+        let base = Way { gather: r.id, steps: Vec::new(), eaten: g, points: 0.0, practice: PracticeId(0), per: 1.0, a: hours(r) / (pace(r) * n), b: 0.0, bs: Vec::new(), perish: c.good(g).perish, draw: per_batch / n, res };
+        let mut chains = vec![base];
+        // A step of handwork, and then a way of keeping what it made (a step whose output keeps better).
+        for depth in 0..2 {
+            let mut more = Vec::new();
+            for w in chains.iter().filter(|w| w.steps.len() == depth) {
+                for (s, o, per, h) in steps_on(w.eaten) {
+                    if w.steps.contains(&s) || (depth == 1 && c.good(o).perish >= c.good(w.eaten).perish) { continue; }
+                    let mut x = w.clone();
+                    x.steps.push(s);
+                    x.b += h * w.per;
+                    x.bs.push(h * w.per);
+                    x.per *= per;
+                    x.eaten = o;
+                    x.perish = x.perish.min(c.good(o).perish);
+                    more.push(x);
+                }
+            }
+            chains.extend(more);
+        }
+        for mut w in chains {
+            if let Some((pts, pr)) = eat[w.eaten.ix()] { w.points = pts; w.practice = pr; out.push(w); }
+        }
+    }
+    out
+}
+
+/// A band's seasonal round, for a head of it: what it gathers and puts by through the year to eat its need every
+/// day, working at most `hours` a head a day.
+#[derive(Clone, Debug, Default)]
+pub struct Round {
+    /// Whether the need is met every day of the year, year after year.
+    pub fed: bool,
+    /// Points of sustenance held in store entering each day of the year, and the way it was put by (the way last
+    /// used to store).
+    pub store: Vec<f32>,
+    pub kept: Vec<Option<usize>>,
+    /// Hours worked each day of the year.
+    pub worked: Vec<f32>,
+    /// Ground drawn from each holding each day of the year.
+    pub draws: Vec<Vec<f32>>,
+    /// Hours a year worked by each way.
+    pub hours: Vec<f32>,
+    /// Days from each day of the year to the next on which the day's hours cannot win the day's need.
+    pub ahead: Vec<f32>,
+}
+
+impl Round {
+    /// Whether the round uses a way.
+    pub fn uses(&self, way: usize) -> bool { self.hours.get(way).is_some_and(|h| *h > 0.0) }
+    /// Hours a year worked at each craft (skill), by the ways' labour: a way's hours shared between its gathering
+    /// and its steps as their hours for a unit gathered are on a day of the mean, and within each by its labour.
+    pub fn crafts(&self, c: &Codex, ways: &[Way]) -> Vec<(SkillId, f32)> {
+        let mut out: Vec<(SkillId, f32)> = Vec::new();
+        let mut add = |r: &Recipe, h: f32| {
+            let all: f32 = r.labour.iter().map(|(_, q)| *q).sum::<f32>().max(1e-9);
+            for (s, q) in &r.labour { match out.iter_mut().find(|x| x.0 == *s) { Some(x) => x.1 += h * q / all, None => out.push((*s, h * q / all)) } }
+        };
+        for (i, w) in ways.iter().enumerate() {
+            let h = self.hours.get(i).copied().unwrap_or(0.0);
+            if h <= 0.0 { continue; }
+            let whole = (w.a + w.b).max(1e-9);
+            add(c.recipe(w.gather), h * w.a / whole);
+            for (s, b) in w.steps.iter().zip(&w.bs) { add(c.recipe(*s), h * b / whole); }
+        }
+        out
+    }
+}
+
+/// The round (see `Round`) of a head of a band whose need is `need` points of sustenance a day and who can work
+/// `hours` a day, on the foragers' `ways`: each day it eats what the best way of that day wins, working as long as
+/// that takes; on days when its hours cannot win the day's need, it draws the shortfall from store; on days with
+/// hours to spare it puts by, by the way that wins most of what will still be there when the next short day comes,
+/// as much as the short days ahead will need and no more (the least store that carries it through, reckoned back
+/// from them). Liebig's law of the minimum as foragers live it: the year is fed only if its leanest stretch is.
+pub fn round(c: &Codex, ways: &[Way], need: f32, hours: f32) -> Round { round_with(c, ways, need, hours, &year_mults(c)) }
+
+/// `round`, on what each recipe is believed to yield on each day of the year (`mults`, by recipe, as `year_mults`).
+pub fn round_with(c: &Codex, ways: &[Way], need: f32, hours: f32, mults: &[Vec<f32>]) -> Round {
+    const N: usize = crate::types::DAYS_PER_YEAR as usize;
+    let m = |w: &Way, d: usize| mults.get(w.gather.ix()).and_then(|x| x.get(d)).copied().unwrap_or(1.0);
+    let mut out = Round { store: vec![0.0; N], kept: vec![None; N], worked: vec![0.0; N], draws: vec![vec![0.0; c.resources.len()]; N], hours: vec![0.0; ways.len()], ahead: vec![N as f32; N], fed: false };
+    if ways.is_empty() || need <= 0.0 { out.fed = need <= 0.0; return out; }
+    // The best way of each day, and what the day's hours win by it against the need.
+    let best: Vec<usize> = (0..N).map(|d| (0..ways.len()).max_by(|a, b| ways[*a].rate(m(&ways[*a], d)).total_cmp(&ways[*b].rate(m(&ways[*b], d)))).unwrap_or(0)).collect();
+    let fresh: Vec<f32> = (0..N).map(|d| ways[best[d]].rate(m(&ways[best[d]], d))).collect();
+    let short: Vec<f32> = (0..N).map(|d| (need - hours * fresh[d]).max(0.0)).collect();
+    let spare: Vec<f32> = (0..N).map(|d| if fresh[d] > 0.0 { (hours - need / fresh[d]).max(0.0) } else { 0.0 }).collect();
+    // Days from each day to the next short one.
+    let mut ahead = vec![N as f32; N];
+    for _ in 0..2 { for d in (0..N).rev() { let next = (d + 1) % N; ahead[d] = if short[next] > 0.0 { 1.0 } else { (ahead[next] + 1.0).min(N as f32) }; } }
+    // The way to put by with on each day with hours to spare, and the way the store is in on each day.
+    let keep: Vec<usize> = (0..N).map(|d| (0..ways.len()).max_by(|a, b| {
+        let v = |i: usize| ways[i].rate(m(&ways[i], d)) * (1.0 - ways[i].perish).max(0.0).powf(ahead[d]);
+        v(*a).total_cmp(&v(*b))
+    }).unwrap_or(0)).collect();
+    out.ahead = ahead.clone();
+    let mut held = vec![keep[0]; N];
+    for _ in 0..2 { for d in 0..N { held[d] = if spare[d] > 0.0 { keep[d] } else { held[(d + N - 1) % N] }; } }
+    let cap: Vec<f32> = (0..N).map(|d| spare[d] * ways[keep[d]].rate(m(&ways[keep[d]], d))).collect();
+    // The least store entering each day that carries the band through, reckoned back round the year until it settles.
+    let mut need_in = vec![0.0f32; N + 1];
+    let limit = need * N as f32 * 4.0;
+    let mut settled = false;
+    for _ in 0..8 {
+        let before = need_in[0];
+        for d in (0..N).rev() {
+            let next = if d + 1 == N { need_in[0] } else { need_in[d + 1] };
+            let keep_frac = (1.0 - ways[held[d]].perish).max(1e-3);
+            need_in[d] = (next / keep_frac + short[d] - cap[d]).max(0.0);
+        }
+        if need_in[0] > limit { break; }
+        if (need_in[0] - before).abs() <= 1e-3 * need { settled = true; break; }
+    }
+    out.fed = settled;
+    // The round itself, from the settled store: putting by only what the days ahead need.
+    let mut store = need_in[0];
+    for d in 0..N {
+        out.store[d] = store;
+        out.kept[d] = (store > 0.0).then_some(held[d]);
+        let w = &ways[best[d]];
+        let fresh_h = if short[d] > 0.0 { hours } else { need / fresh[d].max(1e-9) };
+        let next = if d + 1 == N { need_in[0] } else { need_in[d + 1] };
+        let keep_frac = (1.0 - ways[held[d]].perish).max(1e-3);
+        let put = if spare[d] > 0.0 { (next / keep_frac - store).clamp(0.0, cap[d]) } else { 0.0 };
+        let k = &ways[keep[d]];
+        let put_h = if put > 0.0 { put / k.rate(m(k, d)).max(1e-9) } else { 0.0 };
+        out.worked[d] = fresh_h + put_h;
+        let mw = m(w, d).max(1e-6);
+        if fresh_h > 0.0 { out.draws[d][w.res.ix()] += fresh_h * w.rate(mw) / (w.points * w.per) * w.draw / mw; out.hours[best[d]] += fresh_h; }
+        if put > 0.0 { let mk = m(k, d).max(1e-6); out.draws[d][k.res.ix()] += put / (k.points * k.per) * k.draw / mk; out.hours[keep[d]] += put_h; }
+        store = ((store + put - short[d]).max(0.0)) * keep_frac;
+    }
+    out
+}
+
+/// The fewest hours a day a head of a band must work, on the foragers' ways, to eat its need every day of the year.
+pub fn least_hours(c: &Codex) -> f32 {
+    let ws = ways(c);
+    let need = c.want_fall[Want::Sustenance as usize];
+    let (mut lo, mut hi) = (0.0f32, 24.0f32);
+    if !round(c, &ws, need, hi).fed { return f32::INFINITY; }
+    for _ in 0..24 { let mid = 0.5 * (lo + hi); if round(c, &ws, need, mid).fed { hi = mid; } else { lo = mid; } }
+    hi
+}
+
+/// Whether the foragers' ways feed a band through every stretch of the year within ordinary hours: the fewest hours
+/// a head must work (`least_hours`), over the share of the band who work, within `FORAGING_HOURS`.
+pub fn bands_fed(c: &Codex) -> bool { least_hours(c) / WORKING_SHARE <= FORAGING_HOURS }
 
 /// What the bands know: which goods, recipes, practices and building types are theirs at the founding.
 pub struct Foraging {
@@ -86,6 +335,18 @@ pub fn foraging(c: &Codex) -> Foraging {
         if recipes[r.id.ix()] || !known(r) || r.site.is_some() { continue; }
         let made = r.outputs.first().is_some_and(|(g, _)| c.good(*g).class != GoodClass::Service);
         if made && !r.inputs.is_empty() && r.inputs.iter().all(|(g, _)| gathered[g.ix()]) {
+            recipes[r.id.ix()] = true;
+            for (g, _) in &r.outputs { goods[g.ix()] = true; }
+        }
+    }
+    // And the ways of keeping food: drying or smoking what they gather or cut, so that it lasts (Testart 1982).
+    let eaten = |g: GoodId| c.practices.iter().any(|p| p.inputs.first().is_some_and(|(x, _)| *x == g) && p.yields.iter().any(|(w, y)| *w == Want::Sustenance && *y > 0.0));
+    let handy = goods.clone();
+    for r in &c.recipes {
+        if recipes[r.id.ix()] || !known(r) || r.site.is_some() || r.inputs.is_empty() { continue; }
+        let Some(&(o, _)) = r.outputs.first() else { continue };
+        let keeps = c.good(o).perish < c.good(r.inputs[0].0).perish;
+        if keeps && eaten(o) && r.inputs.iter().all(|(g, _)| handy[g.ix()]) {
             recipes[r.id.ix()] = true;
             for (g, _) in &r.outputs { goods[g.ix()] = true; }
         }
@@ -250,6 +511,24 @@ mod tests {
             let (kr, kp, unknown) = (c.recipes.iter().filter(|r| c.recipe_known(r.id)).count(), c.practices.iter().filter(|p| c.practice_known(p.id)).count(), c.known.iter().filter(|k| !**k).count());
             assert!(unknown > 0, "seed {seed}: nothing left to find");
             eprintln!("seed {seed}: {kr} of {} recipes, {kp} of {} practices known; {unknown} techs to find; shelter {}", c.recipes.len(), c.practices.len(), c.building(c.landmarks.house).name);
+        }
+    }
+
+    /// Every generated world feeds its bands through every stretch of the year within a forager's ordinary hours,
+    /// on the ways they know (game and fish among them, and a way of keeping food), and its round puts by no more
+    /// than its lean stretches call for.
+    #[test]
+    fn a_generated_world_feeds_its_bands_through_the_year() {
+        for seed in 1..=8u64 {
+            let c = crate::codex::gen::generate(seed, crate::codex::gen::GenOptions::default());
+            let h = least_hours(&c);
+            assert!(h / WORKING_SHARE <= FORAGING_HOURS, "seed {seed}: a worker needs {:.2} hours a day", h / WORKING_SHARE);
+            let ws = ways(&c);
+            let need = c.want_fall[Want::Sustenance as usize];
+            let rd = round(&c, &ws, need, FORAGING_HOURS * WORKING_SHARE);
+            assert!(rd.fed, "seed {seed}: the round does not feed");
+            assert!(rd.worked.iter().all(|x| *x <= FORAGING_HOURS * WORKING_SHARE + 1e-3), "seed {seed}: the round works past ordinary hours");
+            eprintln!("seed {seed}: {:.2} hours a worker at least; {} ways; most held {:.1} days' need", h / WORKING_SHARE, ws.len(), rd.store.iter().cloned().fold(0.0f32, f32::max) / need);
         }
     }
 }

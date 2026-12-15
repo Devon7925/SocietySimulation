@@ -164,7 +164,14 @@ pub fn raised(w: &mut World, p: PersonId, parcel: ParcelId, slots: u32) {
 /// The stint is over: what it made goes to the larder (`economy::produce::home`); what to make next is weighed
 /// afresh.
 pub fn done(w: &mut World, p: PersonId, recipe: RecipeId, parcel: Option<ParcelId>, place: PlaceId, slots: u32) {
-    crate::economy::produce::home(w, p, recipe, parcel, place, slots);
+    let kept = crate::economy::produce::home(w, p, recipe, parcel, place, slots);
+    if w.codex.recipe(recipe).site.is_some() {
+        w.life.gathered += slots as f32;
+        if let Some(&(g, _)) = w.codex.recipe(recipe).outputs.first() {
+            let pts = w.codex.practices.iter().filter(|x| x.inputs.first().is_some_and(|(i, _)| *i == g)).map(|x| x.yields.iter().filter(|(k, _)| *k == Want::Sustenance).map(|(_, y)| *y).sum::<f32>() / x.inputs[0].1.max(1e-3)).fold(0.0f32, f32::max);
+            w.life.gathered_pts += kept * pts;
+        }
+    }
     let hh = w.persons[p.ix()].household;
     if let Some(m) = w.life.hh.get_mut(hh.ix()) { m.quiet_until = 0; }
 }

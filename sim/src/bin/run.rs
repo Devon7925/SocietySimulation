@@ -99,6 +99,7 @@ fn main() {
         Some("fcast") => return fcast(&args[1..]),
         Some("clonecost") => return clonecost(&args[1..]),
         Some("npu") => return npu_report(&args[1..]),
+        Some("forage") => return forage_report(&args[1..]),
         Some("why") => return why(&args[1..]),
         Some("platforms") => return platforms(&args[1..]),
         Some("budget") => return budget(&args[1..]),
@@ -694,6 +695,7 @@ fn calib(args: &[String]) {
     let mut ways_acc: [Vec<f32>; 2] = [vec![0.0; w.codex.practices.len()], vec![0.0; w.codex.practices.len()]];
     let mut ways_n = [0.0f32; 2];
     let mut lean_acc: Vec<(String, usize, [f32; 11])> = Vec::new();
+    let (mut round_days, mut round_adults) = (0.0f32, 0.0f32);
     for day in 1..=days {
         if ways { w.life.eaten_by = vec![0.0; w.codex.practices.len()]; }
         let n0 = w.present().len() as f64;
@@ -803,6 +805,40 @@ fn calib(args: &[String]) {
         // would let go a day (`carry_rate`), sold, sent out, held by those who work it up and in larders, all in days
         // of the full-use draw of the lines that work it up; and those lines' batches against full use.
         if show("lean") { lean_day(&w, day, &mut lean_acc); }
+        // `--show round`: at each season's start, the food in larders in days of the town's need, and the hours a
+        // day each adult spent winning things from the land over the season just ended.
+        if show("round") && day % every == 0 {
+            let land: Vec<String> = w.codex.resources.iter().map(|r| {
+                let (a, c) = w.parcels.iter().flat_map(|p| p.resources.iter()).filter(|d| d.res == r.id).fold((0.0f32, 0.0f32), |x, d| (x.0 + d.amount, x.1 + d.cap));
+                format!("{} {:.2}", r.name, a / c.max(1e-6))
+            }).collect();
+            println!("LAND day {day}: {} ; gathered so far this season {:.2} h an adult a day, {:.1} points an hour", land.join(" "), w.life.gathered / SLOTS_PER_HOUR as f32 / (round_adults.max(1.0)), w.life.gathered_pts / (w.life.gathered / SLOTS_PER_HOUR as f32).max(1e-6));
+        }
+        if show("round") {
+            let doy = w.day_of_year();
+            round_days += 1.0;
+            round_adults += w.present_adults().len() as f32;
+            if let Some(s) = w.codex.seasons.iter().find(|s| s.start as u32 == doy) {
+                let pts = society::health::food_points(&w);
+                let held: f32 = w.households.iter().map(|h| h.stock.iter().enumerate().map(|(g, q)| q * pts.get(g).copied().unwrap_or(0.0)).sum::<f32>()).sum();
+                let need = w.present().len() as f32 * w.codex.want_fall[Want::Sustenance as usize];
+                let hours = w.life.gathered / SLOTS_PER_HOUR as f32 / (round_adults / round_days.max(1.0)).max(1.0) / round_days.max(1.0);
+                let land: Vec<String> = w.codex.resources.iter().map(|r| {
+                    let (a, c) = w.parcels.iter().flat_map(|p| p.resources.iter()).filter(|d| d.res == r.id).fold((0.0f32, 0.0f32), |x, d| (x.0 + d.amount, x.1 + d.cap));
+                    format!("{} {:.2}", r.name, a / c.max(1e-6))
+                }).collect();
+                println!("ROUND day {day} entering {}: larders {:.1} days' need; gathering {:.2} h an adult a day over the season before; land left {}", s.name, held / need.max(1e-6), hours, land.join(" "));
+                // Bodies: the share of the present wasted (a tenth of their mass and more), well, and above BMI 25.
+                let bodies: Vec<f32> = w.persons.iter().filter(|p| p.present).map(|p| p.body.wasted).collect();
+                let n = bodies.len().max(1) as f32;
+                println!("BODIES day {day}: wasted {:.2} well {:.2} over {:.2}; mean wasted {:.3}", bodies.iter().filter(|x| **x >= 0.10).count() as f32 / n,
+                    bodies.iter().filter(|x| **x < 0.10 && **x > -0.19).count() as f32 / n, bodies.iter().filter(|x| **x <= -0.19).count() as f32 / n, bodies.iter().sum::<f32>() / n);
+                w.life.gathered = 0.0;
+                w.life.gathered_pts = 0.0;
+                round_days = 0.0;
+                round_adults = 0.0;
+            }
+        }
         // `--show vacancy`: on print days, each place standing unfilled and what keeps each idle adult from it.
         if show("vacancy") && day % every == 0 {
             use society::economy::labour as lab;
@@ -1881,6 +1917,35 @@ fn why(args: &[String]) {
     }
 }
 
+/// The foragers' ways on a world's codex and the seasonal round they make: `forage <seed> [--town reference]`.
+fn forage_report(args: &[String]) {
+    use society::codex::bands;
+    let seed: u64 = args.first().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let reference = args.windows(2).any(|x| x[0] == "--town" && x[1] == "reference");
+    let c = if reference { let mut c = society::codex::reference::land(); bands::wild(&mut c); c } else { society::codex::gen::generate(seed, Default::default()) };
+    for s in &c.seasons { println!("season {} days {}..{} harshness {:.2}", s.name, s.start, s.start + s.days, s.harshness); }
+    let ws = bands::ways(&c);
+    let kcal = bands::KCAL_A_DAY / c.want_fall[Want::Sustenance as usize];
+    for (i, w) in ws.iter().enumerate() {
+        let r = c.recipe(w.gather);
+        let by: Vec<String> = c.seasons.iter().map(|s| format!("{:.0}", w.rate(r.season.get(s.id.ix()).copied().unwrap_or(1.0)) * kcal)).collect();
+        println!("way {i}: {} [{}] -> {}{} eaten by {}: {:.1} pts/unit, perish {:.3}; kcal/h by season {} (mults {:?})", c.good(r.outputs[0].0).name, c.resources[w.res.ix()].name,
+            w.steps.iter().map(|s| format!("{} -> ", c.recipe(*s).name)).collect::<String>(), c.good(w.eaten).name, c.practice(w.practice).name, w.points, w.perish, by.join("/"), r.season);
+    }
+    let h = bands::least_hours(&c);
+    println!("least hours a head {:.2}; a worker {:.2} (ordinary {})", h, h / bands::WORKING_SHARE, bands::FORAGING_HOURS);
+    let need = c.want_fall[Want::Sustenance as usize];
+    let rd = bands::round(&c, &ws, need, bands::FORAGING_HOURS * bands::WORKING_SHARE);
+    println!("round at ordinary hours: fed {}", rd.fed);
+    for s in &c.seasons {
+        let days = s.start as usize..(s.start + s.days) as usize;
+        let n = s.days.max(1) as f32;
+        let worked: f32 = rd.worked[days.clone()].iter().sum::<f32>() / n;
+        let kept = rd.kept[s.start as usize].map(|k| c.good(ws[k].eaten).name.clone()).unwrap_or_default();
+        println!("  {}: hours a head {:.2} (a worker {:.2}); store entering {:.1} days' need ({kept})", s.name, worked, worked / bands::WORKING_SHARE, rd.store[s.start as usize] / need);
+    }
+}
+
 fn npu_report(args: &[String]) {
     use society::npu;
     let arg = |i: usize, default: f64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
@@ -1909,8 +1974,8 @@ fn npu_report(args: &[String]) {
         }
         line += &format!("\n    carry to health: {}", ALL_WANTS.iter().map(|k| format!("{} {:.3}", k.name(), w.expect.carry.get(*k as usize).map_or(0.0, |x| x[Want::Health as usize].0))).collect::<Vec<_>>().join(" "));
         line += &format!("\n    deaths averted a point (x1e6): {} reserve {:.2}/{}; to reserve: {}; reserve {:.0} wasted {:.3} life {:.1}",
-            ALL_WANTS.iter().map(|k| format!("{} {}", k.name(), (0..4).map(|b| format!("{:.1}", w.expect.survive.get(*k as usize * 4 + b).map_or(0.0, |x| x.0 * 1e6))).collect::<Vec<_>>().join("/"))).collect::<Vec<_>>().join(" "),
-            w.expect.survive.get(N_WANT * 4 + 3).map_or(0.0, |x| x.0 * 1e6), w.expect.survive.get(N_WANT * 4 + 3).map_or(0, |x| x.2),
+            ALL_WANTS.iter().map(|k| format!("{} {}", k.name(), (0..society::demography::body::BANDS).map(|b| format!("{:.1}", w.expect.survive.get(*k as usize * society::demography::body::BANDS + b).map_or(0.0, |x| x.0 * 1e6))).collect::<Vec<_>>().join("/"))).collect::<Vec<_>>().join(" "),
+            w.expect.survive.get(N_WANT * society::demography::body::BANDS + 3).map_or(0.0, |x| x.0 * 1e6), w.expect.survive.get(N_WANT * society::demography::body::BANDS + 3).map_or(0, |x| x.2),
             ALL_WANTS.iter().map(|k| format!("{} {:.3}", k.name(), w.expect.reserve.get(*k as usize).map_or(0.0, |x| x.0))).collect::<Vec<_>>().join(" "),
             society::demography::body::reserve(&w, p), w.persons[p.ix()].body.wasted, npu::life_worth(&w, p));
         println!("{line}");

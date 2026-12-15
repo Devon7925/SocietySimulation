@@ -158,7 +158,8 @@ fn parts_with(w: &World, pid: PersonId, day_levels: Option<[f32; N_WANT]>, extra
     // leisure: company, amusement, intimacy, hours of one's own (judged against a day's waking hours).
     let free = if p.mind.day == today { ((p.mind.free as f32 + extra_free) / (10.0 * SLOTS_PER_HOUR as f32)).min(1.5) } else { 0.6 };
     let t = [lvl(levels[Want::Company as usize]), lvl(levels[Want::Diversion as usize]), lvl(levels[Want::Intimacy as usize]), ((free - 0.5) * 1.6).clamp(-1.0, 1.0)];
-    out[Pref::Leisure as usize] = (0..t.len()).map(|k| p.within.leisure[k] * t[k]).sum::<f32>().clamp(-1.0, 1.0);
+    let rho = p.within.relish.clamp(0.0, 1.0);
+    out[Pref::Leisure as usize] = ((1.0 - rho) * (0..t.len()).map(|k| p.within.leisure[k] * t[k]).sum::<f32>() + rho * relish_term(p.felt.relished)).clamp(-1.0, 1.0);
 
     // empathy: how those they are close to fare.
     out[Pref::Empathy as usize] = empathy(w, p);
@@ -177,6 +178,19 @@ fn parts_with(w: &World, pid: PersonId, day_levels: Option<[f32; N_WANT]>, extra
     out[Pref::Curiosity as usize] = 2.0 * sat(f.learned) - 1.0;
     let kids = p.children.iter().filter(|c| w.persons.get(c.ix()).is_some_and(|c| c.alive)).count() as f32;
     out[Pref::Meaning as usize] = (1.0 - p.prefs[Pref::Children].clamp(0.0, 1.0)) * (2.0 * sat(f.rites) - 1.0) + children_term(p, kids);
+    out
+}
+
+/// The pleasure of a day's eating as a term of leisure: the servings relished (`life::relish`), each counting for
+/// less than the last, from -1 with nothing relished (the bend learning's term has).
+fn relish_term(e: f32) -> f32 { 2.0 * sat(e) - 1.0 }
+
+/// What relishing `servings` more today adds to each of this person's parts.
+pub fn relish_slope(w: &World, p: PersonId, servings: f32) -> [f32; N_PARTS] {
+    let mut out = [0.0; N_PARTS];
+    let Some(per) = w.get_person(p) else { return out };
+    let e = per.felt.relished;
+    out[Pref::Leisure as usize] = per.within.relish.clamp(0.0, 1.0) * (relish_term(e + servings) - relish_term(e));
     out
 }
 

@@ -16,13 +16,20 @@ pub const WASTED_LIMIT: f32 = 0.4;
 /// -2..-3 and below -3, at their middles, against z above -1 (Olofin et al. 2013, pooled cohorts of children
 /// under five). Applied at every age, for want of adult cohorts on the same scale.
 const WASTING_HR: [(f32, f32); 4] = [(0.10, 1.0), (0.15, 1.52), (0.25, 3.4), (0.35, 11.6)];
-/// The bands of wasting the hazard is measured in (weight-for-height z above -1, -1..-2, -2..-3, below -3): the
-/// futures measure what a point averts in each (`npu`).
-pub const BANDS: usize = 4;
+/// All-cause hazard ratio by weight above a well-fed body's, as a share of its mass (BMI 21 well fed, so BMI
+/// 21(1 + share)): the middles of BMI 25-27.5, 27.5-30, 30-35 and 35-40 against 22.5-25 (1.07, 1.20, 1.45, 1.94:
+/// Global BMI Mortality Collaboration 2016, never-smokers in 239 cohorts), from BMI 25 at 1.
+const OVER_HR: [(f32, f32); 4] = [(0.19, 1.0), (0.369, 1.20), (0.548, 1.45), (0.786, 1.94)];
+/// The bands of the body the hazard is measured in (weight-for-height z above -1, -1..-2, -2..-3, below -3; and
+/// above BMI 25): the futures measure what a point averts in each (`npu`).
+pub const BANDS: usize = 5;
 pub fn band(w: &World, p: PersonId) -> usize {
     let x = w.get_person(p).map_or(0.0, |x| x.body.wasted);
-    WASTING_HR.iter().skip(1).filter(|(edge, _)| x >= *edge - 0.05).count().min(BANDS - 1)
+    if -x >= OVER_HR[0].0 { return BANDS - 1; }
+    WASTING_HR.iter().skip(1).filter(|(edge, _)| x >= *edge - 0.05).count().min(BANDS - 2)
 }
+/// The least `Body::wasted` is kept at (a body three times its well-fed mass): a guard that never binds.
+const GAINED_GUARD: f32 = -3.0;
 /// The same by stunting (height-for-age z, magnitude), children under five (Olofin et al. 2013).
 const STUNTING_HR: [(f32, f32); 4] = [(1.0, 1.0), (1.5, 1.23), (2.5, 2.28), (3.5, 5.48)];
 const STUNTING_YEARS: f32 = 5.0;
@@ -55,7 +62,7 @@ const ROUGH_SMR: [f32; 2] = [7.9, 11.9];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Body {
-    /// Share of a well-fed body's mass lost (0 well fed, `WASTED_LIMIT` dead).
+    /// Share of a well-fed body's mass lost (0 well fed, `WASTED_LIMIT` dead; below 0, laid on above it).
     pub wasted: f32,
     /// Share of the height they would have reached lost to want while growing.
     pub stunted: f32,
@@ -113,7 +120,7 @@ pub fn add_reserve(w: &mut World, p: PersonId, points: f32) {
     let (fall, day) = (w.codex.want_fall[Want::Sustenance as usize].max(1e-3), w.day());
     let Some(per) = w.persons.get_mut(p.ix()) else { return };
     let d = points / fall * waste_a_day(per.age_on(day));
-    per.body.wasted = (per.body.wasted - d).clamp(0.0, 1.0);
+    per.body.wasted = (per.body.wasted - d).clamp(GAINED_GUARD, 1.0);
 }
 
 /// A mother's extra need today, in kcal: a pregnancy, or milk for her youngest by how far it is weaned.
@@ -164,7 +171,7 @@ pub(super) fn reckon(w: &mut World) {
             let met = (drawn - (unmet - b.unmet_mark)).max(0.0);
             let days = (met - drawn / refeed.max(1e-3)) / fall;
             b.balance = days;
-            b.wasted = (b.wasted - days * waste_a_day(age)).clamp(0.0, 1.0);
+            b.wasted = (b.wasted - days * waste_a_day(age)).clamp(GAINED_GUARD, 1.0);
             if age < 18.0 && b.wasted > 0.0 {
                 // Growth falters with the body's want, and what is not grown is not made up.
                 let rel = (interp(&HEIGHT, age + 0.05) - interp(&HEIGHT, age)) / 0.05 / interp(&HEIGHT, age).max(1.0);
@@ -173,7 +180,7 @@ pub(super) fn reckon(w: &mut World) {
         }
         // Hunger: plain need with a mother's extra, and making up a deficit at up to the refeeding ceiling.
         let need = 1.0 + mothering / kcal_a_day;
-        let deficit_days = b.wasted / waste_a_day(age);
+        let deficit_days = b.wasted.max(0.0) / waste_a_day(age);
         b.next = (need * (1.0 + deficit_days).min(REFEED_MAX), need);
         b.drew = drew;
         b.unmet_mark = unmet;
@@ -187,7 +194,7 @@ pub fn ratios(w: &World, p: PersonId) -> (f32, f32) {
     let Some(per) = w.get_person(p) else { return (1.0, 1.0) };
     let age = per.age_on(w.day());
     let b = &per.body;
-    let mut food = if b.wasted >= WASTED_LIMIT { f32::INFINITY } else { ratio(&WASTING_HR, b.wasted) };
+    let mut food = if b.wasted >= WASTED_LIMIT { f32::INFINITY } else if b.wasted < 0.0 { ratio(&OVER_HR, -b.wasted) } else { ratio(&WASTING_HR, b.wasted) };
     if age < STUNTING_YEARS { food *= ratio(&STUNTING_HR, b.stunted / HEIGHT_CV); }
     let cold = (-w.season_def().map_or(0.0, |s| s.harshness)).max(0.0);
     let excess = if w.home_unit_of(per.household).is_some() {
