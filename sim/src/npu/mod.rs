@@ -77,6 +77,18 @@ pub struct ExpectState {
     /// over probes, and how many it rests on): the diagonal is how much of the point lasted (its `horizon_days`-th
     /// root a day), the rest what it did to the others (a meal missed tells on health days later).
     pub carry: Vec<[Seen; N_WANT]>,
+    /// The body's reserve (`demography::body::reserve`) as a state like a want: what a point of each want, and of
+    /// the reserve itself (last), left of the reserve at the horizon (by state); and what a point of reserve left of
+    /// each want.
+    pub reserve: Vec<Seen>,
+    pub from_reserve: Vec<Seen>,
+    /// Per state (each want, then the reserve) and band of the body's wasting (`demography::body::band`, state by
+    /// state): the chance of dying over the horizon a point of it took away (the day's hazard, summed over the
+    /// horizon, in the control less in the probe, per point).
+    pub survive: Vec<Seen>,
+    /// Each person's utility a day as their futures went (`Wellbeing::total`, mean over looks, and how many it rests
+    /// on): what living on is worth to them a day.
+    pub fare: Vec<(f32, u32)>,
     /// Each person's want levels as their futures went, on the hour (mean over looks, and how many it rests on):
     /// where they can expect to stand when what they keep now comes to be used.
     pub level: Vec<([f32; N_WANT], u32)>,
@@ -226,37 +238,53 @@ fn point_at(w: &World, p: PersonId, want: Want, level: f32) -> f32 {
         Some(c) => c[want as usize],
         None => continuation(w, p)[want as usize],
     };
-    // A point more of a want cannot leave them worse off after the horizon: they could live on as though they had
-    // not had it. A continuation measured below nothing is the probes' noise and the confounding of what the
-    // probed did instead, not worth; it counts for nothing.
-    let v = flow_at(w, p, want, level) + cont.max(0.0);
+    let v = flow_at(w, p, want, level) + cont;
     if v.is_finite() { v } else { 0.0 }
 }
 
 /// What being alive is worth to this person against being dead, a day at a time and held as long as they look
-/// ahead: their utility as they fare (`Wellbeing::total`) against death's, which takes away all that every part
-/// measures (each at its least, -1), discounted by their patience and by their chance of living on.
+/// ahead: the utility their futures showed them living (`ExpectState::fare`; as they fare today until measured)
+/// against death's, discounted by their patience and by their chance of living on. Death's utility is the one
+/// thing no future can show: it is taken as every part at its least (-1), the floor of the scale the parts are
+/// measured on (design notes, section 10).
 pub fn life_worth(w: &World, p: PersonId) -> f32 {
     let Some(per) = w.get_person(p) else { return 0.0 };
     let h = crate::demography::death_hazard(w, p).clamp(0.0, 1.0);
-    let v = (1.0 + per.wellbeing.total.clamp(-1.0, 1.0)) / (1.0 - delta(w, p) * (1.0 - h)).max(1e-6);
+    let u = match w.expect.fare.get(p.ix()).filter(|x| x.1 > 0) { Some(x) => x.0, None => per.wellbeing.total };
+    let v = (1.0 + u.clamp(-1.0, 1.0)) / (1.0 - delta(w, p) * (1.0 - h)).max(1e-6);
     if v.is_finite() { v } else { 0.0 }
 }
 
 /// What a point adds to the parts over the horizon while it lasts (discounted), and to their chance of living on
-/// (the body's hazard in that want, at the worth of their life).
+/// (the deaths a point of it averted in the futures, at the worth of their life).
 fn flow_at(w: &World, p: PersonId, want: Want, level: f32) -> f32 {
-    let slope = weigh(w, p, &crate::life::part_slope_at(w, p, want, level)) + crate::demography::hazard_slope(w, p, want, level) * life_worth(w, p);
+    let slope = weigh(w, p, &crate::life::part_slope_at(w, p, want, level));
     let h = w.settings.foresight.horizon_days.max(1);
     let rho = carried(w, want as usize, want as usize).clamp(0.0, 1.0).powf(1.0 / h as f32);
     let x = delta(w, p) * rho;
-    slope * (0..h).map(|t| x.powi(t as i32)).sum::<f32>()
+    slope * (0..h).map(|t| x.powi(t as i32)).sum::<f32>() + survived(w, p, want as usize) * life_worth(w, p)
+}
+
+/// The reserve has no part of its own in wellbeing: its flow is the deaths a point of it averted.
+fn reserve_flow(w: &World, p: PersonId) -> f32 { survived(w, p, RESERVE) * life_worth(w, p) }
+
+/// The index of the body's reserve among the states the futures carry (after the wants).
+const RESERVE: usize = N_WANT;
+const STATES: usize = N_WANT + 1;
+
+/// The chance of dying over the horizon a point of a state was seen to take away from bodies as wasted as this
+/// person's.
+fn survived(w: &World, p: PersonId, i: usize) -> f32 {
+    w.expect.survive.get(i * crate::demography::body::BANDS + crate::demography::body::band(w, p)).map_or(0.0, read_seen)
 }
 
 /// What a point of want `i` was seen to leave of want `j` at the horizon, per point (0 until seen); read within
 /// what a point can do (a point leaves no more than a point).
 fn carried(w: &World, i: usize, j: usize) -> f32 {
-    w.expect.carry.get(i).map_or(0.0, |r| read_seen(&r[j]).clamp(-1.0, 1.0))
+    let x = if j == RESERVE { w.expect.reserve.get(i).map_or(0.0, read_seen) }
+        else if i == RESERVE { w.expect.from_reserve.get(j).map_or(0.0, read_seen) }
+        else { w.expect.carry.get(i).map_or(0.0, |r| read_seen(&r[j])) };
+    x.clamp(-1.0, 1.0)
 }
 
 /// The worth to this person of what a point of each want leaves at the horizon: the discounted sum over wants of
@@ -264,22 +292,23 @@ fn carried(w: &World, i: usize, j: usize) -> f32 {
 pub fn continuation(w: &World, p: PersonId) -> [f32; N_WANT] {
     let h = w.settings.foresight.horizon_days.max(1);
     let dh = delta(w, p).powi(h as i32);
-    let mut a = [0.0f32; N_WANT];
+    let mut a = [0.0f32; STATES];
     for k in ALL_WANTS { a[k as usize] = flow_at(w, p, k, crate::life::want_now(w, p, k)); }
-    // (I - dh M) v = a, by elimination with partial pivoting.
-    let mut m = [[0.0f64; N_WANT + 1]; N_WANT];
-    for i in 0..N_WANT { for j in 0..N_WANT { m[i][j] = if i == j { 1.0 } else { 0.0 } - dh as f64 * carried(w, i, j) as f64; } m[i][N_WANT] = a[i] as f64; }
+    a[RESERVE] = reserve_flow(w, p);
+    // (I - dh M) v = a over the wants and the reserve, by elimination with partial pivoting.
+    let mut m = [[0.0f64; STATES + 1]; STATES];
+    for i in 0..STATES { for j in 0..STATES { m[i][j] = if i == j { 1.0 } else { 0.0 } - dh as f64 * carried(w, i, j) as f64; } m[i][STATES] = a[i] as f64; }
     let mut ok = true;
-    for c in 0..N_WANT {
-        let piv = (c..N_WANT).max_by(|x, y| m[*x][c].abs().total_cmp(&m[*y][c].abs())).unwrap_or(c);
+    for c in 0..STATES {
+        let piv = (c..STATES).max_by(|x, y| m[*x][c].abs().total_cmp(&m[*y][c].abs())).unwrap_or(c);
         m.swap(c, piv);
         if m[c][c].abs() < 1e-9 { ok = false; break; }
-        for r in 0..N_WANT { if r != c { let f = m[r][c] / m[c][c]; for k in c..=N_WANT { m[r][k] -= f * m[c][k]; } } }
+        for r in 0..STATES { if r != c { let f = m[r][c] / m[c][c]; for k in c..=STATES { m[r][k] -= f * m[c][k]; } } }
     }
-    let v: Vec<f32> = (0..N_WANT).map(|i| if ok { (m[i][N_WANT] / m[i][i]) as f32 } else { a[i] }).collect();
+    let v: Vec<f32> = (0..STATES).map(|i| if ok { (m[i][STATES] / m[i][i]) as f32 } else { a[i] }).collect();
     let mut out = [0.0f32; N_WANT];
     for i in 0..N_WANT {
-        let x: f32 = dh * (0..N_WANT).map(|j| carried(w, i, j) * v[j]).sum::<f32>();
+        let x: f32 = dh * (0..STATES).map(|j| carried(w, i, j) * v[j]).sum::<f32>();
         out[i] = if x.is_finite() { x } else { 0.0 };
     }
     out
@@ -537,6 +566,9 @@ pub fn look(w: &mut World) {
     let goods = w.codex.goods.len();
     w.expect.uses = (0..goods).map(|g| use_qty_of(w, GoodId(g as u16))).collect();
     w.expect.carry.resize(N_WANT, [(0.0, 0.0, 0); N_WANT]);
+    w.expect.reserve.resize(STATES, (0.0, 0.0, 0));
+    w.expect.from_reserve.resize(N_WANT, (0.0, 0.0, 0));
+    w.expect.survive.resize(STATES * crate::demography::body::BANDS, (0.0, 0.0, 0));
     let mut price_sum = vec![0.0f64; goods];
     let mut price_n = 0u32;
     let chronicle = std::mem::take(&mut w.chronicle);
@@ -548,23 +580,40 @@ pub fn look(w: &mut World) {
         let luck = w.seed ^ (w.slot as u64).wrapping_mul(0x2545_F491_4F6C_DD1D) ^ ((w.expect.looks as u64) << 32) ^ (s as u64 + 1).wrapping_mul(0xA24B_AED4_963E_E407);
         let mut ctrl = crate::forecast::fork_of(w, luck);
         let mut prb = crate::forecast::fork_of(w, luck);
-        // Who is given points of which want, and when in the first day.
-        let mut probes: Vec<(PersonId, Want, u32, f32)> = Vec::new();
+        // Who is given points of which state (a want, or the body's reserve), and when in the first day.
+        let mut probes: Vec<(PersonId, usize, u32, f32)> = Vec::new();
         for h in prb.households.iter() {
-            let members: Vec<PersonId> = h.members.iter().copied().filter(|m| prb.persons[m.ix()].present).collect();
+            // (The most wasted of the house, so that what a point does to a wasting body is seen while there are
+            // any: each band's measure is of that band alone.)
+            let top = h.members.iter().filter(|m| prb.persons[m.ix()].present).map(|m| crate::demography::body::band(&prb, *m)).max().unwrap_or(0);
+            let members: Vec<PersonId> = h.members.iter().copied().filter(|m| prb.persons[m.ix()].present && crate::demography::body::band(&prb, *m) == top).collect();
             let key = h.id.0 as u64;
             if members.is_empty() || h01(luck, key, 1) >= cfg.probe_share { continue; }
-            let want = ALL_WANTS[((h01(luck, key, 2) * N_WANT as f32) as usize).min(N_WANT - 1)];
+            let state = ((h01(luck, key, 2) * STATES as f32) as usize).min(STATES - 1);
             let who = members[((h01(luck, key, 3) * members.len() as f32) as usize).min(members.len() - 1)];
             let at = prb.slot + ((h01(luck, key, 4) * SLOTS_PER_DAY as f32) as u32).min(SLOTS_PER_DAY - 1);
-            probes.push((who, want, at, 0.0));
+            probes.push((who, state * crate::demography::body::BANDS + crate::demography::body::band(&prb, who), at, 0.0));
         }
+        // Each probed person's states over the last day of the horizon, hourly, in each future (a day's mean, so
+        // that where in the day's round each happens to be at the horizon does not count), and their chance of
+        // dying, day by day, in each.
+        let np_ = probes.len();
+        let (mut last_c, mut last_p) = (vec![[0.0f32; STATES]; np_], vec![[0.0f32; STATES]; np_]);
+        let (mut haz_c, mut haz_p) = (vec![0.0f32; np_], vec![0.0f32; np_]);
+        let state_of = |w: &World, p: PersonId| -> [f32; STATES] {
+            let mut x = [0.0f32; STATES];
+            for k in ALL_WANTS { x[k as usize] = crate::life::want_now(w, p, k); }
+            x[RESERVE] = crate::demography::body::reserve(w, p);
+            x
+        };
+        let mut fare = vec![(0.0f32, 0u32); w.persons.len()];
         let start: Vec<(Vec<f32>, Vec<f32>)> = ctrl.households.iter().map(|h| (h.stock.clone(), h.used.clone())).collect();
         let mut held_any: Vec<Vec<bool>> = ctrl.households.iter().map(|h| h.stock.iter().map(|x| *x > 0.0).collect()).collect();
         let np = w.persons.len();
         let mut lv = vec![[0.0f32; N_WANT]; np];
         let mut lv_n = vec![0u32; np];
-        for _ in 0..horizon {
+        for day in 0..horizon {
+            let last = day + 1 == horizon;
             for _ in 0..SLOTS_PER_DAY {
                 crate::engine::step(&mut ctrl);
                 if ctrl.slot % SLOTS_PER_HOUR == 0 {
@@ -573,8 +622,11 @@ pub fn look(w: &mut World) {
                         for k in ALL_WANTS { lv[i][k as usize] += crate::life::want_now(&ctrl, PersonId(i as u32), k); }
                         lv_n[i] += 1;
                     }
+                    if last { for (j, pr) in probes.iter().enumerate() { let x = state_of(&ctrl, pr.0); for k in 0..STATES { last_c[j][k] += x[k]; } } }
                 }
             }
+            for (j, pr) in probes.iter().enumerate() { haz_c[j] += crate::demography::death_hazard(&ctrl, pr.0); }
+            for (i, f) in fare.iter_mut().enumerate().take(ctrl.persons.len()) { if ctrl.persons[i].present { f.0 += ctrl.persons[i].wellbeing.total; f.1 += 1; } }
             for (h, v) in ctrl.households.iter().zip(held_any.iter_mut()) { for (g, x) in h.stock.iter().enumerate() { if *x > 0.0 { if let Some(b) = v.get_mut(g) { *b = true; } } } }
             for g in 0..goods.min(ctrl.stats.price.len()) { price_sum[g] += ctrl.stats.price[g] as f64; }
             price_n += 1;
@@ -582,15 +634,29 @@ pub fn look(w: &mut World) {
                 for pr in probes.iter_mut() {
                     if pr.2 != prb.slot || pr.3 != 0.0 { continue; }
                     if !prb.persons[pr.0.ix()].present { pr.3 = f32::NAN; continue; }
-                    let x = prb.codex.want_fall[pr.1 as usize] * cfg.probe_size;
-                    let level = crate::life::want_now(&prb, pr.0, pr.1);
+                    let st = pr.1 / crate::demography::body::BANDS;
+                    if st == RESERVE {
+                        // The reserve: given back what was lost where it can be, else taken.
+                        let x = prb.codex.want_fall[Want::Sustenance as usize] * cfg.probe_size;
+                        let pts = if crate::demography::body::reserve(&prb, pr.0) + x <= 0.0 { x } else { -x };
+                        crate::demography::body::add_reserve(&mut prb, pr.0, pts);
+                        pr.3 = pts;
+                        continue;
+                    }
+                    let want = ALL_WANTS[st];
+                    let x = prb.codex.want_fall[st] * cfg.probe_size;
+                    let level = crate::life::want_now(&prb, pr.0, want);
                     let pts = if level + x <= 100.0 { x } else if level - x >= 0.0 { -x } else { 0.0 };
-                    crate::life::add_want(&mut prb, pr.0, pr.1, pts);
+                    crate::life::add_want(&mut prb, pr.0, want, pts);
                     pr.3 = if pts != 0.0 { pts } else { f32::NAN };
                 }
                 crate::engine::step(&mut prb);
+                if last && prb.slot % SLOTS_PER_HOUR == 0 { for (j, pr) in probes.iter().enumerate() { let x = state_of(&prb, pr.0); for k in 0..STATES { last_p[j][k] += x[k]; } } }
             }
+            for (j, pr) in probes.iter().enumerate() { haz_p[j] += crate::demography::death_hazard(&prb, pr.0); }
         }
+        w.expect.fare.resize(np, (0.0, 0));
+        for (i, f) in fare.iter().enumerate().take(np) { if f.1 > 0 { learn(&mut w.expect.fare[i], f.0 / f.1 as f32, cfg.window); } }
         // What a slot of their time was worth as the control went.
         w.expect.slot.resize(np, (0.0, 0));
         for (i, e) in ctrl.expect.chosen.iter().enumerate().take(np) {
@@ -604,17 +670,23 @@ pub fn look(w: &mut World) {
             e.1 = (e.1 + 1).min(cfg.window.max(1));
             for k in 0..N_WANT { e.0[k] += (lv[i][k] / lv_n[i] as f32 - e.0[k]) / e.1 as f32; }
         }
-        // What the points given left of every want (over as many probes of a want as `window` looks would give).
-        let mut per_want = [0u32; N_WANT];
-        for x in &probes { per_want[x.1 as usize] += 1; }
-        for (p, want, _, pts) in &probes {
-            let window = cfg.window * per_want[*want as usize].max(1);
+        // What the points given left of every state over the horizon's last day, and the deaths they averted over
+        // it (over as many probes of a state as `window` looks would give).
+        let bands = crate::demography::body::BANDS;
+        let mut per_state = vec![0u32; STATES * bands];
+        let mut per_st = [0u32; STATES];
+        for x in &probes { per_state[x.1] += 1; per_st[x.1 / bands] += 1; }
+        for (j, (p, ib, _, pts)) in probes.iter().enumerate() {
+            let i = &(ib / bands);
+            let window = cfg.window * per_st[*i].max(1);
             if !pts.is_finite() || *pts == 0.0 { continue; }
             if !(ctrl.persons.get(p.ix()).is_some_and(|x| x.present) && prb.persons.get(p.ix()).is_some_and(|x| x.present)) { continue; }
-            for k in ALL_WANTS {
-                let left = (crate::life::want_now(&prb, *p, k) - crate::life::want_now(&ctrl, *p, k)) / pts;
-                learn_seen(&mut w.expect.carry[*want as usize][k as usize], left, window);
+            for k in 0..STATES {
+                let left = (last_p[j][k] - last_c[j][k]) / SLOTS_PER_DAY as f32 * SLOTS_PER_HOUR as f32 / pts;
+                let m = if k == RESERVE { &mut w.expect.reserve[*i] } else if *i == RESERVE { &mut w.expect.from_reserve[k] } else { &mut w.expect.carry[*i][k] };
+                learn_seen(m, left, window);
             }
+            learn_seen(&mut w.expect.survive[*ib], (haz_c[j] - haz_p[j]) / pts, cfg.window * per_state[*ib].max(1));
         }
         // How fast each house went through each good, where it held or used any.
         for h in 0..nh.min(ctrl.households.len()) {

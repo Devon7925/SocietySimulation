@@ -21,11 +21,6 @@ pub const GOMPERTZ_RATE: f32 = 0.12;
 /// so at death's door (health 0) by 1 + `FRAILTY`.
 const SOUND_HEALTH: f32 = 75.0;
 pub const FRAILTY: f32 = 3.0;
-/// Starving (Sustenance near nothing) and going without shelter (Comfort near nothing) add to the hazard at most
-/// these shares. (Most of what hunger and exposure do to a body they do through health, which `life` keeps.)
-const HUNGER: f32 = 0.5;
-const EXPOSURE: f32 = 0.3;
-const WANTING: f32 = 25.0;
 
 /// Chance a day that someone in their prime falls ill of the ordinary run of sickness: more with age, more where
 /// sickness passes easily (`PlaceEffect::Contagion` at home), less with the town's healing.
@@ -34,21 +29,18 @@ pub const ILLNESS_RATE: f32 = 0.004;
 fn healing(w: &World) -> f32 { 1.0 + 0.5 * w.codex.level(Capability::Healing) as f32 }
 
 /// See `demography::death_hazard`.
-pub(super) fn hazard(w: &World, p: PersonId) -> f32 { hazard_at(w, p, None) }
-
-/// As `hazard`, with one want at the level given.
-pub(super) fn hazard_at(w: &World, p: PersonId, at: Option<(Want, f32)>) -> f32 {
+pub(super) fn hazard(w: &World, p: PersonId) -> f32 {
     let Some(per) = w.get_person(p) else { return 0.0 };
     if !per.present { return 0.0; }
     let age = per.age_on(w.day()).max(0.0);
     let base = BACKGROUND_HAZARD + INFANT_HAZARD * (-age / INFANT_YEARS).exp() + SENESCENCE_AT_60 * (GOMPERTZ_RATE * (age - 60.0)).exp();
-    let level = |want: Want| match at { Some((k, x)) if k == want => x, _ => life::want_now(w, p, want) };
-    let health = level(Want::Health);
+    let health = life::want_now(w, p, Want::Health);
     let frail = ((SOUND_HEALTH - health) / SOUND_HEALTH).clamp(0.0, 1.0);
-    let short = |want: Want| ((WANTING - level(want)) / WANTING).clamp(0.0, 1.0);
-    let (hunger, exposure) = (short(Want::Sustenance), short(Want::Comfort));
-    let h = base * (1.0 + FRAILTY * frail * frail) * (1.0 + HUNGER * hunger * hunger) * (1.0 + EXPOSURE * exposure * exposure) / healing(w) * per.mortality(w.slot);
-    if h.is_finite() { h.clamp(0.0, 1.0) } else { 0.0 }
+    // Want of food and cold, by the body (`body::ratios`).
+    let (food, cold) = super::body::ratios(w, p);
+    let h = base * (1.0 + FRAILTY * frail * frail) * food * cold / healing(w) * per.mortality(w.slot);
+    // (A body past its limit has an infinite ratio: it dies.)
+    if h.is_nan() { 0.0 } else { h.clamp(0.0, 1.0) }
 }
 
 /// Each morning: some fall ill (a dose of lost health), some die. Walks the people once.
@@ -68,10 +60,12 @@ pub(super) fn mortality(w: &mut World) {
         let p_ill = ILLNESS_RATE * (1.0 + (age - 40.0).max(0.0) / 15.0 + if age < 5.0 { 0.5 } else { 0.0 }) * contagion / heal;
         if r_ill < p_ill { ill.push((id, severity)); }
         if r_death < hazard(w, id) {
+            // A cause is named where it more than doubled the hazard (more likely than not the cause); the largest.
             let health = life::want_now(w, id, Want::Health);
-            let cause = if life::want_now(w, id, Want::Sustenance) < 5.0 && health < 40.0 { "hunger" }
-                else if life::want_now(w, id, Want::Comfort) < 5.0 && health < 40.0 { "exposure" }
-                else if health < 40.0 { "illness" }
+            let frail = ((SOUND_HEALTH - health) / SOUND_HEALTH).clamp(0.0, 1.0);
+            let (food, cold) = super::body::ratios(w, id);
+            let (cause_ratio, named) = [(food, "hunger"), (cold, "exposure"), (1.0 + FRAILTY * frail * frail, "illness")].into_iter().fold((1.0f32, ""), |a, x| if x.0 > a.0 { x } else { a });
+            let cause = if cause_ratio > 2.0 { named }
                 else if age >= ELDER_AGE { "old age" }
                 else if age < 3.0 { "a childhood fever" }
                 else { "a sudden fever" };

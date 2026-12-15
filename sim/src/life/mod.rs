@@ -249,6 +249,9 @@ pub struct Mind {
     pub applied: [f32; N_PREFS],
     /// Their own night (bed and rising hours) as reckoned on a day (plus one) with so many engagements.
     pub night: (i32, u8, f32, f32),
+    /// What they have seen of their partner, by the hour of the day, when at home themselves: whether the partner
+    /// was home and free (mean over the last `Foresight::window` times, and how many it rests on).
+    pub partner_home: Vec<(f32, u32)>,
 
     // ---- what changed in their circumstances (for upheaval) and what they have come to expect
     pub snap_jobs: u32,
@@ -378,6 +381,14 @@ pub fn fed(w: &World, p: PersonId) -> f32 {
 }
 /// Sustenance a person's body has drawn since they came into the town, as of now (`Mind::drew`, brought up to date).
 pub fn drawn(w: &World, p: PersonId) -> f32 { w.get_person(p).map_or(0.0, |per| drawn_at(per, w.slot, &w.codex.want_fall)) }
+/// Sustenance a person's body has drawn that the stomach could not meet, all told, as of now (`Body::unmet`, brought
+/// up to date).
+pub fn unmet(w: &World, p: PersonId) -> f32 { w.get_person(p).map_or(0.0, |per| per.body.unmet + unmet_since(per, w.slot, &w.codex.want_fall)) }
+fn unmet_since(per: &Person, slot: u32, fall: &[f32; N_WANT]) -> f32 {
+    let s = Want::Sustenance;
+    let draw = fall[s as usize] * per.want_rate(s, slot) * slot.saturating_sub(per.wants_at) as f32 / SLOTS_PER_DAY as f32;
+    (draw - per.wants[s as usize]).max(0.0)
+}
 fn drawn_at(per: &Person, slot: u32, fall: &[f32; N_WANT]) -> f32 {
     let s = Want::Sustenance;
     per.mind.drew + fall[s as usize] * per.want_rate(s, slot) * slot.saturating_sub(per.wants_at) as f32 / SLOTS_PER_DAY as f32
@@ -405,6 +416,7 @@ fn rates_at(per: &Person, slot: u32) -> [f32; N_WANT] {
     for d in per.doses.iter().filter(|d| d.until > slot) {
         if let crate::codex::Effect::WantRate { want, factor, .. } = d.effect { r[want as usize] *= factor; }
     }
+    r[Want::Sustenance as usize] *= per.body.appetite();
     r
 }
 /// Every want's level at a slot (`level_at` for each, the rates read once).
@@ -439,8 +451,10 @@ pub fn catch_up(w: &mut World, p: PersonId) {
     // The day as lived: each want's mean over the interval (it falls in a straight line) goes into the day's sums.
     tally(per, slot, &fall);
     per.mind.drew = drawn_at(per, slot, &fall);
+    per.body.unmet += unmet_since(per, slot, &fall);
     per.wants = levels_at(per, slot, &fall);
     per.wants_at = slot;
+    per.body.take_up();
     per.doses.retain(|d| d.until > slot);
 }
 

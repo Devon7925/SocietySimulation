@@ -159,9 +159,9 @@ impl std::ops::IndexMut<Pref> for Prefs {
     fn index_mut(&mut self, p: Pref) -> &mut f32 { &mut self.0[p as usize] }
 }
 
-/// How a person weighs the terms within the comfort and leisure parts (each set sums to one): drawn for each person
-/// with every weighing equally likely (a flat Dirichlet), so that some care most for their stomach and some for
-/// their rest, some for company and some for their own hours.
+/// How a person weighs the terms within the comfort and leisure parts (each set sums to one). Comfort's terms are
+/// drawn around what people are seen to give each (`COMFORT_MEANS`), as spread as households are seen to differ
+/// (`COMFORT_SPREAD`); leisure's, with nothing measured, with every weighing equally likely (a flat Dirichlet).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Within {
     /// Food, rest, health, warmth, a roof, feeling safe.
@@ -169,19 +169,43 @@ pub struct Within {
     /// Company, amusement, intimacy, hours of one's own.
     pub leisure: [f32; 4],
 }
+/// The mean weights of comfort's terms: the shares of a poor household's full day (its earnings and its hours) that
+/// go to each, as a Cobb-Douglas reading of it. Food two thirds of spending (56-78%, Banerjee & Duflo 2007),
+/// health a twentieth, fuel, light and clothing a tenth, housing a twentieth, of about eight hours' earnings; sleep
+/// about 6.4 hours (5.7-7.1 among Hadza, San and Tsimane, Yetish et al. 2015). Safety has no measure of its own
+/// and keeps the flat mean (a sixth); the five measured share the rest in their ratios. See the design notes, 14.
+pub const COMFORT_MEANS: [f32; 6] = [0.3283, 0.4040, 0.0253, 0.0505, 0.0253, 0.1667];
+/// The Dirichlet concentration that gives the food share the spread seen between poor households (an SD of about
+/// 0.11 around 0.65: Deaton 1997).
+pub const COMFORT_SPREAD: f32 = 18.0;
 impl Default for Within {
-    fn default() -> Self { Within { comfort: [1.0 / 6.0; 6], leisure: [0.25; 4] } }
+    fn default() -> Self { Within { comfort: COMFORT_MEANS, leisure: [0.25; 4] } }
 }
 impl Within {
     pub fn draw(rng: &mut crate::rng::Rng) -> Within {
-        fn flat<const N: usize>(rng: &mut crate::rng::Rng) -> [f32; N] {
+        /// A gamma draw of shape `a` (scale 1): Marsaglia and Tsang, boosted below shape 1.
+        fn gamma(rng: &mut crate::rng::Rng, a: f32) -> f32 {
+            if a < 1.0 { return gamma(rng, a + 1.0) * rng.f32().max(1e-12).powf(1.0 / a); }
+            let d = a - 1.0 / 3.0;
+            let c = 1.0 / (9.0 * d).sqrt();
+            for _ in 0..64 {
+                let x = rng.gauss(0.0, 1.0);
+                let v = (1.0 + c * x).powi(3);
+                if v <= 0.0 { continue; }
+                let u = rng.f32().max(1e-12);
+                if u.ln() < 0.5 * x * x + d - d * v + d * v.ln() { return d * v; }
+            }
+            d
+        }
+        fn dirichlet<const N: usize>(rng: &mut crate::rng::Rng, alpha: [f32; N]) -> [f32; N] {
             let mut x = [0.0f32; N];
-            for v in x.iter_mut() { *v = -(rng.f32().max(1e-6)).ln(); }
+            for (v, a) in x.iter_mut().zip(alpha) { *v = gamma(rng, a.max(1e-3)); }
             let s: f32 = x.iter().sum();
             for v in x.iter_mut() { *v /= s.max(1e-9); }
             x
         }
-        Within { comfort: flat::<6>(rng), leisure: flat::<4>(rng) }
+        let comfort = dirichlet(rng, COMFORT_MEANS.map(|m| m * COMFORT_SPREAD));
+        Within { comfort, leisure: dirichlet(rng, [1.0; 4]) }
     }
 }
 
@@ -375,6 +399,9 @@ pub struct Person {
     /// How they weigh the terms within comfort and leisure.
     #[serde(default)]
     pub within: Within,
+    /// The body's state: reserve, growth, appetite (`demography::body`).
+    #[serde(default)]
+    pub body: crate::demography::body::Body,
     /// The corner of flavour space they like best: partly inherited, partly picked up at home. (Owner: `demography`.)
     #[serde(default)]
     pub taste: Taste,
@@ -461,7 +488,7 @@ impl Person {
     pub fn new(id: PersonId, name: &str, surname: &str, sex: Sex, birth_day: i32, household: HouseholdId, loc: PlaceId) -> Person {
         Person {
             id, name: name.to_string(), surname: surname.to_string(), sex, birth_day, alive: true, present: true, household,
-            genes: Prefs::default(), prefs: Prefs::default(), within: Within::default(), taste: [0.0; TASTE_DIMS],
+            genes: Prefs::default(), prefs: Prefs::default(), within: Within::default(), body: Default::default(), taste: [0.0; TASTE_DIMS],
             wants: [75.0; N_WANT], wants_at: 0, education: 0.0, skills: Vec::new(), jobs: Vec::new(), doses: Vec::new(),
             loc, activity: Activity::Idle, until: 0, doing: String::new(), thought: String::new(), travel: None, next: None,
             spouse: None, mother: None, father: None, children: Vec::new(), friends: Vec::new(),
@@ -507,7 +534,12 @@ impl Person {
         self.doses.iter().filter(|d| d.until > slot).filter_map(|d| f(&d.effect)).product()
     }
     /// How fast a want falls for them just now, as a multiple of its usual rate.
-    pub fn want_rate(&self, want: Want, slot: u32) -> f32 { self.dose_product(slot, |e| match e { crate::codex::Effect::WantRate { want: w, factor, .. } if *w == want => Some(*factor), _ => None }) }
+    /// How fast a want returns against its plain rate: doses, and for hunger the body's appetite (making up a
+    /// deficit, a mother's extra).
+    pub fn want_rate(&self, want: Want, slot: u32) -> f32 {
+        let r = self.dose_product(slot, |e| match e { crate::codex::Effect::WantRate { want: w, factor, .. } if *w == want => Some(*factor), _ => None });
+        if want == Want::Sustenance { r * self.body.appetite() } else { r }
+    }
     pub fn vigour(&self, slot: u32) -> f32 { self.dose_product(slot, |e| match e { crate::codex::Effect::Vigour { factor, .. } => Some(*factor), _ => None }) }
     pub fn aptitude(&self, slot: u32) -> f32 { self.dose_product(slot, |e| match e { crate::codex::Effect::Aptitude { factor, .. } => Some(*factor), _ => None }) }
     pub fn pace(&self, slot: u32) -> f32 { self.dose_product(slot, |e| match e { crate::codex::Effect::Pace { factor, .. } => Some(*factor), _ => None }) }

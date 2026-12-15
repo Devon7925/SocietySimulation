@@ -53,6 +53,7 @@
 use crate::types::*;
 use serde::{Deserialize, Serialize};
 
+pub mod body;
 mod death;
 mod family;
 mod kin;
@@ -291,14 +292,6 @@ fn gone(w: &mut World, p: PersonId, why: &str) {
 /// them (`Person::mortality`). 0 for anyone not here. O(1). REAL.
 pub fn death_hazard(w: &World, p: PersonId) -> f32 { death::hazard(w, p) }
 
-/// How much a point more of a want, at `level`, lowers this person's chance of dying today (the slope of
-/// `death_hazard` in that want; positive where a point more helps). O(1). REAL.
-pub fn hazard_slope(w: &World, p: PersonId, want: Want, level: f32) -> f32 {
-    let lo = level.clamp(0.0, 99.0);
-    let d = death::hazard_at(w, p, Some((want, lo))) - death::hazard_at(w, p, Some((want, lo + 1.0)));
-    if d.is_finite() { d } else { 0.0 }
-}
-
 /// What one more child would be worth to a mother and her husband (averaged over them; to her alone if she has
 /// none), in their utility: the wish for children met, a person more to care for (empathy), against the household's
 /// goods a child goes through over a childhood at what they are worth to them, and what the law pays or takes at
@@ -412,7 +405,7 @@ pub const WELLBEING_DAYS: f32 = 10.0;
 
 // ------------------------------------------------------------ time
 
-/// Morning (first of the modules, after `stats`): mortality (and everyday sickness); coming of age;
+/// Morning (first of the modules, after `stats`): the body's reckoning of yesterday's eating; mortality (and everyday sickness); coming of age;
 /// courtship and marriage, and divorce; the young leaving home; immigration when the town looks better than the
 /// world outside (if `Settings::immigration`); weekly, the slow shaping of the young by family, lessons and friends (preferences and taste). Walks the people
 /// a few times and the households once or twice; nothing walks pairs. REAL.
@@ -423,6 +416,7 @@ pub fn start_of_day(w: &mut World) {
     w.demo.departures_today = 0;
     w.demo.marriages_today = 0;
     w.demo.divorces_today = 0;
+    body::reckon(w);
     death::mortality(w);
     family::coming_of_age(w);
     family::courtship(w);

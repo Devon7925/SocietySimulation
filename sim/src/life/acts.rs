@@ -267,9 +267,9 @@ pub fn company_factor(w: &World, p: PersonId, company: Company, place: PlaceId, 
 }
 
 /// The body mends in sleep: `slots` of sleep in a bed of quality `quality` (1 a sound home) give back health at
-/// the rate it falls of itself (`Codex::want_fall`) for a full night, if they have been fed, up to twice that for
-/// someone below a sound body's health (75) - so the fed and rested keep their health and get over an illness
-/// in a few nights, the hungry do not. (The codex's practices that yield health - physic, a bath - come on top.)
+/// the rate it falls of itself (`Codex::want_fall`) for a full night, as far as the body is nourished (what wasting
+/// has left of it, `demography::body::nourished`), up to twice that for someone below a sound body's health (75) -
+/// so the nourished and rested keep their health and get over an illness in a few nights, the wasted do not. (The codex's practices that yield health - physic, a bath - come on top.)
 fn mend(w: &mut World, p: PersonId, slots: u32, quality: f32) {
     let g = mend_gain(w, p, slots, quality);
     if g > 0.0 { super::add_want(w, p, Want::Health, g); }
@@ -279,8 +279,7 @@ fn mend(w: &mut World, p: PersonId, slots: u32, quality: f32) {
 pub(super) fn mend_gain(w: &World, p: PersonId, slots: u32, quality: f32) -> f32 {
     if slots == 0 { return 0.0; }
     let fall = w.codex.want_fall[Want::Health as usize];
-    // Fed: as they have eaten over the day so far (a body goes to bed with the day's last meal some hours behind it).
-    let fed = super::fed(w, p);
+    let fed = crate::demography::body::nourished(w, p);
     let short = ((75.0 - super::want_now(w, p, Want::Health)) / 75.0).clamp(0.0, 1.0);
     let night = (slots as f32 / (8 * SLOTS_PER_HOUR) as f32).min(1.25);
     fall * night * fed * quality.max(0.0) * (1.0 + short)
@@ -306,7 +305,7 @@ fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<P
     for (want, y) in &yields[..ny] {
         let mut y = *y * share;
         if matches!(want, Want::Rest | Want::Comfort) { y *= q_home; }
-        if *want == Want::Company { y *= q_company; }
+        if *want == Want::Company || company == Company::Partner { y *= q_company; }
         if matches!(want, Want::Diversion | Want::Company | Want::Comfort) { y *= liked; }
         if *want == Want::Sustenance && y > 0.0 { let room = (100.0 - super::want_now(w, p, Want::Sustenance)).max(0.0); w.life.eaten += y.min(room); if let Some(x) = w.life.eaten_by.get_mut(practice.ix()) { *x += y.min(room); } }
         super::add_want(w, p, *want, y);

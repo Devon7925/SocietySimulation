@@ -19,18 +19,12 @@ const PRIME_END: f32 = 32.0;
 /// cycle, and of a year, in real days: a day of the world stands for `YEAR_DAYS / DAYS_PER_YEAR` of them.
 const FECUNDABILITY: f32 = 0.2;
 const CYCLE_DAYS: f32 = 29.5;
-const YEAR_DAYS: f32 = 365.25;
-/// A child is born the day it is conceived here, so the forty weeks it is carried come before, not after: a
-/// mother cannot conceive again until her youngest is that old plus the months a nursing mother does not
-/// ovulate (lactational amenorrhoea; !Kung interbirth intervals of 3.7-4.1 years, Howell 1979; Konner &
-/// Worthman 1980, less the gestation and the cycles waited).
-const GESTATION_YEARS: f32 = 0.75;
-const AMENORRHOEA_YEARS: f32 = 2.5;
+pub(super) const YEAR_DAYS: f32 = 365.25;
 
 /// Free to act on their own account: here and not jailed.
 fn can_act(p: &Person) -> bool { p.present && p.jailed_until.is_none() }
 
-fn living_children(w: &World, p: PersonId) -> (usize, f32) {
+pub(super) fn living_children(w: &World, p: PersonId) -> (usize, f32) {
     let day = w.day();
     let mut n = 0;
     let mut youngest = f32::MAX;
@@ -76,13 +70,15 @@ fn fertility(age: f32) -> f32 {
 }
 
 /// The chance a couple's lying together today ends in a child: her fecundability over the cycles a day stands for,
-/// by her age and health; nothing while she is still nursing her youngest (or either cannot). REAL.
+/// by her age and health; nothing while she is not ovulating (carrying, nursing by the breast alone, or short of
+/// food), or either cannot. REAL.
 pub(super) fn conception_chance(w: &World, a: PersonId, b: PersonId) -> f32 {
     let (Some(pa), Some(pb)) = (w.get_person(a), w.get_person(b)) else { return 0.0 };
     let (m, f) = if pa.sex == Sex::Female { (pa, pb) } else { (pb, pa) };
     if m.sex != Sex::Female || f.sex != Sex::Male || m.sterile || f.sterile || !can_act(m) || !can_act(f) { return 0.0; }
     let fert = fertility(m.age_on(w.day())) * m.fertility(w.slot);
-    if fert <= 0.0 || living_children(w, m.id).1 < GESTATION_YEARS + AMENORRHOEA_YEARS { return 0.0; }
+    // Carrying, nursing and short of food she does not ovulate (`body::ovulating`).
+    if fert <= 0.0 || !super::body::ovulating(w, m.id) { return 0.0; }
     let cycles = YEAR_DAYS / DAYS_PER_YEAR as f32 / CYCLE_DAYS;
     fert * (1.0 - (1.0 - FECUNDABILITY).powf(cycles))
 }
@@ -259,6 +255,12 @@ pub(super) fn courtship(w: &mut World) {
     }
 }
 
+/// Is `p` banished from where household `h` lives?
+fn barred(w: &World, p: PersonId, h: HouseholdId) -> bool {
+    let Some(j) = w.persons[p.ix()].legal.banished else { return false };
+    w.home_place_of(h).is_some_and(|pl| w.polity.within(w.jur_of_place(pl), j))
+}
+
 /// Does this adult have a household of their own (they do not live under a parent's roof)?
 fn own_household(w: &World, p: PersonId) -> bool { !with_parent(w, p) }
 
@@ -308,9 +310,12 @@ pub(super) fn marry(w: &mut World, a: PersonId, b: PersonId) {
             housing::seek(w, new);
         } else {
             let a_hosts = own_household(w, a) && (!own_household(w, b) || housing_rank(w, ha) >= housing_rank(w, hb));
+            // A banishment holds: one barred from where the other lives is not the one who moves.
+            let a_hosts = if a_hosts { !barred(w, b, ha) || barred(w, a, hb) } else { barred(w, a, hb) };
             let (stays, mover) = if a_hosts { (a, b) } else { (b, a) };
             let into = w.persons[stays.ix()].household;
-            join_household(w, mover, into);
+            // (Each barred from the other's place, they live apart.)
+            if !barred(w, mover, into) { join_household(w, mover, into); }
         }
     }
     w.demo.marriages += 1;

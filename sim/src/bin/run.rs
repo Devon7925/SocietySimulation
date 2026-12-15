@@ -1908,6 +1908,11 @@ fn npu_report(args: &[String]) {
             line += &format!("  {} pt {:.2e} (at {:.0}, lasts {:.2}/{n})", want.name(), npu::mv(&w, p, npu::Kind::Want(want), 0.0), life::want_now(&w, p, want), r);
         }
         line += &format!("\n    carry to health: {}", ALL_WANTS.iter().map(|k| format!("{} {:.3}", k.name(), w.expect.carry.get(*k as usize).map_or(0.0, |x| x[Want::Health as usize].0))).collect::<Vec<_>>().join(" "));
+        line += &format!("\n    deaths averted a point (x1e6): {} reserve {:.2}/{}; to reserve: {}; reserve {:.0} wasted {:.3} life {:.1}",
+            ALL_WANTS.iter().map(|k| format!("{} {}", k.name(), (0..4).map(|b| format!("{:.1}", w.expect.survive.get(*k as usize * 4 + b).map_or(0.0, |x| x.0 * 1e6))).collect::<Vec<_>>().join("/"))).collect::<Vec<_>>().join(" "),
+            w.expect.survive.get(N_WANT * 4 + 3).map_or(0.0, |x| x.0 * 1e6), w.expect.survive.get(N_WANT * 4 + 3).map_or(0, |x| x.2),
+            ALL_WANTS.iter().map(|k| format!("{} {:.3}", k.name(), w.expect.reserve.get(*k as usize).map_or(0.0, |x| x.0))).collect::<Vec<_>>().join(" "),
+            society::demography::body::reserve(&w, p), w.persons[p.ix()].body.wasted, npu::life_worth(&w, p));
         println!("{line}");
         let mut d = String::from("    ");
         for g in &food {

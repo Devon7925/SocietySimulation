@@ -176,6 +176,23 @@ fn remember(w: &mut World, c: &Ctx) {
         per.mind.night = (today, per.jobs.len().min(255) as u8, c.bed, c.rise);
     }
     if c.home.is_some() { if let Some(h) = w.life.hh.get_mut(c.hh.ix()) { if h.q_home.0 != today { h.q_home = (today, c.q_home); } } }
+    // At home, they see whether their partner is home and free.
+    if c.home == Some(c.loc) && w.persons[c.p.ix()].spouse.is_some() {
+        let seen = super::acts::partner_here(w, c.p, c.loc) as u8 as f32;
+        let window = w.settings.foresight.window.max(1);
+        let b = &mut w.persons[c.p.ix()].mind.partner_home;
+        b.resize(24, (0.0, 0));
+        let e = &mut b[(c.hour as usize).min(23)];
+        e.1 = (e.1 + 1).min(window);
+        e.0 += (seen - e.0) / e.1 as f32;
+    }
+}
+
+/// Their belief that their partner will be home and free at an hour: what they have seen at that hour (Laplace's
+/// rule of succession over it: a half before anything is seen).
+fn partner_expected(w: &World, p: PersonId, hour: f32) -> f32 {
+    let e = w.persons[p.ix()].mind.partner_home.get((wrap24(hour) as usize).min(23)).copied().unwrap_or((0.0, 0));
+    (e.0 * e.1 as f32 + 1.0) / (e.1 as f32 + 2.0)
 }
 
 /// Are any of the household's small children at home just now?
@@ -525,8 +542,11 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
     if walk > 0 && !in_hours(wrap24(c.hour + walk as f32 / SLOTS_PER_HOUR as f32), f.from, f.to) { return None; }
     // A night out of doors is for those without a roof (its exposure is felt when it is done: see `acts::finish`).
     if f.long_rest && matches!(f.venue, Venue::Outdoors) && c.home.is_some() { return None; }
-    // What is done with one's partner wants them there.
-    if f.company == Company::Partner && !super::acts::partner_here(w, c.p, place) { return None; }
+    // What is done with one's partner wants them there: there now, or as they expect them to be at home by then.
+    let q_partner = if f.company != Company::Partner { 1.0 }
+        else if super::acts::partner_here(w, c.p, place) { 1.0 }
+        else if Some(place) == c.home && w.persons[c.p.ix()].spouse.is_some_and(|s| w.persons[s.ix()].present) { partner_expected(w, c.p, c.hour + walk as f32 / SLOTS_PER_HOUR as f32) }
+        else { return None };
     let slots = if f.long_rest { sleep_slots(c, f.rest_per_slot, f.slots as u32, avail.saturating_sub(walk)) } else if part < 1.0 { ((f.slots as f32 * part).ceil() as u32).max(1) } else { f.slots.max(1) as u32 };
     if walk + slots > avail { return None; }
     // What it gives of each want, as they would have it (as `acts::finish` gives it): a home's quality in rest and
@@ -534,7 +554,7 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
     let share = if part < 1.0 { part } else { slots as f32 / f.slots.max(1) as f32 };
     let at_home = matches!(f.venue, Venue::Home);
     let q_home = if at_home { c.q_home } else { 1.0 };
-    let q_company = if !f.social { 1.0 } else if at_home && f.company == Company::Household { c.q_household } else { super::acts::company_factor(w, c.p, f.company, place, host, c.hh) };
+    let q_company = if !f.social || f.company == Company::Partner { 1.0 } else if at_home && f.company == Company::Household { c.q_household } else { super::acts::company_factor(w, c.p, f.company, place, host, c.hh) };
     let pr = w.codex.practice(e.practice);
     let liked = super::acts::liked(w, c.p, &pr.taste);
     let mut value = 0.0;
@@ -543,10 +563,10 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
         if matches!(want, Want::Rest | Want::Comfort) { y *= q_home; }
         if *want == Want::Company { y *= q_company; }
         if matches!(want, Want::Diversion | Want::Company | Want::Comfort) { y *= liked; }
-        value += crate::npu::want_worth(w, c.p, *want, y);
+        value += crate::npu::want_worth(w, c.p, *want, y * q_partner);
     }
     // What may come of lying with one's partner.
-    if f.company == Company::Partner { value += crate::demography::lying_together_worth(w, c.p); }
+    if f.company == Company::Partner { value += q_partner * crate::demography::lying_together_worth(w, c.p); }
     // A long rest mends the body (`acts::mend`).
     if f.slots >= 12 { value += crate::npu::want_worth(w, c.p, Want::Health, super::acts::mend_gain(w, c.p, slots, q_home.min(1.2))); }
     // Less what it uses up: the larder's goods (worth what they are to the house), and the coin its service costs.
