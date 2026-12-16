@@ -37,10 +37,11 @@ pub fn serving(w: &World, f: FirmId, place: PlaceId) -> bool {
 
 /// A handful of errands with their worth (no allocation per waking).
 #[derive(Default)]
-pub struct Few { items: [Option<(Errand, f32)>; 6], n: usize }
+pub struct Few { items: [Option<(Errand, f32, u32)>; 6], n: usize }
 impl Few {
-    fn push(&mut self, x: (Errand, f32)) { if self.n < 6 { self.items[self.n] = Some(x); self.n += 1; } }
-    pub fn iter(&self) -> impl Iterator<Item = (Errand, f32)> + '_ { self.items[..self.n].iter().flatten().copied() }
+    fn push(&mut self, x: (Errand, f32, u32)) { if self.n < 6 { self.items[self.n] = Some(x); self.n += 1; } }
+    /// Each errand, its worth a slot, and the slots it takes (the walk there and back included).
+    pub fn iter(&self) -> impl Iterator<Item = (Errand, f32, u32)> + '_ { self.items[..self.n].iter().flatten().copied() }
 }
 
 /// An errand as the planner weighs it.
@@ -59,14 +60,14 @@ pub enum Errand {
     Raise { parcel: ParcelId, place: PlaceId, slots: u32 },
 }
 
-/// The errands open to them now, each with its worth per slot. A fixed handful, never a search.
+/// The errands open to them now, each with its worth per slot and its slots. A fixed handful, never a search.
 pub fn options(w: &World, c: &Ctx, avail: u32) -> Few {
     let mut out = Few::default();
     let per = &w.persons[c.p.ix()];
     let flags = per.mind.flags;
     let need = c.need;
     if c.age >= ALONE_AGE && !c.in_bed_hours {
-        if let Some((e, r)) = shop_option(w, c, avail, need) { out.push((e, r)); }
+        if let Some(x) = shop_option(w, c, avail, need) { out.push(x); }
     }
     if c.age >= ADULT_AGE {
         if flags & flag::SOUGHT_HOME == 0 { if let Some(x) = home_option(w, c, avail) { out.push(x); } }
@@ -158,7 +159,7 @@ fn wanted_goods(w: &World) -> impl Iterator<Item = GoodId> + '_ {
 }
 
 /// What buying is worth a slot of their time, the walk there and back and the business of buying with it.
-fn shop_option(w: &World, c: &Ctx, avail: u32, need: Option<(GoodId, f32, f32)>) -> Option<(Errand, f32)> {
+fn shop_option(w: &World, c: &Ctx, avail: u32, need: Option<(GoodId, f32, f32)>) -> Option<(Errand, f32, u32)> {
     let (good, net, qty) = need?;
     // Someone else of the house is out buying already.
     if w.life.hh.get(c.hh.ix()).is_some_and(|h| h.shop_until > c.slot) { return None; }
@@ -167,7 +168,7 @@ fn shop_option(w: &World, c: &Ctx, avail: u32, need: Option<(GoodId, f32, f32)>)
     let walk = c.walk(w, o.place);
     let back = c.home.map(|h| c.walk_between(w, o.place, h)).unwrap_or(0);
     if walk + SHOP_SLOTS > avail { return None; }
-    Some((Errand::Shop { firm: o.firm, place: o.place, good, qty }, net / (walk + SHOP_SLOTS + back) as f32))
+    Some((Errand::Shop { firm: o.firm, place: o.place, good, qty }, net / (walk + SHOP_SLOTS + back) as f32, walk + SHOP_SLOTS + back))
 }
 
 /// The slots buying takes at the counter (`carry_out`).
@@ -175,7 +176,7 @@ const SHOP_SLOTS: u32 = 2;
 
 /// A roof: for a house sleeping rough, worth what a roof over them is to each of them a day, as long as they look
 /// ahead. (A house on a nightly bed or a guest's looks for nothing better until housing is rebuilt.)
-fn home_option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
+fn home_option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32, u32)> {
     let hh = &w.households[c.hh.ix()];
     // The eldest adult answers for the house's roof.
     if c.in_bed_hours || w.head_of(c.hh) != Some(c.p) { return None; }
@@ -194,16 +195,16 @@ fn home_option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
     let place = w.map.heart;
     let walk = c.walk(w, place);
     if walk + 3 > avail { return None; }
-    Some((Errand::SeekHome { place }, worth / (3.0 + walk as f32)))
+    Some((Errand::SeekHome { place }, worth / (3.0 + walk as f32), 3 + walk))
 }
 
 /// Asking kin or friends for food: worth to them what the best of them would give (`best_gift`: what giving is
 /// worth to the giver decides whether they give), over the walk there and the asking.
-fn ask_option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
+fn ask_option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32, u32)> {
     let (worth, place) = kin_with_food(w, c.p)?;
     let walk = c.walk(w, place);
     if walk + ASK_SLOTS > avail { return None; }
-    Some((Errand::Ask { place }, worth / (walk + ASK_SLOTS) as f32))
+    Some((Errand::Ask { place }, worth / (walk + ASK_SLOTS) as f32, walk + ASK_SLOTS))
 }
 /// The slots asking takes at the door (`carry_out`).
 const ASK_SLOTS: u32 = 2;
@@ -262,10 +263,10 @@ pub fn best_gift(w: &World, giver: PersonId, to: PersonId) -> Option<(GoodId, f3
 
 /// Taking food to someone they care for in another house: the best such gift among those they hold dear, worth its
 /// giving over the walk there and back. Bounded by their friend list and the practices that answer hunger.
-fn give_option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
+fn give_option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32, u32)> {
     if food_in(w, c.hh) <= 0.0 { return None; }
     let per = &w.persons[c.p.ix()];
-    let mut best: Option<(f32, PersonId, PlaceId)> = None;
+    let mut best: Option<(f32, PersonId, PlaceId, u32)> = None;
     for f in per.friends.iter().take(16) {
         let Some(o) = w.persons.get(f.id.ix()).filter(|o| o.present && o.household != c.hh) else { continue };
         let Some(home) = w.home_place_of(o.household) else { continue };
@@ -274,9 +275,9 @@ fn give_option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
         let walk = c.walk(w, home);
         if 2 * walk + 1 > avail { continue; }
         let r = v / (2 * walk + 1) as f32;
-        if best.is_none_or(|b| r > b.0) { best = Some((r, o.id, home)); }
+        if best.is_none_or(|b| r > b.0) { best = Some((r, o.id, home, 2 * walk + 1)); }
     }
-    best.map(|(r, to, place)| (Errand::Give { to, place }, r))
+    best.map(|(r, to, place, d)| (Errand::Give { to, place }, r, d))
 }
 
 /// Units of goods in a household that some known practice eats (a rough count of food in the house).

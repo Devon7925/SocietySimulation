@@ -114,7 +114,7 @@ fn uses(w: &World) -> Vec<GoodId> {
 
 /// Tending as this person would do it now, if the household has settled on something to make: its worth a slot,
 /// at their own pace, for as long as the larder and the land allow and they have free, out of their night.
-pub fn option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
+pub fn option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32, u32)> {
     if c.age < ALONE_AGE || c.in_bed_hours { return None; }
     let most = w.settings.foresight.stint_slots.max(1);
     let raise = works_option(w, c, avail, most);
@@ -127,7 +127,7 @@ pub fn option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
     } else { Use::Keep };
     let Some((rate, slots, _)) = stint(w, c, r, t.good, t.parcel, t.place, room, use_) else { return raise };
     if rate <= 0.0 || raise.is_some_and(|x| x.1 > rate) { return raise; }
-    Some((Errand::Tend { recipe: t.recipe, parcel: t.parcel, place: t.place, slots }, rate))
+    Some((Errand::Tend { recipe: t.recipe, parcel: t.parcel, place: t.place, slots }, rate, slots + 2 * walk))
 }
 
 /// Builder-hours a slot of this person's own work puts into the house's roof: plain work (cutting, carrying,
@@ -136,7 +136,7 @@ fn hands_per_slot(w: &World, p: PersonId) -> f32 { w.persons[p.ix()].vigour(w.sl
 
 /// A stint on the house's roof (`housing::works_for`), worth what its hours are worth to the house less the worth
 /// of the stuff they use up, a slot at a time: no longer than the work wants or they have free.
-fn works_option(w: &World, c: &Ctx, avail: u32, most: u32) -> Option<(Errand, f32)> {
+fn works_option(w: &World, c: &Ctx, avail: u32, most: u32) -> Option<(Errand, f32, u32)> {
     let wk = crate::housing::works_for(w, c.hh)?;
     let e = hands_per_slot(w, c.p);
     if e <= 1e-6 || wk.hours <= 0.05 { return None; }
@@ -146,7 +146,7 @@ fn works_option(w: &World, c: &Ctx, avail: u32, most: u32) -> Option<(Errand, f3
     let hours = e * slots as f32;
     let value = wk.worth_hour * hours - wk.uses_hour.iter().map(|(g, q)| npu::cost(w, c.p, Holding::Good(*g), q * hours)).sum::<f32>();
     let rate = value / (slots + 2 * walk) as f32;
-    (rate > 0.0).then_some((Errand::Raise { parcel: wk.parcel, place: wk.place, slots }, rate))
+    (rate > 0.0).then_some((Errand::Raise { parcel: wk.parcel, place: wk.place, slots }, rate, slots + 2 * walk))
 }
 
 /// A stint on the house's roof is over: its hours go in (`housing::hands`).

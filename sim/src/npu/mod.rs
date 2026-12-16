@@ -112,6 +112,41 @@ pub struct ExpectState {
     pub ladders: Vec<Vec<(GoodId, Ladder)>>,
     /// Each household's lean stretch as it believes it this morning (by household; see `lean`).
     pub lean: Vec<Lean>,
+    /// Paired goods probes: what a few more units of a good did for a house in a future, against a copy with the
+    /// same luck that was not given them, per unit, less what it was reckoned worth when given (`prior_worth`): by
+    /// good, and by how many days' use of it the house held (`held_band`). The realised difference is every member's
+    /// utility hour by hour over the horizon (their parts, weighed by their own preferences and discounted by their
+    /// own patience), the deaths it averted, and what it left at the horizon - of each want and the reserve, of every
+    /// good and of coin - at its worth then (bootstrapped from the estimates of the day). Read shrunk by its noise
+    /// (`read_seen`), as a correction to what the analytic reckoning makes of a unit.
+    pub goods: Vec<Seen>,
+}
+
+/// Bands of a house's holdings of a good, by days of its use held, on a doubling scale (0 under a day, 1 under
+/// three, 2 under seven...): a state description, not a weight; the last takes all beyond.
+pub const HELD_BANDS: usize = 16;
+
+/// A day's use of a good to a household: what it goes through a day, or, for what it does not use daily, the least
+/// one use of it takes; None for what nothing it knows uses.
+fn day_use(w: &World, hh: HouseholdId, g: GoodId) -> Option<f32> {
+    let r = rate(w, hh, g);
+    if r > 0.0 && r.is_finite() { return Some(r); }
+    let q = use_qty(w, g);
+    (q < 1e6).then_some(q)
+}
+
+/// Which band `held` units of a good are to a household (`ExpectState::goods`).
+pub fn held_band(w: &World, hh: HouseholdId, g: GoodId, held: f32) -> usize {
+    let Some(scale) = day_use(w, hh, g) else { return HELD_BANDS - 1 };
+    let x = (1.0 + held.max(0.0) / scale.max(1e-9)).log2();
+    if x.is_finite() { (x.floor() as usize).min(HELD_BANDS - 1) } else { HELD_BANDS - 1 }
+}
+
+/// What the futures' paired probes say a unit of a good is worth to a house holding `held`, beyond what the analytic
+/// reckoning makes of it (shrunk to nothing where the probes are too few or too noisy to tell).
+fn probed(w: &World, hh: HouseholdId, g: GoodId, held: f32) -> f32 {
+    let v = w.expect.goods.get(g.ix() * HELD_BANDS + held_band(w, hh, g, held)).map_or(0.0, read_seen);
+    if v.is_finite() { v } else { 0.0 }
 }
 
 /// What a household believes it must hold today to see its people through the lean stretch ahead: its seasonal
@@ -141,6 +176,9 @@ fn leans(w: &World) -> Vec<Lean> {
         let hours = a_worker * adults / present.len() as f32;
         let mults: Vec<Vec<f32>> = c.recipes.iter().map(|r| if r.site.is_some() && r.inputs.is_empty() { (0..DAYS_PER_YEAR).map(|d| house.belief.season_mult(c, r, d)).collect() } else { Vec::new() }).collect();
         let rd = crate::codex::bands::round_with(c, &ways, need, hours, &mults);
+        // Where no store carries the house through on its hours (the round does not settle), there is no lean
+        // stretch a store could see it through: none is believed needed beyond what the ladder makes of each day.
+        if !rd.fed { return Lean::default(); }
         let k = rd.kept.get(doy).copied().flatten().map(|k| &ways[k]);
         Lean { store: rd.store.get(doy).copied().unwrap_or(0.0) * present.len() as f32, good: k.map(|k| k.eaten), points: k.map_or(0.0, |k| k.points), ahead: rd.ahead.get(doy).copied().unwrap_or(0.0) }
     }).collect()
@@ -356,6 +394,19 @@ fn flow_at(w: &World, p: PersonId, want: Want, level: f32) -> f32 {
     let x = delta(w, p) * rho;
     slope * (0..h).map(|t| x.powi(t as i32)).sum::<f32>() + survived(w, p, want as usize) * life_worth(w, p)
 }
+
+/// What a point of a want is worth to this person for each slot they hold it, as they stand now: what it adds to
+/// their parts that slot, and to their chance of living on (the deaths a point averted over the horizon, spread
+/// over its days). What putting off something that gives it costs them, a slot at a time.
+pub fn point_flow(w: &World, p: PersonId, want: Want) -> f32 {
+    let level = crate::life::want_now(w, p, want);
+    let h = w.settings.foresight.horizon_days.max(1) as f32;
+    let v = (weigh(w, p, &crate::life::part_slope_at(w, p, want, level)) + survived(w, p, want as usize) * life_worth(w, p) / h) / SLOTS_PER_DAY as f32;
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
+/// What anything is worth less for waiting a slot, to this person: their patience, a slot's share of it.
+pub fn slot_discount(w: &World, p: PersonId) -> f32 { 1.0 - delta(w, p).powf(1.0 / SLOTS_PER_DAY as f32) }
 
 /// The reserve has no part of its own in wellbeing: its flow is the deaths a point of it averted.
 fn reserve_flow(w: &World, p: PersonId) -> f32 { survived(w, p, RESERVE) * life_worth(w, p) }
@@ -621,7 +672,7 @@ fn valuations(w: &World, p: PersonId) -> (Vec<Uses>, Vec<(GoodId, Ladder)>) {
         // later, its hours being too few then; each is worth its chief use when the stretch comes.
         if let Some(l) = w.expect.lean.get(hh.ix()).filter(|l| l.good == Some(GoodId(g as u16)) && l.store > 0.0 && l.points > 0.0) {
             let chief = uses.iter().copied().fold((0.0f32, 0.0f32), |a, x| if x.1 > a.1 { x } else { a });
-            e.push((chief.0 * f[g].powf(l.ahead), (l.store / l.points).min(4.0 * year as f32 * rate)));
+            e.push((chief.0 * f[g].powf(l.ahead), l.store / l.points));
         }
         e.sort_by(|a, b| b.0.total_cmp(&a.0));
         // A day's use to a step, each step the mean worth of the units in it.
@@ -697,16 +748,14 @@ fn uses_of(w: &World, p: PersonId, g: GoodId) -> Uses {
 /// A good's best use-value to this person: a unit's worth put to its best use now.
 pub fn use_value(w: &World, p: PersonId, g: GoodId) -> f32 { uses_of(w, p, g).iter().map(|x| x.0).fold(0.0, f32::max) }
 
-/// A kind's marginal value to this person (utility per unit, discounted), with `extra` more of it.
+/// A kind's marginal value to this person (utility per unit, discounted), with `extra` more of it. For a good: the
+/// analytic reckoning (`prior_mv`) corrected by what the paired probes showed (`probed`).
 pub fn mv(w: &World, p: PersonId, k: Kind, extra: f32) -> f32 {
     let Some(per) = w.get_person(p) else { return 0.0 };
     let hh = per.household;
     let v = match k {
         Kind::Want(want) => point_at(w, p, want, (crate::life::want_now(w, p, want) + extra).clamp(0.0, 100.0)),
-        Kind::Good(g) => {
-            let (uses, held, f) = (uses_of(w, p, g), w.households[hh.ix()].has(g) + extra, keeps(w, p, g));
-            match ladder_of(w, p, g) { Some(l) => l.at(held, f).max(unit_at(&once(&uses), held, f)), None => unit_at(&uses, held, f) }
-        }
+        Kind::Good(g) => prior_mv(w, p, g, extra) + probed(w, hh, g, w.households[hh.ix()].has(g) + extra),
         Kind::Coin => {
             let b = &w.households[hh.ix()].belief;
             b.price.iter().filter(|(_, pr, _)| *pr > 0.0).map(|(g, pr, _)| mv(w, p, Kind::Good(*g), 0.0) / pr).fold(0.0f32, f32::max)
@@ -715,16 +764,36 @@ pub fn mv(w: &World, p: PersonId, k: Kind, extra: f32) -> f32 {
     if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
 
+/// The analytic reckoning of a unit of a good at the margin, with `extra` more held (see `valuations`).
+fn prior_mv(w: &World, p: PersonId, g: GoodId, extra: f32) -> f32 {
+    let Some(per) = w.get_person(p) else { return 0.0 };
+    let (uses, held, f) = (uses_of(w, p, g), w.households[per.household.ix()].has(g) + extra, keeps(w, p, g));
+    let v = match ladder_of(w, p, g) { Some(l) => l.at(held, f).max(unit_at(&once(&uses), held, f)), None => unit_at(&uses, held, f) };
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
+/// The analytic reckoning of `qty` more of a good (`qty` < 0: what giving it up costs), as the house holds it now.
+fn prior_worth(w: &World, p: PersonId, g: GoodId, qty: f32) -> f32 {
+    let Some(per) = w.get_person(p) else { return 0.0 };
+    let (uses, held, f) = (uses_of(w, p, g), w.households[per.household.ix()].has(g), keeps(w, p, g));
+    let lad = ladder_of(w, p, g);
+    let of = |from: f32, q: f32| match &lad { Some(l) => l.worth(from, q, f).max(units_worth(&once(&uses), from, q, f)), None => units_worth(&uses, from, q, f) };
+    // Giving up: the units from (held - qty) to held.
+    let v = if qty > 0.0 { of(held, qty) } else { -of(held + qty, -qty) };
+    if v.is_finite() { v } else { 0.0 }
+}
+
 /// What `qty` more of a holding is worth to this person (`qty` < 0: what giving it up costs them), as their
-/// household holds it now: the marginal value integrated over the amount (Simpson's rule).
+/// household holds it now: the marginal value integrated over the amount (Simpson's rule). A good: its analytic
+/// reckoning, corrected over the amount by what the probes showed, and never below nothing for more of it.
 pub fn worth(w: &World, p: PersonId, h: Holding, qty: f32) -> f32 {
     if !qty.is_finite() || qty == 0.0 { return 0.0; }
     if let (Holding::Good(g), Some(per)) = (h, w.get_person(p)) {
-        let (uses, held, f) = (uses_of(w, p, g), w.households[per.household.ix()].has(g), keeps(w, p, g));
-        let lad = ladder_of(w, p, g);
-        let of = |from: f32, q: f32| match &lad { Some(l) => l.worth(from, q, f).max(units_worth(&once(&uses), from, q, f)), None => units_worth(&uses, from, q, f) };
-        // Giving up: the units from (held - qty) to held.
-        let v = if qty > 0.0 { of(held, qty) } else { -of(held + qty, -qty) };
+        let hh = per.household;
+        let held = w.households[hh.ix()].has(g);
+        let (a, m, b) = (probed(w, hh, g, held), probed(w, hh, g, held + 0.5 * qty), probed(w, hh, g, held + qty));
+        let v = prior_worth(w, p, g, qty) + qty * (a + 4.0 * m + b) / 6.0;
+        let v = if qty > 0.0 { v.max(0.0) } else { v.min(0.0) };
         return if v.is_finite() { v } else { 0.0 };
     }
     let k = h.kind();
@@ -781,6 +850,13 @@ pub fn look(w: &mut World) {
     w.expect.reserve.resize(STATES, (0.0, 0.0, 0));
     w.expect.from_reserve.resize(N_WANT, (0.0, 0.0, 0));
     w.expect.survive.resize(STATES * crate::demography::body::BANDS, (0.0, 0.0, 0));
+    w.expect.goods.resize(goods * HELD_BANDS, (0.0, 0.0, 0));
+    // What things are worth today, for the probes' reckoning of what they give (once, before the copies are made).
+    if w.expect.valued_day != w.day() || w.expect.values.len() != w.persons.len() { morning(w); }
+    // A house given a few units of a good in a third copy: who, what, how many, when in the first day, what it was
+    // reckoned worth then (per unit), and, for each present member, their utility as the copies went (control,
+    // given; summed hourly, discounted), their hazard over the horizon, and their states over the last day.
+    struct GoodProbe { hh: HouseholdId, head: PersonId, g: GoodId, qty: f32, prior: f32, cell: usize, at: u32, members: Vec<PersonId>, u: Vec<(f32, f32)>, haz: Vec<(f32, f32)>, end: Vec<([f32; STATES], [f32; STATES])> }
     let mut price_sum = vec![0.0f64; goods];
     let mut price_n = 0u32;
     let chronicle = std::mem::take(&mut w.chronicle);
@@ -792,6 +868,33 @@ pub fn look(w: &mut World) {
         let luck = w.seed ^ (w.slot as u64).wrapping_mul(0x2545_F491_4F6C_DD1D) ^ ((w.expect.looks as u64) << 32) ^ (s as u64 + 1).wrapping_mul(0xA24B_AED4_963E_E407);
         let mut ctrl = crate::forecast::fork_of(w, luck);
         let mut prb = crate::forecast::fork_of(w, luck);
+        let mut gpr = crate::forecast::fork_of(w, luck);
+        let mut gp: Vec<GoodProbe> = Vec::new();
+        for h in w.households.iter() {
+            let key = h.id.0 as u64;
+            if h01(luck, key, 5) >= cfg.probe_share { continue; }
+            let members: Vec<PersonId> = h.members.iter().copied().filter(|m| w.persons[m.ix()].present).collect();
+            let Some(head) = w.head_of(h.id).or(members.first().copied()) else { continue };
+            let cands: Vec<GoodId> = (0..goods).map(|g| GoodId(g as u16)).filter(|g| w.codex.good(*g).class != GoodClass::Service && (h.has(*g) > 0.0 || prior_mv(w, head, *g, 0.0) > 0.0)).collect();
+            if cands.is_empty() { continue; }
+            let g = cands[((h01(luck, key, 6) * cands.len() as f32) as usize).min(cands.len() - 1)];
+            let Some(day) = day_use(w, h.id, g) else { continue };
+            let qty = cfg.probe_size * day;
+            if !(qty > 0.0 && qty.is_finite()) { continue; }
+            let prior = prior_worth(w, head, g, qty) / qty;
+            let cell = g.ix() * HELD_BANDS + held_band(w, h.id, g, h.has(g) + 0.5 * qty);
+            let at = gpr.slot + ((h01(luck, key, 7) * SLOTS_PER_DAY as f32) as u32).min(SLOTS_PER_DAY - 1);
+            let n = members.len();
+            gp.push(GoodProbe { hh: h.id, head, g, qty, prior, cell, at, members, u: vec![(0.0, 0.0); n], haz: vec![(0.0, 0.0); n], end: vec![([0.0; STATES], [0.0; STATES]); n] });
+        }
+        let start_slot = ctrl.slot;
+        // A member's utility this hour as a copy goes, discounted to the look by their patience (a day's worth, an hour's share).
+        let hourly = |x: &World, m: PersonId| -> f32 {
+            if !x.persons.get(m.ix()).is_some_and(|q| q.present) { return 0.0; }
+            let t = (x.slot - start_slot) as f32 / SLOTS_PER_DAY as f32;
+            let v = delta(x, m).powf(t) * weigh(x, m, &crate::life::parts_now(x, m)) * SLOTS_PER_HOUR as f32 / SLOTS_PER_DAY as f32;
+            if v.is_finite() { v } else { 0.0 }
+        };
         // Who is given points of which state (a want, or the body's reserve), and when in the first day.
         let mut probes: Vec<(PersonId, usize, u32, f32)> = Vec::new();
         for h in prb.households.iter() {
@@ -835,8 +938,33 @@ pub fn look(w: &mut World) {
                         lv_n[i] += 1;
                     }
                     if last { for (j, pr) in probes.iter().enumerate() { let x = state_of(&ctrl, pr.0); for k in 0..STATES { last_c[j][k] += x[k]; } } }
+                    for x in gp.iter_mut() {
+                        for (k, m) in x.members.iter().enumerate() {
+                            x.u[k].0 += hourly(&ctrl, *m);
+                            if last && ctrl.persons[m.ix()].present { let st = state_of(&ctrl, *m); for j in 0..STATES { x.end[k].0[j] += st[j]; } }
+                        }
+                    }
                 }
             }
+            for x in gp.iter_mut() { for (k, m) in x.members.iter().enumerate() { if ctrl.persons[m.ix()].present { x.haz[k].0 += crate::demography::death_hazard(&ctrl, *m); } } }
+            for _ in 0..SLOTS_PER_DAY {
+                for x in gp.iter() {
+                    if x.at != gpr.slot { continue; }
+                    let st = &mut gpr.households[x.hh.ix()].stock;
+                    if st.len() <= x.g.ix() { st.resize(x.g.ix() + 1, 0.0); }
+                    st[x.g.ix()] += x.qty;
+                }
+                crate::engine::step(&mut gpr);
+                if gpr.slot % SLOTS_PER_HOUR == 0 {
+                    for x in gp.iter_mut() {
+                        for (k, m) in x.members.iter().enumerate() {
+                            x.u[k].1 += hourly(&gpr, *m);
+                            if last && gpr.persons[m.ix()].present { let st = state_of(&gpr, *m); for j in 0..STATES { x.end[k].1[j] += st[j]; } }
+                        }
+                    }
+                }
+            }
+            for x in gp.iter_mut() { for (k, m) in x.members.iter().enumerate() { if gpr.persons[m.ix()].present { x.haz[k].1 += crate::demography::death_hazard(&gpr, *m); } } }
             for (j, pr) in probes.iter().enumerate() { haz_c[j] += crate::demography::death_hazard(&ctrl, pr.0); }
             for (i, f) in fare.iter_mut().enumerate().take(ctrl.persons.len()) { if ctrl.persons[i].present { f.0 += ctrl.persons[i].wellbeing.total; f.1 += 1; } }
             for (h, v) in ctrl.households.iter().zip(held_days.iter_mut()) { for (g, x) in h.stock.iter().enumerate() { if *x > 0.0 { if let Some(b) = v.get_mut(g) { *b += 1; } } } }
@@ -866,6 +994,37 @@ pub fn look(w: &mut World) {
                 if last && prb.slot % SLOTS_PER_HOUR == 0 { for (j, pr) in probes.iter().enumerate() { let x = state_of(&prb, pr.0); for k in 0..STATES { last_p[j][k] += x[k]; } } }
             }
             for (j, pr) in probes.iter().enumerate() { haz_p[j] += crate::demography::death_hazard(&prb, pr.0); }
+        }
+        // What the units given did, per unit, against what they were reckoned worth: each member's utility as the copies
+        // went, the deaths averted, and what was left at the horizon of their states, of every good and of coin, at
+        // their worth then (the control's own reckoning of its day).
+        if !gp.is_empty() {
+            morning(&mut ctrl);
+            let mut per_cell: Vec<(usize, u32)> = Vec::new();
+            for x in &gp { match per_cell.iter_mut().find(|c| c.0 == x.cell) { Some(c) => c.1 += 1, None => per_cell.push((x.cell, 1)) } }
+            let hours = (SLOTS_PER_DAY / SLOTS_PER_HOUR) as f32;
+            for x in &gp {
+                let alike = x.members.iter().all(|m| ctrl.persons.get(m.ix()).map(|q| q.present) == gpr.persons.get(m.ix()).map(|q| q.present));
+                if !alike || !ctrl.persons.get(x.head.ix()).is_some_and(|q| q.present) { continue; }
+                let mut v = 0.0f32;
+                for (k, m) in x.members.iter().enumerate() {
+                    if !ctrl.persons[m.ix()].present { continue; }
+                    let dh = delta(w, *m).powi(horizon as i32);
+                    let wv = worths(w, *m);
+                    let left: f32 = (0..STATES).map(|j| (x.end[k].1[j] - x.end[k].0[j]) / hours * wv[j]).sum();
+                    v += (x.u[k].1 - x.u[k].0) + dh * left + (x.haz[k].0 - x.haz[k].1) * life_worth(w, *m);
+                }
+                let dh = delta(w, x.head).powi(horizon as i32);
+                let (hc, hg) = (&ctrl.households[x.hh.ix()], &gpr.households[x.hh.ix()]);
+                for g in 0..goods {
+                    let d = hg.has(GoodId(g as u16)) - hc.has(GoodId(g as u16));
+                    if d != 0.0 { v += dh * worth(&ctrl, x.head, Holding::Good(GoodId(g as u16)), d); }
+                }
+                let dm = hg.money - hc.money;
+                if dm != 0.0 { v += dh * worth(&ctrl, x.head, Holding::Coin, dm); }
+                let n = per_cell.iter().find(|c| c.0 == x.cell).map_or(1, |c| c.1);
+                learn_seen(&mut w.expect.goods[x.cell], v / x.qty - x.prior, cfg.window * n);
+            }
         }
         w.expect.fare.resize(np, (0.0, 0));
         for (i, f) in fare.iter().enumerate().take(np) { if f.1 > 0 { learn(&mut w.expect.fare[i], f.0 / f.1 as f32, cfg.window); } }

@@ -428,39 +428,67 @@ fn bound(w: &mut World, p: PersonId) -> bool {
     false
 }
 
-/// The best thing to do now, and what it is worth per slot of their time (in utility, `npu`). Doing nothing much
-/// is worth nothing beyond the hours, which every pastime gives as well.
-/// The best option, its worth a slot, and the worth a slot of the best other thing they could do instead (what
-/// the slot costs them at the margin).
-pub fn best_two(w: &World, c: &Ctx) -> (Opt, f32, f32) {
+/// An option as the planner weighs it: what it is worth (in utility, `npu`), the slots it takes (the walk there and
+/// back included), what putting it off costs a slot (`delay`: the flow of what it gives, `npu::point_flow`, and the
+/// discount on the rest), and the want it chiefly answers (options answering the same want stand in for each other).
+#[derive(Clone, Copy, Debug)]
+pub struct Cand { pub opt: Opt, pub value: f32, pub slots: u32, pub delay: f32, pub chief: Option<Want> }
+
+/// Every option open to them now, weighed (`Cand`). Idle is among them: worth nothing, a slot.
+pub fn candidates(w: &World, c: &Ctx) -> Vec<Cand> {
     let per = &w.persons[c.p.ix()];
-    let mut best = (Opt::Idle, 0.0);
-    let mut next = 0.0f32;
-    let mut put = |best: &mut (Opt, f32), opt: Opt, rate: f32| { if rate > best.1 { next = next.max(best.1); *best = (opt, rate); } else { next = next.max(rate); } };
+    let mut out = vec![Cand { opt: Opt::Idle, value: 0.0, slots: 1, delay: 0.0, chief: None }];
     let avail = c.deadline.map(|d| d.saturating_sub(c.slot)).unwrap_or(u32::MAX);
     let small = c.age < SMALL_CHILD_AGE;
     let mut had_sleep = false;
     // Bounded by the shortlist (a couple of dozen entries).
     for e in &per.mind.menu {
         if e.kit_missing || per.mind.blocked.contains(&e.practice) { continue; }
-        let Some((opt, rate)) = score_practice(w, c, e, avail, small) else { continue };
+        let Some(x) = score_cand(w, c, e, avail, small) else { continue };
         if w.life.index.facts.get(e.practice.ix()).is_some_and(|f| f.long_rest) { had_sleep = true; }
-        put(&mut best, opt, rate);
+        out.push(x);
     }
     // Every way of eating what the larder holds, beside the shortlist: what to eat, in what form, is weighed afresh
     // each time (bounded by the practices answering hunger, a dozen or two).
     for e in larder_ways(w, c) {
         if per.mind.blocked.contains(&e.practice) { continue; }
-        if let Some((opt, rate)) = score_practice(w, c, &e, avail, small) { put(&mut best, opt, rate); }
+        if let Some(x) = score_cand(w, c, &e, avail, small) { out.push(x); }
     }
     // Sleep where they lie, when no practice of sleep can be begun.
-    if !had_sleep {
-        if let Some((opt, rate)) = plain_sleep(w, c, avail) { put(&mut best, opt, rate); }
-    }
+    if !had_sleep { if let Some(x) = plain_sleep(w, c, avail) { out.push(x); } }
     if !small {
-        for e in errands::options(w, c, avail).iter() { put(&mut best, Opt::Errand(e.0), e.1); }
+        let disc = crate::npu::slot_discount(w, c.p);
+        for (e, rate, slots) in errands::options(w, c, avail).iter() {
+            let value = rate * slots.max(1) as f32;
+            out.push(Cand { opt: Opt::Errand(e), value, slots: slots.max(1), delay: value.max(0.0) * disc, chief: None });
+        }
     }
-    (best.0, best.1, next)
+    out
+}
+
+/// Each option's score: what it is worth a slot of the time it takes, less what taking that time puts off - every
+/// other want something worth doing answers, each by the most its putting off costs a slot (`Cand::delay`), for each
+/// slot this takes. (Options answering the same want stand in for each other: doing one puts off none of the
+/// others.) So of two things both worth doing, the one whose delay costs most for the time it takes goes first,
+/// and the day's acts fall in the order that loses least to waiting.
+pub fn scores(_w: &World, _c: &Ctx, cands: &[Cand]) -> Vec<f32> {
+    let class = |x: &Cand| x.chief.map_or(N_WANT, |k| k as usize);
+    let mut top = [0.0f32; N_WANT + 1];
+    for x in cands { if x.value > 0.0 { let k = class(x); top[k] = top[k].max(x.delay); } }
+    let all: f32 = top.iter().sum();
+    cands.iter().map(|x| x.value / x.slots.max(1) as f32 - (all - top[class(x)])).collect()
+}
+
+/// The best option now, what it is worth a slot of the time it takes, and the worth a slot of the best other
+/// option (what the slot costs them at the margin).
+pub fn best_two(w: &World, c: &Ctx) -> (Opt, f32, f32) {
+    let cands = candidates(w, c);
+    let s = scores(w, c, &cands);
+    let i = (0..cands.len()).max_by(|a, b| s[*a].total_cmp(&s[*b])).unwrap_or(0);
+    let rate = |x: &Cand| x.value / x.slots.max(1) as f32;
+    let instead = cands.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, x)| rate(x)).fold(0.0f32, f32::max);
+    let x = &cands[i];
+    (x.opt, rate(x), instead)
 }
 
 /// The ways of eating from the larder not on their shortlist (done at home or anywhere, the house's kit to hand),
@@ -490,15 +518,17 @@ fn sleep_slots(c: &Ctx, per_slot: f32, cap: u32, avail: u32) -> u32 {
     s.min(cap).min(avail).max(1)
 }
 
-fn plain_sleep(w: &World, c: &Ctx, avail: u32) -> Option<(Opt, f32)> {
+fn plain_sleep(w: &World, c: &Ctx, avail: u32) -> Option<Cand> {
     let rough = c.home.is_none();
     let per_slot = rest_rate(w) * if rough { 0.6 } else { 0.85 * c.q_home };
     let slots = sleep_slots(c, per_slot, u32::MAX, avail);
     let place = c.home.unwrap_or_else(|| hearth(w, c));
     let walk = c.walk(w, place);
     let bed = if rough { 0.5 } else { c.q_home.min(1.2) };
-    let value = crate::npu::want_worth(w, c.p, Want::Rest, per_slot * slots as f32) + crate::npu::want_worth(w, c.p, Want::Health, super::acts::mend_gain(w, c.p, slots, bed));
-    Some((Opt::Sleep { place, slots }, value / (slots + walk) as f32))
+    let (rest, mend) = (per_slot * slots as f32, super::acts::mend_gain(w, c.p, slots, bed));
+    let value = crate::npu::want_worth(w, c.p, Want::Rest, rest) + crate::npu::want_worth(w, c.p, Want::Health, mend);
+    let delay = rest * crate::npu::point_flow(w, c.p, Want::Rest) + mend * crate::npu::point_flow(w, c.p, Want::Health) + value.max(0.0) * crate::npu::slot_discount(w, c.p);
+    Some(Cand { opt: Opt::Sleep { place, slots }, value, slots: slots + walk, delay, chief: Some(Want::Rest) })
 }
 
 /// Where someone without a roof lies and keeps their fire: where they are, if it is out of doors, or open ground.
@@ -507,6 +537,11 @@ fn hearth(w: &World, c: &Ctx) -> PlaceId { if w.places.get(c.loc.ix()).is_some_a
 /// Score one shortlisted practice for now, or None if it cannot be begun. Reads the practice's facts as laid out
 /// in the index (see `index::Facts`), not the codex's entry.
 pub(super) fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) -> Option<(Opt, f32)> {
+    score_cand(w, c, e, avail, small).map(|x| (x.opt, x.value / x.slots.max(1) as f32))
+}
+
+/// `score_practice`, as the planner weighs it (`Cand`).
+pub(super) fn score_cand(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) -> Option<Cand> {
     let f = w.life.index.facts.get(e.practice.ix())?;
     if !in_hours(c.hour, f.from, f.to) { return None; }
     if f.rest_day_only && !c.rest_day { return None; }
@@ -565,27 +600,35 @@ pub(super) fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, sm
     let pr = w.codex.practice(e.practice);
     let liked = super::acts::liked(w, c.p, &pr.taste);
     let mut value = 0.0;
+    let (mut delay, mut chief) = (0.0f32, (0.0f32, None));
     for (want, y) in f.yields() {
         let mut y = *y * share;
         if matches!(want, Want::Rest | Want::Comfort) { y *= q_home; }
         if *want == Want::Company { y *= q_company; }
         if matches!(want, Want::Diversion | Want::Company | Want::Comfort) { y *= liked; }
         value += crate::npu::want_worth(w, c.p, *want, y * q_partner);
+        let flow = y * q_partner * crate::npu::point_flow(w, c.p, *want);
+        delay += flow;
+        if flow > chief.0 { chief = (flow, Some(*want)); }
         if *want == Want::Sustenance && y > 0.0 { value += crate::npu::relish_worth(w, c.p, super::relish(w, c.p, pr, y)); }
     }
     // What may come of lying with one's partner.
     if f.company == Company::Partner { value += q_partner * crate::demography::lying_together_worth(w, c.p); }
     // A long rest mends the body (`acts::mend`).
-    if f.slots >= 12 { value += crate::npu::want_worth(w, c.p, Want::Health, super::acts::mend_gain(w, c.p, slots, q_home.min(1.2))); }
+    if f.slots >= 12 {
+        let mend = super::acts::mend_gain(w, c.p, slots, q_home.min(1.2));
+        value += crate::npu::want_worth(w, c.p, Want::Health, mend);
+        delay += mend * crate::npu::point_flow(w, c.p, Want::Health);
+    }
     // Less what it uses up: the larder's goods (worth what they are to the house), and the coin its service costs.
     for (g, q) in f.goods() { value -= crate::npu::cost(w, c.p, crate::npu::Holding::Good(*g), q * part); }
     if e.price > 0.0 { value -= crate::npu::cost(w, c.p, crate::npu::Holding::Coin, e.price); }
     let back = match c.home { Some(h) if h != place => if from_home { e.walk as u32 } else { c.walk_between(w, place, h) }, _ => 0 };
-    let rate = value / (slots + walk + back) as f32;
-    Some((Opt::Practice { practice: e.practice, place, firm: e.firm, host, slots }, rate))
+    let delay = delay + value.max(0.0) * crate::npu::slot_discount(w, c.p);
+    Some(Cand { opt: Opt::Practice { practice: e.practice, place, firm: e.firm, host, slots }, value, slots: slots + walk + back, delay, chief: chief.1 })
 }
 
-/// Why they would do what they would do now: each option they have, with its worth per slot, best first (for
+/// Why they would do what they would do now: each option they have, with its score (`scores`), best first (for
 /// traces and for the player asking "why").
 pub fn explain(w: &mut World, p: PersonId) -> String {
     super::index::ensure(w);
@@ -593,23 +636,25 @@ pub fn explain(w: &mut World, p: PersonId) -> String {
     let mut c = context(w, p);
     (c.need, c.need_offer, _) = errands::shopping(w, &c);
     let avail = c.deadline.map(|d| d.saturating_sub(c.slot)).unwrap_or(u32::MAX);
+    let cands = candidates(w, &c);
+    let s = scores(w, &c, &cands);
+    let name = |o: &Opt| match o {
+        Opt::Idle => "nothing much".to_string(),
+        Opt::Practice { practice, .. } => w.codex.practice(*practice).name.clone(),
+        Opt::Sleep { .. } => "sleep where they lie".to_string(),
+        Opt::Errand(e) => format!("{e:?}"),
+    };
+    let mut rows: Vec<(f32, String)> = cands.iter().zip(&s).map(|(x, sc)| (*sc, format!("{} (worth {:.2e} over {} slots, {:.2e} a slot; putting it off {:.2e} a slot)", name(&x.opt), x.value, x.slots, x.value / x.slots.max(1) as f32, x.delay))).collect();
     let per = &w.persons[p.ix()];
-    let mut rows: Vec<(f32, String)> = vec![(0.0, "nothing much".into())];
     for e in &per.mind.menu {
-        let name = w.codex.practice(e.practice).name.clone();
-        if e.kit_missing { rows.push((f32::NEG_INFINITY, format!("{name} (lacks its kit)"))); continue; }
-        match score_practice(w, &c, e, avail, c.age < SMALL_CHILD_AGE) { Some((_, r)) => rows.push((r, name)), None => rows.push((f32::NEG_INFINITY, format!("{name} (not now)"))) }
+        let n = w.codex.practice(e.practice).name.clone();
+        if e.kit_missing { rows.push((f32::NEG_INFINITY, format!("{n} (lacks its kit)"))); }
+        else if score_cand(w, &c, e, avail, c.age < SMALL_CHILD_AGE).is_none() { rows.push((f32::NEG_INFINITY, format!("{n} (not now)"))); }
     }
-    for e in larder_ways(w, &c) {
-        let name = w.codex.practice(e.practice).name.clone();
-        match score_practice(w, &c, &e, avail, c.age < SMALL_CHILD_AGE) { Some((_, r)) => rows.push((r, name)), None => rows.push((f32::NEG_INFINITY, format!("{name} (not now)"))) }
-    }
-    if let Some((_, r)) = plain_sleep(w, &c, avail) { rows.push((r, "sleep where they lie".into())); }
-    for (e, r) in errands::options(w, &c, avail).iter() { rows.push((r, format!("{e:?}"))); }
     rows.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut s = format!("    worth of a point: {}\n", ALL_WANTS.iter().map(|x| format!("{} {:.1e}", x.name(), crate::npu::mv(w, p, crate::npu::Kind::Want(*x), 0.0))).collect::<Vec<_>>().join(" "));
-    for (r, n) in rows { if r.is_finite() { s += &format!("    {r:>9.2e}  {n}\n"); } else { s += &format!("           --  {n}\n"); } }
-    s
+    let mut out = format!("    worth of a point: {}; a slot of their time {:.2e}\n", ALL_WANTS.iter().map(|x| format!("{} {:.1e}", x.name(), crate::npu::mv(w, p, crate::npu::Kind::Want(*x), 0.0))).collect::<Vec<_>>().join(" "), crate::npu::slot_worth(w, p));
+    for (r, n) in rows { if r.is_finite() { out += &format!("    {r:>10.2e}  {n}\n"); } else { out += &format!("            --  {n}\n"); } }
+    out
 }
 
 /// Set them about the chosen option.
