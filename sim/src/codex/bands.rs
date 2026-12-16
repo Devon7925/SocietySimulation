@@ -329,7 +329,6 @@ pub fn round_with(c: &Codex, ways: &[Way], need: f32, hours: f32, mults: &[Vec<f
     let cap: Vec<f32> = (0..N).map(|d| spare[d] * ways[keep[d]].rate(m(&ways[keep[d]], d))).collect();
     // The least store entering each day that carries the band through, reckoned back round the year until it settles.
     let mut need_in = vec![0.0f32; N + 1];
-    let limit = need * N as f32 * 4.0;
     let mut settled = false;
     for _ in 0..8 {
         let before = need_in[0];
@@ -338,10 +337,23 @@ pub fn round_with(c: &Codex, ways: &[Way], need: f32, hours: f32, mults: &[Vec<f
             let keep_frac = (1.0 - ways[held[d]].perish).max(1e-3);
             need_in[d] = (next / keep_frac + short[d] - cap[d]).max(0.0);
         }
-        if need_in[0] > limit { break; }
         if (need_in[0] - before).abs() <= 1e-3 * need { settled = true; break; }
     }
     out.fed = settled;
+    // Where no store carries the band through on these hours, the most its spare hours can put by is the best it can
+    // do: everything they win beyond the day's need goes by, kept as it keeps, drawn on the short days (twice round
+    // the year, to come to the year's own cycle from an empty larder).
+    if !settled {
+        let mut s = 0.0f32;
+        for _ in 0..2 {
+            for d in 0..N {
+                need_in[d] = s;
+                let keep_frac = (1.0 - ways[held[d]].perish).max(1e-3);
+                s = (s + cap[d] - short[d]).max(0.0) * keep_frac;
+            }
+        }
+        need_in[N] = need_in[0];
+    }
     // The round itself, from the settled store: putting by only what the days ahead need.
     let mut store = need_in[0];
     for d in 0..N {

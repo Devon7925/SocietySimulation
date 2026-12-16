@@ -211,9 +211,8 @@ pub fn finish(w: &mut World, p: PersonId, cut: bool) {
         Activity::Sleep => {
             if intent == Intent::Sleep && done > 0 {
                 let rough = w.home_of(p).is_none_or(|h| h != w.persons[p.ix()].loc);
-                let per_slot = super::plan::rest_rate(w) * if rough { 0.6 } else { 0.85 * home_factor(w, w.persons[p.ix()].household, w.persons[p.ix()].loc) };
+                let (per_slot, bed) = super::plan::plain_rest(w, rough, home_factor(w, w.persons[p.ix()].household, w.persons[p.ix()].loc));
                 super::add_want(w, p, Want::Rest, per_slot * done as f32);
-                let bed = if rough { 0.5 } else { home_factor(w, w.persons[p.ix()].household, w.persons[p.ix()].loc).min(1.2) };
                 mend(w, p, done, bed);
             }
         }
@@ -333,7 +332,7 @@ fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<P
         }
     }
     // A night's sleep mends the body, as far as the sleeper is fed.
-    if long { mend(w, p, done.min(slots as u32), q_home.min(1.2)); }
+    if long { mend(w, p, done.min(slots as u32), q_home); }
     // What it taught them, and the rites they kept (curiosity and meaning).
     if teaches.is_some() { w.persons[p.ix()].felt.learned += share; }
     if rite { w.persons[p.ix()].felt.rites += share; }

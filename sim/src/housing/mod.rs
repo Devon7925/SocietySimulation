@@ -366,11 +366,11 @@ pub fn quality_of(quality: f32, condition: f32, crowding: f32) -> f32 {
     quality * (0.4 + 0.6 * condition.clamp(0.0, 1.0)) / crowding.max(1.0).sqrt()
 }
 
-/// How crowded a dwelling is: people living in it (the household and any guests) for each four it comfortably
-/// holds (1.0 = comfortably full). REAL.
+/// How crowded a dwelling is: people living in it (the household and any guests) for each the codex builds a
+/// dwelling for (`codex::gen::planner::HOUSEHOLD`; 1.0 = comfortably full). REAL.
 pub fn crowding(w: &World, unit: UnitId) -> f32 {
     let Some(h) = occupant(w, unit) else { return 0.0 };
-    value::people_under(w, h) as f32 / 4.0
+    value::people_under(w, h) as f32 / crate::codex::gen::planner::HOUSEHOLD
 }
 
 /// How many units (of every kind) an owner holds, in all their buildings. What the law's `units_owned` reads. REAL.

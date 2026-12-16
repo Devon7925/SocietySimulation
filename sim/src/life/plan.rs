@@ -184,7 +184,7 @@ pub(super) fn context(w: &World, p: PersonId) -> Ctx {
     let minding = w.life.hh.get(hh.ix()).and_then(|h| h.minder) == Some(p) && small_ones_at_home(w, hh);
     Ctx { p, slot, hour, age, hh, home, loc: per.loc, levels, deadline, rise, in_bed_hours, rest_day: w.is_rest_day(), minding, pace: per.pace(slot).max(0.1),
         q_home: home.map(|h| super::acts::home_factor(w, hh, h)).unwrap_or(1.0),
-        q_household: home.map(|h| super::acts::company_factor(w, p, crate::codex::Company::Household, h, None, hh)).unwrap_or(0.35),
+        q_household: super::acts::company_factor(w, p, crate::codex::Company::Household, home.unwrap_or(per.loc), None, hh),
         going: w.going(), need: None, need_offer: None, bed, season: w.season().ix() }
 }
 
@@ -449,15 +449,14 @@ fn bound(w: &mut World, p: PersonId) -> bool {
 }
 
 /// An option as the planner weighs it: what it is worth (in utility, `npu`), the slots it takes (the walk there and
-/// back included), what putting it off costs a slot (`delay`: the flow of what it gives, `npu::point_flow`, and the
-/// discount on the rest), and the want it chiefly answers (options answering the same want stand in for each other).
+/// back included).
 #[derive(Clone, Copy, Debug)]
-pub struct Cand { pub opt: Opt, pub value: f32, pub slots: u32, pub delay: f32, pub chief: Option<Want> }
+pub struct Cand { pub opt: Opt, pub value: f32, pub slots: u32 }
 
 /// Every option open to them now, weighed (`Cand`). Idle is among them: worth nothing, a slot.
 pub fn candidates(w: &World, c: &Ctx) -> Vec<Cand> {
     let per = &w.persons[c.p.ix()];
-    let mut out = vec![Cand { opt: Opt::Idle, value: 0.0, slots: 1, delay: 0.0, chief: None }];
+    let mut out = vec![Cand { opt: Opt::Idle, value: 0.0, slots: 1 }];
     let avail = c.deadline.map(|d| d.saturating_sub(c.slot)).unwrap_or(u32::MAX);
     let small = c.age < SMALL_CHILD_AGE;
     let mut had_sleep = false;
@@ -477,26 +476,19 @@ pub fn candidates(w: &World, c: &Ctx) -> Vec<Cand> {
     // Sleep where they lie, when no practice of sleep can be begun.
     if !had_sleep { if let Some(x) = plain_sleep(w, c, avail) { out.push(x); } }
     if !small {
-        let disc = crate::npu::slot_discount(w, c.p);
         for (e, rate, slots) in errands::options(w, c, avail).iter() {
-            let value = rate * slots.max(1) as f32;
-            out.push(Cand { opt: Opt::Errand(e), value, slots: slots.max(1), delay: value.max(0.0) * disc, chief: None });
+            out.push(Cand { opt: Opt::Errand(e), value: rate * slots.max(1) as f32, slots: slots.max(1) });
         }
     }
     out
 }
 
-/// Each option's score: what it is worth a slot of the time it takes, less what taking that time puts off - every
-/// other want something worth doing answers, each by the most its putting off costs a slot (`Cand::delay`), for each
-/// slot this takes. (Options answering the same want stand in for each other: doing one puts off none of the
-/// others.) So of two things both worth doing, the one whose delay costs most for the time it takes goes first,
-/// and the day's acts fall in the order that loses least to waiting.
+/// Each option's score: what it is worth a slot of the time it takes. (Charging each option for what its time puts
+/// off of the other wants, or ordering the day's acts by Smith's rule, was tried: neither did better, and the second
+/// starved the long acts - re-weighed every few slots, a gathering trip that waiting costs little is put off behind
+/// one short thing after another and never done. See the design notes, section 20.)
 pub fn scores(_w: &World, _c: &Ctx, cands: &[Cand]) -> Vec<f32> {
-    let class = |x: &Cand| x.chief.map_or(N_WANT, |k| k as usize);
-    let mut top = [0.0f32; N_WANT + 1];
-    for x in cands { if x.value > 0.0 { let k = class(x); top[k] = top[k].max(x.delay); } }
-    let all: f32 = top.iter().sum();
-    cands.iter().map(|x| x.value / x.slots.max(1) as f32 - (all - top[class(x)])).collect()
+    cands.iter().map(|x| x.value / x.slots.max(1) as f32).collect()
 }
 
 /// The best option now, what it is worth a slot of the time it takes, and the worth a slot of the best other
@@ -524,9 +516,25 @@ pub(super) fn larder_ways<'a>(w: &'a World, c: &'a Ctx) -> impl Iterator<Item = 
     })
 }
 
-/// The rest a practice gives per slot (for sleep without a practice, set against the best sleep they know).
-pub(super) fn rest_rate(w: &World) -> f32 {
-    w.life.index.by_want.get(Want::Rest as usize).and_then(|v| v.iter().map(|id| w.codex.practice(*id)).filter(|p| p.slots >= 12 && p.venue == Venue::Home && p.kit.is_empty()).map(|p| p.yields.iter().filter(|(x, _)| *x == Want::Rest).map(|(_, y)| *y).sum::<f32>() / p.slots as f32).fold(None, |a: Option<f32>, b| Some(a.map_or(b, |a| a.max(b))))).unwrap_or(85.0 / 32.0)
+/// The rest a slot of the best night's sleep the codex knows in a venue gives, without kit (the codex always has one
+/// at home and one out of doors: `codex::gen::validate`).
+fn rest_rate_at(w: &World, venue: Venue) -> Option<f32> {
+    w.life.index.by_want.get(Want::Rest as usize).and_then(|v| v.iter().map(|id| w.codex.practice(*id)).filter(|p| p.slots >= 12 && p.venue == venue && p.kit.is_empty()).map(|p| p.yields.iter().filter(|(x, _)| *x == Want::Rest).map(|(_, y)| *y).sum::<f32>() / p.slots as f32).fold(None, |a: Option<f32>, b| Some(a.map_or(b, |a| a.max(b)))))
+}
+
+/// Sleep without a practice of its own, where they lie: the rest a slot gives, and the bed's quality for mending
+/// (`acts::mend`). Under their own roof, as the best night's sleep at home gives, in the home's quality; without
+/// one, as the best night in the open gives, its bed as good as that is against a night at home.
+pub(super) fn plain_rest(w: &World, rough: bool, q_home: f32) -> (f32, f32) {
+    let home = rest_rate_at(w, Venue::Home).filter(|r| *r > 0.0);
+    let open = rest_rate_at(w, Venue::Outdoors).filter(|r| *r > 0.0);
+    match (rough, home, open) {
+        (true, Some(h), Some(o)) => (o, o / h),
+        (true, None, Some(o)) => (o, 1.0),
+        (_, Some(h), _) => (h * q_home, q_home),
+        (_, None, Some(o)) => (o * q_home, q_home),
+        _ => (0.0, 0.0),
+    }
 }
 
 /// How many slots of sleep: enough to be rested; but sleep begun in their own night, or that would end in it, runs
@@ -543,15 +551,13 @@ fn sleep_slots(c: &Ctx, per_slot: f32, cap: u32, avail: u32) -> u32 {
 
 fn plain_sleep(w: &World, c: &Ctx, avail: u32) -> Option<Cand> {
     let rough = c.home.is_none();
-    let per_slot = rest_rate(w) * if rough { 0.6 } else { 0.85 * c.q_home };
+    let (per_slot, bed) = plain_rest(w, rough, c.q_home);
     let slots = sleep_slots(c, per_slot, u32::MAX, avail);
     let place = c.home.unwrap_or_else(|| hearth(w, c));
     let walk = c.walk(w, place);
-    let bed = if rough { 0.5 } else { c.q_home.min(1.2) };
     let (rest, mend) = (per_slot * slots as f32, super::acts::mend_gain(w, c.p, slots, bed));
     let value = crate::npu::want_worth(w, c.p, Want::Rest, rest) + crate::npu::want_worth(w, c.p, Want::Health, mend);
-    let delay = rest * crate::npu::point_flow(w, c.p, Want::Rest) + mend * crate::npu::point_flow(w, c.p, Want::Health) + value.max(0.0) * crate::npu::slot_discount(w, c.p);
-    Some(Cand { opt: Opt::Sleep { place, slots }, value, slots: slots + walk, delay, chief: Some(Want::Rest) })
+    Some(Cand { opt: Opt::Sleep { place, slots }, value, slots: slots + walk })
 }
 
 /// Where someone without a roof lies and keeps their fire: where they are, if it is out of doors, or open ground.
@@ -623,32 +629,26 @@ pub(super) fn score_cand(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small:
     let pr = w.codex.practice(e.practice);
     let liked = super::acts::liked(w, c.p, &pr.taste);
     let mut value = 0.0;
-    let (mut delay, mut chief) = (0.0f32, (0.0f32, None));
     for (want, y) in f.yields() {
         let mut y = *y * share;
         if matches!(want, Want::Rest | Want::Comfort) { y *= q_home; }
         if *want == Want::Company { y *= q_company; }
         if matches!(want, Want::Diversion | Want::Company | Want::Comfort) { y *= liked; }
         value += crate::npu::want_worth(w, c.p, *want, y * q_partner);
-        let flow = y * q_partner * crate::npu::point_flow(w, c.p, *want);
-        delay += flow;
-        if flow > chief.0 { chief = (flow, Some(*want)); }
         if *want == Want::Sustenance && y > 0.0 { value += crate::npu::relish_worth(w, c.p, super::relish(w, c.p, pr, y)); }
     }
     // What may come of lying with one's partner.
     if f.company == Company::Partner { value += q_partner * crate::demography::lying_together_worth(w, c.p); }
     // A long rest mends the body (`acts::mend`).
     if f.slots >= 12 {
-        let mend = super::acts::mend_gain(w, c.p, slots, q_home.min(1.2));
+        let mend = super::acts::mend_gain(w, c.p, slots, q_home);
         value += crate::npu::want_worth(w, c.p, Want::Health, mend);
-        delay += mend * crate::npu::point_flow(w, c.p, Want::Health);
     }
     // Less what it uses up: the larder's goods (worth what they are to the house), and the coin its service costs.
     for (g, q) in f.goods() { value -= crate::npu::cost(w, c.p, crate::npu::Holding::Good(*g), q * part); }
     if e.price > 0.0 { value -= crate::npu::cost(w, c.p, crate::npu::Holding::Coin, e.price); }
     let back = match c.home { Some(h) if h != place => if from_home { e.walk as u32 } else { c.walk_between(w, place, h) }, _ => 0 };
-    let delay = delay + value.max(0.0) * crate::npu::slot_discount(w, c.p);
-    Some(Cand { opt: Opt::Practice { practice: e.practice, place, firm: e.firm, host, slots }, value, slots: slots + walk + back, delay, chief: chief.1 })
+    Some(Cand { opt: Opt::Practice { practice: e.practice, place, firm: e.firm, host, slots }, value, slots: slots + walk + back })
 }
 
 /// Why they would do what they would do now: each option they have, with its score (`scores`), best first (for
@@ -667,7 +667,7 @@ pub fn explain(w: &mut World, p: PersonId) -> String {
         Opt::Sleep { .. } => "sleep where they lie".to_string(),
         Opt::Errand(e) => format!("{e:?}"),
     };
-    let mut rows: Vec<(f32, String)> = cands.iter().zip(&s).map(|(x, sc)| (*sc, format!("{} (worth {:.2e} over {} slots, {:.2e} a slot; putting it off {:.2e} a slot)", name(&x.opt), x.value, x.slots, x.value / x.slots.max(1) as f32, x.delay))).collect();
+    let mut rows: Vec<(f32, String)> = cands.iter().zip(&s).map(|(x, sc)| (*sc, format!("{} (worth {:.2e} over {} slots, {:.2e} a slot)", name(&x.opt), x.value, x.slots, x.value / x.slots.max(1) as f32))).collect();
     let per = &w.persons[p.ix()];
     for e in &per.mind.menu {
         let n = w.codex.practice(e.practice).name.clone();

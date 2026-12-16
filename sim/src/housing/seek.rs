@@ -61,7 +61,7 @@ fn quality_with(w: &World, unit: UnitId, people: usize) -> f32 {
     let u = &w.units[unit.ix()];
     let b = &w.buildings[u.building.ix()];
     if !b.standing { return 0.0; }
-    quality_of(u.quality, b.condition, people as f32 / 4.0)
+    quality_of(u.quality, b.condition, people as f32 / crate::codex::gen::planner::HOUSEHOLD)
 }
 
 /// Would `host` have `guest` under its roof, and for what board a day (0: as guests, for nothing)? The host's head

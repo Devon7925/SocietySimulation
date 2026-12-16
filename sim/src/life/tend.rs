@@ -66,7 +66,7 @@ fn stint(w: &World, c: &Ctx, r: &Recipe, good: GoodId, parcel: Option<ParcelId>,
     let mut value = match use_ { Use::Keep => npu::worth(w, c.p, Holding::Good(good), made_q), Use::Sell(price) => npu::worth(w, c.p, Holding::Coin, price * made_q) };
     for (g, q) in &r.inputs { value -= npu::cost(w, c.p, Holding::Good(*g), batches * q * w.codex.thrift(r.id, *g)); }
     let (all, _) = crate::economy::book::batch_hours(r);
-    for (g, q) in &r.tools { value -= npu::cost(w, c.p, Holding::Good(*g), batches * q * (all / 8.0) / w.codex.good(*g).life_days.max(1.0)); }
+    for (g, q) in &r.tools { value -= npu::cost(w, c.p, Holding::Good(*g), batches * q * (all / crate::codex::gen::planner::STATION_HOURS) / w.codex.good(*g).life_days.max(1.0)); }
     let walk = 2 * c.walk(w, place);
     Some((value / (slots + walk) as f32, slots, made_q))
 }
@@ -162,7 +162,7 @@ pub fn done(w: &mut World, p: PersonId, recipe: RecipeId, parcel: Option<ParcelI
     if w.codex.recipe(recipe).site.is_some() {
         w.life.gathered += slots as f32;
         if let Some(&(g, _)) = w.codex.recipe(recipe).outputs.first() {
-            let pts = w.codex.practices.iter().filter(|x| x.inputs.first().is_some_and(|(i, _)| *i == g)).map(|x| x.yields.iter().filter(|(k, _)| *k == Want::Sustenance).map(|(_, y)| *y).sum::<f32>() / x.inputs[0].1.max(1e-3)).fold(0.0f32, f32::max);
+            let pts = w.codex.practices.iter().filter(|x| w.codex.practice_known(x.id) && x.inputs.first().is_some_and(|(i, _)| *i == g)).map(|x| x.yields.iter().filter(|(k, _)| *k == Want::Sustenance).map(|(_, y)| *y).sum::<f32>() / x.inputs[0].1.max(1e-3)).fold(0.0f32, f32::max);
             w.life.gathered_pts += kept * pts;
             if let Some(x) = w.life.gathered_by.get_mut(g.ix()) { *x += kept; }
         }

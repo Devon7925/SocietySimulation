@@ -80,7 +80,7 @@ fn make(w: &mut World, firm: FirmId, ix: usize) -> f32 {
     let out_mult = out_mult(w, &r, parcel, w.buildings[line.site.ix()].place);
     // Draw down.
     for (g, q) in &r.inputs { super::take_firm_stock(w, firm, *g, batches * q * w.codex.thrift(r.id, *g)); }
-    for (g, q) in &r.tools { super::take_firm_stock(w, firm, *g, batches * q * (all / 8.0) / w.codex.good(*g).life_days.max(1.0)); }
+    for (g, q) in &r.tools { super::take_firm_stock(w, firm, *g, batches * q * (all / crate::codex::gen::planner::STATION_HOURS) / w.codex.good(*g).life_days.max(1.0)); }
     if let Some((res, per)) = r.site {
         if let Some(d) = w.parcels[parcel.ix()].resources.iter_mut().find(|d| d.res == res) { d.amount = (d.amount - batches * per).max(0.0); }
         if !w.econ.drawn.contains(&parcel) { w.econ.drawn.push(parcel); }
@@ -157,7 +157,7 @@ pub fn home(w: &mut World, p: PersonId, rid: RecipeId, parcel: Option<ParcelId>,
     let begun = (rate * slots as f32).min(most).max(0.0);
     if begun <= 1e-5 { return 0.0; }
     for (g, q) in &r.inputs { super::take_stock(w, h, *g, begun * q * w.codex.thrift(rid, *g)); }
-    for (g, q) in &r.tools { super::take_stock(w, h, *g, begun * q * (all / 8.0) / w.codex.good(*g).life_days.max(1.0)); }
+    for (g, q) in &r.tools { super::take_stock(w, h, *g, begun * q * (all / crate::codex::gen::planner::STATION_HOURS) / w.codex.good(*g).life_days.max(1.0)); }
     if let (Some((res, per)), Some(pc)) = (r.site, parcel) {
         if let Some(d) = w.parcels[pc.ix()].resources.iter_mut().find(|d| d.res == res) { d.amount = (d.amount - begun * per).max(0.0); }
         if !w.econ.drawn.contains(&pc) { w.econ.drawn.push(pc); }

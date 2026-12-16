@@ -296,7 +296,7 @@ pub fn materials_per_batch(w: &World, f: &Firm, r: &Recipe) -> f32 {
     let mut c = 0.0;
     for (g, q) in &r.inputs { c += q * w.codex.thrift(r.id, *g) * input_price(w, f, *g); }
     let (all, _) = batch_hours(r);
-    for (g, q) in &r.tools { c += q * (all / 8.0) / w.codex.good(*g).life_days.max(1.0) * input_price(w, f, *g); }
+    for (g, q) in &r.tools { c += q * (all / crate::codex::gen::planner::STATION_HOURS) / w.codex.good(*g).life_days.max(1.0) * input_price(w, f, *g); }
     c
 }
 

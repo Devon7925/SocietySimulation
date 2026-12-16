@@ -141,9 +141,7 @@ fn leans(w: &World) -> Vec<Lean> {
         let hours = a_worker * adults / present.len() as f32;
         let mults: Vec<Vec<f32>> = c.recipes.iter().map(|r| if r.site.is_some() && r.inputs.is_empty() { (0..DAYS_PER_YEAR).map(|d| house.belief.season_mult(c, r, d)).collect() } else { Vec::new() }).collect();
         let rd = crate::codex::bands::round_with(c, &ways, need, hours, &mults);
-        // Where no store carries the house through on its hours (the round does not settle), there is no lean
-        // stretch a store could see it through: none is believed needed beyond what the ladder makes of each day.
-        if !rd.fed { return Lean::default(); }
+        // (Where no store carries the house through on its hours, the round puts by all its spare hours can win.)
         let k = rd.kept.get(doy).copied().flatten().map(|k| &ways[k]);
         Lean { store: rd.store.get(doy).copied().unwrap_or(0.0) * present.len() as f32, good: k.map(|k| k.eaten), points: k.map_or(0.0, |k| k.points), ahead: rd.ahead.get(doy).copied().unwrap_or(0.0) }
     }).collect()
@@ -359,19 +357,6 @@ fn flow_at(w: &World, p: PersonId, want: Want, level: f32) -> f32 {
     let x = delta(w, p) * rho;
     slope * (0..h).map(|t| x.powi(t as i32)).sum::<f32>() + survived(w, p, want as usize) * life_worth(w, p)
 }
-
-/// What a point of a want is worth to this person for each slot they hold it, as they stand now: what it adds to
-/// their parts that slot, and to their chance of living on (the deaths a point averted over the horizon, spread
-/// over its days). What putting off something that gives it costs them, a slot at a time.
-pub fn point_flow(w: &World, p: PersonId, want: Want) -> f32 {
-    let level = crate::life::want_now(w, p, want);
-    let h = w.settings.foresight.horizon_days.max(1) as f32;
-    let v = (weigh(w, p, &crate::life::part_slope_at(w, p, want, level)) + survived(w, p, want as usize) * life_worth(w, p) / h) / SLOTS_PER_DAY as f32;
-    if v.is_finite() { v.max(0.0) } else { 0.0 }
-}
-
-/// What anything is worth less for waiting a slot, to this person: their patience, a slot's share of it.
-pub fn slot_discount(w: &World, p: PersonId) -> f32 { 1.0 - delta(w, p).powf(1.0 / SLOTS_PER_DAY as f32) }
 
 /// The reserve has no part of its own in wellbeing: its flow is the deaths a point of it averted.
 fn reserve_flow(w: &World, p: PersonId) -> f32 { survived(w, p, RESERVE) * life_worth(w, p) }

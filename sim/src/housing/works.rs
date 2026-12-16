@@ -260,7 +260,7 @@ pub fn works_for(w: &World, h: HouseholdId) -> Option<Works> {
     let hh = w.households.get(h.ix())?;
     let me = Owner::Household(h);
     let short = |m: &[(GoodId, f32)], k: f32| m.iter().map(|(g, q)| (*g, q * k - hh.has(*g))).filter(|x| x.1 > 1e-3).collect();
-    let crowd = value::people_under(w, h) as f32 / 4.0;
+    let crowd = value::people_under(w, h) as f32 / crate::codex::gen::planner::HOUSEHOLD;
     if let Some(s) = w.housing.sites.iter().find(|s| s.hands && s.owner == me) {
         if s.hours_left <= 0.0 { return None; }
         let q = super::quality_of(w.codex.building(s.kind).quality, HANDS_RAISE, crowd);
