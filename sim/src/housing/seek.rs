@@ -113,6 +113,9 @@ fn seek_host(w: &mut World, h: HouseholdId) -> bool {
             if x.household != h && !hosts.contains(&x.household) { hosts.push(x.household); }
         }
     }
+    // Nobody is taken in under a roof in a jurisdiction one of them is banished from.
+    let banished = |w: &World, u: UnitId| w.members(h).iter().filter_map(|m| w.persons[m.ix()].legal.banished).any(|j| w.polity.within(w.jur_of_place(w.unit_place(u)), j));
+    hosts.retain(|x| matches!(w.households[x.ix()].housing, Housing::Unit { unit } if !banished(w, unit)));
     let best = hosts.into_iter().filter_map(|x| { let b = would_host(w, x, h)?; let g = guest_gain(w, h, x, b); (g > 0.0).then_some((x, b, g)) }).max_by(|a, b| a.2.total_cmp(&b.2));
     let Some((host, board, _)) = best else { return false };
     if !take(w, h, HomeOption::Guest { host, board }) { return false; }
