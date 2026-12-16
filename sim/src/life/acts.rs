@@ -143,6 +143,8 @@ pub(super) fn repeats(slots: u32, planned: u32) -> u32 { if slots >= 12 { 1 } el
 
 /// Whatever was being done has ended (or is being cut short, `cut`): reckon it.
 pub fn finish(w: &mut World, p: PersonId, cut: bool) {
+    // The practice facts are a cache a loaded world rebuilds on first use: make sure they are there.
+    super::index::ensure(w);
     let slot = w.slot;
     let per = &w.persons[p.ix()];
     let (activity, intent, began) = (per.activity, per.mind.intent, per.mind.began);
