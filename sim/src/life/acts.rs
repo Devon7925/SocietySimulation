@@ -210,11 +210,6 @@ pub fn finish(w: &mut World, p: PersonId, cut: bool) {
                 super::add_want(w, p, Want::Rest, per_slot * done as f32);
                 let bed = if rough { 0.5 } else { home_factor(w, w.persons[p.ix()].household, w.persons[p.ix()].loc).min(1.2) };
                 mend(w, p, done, bed);
-                // Sleeping out of doors leaves one exposed, and the cold gets in.
-                if rough && w.places.get(w.persons[p.ix()].loc.ix()).is_some_and(|x| x.outdoor) {
-                    super::add_want(w, p, Want::Safety, -6.0);
-                    super::add_want(w, p, Want::Health, -0.5);
-                }
             }
         }
         Activity::Seek => { if !cut { errands::seek_done(w, p, intent); } add_free(w, p, done); }
@@ -226,18 +221,17 @@ pub fn finish(w: &mut World, p: PersonId, cut: bool) {
 
 fn add_free(w: &mut World, p: PersonId, done: u32) { let m = &mut w.persons[p.ix()].mind; m.free = m.free.saturating_add(done as u16); }
 
-/// How a home's quality scales what resting and taking one's ease there gives: about 1 for an ordinary home,
-/// less for a poor or crowded one, more for a good one; and the neighbourhood's pleasantness.
-/// Read once a day per household (kept by `plan`, which reads it first).
 /// How much more (or less) a practice gives of diversion, company and comfort to someone, by how near its flavour
 /// sits to their taste.
 pub fn liked(w: &World, p: PersonId, taste: &Taste) -> f32 { 0.85 + 0.3 * super::menu::liking(&w.persons[p.ix()].taste, taste) }
 
+/// How the place scales what resting and taking one's ease at home gives: the neighbourhood's pleasantness, as
+/// the works the town keeps make it (`public::PlaceEffect::Amenity`; 1 where none). What the home itself is like
+/// counts in the comfort of being under it (`life::wellbeing`'s roof). Read once a day per household (kept by
+/// `plan`, which reads it first).
 pub fn home_factor(w: &World, hh: HouseholdId, place: PlaceId) -> f32 {
     if let Some(m) = w.life.hh.get(hh.ix()) { if m.q_home.0 == w.day() + 1 { return m.q_home.1; } }
-    let q = crate::housing::home_quality(w, hh);
-    let amenity = crate::public::effect_at(w, place, crate::public::PlaceEffect::Amenity);
-    ((0.55 + 0.9 * q) * amenity.sqrt()).clamp(0.3, 1.6)
+    crate::public::effect_at(w, place, crate::public::PlaceEffect::Amenity).max(0.0)
 }
 
 /// Their partner (spouse), if at `place` and not on the way somewhere.
@@ -251,8 +245,9 @@ pub fn partner_free(w: &World, p: PersonId, place: PlaceId) -> Option<PersonId> 
     (s.present && s.loc == place && s.travel.is_none() && s.jailed_until.is_none() && free).then_some(s.id)
 }
 
-/// How much company a practice will give, as a multiple, by who is there: the household at home, the friend
-/// visited, a crowd at the venue.
+/// How much company a practice will give, as a multiple, by whether those it is kept with are there: the partner,
+/// others of the household, the friend visited or a friend, anyone at all for a crowd. Company is the presence of
+/// others: with nobody there it gives none.
 pub fn company_factor(w: &World, p: PersonId, company: Company, place: PlaceId, host: Option<PersonId>, hh: HouseholdId) -> f32 {
     let here = w.people_at(place);
     match company {
@@ -262,19 +257,18 @@ pub fn company_factor(w: &World, p: PersonId, company: Company, place: PlaceId, 
         Company::Household => {
             // Bounded by the household's members (a handful), whoever else is there.
             let n = w.households.get(hh.ix()).map(|h| h.members.iter().take(16).filter(|o| **o != p && w.persons[o.ix()].loc == place && w.persons[o.ix()].travel.is_none()).count()).unwrap_or(0);
-            if n == 0 { 0.35 } else { (0.9 + 0.1 * n as f32).min(1.3) }
+            if n == 0 { 0.0 } else { 1.0 }
         }
         Company::Friends => match host {
-            Some(h) => if w.persons.get(h.ix()).is_some_and(|x| x.loc == place) { 1.0 } else { 0.35 },
+            Some(h) => if w.persons.get(h.ix()).is_some_and(|x| x.loc == place) { 1.0 } else { 0.0 },
             None => {
                 let me = &w.persons[p.ix()];
                 // Bounded by their friends (a short list, kept short weekly), not by the crowd.
-                let friend = me.friends.iter().take(32).any(|f| f.affinity > 0.1 && w.persons.get(f.id.ix()).is_some_and(|o| o.loc == place && o.travel.is_none()));
-                if friend { 1.0 } else { (0.4 + 0.1 * here.len().min(5) as f32).min(0.9) }
+                let friend = me.friends.iter().take(32).any(|f| f.affinity > 0.0 && w.persons.get(f.id.ix()).is_some_and(|o| o.loc == place && o.travel.is_none()));
+                if friend { 1.0 } else { 0.0 }
             }
         },
-        // A few people make a gathering; a crush is less of one.
-        Company::Crowd => { let n = here.len() as f32; if n <= 20.0 { 0.35 + 0.65 * (n / 6.0).min(1.0) } else { (1.0 - (n - 20.0) / 80.0).max(0.5) } }
+        Company::Crowd => if here.iter().any(|o| *o != p) { 1.0 } else { 0.0 },
     }
 }
 
@@ -304,7 +298,6 @@ fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<P
     let mut yields = [(Want::Sustenance, 0.0f32); N_WANT];
     let mut ny = 0;
     for x in pr.yields.iter().take(N_WANT) { yields[ny] = *x; ny += 1; }
-    let vice = super::menu::vice_of(w, pr);
     let goods_act = pr.inputs.iter().any(|(g, _)| !w.codex.good(*g).effects.is_empty());
     let long = slots >= 12;
     if cut && !long { return; }
@@ -351,14 +344,12 @@ fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<P
             super::learn(w, p, skill, days * teaching);
         }
     }
-    // What they have done lately, the pull of a vice, the custom kept.
+    // What they have done today.
     let slot = w.slot;
     {
         let m = &mut w.persons[p.ix()].mind;
         if m.recent.len() >= 8 { m.recent.remove(0); }
         m.recent.push((practice, slot));
-        if vice > 0.0 { m.habit = (m.habit + 0.15 * vice).min(1.5); }
-        if rite { m.custom = (m.custom + 0.5).min(3.0); }
     }
     // Company kept: the friend visited is glad of it; among others, acquaintance grows.
     if company != Company::Alone {

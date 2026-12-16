@@ -6,7 +6,7 @@
 //! sale it could buy; the street. It moves when something is enough better to be worth the bother. Each other
 //! party decides for itself: a landlord whether to let to it (`tenancy::would_let`), a host whether to have it
 //! (`would_host`), the law whether it may (`law::attempt`).
-use super::value::{self, option_worth, people_under, quality_for, shelter_worth};
+use super::value::{self, option_worth, people_under, shelter_worth};
 use super::*;
 use crate::law;
 use crate::statute::{Act, Action};
@@ -47,11 +47,29 @@ pub(super) fn current_worth(w: &World, h: HouseholdId) -> f32 {
     }
 }
 
-/// Would `host` have `guest` under its roof, and for what board a day (0: as guests, for nothing)? Hosts weigh
-/// what the guests would gain by it, as far as they care for them (`decide::regard`, the warmest tie between the
-/// host's head and any of the guests), against what crowding their own home costs them, and grow wearier the
-/// longer it has been. Those they will not keep for nothing they may keep as lodgers, for board that more than
-/// makes up the crowding, if the room will bear it. None: not at all.
+/// What a roof of home quality `q` adds to a person's wellbeing a day against none, weighed by their own
+/// preferences (`life::roof_slope`).
+fn roof_flow(w: &World, m: PersonId, q: f32) -> f32 {
+    let wt = crate::npu::weights(&w.persons[m.ix()].prefs);
+    let g = crate::life::roof_slope(w, m, q);
+    let v: f32 = (0..N_PARTS).map(|j| wt[j] * g[j]).sum();
+    if v.is_finite() { v } else { 0.0 }
+}
+
+/// The home quality of `unit` with `people` sleeping in it (`housing::quality_of`).
+fn quality_with(w: &World, unit: UnitId, people: usize) -> f32 {
+    let u = &w.units[unit.ix()];
+    let b = &w.buildings[u.building.ix()];
+    if !b.standing { return 0.0; }
+    quality_of(u.quality, b.condition, people as f32 / 4.0)
+}
+
+/// Would `host` have `guest` under its roof, and for what board a day (0: as guests, for nothing)? The host's head
+/// weighs what it does to everyone under the roof a day, each as they care for them (`decide::regard`: their own
+/// household by their care for family, others by their care for the community and their liking): the guests'
+/// roof against none, and the crowding of the house's own. Where that is a gain, they are taken in for nothing;
+/// where it is a loss, only for board that makes it up, at what a coin is worth to the head (`npu::mv`); where it
+/// is neither, or coin is worth nothing to them, not at all.
 pub fn would_host(w: &World, host: HouseholdId, guest: HouseholdId) -> Option<f32> {
     if host == guest { return None; }
     let (Some(hh), Some(gh)) = (w.households.get(host.ix()), w.households.get(guest.ix())) else { return None };
@@ -59,18 +77,60 @@ pub fn would_host(w: &World, host: HouseholdId, guest: HouseholdId) -> Option<f3
     let head = w.head_of(host)?;
     if gh.members.is_empty() { return None; }
     let staying = matches!(gh.housing, Housing::Guest { host: x, .. } if x == host);
-    let since = match gh.housing { Housing::Guest { host: x, since } if x == host => (w.day() - since).max(0) as f32, _ => 0.0 };
-    let regard = gh.members.iter().map(|m| crate::decide::regard(w, head, *m)).fold(0.0f32, f32::max);
     let now = people_under(w, host);
     let (before, after) = if staying { (now - gh.members.len(), now) } else { (now, now + gh.members.len()) };
-    let worth = shelter_worth(w, host);
-    let burden = worth * (quality_for(w, unit, before) - quality_for(w, unit, after)).max(0.0) + worth * value::GUEST_BOTHER * gh.members.len() as f32;
-    let their_gain = shelter_worth(w, guest) * quality_for(w, unit, after) * value::UNDER_ANOTHERS_ROOF;
-    let weariness = 1.0 + since / 14.0;
-    if regard * their_gain >= (burden + 0.02 * w.day_wage()) * weariness { return Some(0.0); }
-    // As lodgers: only where there is room, and for board worth the trouble.
-    if after as f32 / 4.0 > 2.0 { return None; }
-    Some((burden * 1.3).max(0.1 * w.day_wage()))
+    let (qb, qa) = (quality_with(w, unit, before), quality_with(w, unit, after));
+    let present = |m: &&PersonId| w.persons[m.ix()].present;
+    let own: f32 = hh.members.iter().filter(present).map(|m| crate::decide::regard(w, head, *m) * (roof_flow(w, *m, qa) - roof_flow(w, *m, qb))).sum();
+    let theirs: f32 = gh.members.iter().filter(present).map(|m| crate::decide::regard(w, head, *m) * roof_flow(w, *m, qa)).sum();
+    let net = own + theirs;
+    if !net.is_finite() { return None; }
+    if net > 0.0 { return Some(0.0); }
+    let coin = crate::npu::mv(w, head, crate::npu::Kind::Coin, 0.0);
+    if net < 0.0 && coin > 0.0 { Some(-net / coin) } else { None }
+}
+
+/// What staying under `host`'s roof for `board` a day is worth to the guests' head a day: each of them under that
+/// roof against none, as the head cares for them, less the board at what a coin is worth to the head.
+fn guest_gain(w: &World, guest: HouseholdId, host: HouseholdId, board: f32) -> f32 {
+    let (Some(gh), Some(hh)) = (w.households.get(guest.ix()), w.households.get(host.ix())) else { return f32::NEG_INFINITY };
+    let (Housing::Unit { unit }, Some(head)) = (hh.housing, w.head_of(guest)) else { return f32::NEG_INFINITY };
+    let q = quality_with(w, unit, people_under(w, host) + gh.members.len());
+    let gain: f32 = gh.members.iter().filter(|m| w.persons[m.ix()].present).map(|m| crate::decide::regard(w, head, *m) * roof_flow(w, *m, q)).sum();
+    gain - board * crate::npu::mv(w, head, crate::npu::Kind::Coin, 0.0)
+}
+
+/// A household without a roof asks those it knows - its members' kin and friends - and goes to whichever would
+/// have it whose roof is worth most to it over the board asked, if any is worth anything. Bounded by its members'
+/// kin and friends.
+fn seek_host(w: &mut World, h: HouseholdId) -> bool {
+    let mut hosts: Vec<HouseholdId> = Vec::new();
+    for &m in &w.households[h.ix()].members {
+        let p = &w.persons[m.ix()];
+        let kin = [p.mother, p.father, p.spouse].into_iter().flatten().chain(p.children.iter().copied());
+        for o in kin.chain(p.friends.iter().map(|f| f.id)) {
+            let Some(x) = w.persons.get(o.ix()).filter(|x| x.present) else { continue };
+            if x.household != h && !hosts.contains(&x.household) { hosts.push(x.household); }
+        }
+    }
+    let best = hosts.into_iter().filter_map(|x| { let b = would_host(w, x, h)?; let g = guest_gain(w, h, x, b); (g > 0.0).then_some((x, b, g)) }).max_by(|a, b| a.2.total_cmp(&b.2));
+    let Some((host, board, _)) = best else { return false };
+    if !take(w, h, HomeOption::Guest { host, board }) { return false; }
+    let line = format!("We are staying with the household of {}.", w.head_of(host).map(|p| w.persons[p.ix()].name.clone()).unwrap_or_default());
+    for m in w.members(h) { w.note(m, "home", line.clone()); }
+    true
+}
+
+/// Each morning, every household staying with another: kept on as long as the hosts would still have them for
+/// what they pay and they would still stay; otherwise they go (and look again).
+fn guests_morning(w: &mut World) {
+    for h in 0..w.households.len() {
+        let hid = HouseholdId(h as u32);
+        let Housing::Guest { host, .. } = w.households[h].housing else { continue };
+        let board = w.households.get(host.ix()).and_then(|x| x.home.lodgers.iter().find(|(g, _)| *g == hid)).map(|(_, b)| *b).unwrap_or(0.0);
+        let kept = would_host(w, host, hid).is_some_and(|b| b <= board + 1e-3) && guest_gain(w, hid, host, board) > 0.0;
+        if !kept { sleep_rough(w, hid); }
+    }
 }
 
 /// May the household's head make its home at this place, as the law has it? (They decide to obey or not.)
@@ -151,13 +211,14 @@ pub(super) fn seek(w: &mut World, h: HouseholdId) -> bool {
     false
 }
 
-/// Morning: those without a roof look for one of their own, and failing that set about raising one
-/// (`works::raise`). Walks households once.
+/// Morning: guests kept on or not; those without a roof look for one of their own, then to be taken in by kin or
+/// friends (`seek_host`), and failing that set about raising one (`works::raise`). Walks households once.
 pub(super) fn morning(w: &mut World) {
+    guests_morning(w);
     for h in 0..w.households.len() {
         let hid = HouseholdId(h as u32);
         if w.households[h].members.is_empty() || !matches!(w.households[h].housing, Housing::Rough) { continue; }
-        seek(w, hid);
+        if !seek(w, hid) { seek_host(w, hid); }
         if matches!(w.households[h].housing, Housing::Rough) { super::works::raise(w, hid); }
     }
 }

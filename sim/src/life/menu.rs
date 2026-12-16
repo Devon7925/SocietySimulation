@@ -49,11 +49,6 @@ pub fn liking(a: &Taste, b: &Taste) -> f32 {
     (-d / 2.0).exp()
 }
 
-/// How far a practice is a vice: its own mark, or that of what it uses up.
-pub fn vice_of(w: &World, pr: &Practice) -> f32 {
-    pr.inputs.iter().map(|(g, _)| w.codex.goods.get(g.ix()).map(|d| d.vice).unwrap_or(0.0)).fold(pr.vice, f32::max)
-}
-
 /// Is a practice a lesson: a session that teaches a craft in earnest (a day's worth of practice or near it), as a
 /// pastime that sharpens a skill a little does not? A child's lessons are the household's to send them to; grown-ups
 /// choose them like anything else.
@@ -150,17 +145,26 @@ fn entry(w: &World, p: PersonId, pr: &Practice, home: Option<PlaceId>, from: Pla
     Some(Entry { practice: pr.id, place, firm, price, kit_missing, walk })
 }
 
-/// Is the shortlist stale? (Drawn more than a week ago, for another home, or before the house's stock of kit changed.)
-/// What the larder holds is weighed apart from it, every time (`plan::best_two`).
+/// What a shortlist is drawn from that can change: the season, and the practices this person knows and is of an
+/// age for (each counted in). Bounded by the codex's practices.
+pub fn drawn_from(w: &World, p: PersonId) -> u64 {
+    let age = w.persons[p.ix()].age_on(w.day());
+    let c = &w.codex;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ c.season_on(w.day_of_year()).ix() as u64;
+    for pr in c.practices.iter().filter(|x| c.practice_known(x.id) && of_age(x, age)) { h = (h ^ pr.id.0 as u64).wrapping_mul(0x0000_0100_0000_01b3); }
+    h
+}
+
+/// Is the shortlist stale? (Never drawn, or drawn for another home, before the house's stock of kit changed, or
+/// from other seasons or practices than now: `drawn_from`.) What the larder holds is weighed apart from it, every
+/// time (`plan::best_two`).
 pub fn stale(w: &World, p: PersonId) -> bool {
     let per = &w.persons[p.ix()];
     let m = &per.mind;
-    // (An empty shortlist - a babe in arms has few practices - is drawn again no more than daily.)
     // (`menu_day` is the day drawn plus one, nought if never.)
-    let today = w.day() + 1;
-    if m.menu_day == 0 || (m.menu.is_empty() && m.menu_day != today) || today - m.menu_day >= 7 || m.menu_home != w.home_of(p) { return true; }
+    if m.menu_day == 0 || m.menu_home != w.home_of(p) { return true; }
     let stamp = w.life.hh.get(per.household.ix()).map(|h| h.stamp).unwrap_or(0);
-    stamp != m.menu_stamp
+    stamp != m.menu_stamp || m.menu_from != drawn_from(w, p)
 }
 
 /// Draw the shortlist if it is stale. Returns true if it was drawn.
@@ -169,10 +173,12 @@ pub fn ensure(w: &mut World, p: PersonId) -> bool {
     let menu = draw(w, p);
     let (day, home) = (w.day() + 1, w.home_of(p));
     let stamp = w.life.hh.get(w.persons[p.ix()].household.ix()).map(|h| h.stamp).unwrap_or(0);
+    let from = drawn_from(w, p);
     let m = &mut w.persons[p.ix()].mind;
     m.menu = menu;
     m.menu_day = day;
     m.menu_home = home;
     m.menu_stamp = stamp;
+    m.menu_from = from;
     true
 }

@@ -697,6 +697,9 @@ fn calib(args: &[String]) {
     let mut ways_n = [0.0f32; 2];
     let mut lean_acc: Vec<(String, usize, [f32; 11])> = Vec::new();
     let (mut round_days, mut round_adults, mut round_eaten, mut round_people) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    // `--show births`: women of childbearing age a day, and of them: with a partner present, in energy balance, not
+    // too wasted, carrying or nursing by the breast, ovulating, and lain with their partner that day; births.
+    let mut births_acc = [0.0f64; 8];
     for day in 1..=days {
         if ways { w.life.eaten_by = vec![0.0; w.codex.practices.len()]; }
         let n0 = w.present().len() as f64;
@@ -707,6 +710,17 @@ fn calib(args: &[String]) {
             let t0 = Instant::now();
             if sod == 52 { let (f, s) = fed_share(&w); fed13 = f; sus = s; }
             if sod == 88 { fed22 = fed_share(&w).0; if show("fed") { fed_split(&w); } }
+            if sod == 92 && show("births") {
+                use society::demography::{body, MOTHER_MAX_AGE, MOTHER_MIN_AGE};
+                for p in w.persons.iter().filter(|p| p.present && p.sex == Sex::Female) {
+                    let age = p.age_on(w.day());
+                    if !(MOTHER_MIN_AGE..MOTHER_MAX_AGE).contains(&age) { continue; }
+                    let partner = p.spouse.is_some_and(|s| w.persons.get(s.ix()).is_some_and(|x| x.present));
+                    let youngest = p.children.iter().filter_map(|c| w.persons.get(c.ix())).filter(|x| x.alive).map(|x| x.age_on(w.day())).fold(f32::MAX, f32::min);
+                    let bound = youngest - body::GESTATION_YEARS < body::EXCLUSIVE_YEARS;
+                    for (k, x) in [true, partner, p.body.balance >= 0.0, p.body.wasted < body::WASTED_LIMIT, bound, body::ovulating(&w, p.id), p.felt.lain > 0.0].into_iter().enumerate() { if x { births_acc[k] += 1.0; } }
+                }
+            }
             // `--show gigs`: at noon, the day's gigs posted by firms whose line makes food, and how many are taken.
             if sod == 48 && show("gigs") {
                 let (mut posted, mut taken) = (0, 0);
@@ -806,6 +820,13 @@ fn calib(args: &[String]) {
         // would let go a day (`carry_rate`), sold, sent out, held by those who work it up and in larders, all in days
         // of the full-use draw of the lines that work it up; and those lines' batches against full use.
         if show("lean") { lean_day(&w, day, &mut lean_acc); }
+        if show("births") && day % every == 0 {
+            let born = w.chronicle.iter().filter(|c| c.kind == "people" && c.text.contains("was born")).count();
+            let d = every as f64;
+            println!("BIRTHS day {day}: women 17-44 {:.1} a day; with partner {:.1}, in balance {:.1}, not wasted {:.1}, carrying or nursing {:.1}, ovulating {:.1}, lain {:.1}; born so far {born}",
+                births_acc[0] / d, births_acc[1] / d, births_acc[2] / d, births_acc[3] / d, births_acc[4] / d, births_acc[5] / d, births_acc[6] / d);
+            births_acc = [0.0; 8];
+        }
         // `--show round`: at each season's start, the food in larders in days of the town's need, and the hours a
         // day each adult spent winning things from the land over the season just ended.
         if show("round") && day % every == 0 {

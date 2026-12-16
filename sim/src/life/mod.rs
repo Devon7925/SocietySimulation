@@ -224,16 +224,17 @@ pub struct Mind {
     // ---- the planner
     /// Their shortlist: the few practices they turn to for each want, with where they would do each.
     pub menu: Vec<Entry>,
-    /// The day the shortlist was drawn, and the household stamp and home it was drawn for (stale when either moves).
+    /// The day the shortlist was drawn, and the household stamp, home and what it was drawn from (`menu::drawn_from`)
+    /// it was drawn for (stale when any moves).
     pub menu_day: i32,
     pub menu_stamp: u32,
     pub menu_home: Option<PlaceId>,
+    #[serde(default)]
+    pub menu_from: u64,
     /// What they set out to do (bought or begun on arrival, credited when done).
     pub intent: Intent,
-    /// The last few practices done and when (the pull of variety).
+    /// The practices done today and when.
     pub recent: Vec<(PracticeId, u32)>,
-    /// How strongly the vices they have taken to pull at them (grows with use, fades with abstinence).
-    pub habit: f32,
     /// Practices the law stopped them doing today (not tried again until tomorrow).
     pub blocked: Vec<PracticeId>,
     /// A gig they have taken, and the slot it begins: it binds them like a stint.
@@ -249,8 +250,6 @@ pub struct Mind {
     pub summed_to: u32,
     /// Slots of the day that were their own (not at work, compelled or locked up).
     pub free: u16,
-    /// Custom kept lately: rites done (fades).
-    pub custom: f32,
     /// Theft suffered lately, in days of income (fades): what makes a street feel unsafe.
     pub robbed: f32,
     /// Effects that work on a person and that others read (a ward that makes offences by or against them noticed,

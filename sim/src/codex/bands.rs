@@ -86,6 +86,75 @@ pub fn forage_rates(c: &mut Codex, kind: impl Fn(GoodId) -> Option<Forage>) {
     }
 }
 
+/// Starch digested in the small intestine from a starchy root eaten raw and eaten cooked. Freshly cooked potato:
+/// all but about 3% (Englyst & Cummings 1987, Am J Clin Nutr 45:423, ileostomy subjects). Raw potato: its granules
+/// resist digestion (resistant starch of type 2), about half its starch measured so in potato varieties (Englyst,
+/// Kingman & Cummings 1992 classify raw potato and banana starch as resistant; varietal RS2 near 50%).
+const ROOT_STARCH_RAW: f32 = 0.50;
+const ROOT_STARCH_COOKED: f32 = 0.97;
+
+/// What cooking adds to the food a unit of a kind of wild food gives, as a multiple of what it gives raw: starchy
+/// roots by the starch digested cooked against raw; seeds and grains not at all (their starch granules, of the A
+/// type, are digested raw too, if slowly: Englyst et al. 1992); fruit, sap and fungi not at all (nothing measured
+/// says cooking gives more of them).
+pub fn cooking_gain(k: Forage) -> f32 {
+    match k { Forage::Root => ROOT_STARCH_COOKED / ROOT_STARCH_RAW, _ => 1.0 }
+}
+
+/// Make the food the foragers know add up (call before `forage_rates`, which reads it). What a unit of a good gives
+/// eaten raw is what it gives cooked (its best known way of eating with fire or a pot) over what cooking adds
+/// (`cooking_gain`, by `kind`); and what a unit of anything the foragers make from food gives is the food that
+/// went into it, shared over what came out (keeping and preparing change how long food keeps and how it is eaten,
+/// not how much food it is). Each known way of eating what was made takes as much of it as holds its meal.
+pub fn digest(c: &mut Codex, kind: impl Fn(GoodId) -> Option<Forage>) {
+    let n = c.goods.len();
+    let sust = |p: &Practice| p.yields.iter().filter(|(k, _)| *k == Want::Sustenance).map(|(_, y)| *y).sum::<f32>();
+    let known: Vec<PracticeId> = c.practices.iter().filter(|p| c.practice_known(p.id) && sust(p) > 0.0 && !p.inputs.is_empty()).map(|p| p.id).collect();
+    let raw = |p: &Practice| p.inputs.len() == 1 && p.kit.is_empty();
+    // Raw against cooked, good by good.
+    for g in 0..n {
+        let Some(k) = kind(GoodId(g as u16)) else { continue };
+        let of_g: Vec<PracticeId> = known.iter().copied().filter(|x| c.practice(*x).inputs[0].0.ix() == g).collect();
+        let cooked = of_g.iter().map(|x| c.practice(*x)).filter(|p| !raw(p)).map(|p| sust(p) / p.inputs[0].1.max(1e-6)).fold(0.0f32, f32::max);
+        if cooked <= 0.0 { continue; }
+        let raws: Vec<PracticeId> = of_g.iter().copied().filter(|x| raw(c.practice(*x))).collect();
+        for x in &raws {
+            let p = &mut c.practices[x.ix()];
+            let q = p.inputs[0].1;
+            for y in p.yields.iter_mut().filter(|(k, _)| *k == Want::Sustenance) { y.1 = cooked / cooking_gain(k) * q; }
+        }
+    }
+    // The food in a unit of each good: its best way of eating, and for what is made, what went into it.
+    let best = |c: &Codex, g: usize| known.iter().map(|x| c.practice(*x)).filter(|p| p.inputs[0].0.ix() == g).map(|p| sust(p) / p.inputs[0].1.max(1e-6)).fold(0.0f32, f32::max);
+    let mut food: Vec<f32> = (0..n).map(|g| best(c, g)).collect();
+    let made: Vec<usize> = c.recipes.iter().filter(|r| c.recipe_known(r.id) && r.site.is_none() && !r.inputs.is_empty()).map(|r| r.id.ix()).collect();
+    let mut set = vec![false; n];
+    for _ in 0..n.max(1) {
+        let mut changed = false;
+        for &ri in &made {
+            let r = &c.recipes[ri];
+            let into: f32 = r.inputs.iter().map(|(g, q)| q * c.thrift(r.id, *g) * food[g.ix()]).sum();
+            if into <= 0.0 { continue; }
+            // Shared over the outputs that are food (eaten, or made into what is).
+            let outs: Vec<(GoodId, f32)> = r.outputs.iter().copied().filter(|(o, _)| food[o.ix()] > 0.0 || set[o.ix()]).collect();
+            let units: f32 = outs.iter().map(|(_, q)| q * c.yield_now(r.id)).sum();
+            if units <= 0.0 { continue; }
+            let e = into / units;
+            for (o, _) in outs { if !set[o.ix()] || (food[o.ix()] - e).abs() > 1e-6 * e { changed |= (food[o.ix()] - e).abs() > 1e-6 * e; food[o.ix()] = e; set[o.ix()] = true; } }
+        }
+        if !changed { break; }
+    }
+    // A way of eating what was made stays the meal it is (its food, its time); it takes as much of what was made as
+    // holds that food.
+    for x in &known {
+        let p = &mut c.practices[x.ix()];
+        let g = p.inputs[0].0;
+        if !set[g.ix()] || food[g.ix()] <= 0.0 { continue; }
+        let s: f32 = p.yields.iter().filter(|(k, _)| *k == Want::Sustenance).map(|(_, y)| *y).sum();
+        p.inputs[0].1 = s / food[g.ix()];
+    }
+}
+
 /// Each recipe's multiplier on its yield for each day of the year (its season's; 1 where it knows no seasons).
 pub fn year_mults(c: &Codex) -> Vec<Vec<f32>> {
     c.recipes.iter().map(|r| (0..crate::types::DAYS_PER_YEAR).map(|d| if r.season.len() == c.seasons.len() && !r.season.is_empty() { r.season[c.season_on(d).ix()].max(0.0) } else { 1.0 }).collect()).collect()
@@ -302,6 +371,14 @@ pub fn least_hours(c: &Codex) -> f32 {
     if !round(c, &ws, need, hi).fed { return f32::INFINITY; }
     for _ in 0..24 { let mid = 0.5 * (lo + hi); if round(c, &ws, need, mid).fed { hi = mid; } else { lo = mid; } }
     hi
+}
+
+/// The hours a head of a band works on the foragers' ways: a forager's ordinary hours over the band
+/// (`FORAGING_HOURS` times `WORKING_SHARE`), or the fewest that feed it through the year where its land takes more.
+pub fn band_hours(c: &Codex) -> f32 {
+    let ordinary = FORAGING_HOURS * WORKING_SHARE;
+    let least = least_hours(c);
+    if least.is_finite() { ordinary.max(least) } else { ordinary }
 }
 
 /// Whether the foragers' ways feed a band through every stretch of the year within ordinary hours: the fewest hours

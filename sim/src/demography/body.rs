@@ -69,7 +69,7 @@ const MILK_KCAL: f32 = 505.0;
 const PREGNANCY_KCAL: f32 = 280.0;
 /// Feeding by the breast alone (no ovulation while it lasts and she is amenorrhoeic: Bellagio consensus, Kennedy
 /// et al. 1989), and the age at weaning in non-industrial societies (Sellen 2001: mean 29 months).
-const EXCLUSIVE_YEARS: f32 = 0.5;
+pub const EXCLUSIVE_YEARS: f32 = 0.5;
 const WEANING_YEARS: f32 = 29.0 / 12.0;
 /// A pregnancy, in years (the world brings a child the day it is conceived; the body counts the months).
 pub const GESTATION_YEARS: f32 = 0.75;
@@ -95,6 +95,9 @@ pub struct Body {
     pub need: f32,
     /// The last reckoning's energy balance, in days of need (negative: short).
     pub balance: f32,
+    /// The last reckoning's food met against the body's plain need (its energy availability, as a share of what
+    /// balances it; 0 before the first reckoning).
+    pub available: f32,
     /// Sustenance the body drew that the stomach could not meet (hunger at nothing), all told: written as wants
     /// are brought up to date (`life::catch_up`).
     pub unmet: f32,
@@ -164,8 +167,16 @@ fn milk(t: f32) -> f32 {
     if t < EXCLUSIVE_YEARS { 1.0 } else if t < WEANING_YEARS { 1.0 - (t - EXCLUSIVE_YEARS) / (WEANING_YEARS - EXCLUSIVE_YEARS) } else { 0.0 }
 }
 
+/// Energy availability (food less exercise, a day, per kg of lean mass) at which a woman's ovulation holds and
+/// below which it is disrupted: luteinising-hormone pulses unaffected down to 30 kcal/kg, disrupted below it,
+/// against 45 that balances need (Loucks & Thuma 2003, J Clin Endocrinol Metab 88:297). Read here as what the
+/// body met against its plain need.
+const EA_DISRUPTED: f32 = 30.0;
+const EA_BALANCED: f32 = 45.0;
+
 /// Can she conceive now: not carrying a child; not feeding her youngest by the breast alone; and not short of food
-/// (ovarian function waits on energy balance: Ellison 2003; Valeggia & Ellison 2004, 2009). How long a mother
+/// (ovarian function waits on energy availability: Ellison 2003; Valeggia & Ellison 2004, 2009; the threshold
+/// `EA_DISRUPTED`). How long a mother
 /// nurses before she conceives again follows from what milk costs her and what she can eat.
 pub fn ovulating(w: &World, m: PersonId) -> bool {
     let Some(p) = w.get_person(m) else { return false };
@@ -174,7 +185,8 @@ pub fn ovulating(w: &World, m: PersonId) -> bool {
         let t = youngest - GESTATION_YEARS;
         if t < EXCLUSIVE_YEARS { return false; }
     }
-    p.body.balance >= 0.0 && p.body.wasted < WASTED_LIMIT
+    let available = if p.body.day == 0 { 1.0 } else { p.body.available };
+    available >= EA_DISRUPTED / EA_BALANCED && p.body.wasted < WASTED_LIMIT
 }
 
 /// Each morning, for everyone: how the day's eating left the body (what it drew that was met, against its plain
@@ -197,8 +209,10 @@ pub(super) fn reckon(w: &mut World) {
             let refeed = b.appetite() / b.need_mult();
             let drawn = drew - b.drew;
             let met = (drawn - (unmet - b.unmet_mark)).max(0.0);
-            let days = (met - drawn / refeed.max(1e-3)) / fall;
+            let plain = drawn / refeed.max(1e-3);
+            let days = (met - plain) / fall;
             b.balance = days;
+            b.available = if plain > 0.0 { met / plain } else { 1.0 };
             b.wasted = (b.wasted - days * waste_a_day(age)).clamp(GAINED_GUARD, 1.0);
             if age < 18.0 && b.wasted > 0.0 {
                 // Growth falters with the body's want, and what is not grown is not made up.

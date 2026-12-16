@@ -65,10 +65,12 @@ pub fn generate(seed: u64, opt: GenOptions) -> Codex {
     last.unwrap_or_default()
 }
 
-/// The generator's kinds of wild food, as the foraging record knows them (`bands::Forage`).
+/// The generator's kinds of wild food, as the foraging record knows them (`bands::Forage`): the food in what the
+/// foragers eat made to add up (`bands::digest`), then the work of winning it set from what foragers win.
 fn forage_rates(c: &mut Codex, kinds: &[K]) {
     use super::bands::Forage as F;
     let of: Vec<Option<F>> = kinds.iter().map(|k| match k { K::Root => Some(F::Root), K::Grain => Some(F::Seed), K::Fruit => Some(F::Fruit), K::Sap => Some(F::Sap), K::Fungus => Some(F::Fungus), K::Beast => Some(F::Game), K::Fish => Some(F::Fish), _ => None }).collect();
+    super::bands::digest(c, |g| of.get(g.ix()).copied().flatten());
     super::bands::forage_rates(c, |g| of.get(g.ix()).copied().flatten());
 }
 

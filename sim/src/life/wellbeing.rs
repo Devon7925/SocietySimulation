@@ -168,8 +168,8 @@ fn parts_with(w: &World, pid: PersonId, day_levels: Option<[f32; N_WANT]>, extra
     let f = &p.felt;
     out[Pref::Autonomy as usize] = (0.5 - 1.5 * sat(f.constrained / daily + 0.15 * f.watched.max(0.0))).clamp(-1.0, 1.0);
 
-    // continuity: rules and circumstances changing; custom kept.
-    out[Pref::Continuity as usize] = (0.4 - 0.3 * t_churn(w) - p.mind.upheaval + 0.15 * p.mind.custom.min(2.0)).clamp(-1.0, 1.0);
+    // continuity: rules and circumstances changing.
+    out[Pref::Continuity as usize] = (0.4 - 0.3 * t_churn(w) - p.mind.upheaval).clamp(-1.0, 1.0);
 
     // esteem: the standing they keep among others and their rank in what they hold, and honours paid them.
     out[Pref::Esteem as usize] = (0.5 * (lvl(levels[Want::Standing as usize]) + (h.wealth_pct - 50.0) / 50.0) + sat(f.honored)).clamp(-1.0, 1.0);

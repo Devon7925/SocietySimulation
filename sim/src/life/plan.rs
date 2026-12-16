@@ -251,11 +251,10 @@ pub fn morning(w: &mut World) {
         m.toil = 0;
         m.free = 0;
         m.blocked.clear();
-        m.habit *= 0.93;
-        m.custom *= 0.9;
         m.robbed *= 0.85;
         m.wards.retain(|(_, u)| *u > slot);
-        m.recent.retain(|(_, s)| slot.saturating_sub(*s) < 3 * SLOTS_PER_DAY);
+        let today = slot - slot % SLOTS_PER_DAY;
+        m.recent.retain(|(_, s)| *s >= today);
     }
     // Households: a minder for the small children - whichever of those old enough to mind them gives up least by
     // it (whose slot is worth least to them: `npu::slot_worth`). (Lessons are kept by firms and agencies, inert

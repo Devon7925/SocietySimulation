@@ -103,10 +103,11 @@ pub fn found(codex: Codex, seed: u64, settings: &Settings) -> World {
     let name = w.town_name.clone();
     let land = crate::gov::create_jurisdiction(&mut w, &name, None);
 
-    // The bands' seasonal round, for a head, at a forager's ordinary hours (`codex::bands`).
+    // The bands' seasonal round, for a head, at a forager's ordinary hours (`codex::bands`), or the hours their
+    // land takes where it takes more (`bands::least_hours`): they have lived by it.
     let ways = bands::ways(&w.codex);
     let need = w.codex.want_fall[Want::Sustenance as usize];
-    let rd = bands::round(&w.codex, &ways, need, bands::FORAGING_HOURS * bands::WORKING_SHARE);
+    let rd = bands::round(&w.codex, &ways, need, bands::band_hours(&w.codex));
     // The land: enough of it.
     let tiles = SLACK * pop as f32 * tiles_a_head(&w.codex, &rd).unwrap_or_else(|| 1.0 / capacity_per_tile(&w.codex).max(1e-6));
     // (Some of a map is water: a fifth more, on the mean of the maps the terrain makes.)

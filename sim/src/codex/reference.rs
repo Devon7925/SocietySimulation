@@ -282,7 +282,9 @@ pub fn land() -> Codex {
         match r.outputs.first().map(|x| x.0.0) { Some(TULL) => r.season = vec![1.4, 0.6], Some(OSK) => r.season = vec![1.8, 0.2], _ => {} }
     }
     super::bands::wild(&mut c);
-    super::bands::forage_rates(&mut c, |g| match g.0 { TULL => Some(super::bands::Forage::Root), OSK => Some(super::bands::Forage::Seed), _ => None });
+    let kind = |g: GoodId| match g.0 { TULL => Some(super::bands::Forage::Root), OSK => Some(super::bands::Forage::Seed), _ => None };
+    super::bands::digest(&mut c, kind);
+    super::bands::forage_rates(&mut c, kind);
     c
 }
 

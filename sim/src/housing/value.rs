@@ -89,9 +89,6 @@ pub fn option_worth(w: &World, h: HouseholdId, unit: Option<UnitId>, people: usi
 /// What living under another household's roof is worth against the same roof of one's own: there is no room
 /// that is theirs, no say in the house, and the hosts' patience to mind.
 pub const UNDER_ANOTHERS_ROOF: f32 = 0.6;
-/// What each guest costs a host a day besides crowding (the house no longer its own), as a share of what its roof
-/// is worth to it.
-pub const GUEST_BOTHER: f32 = 0.08;
 
 /// As `option_worth`, for staying as guests (or lodgers) under another's roof, paying `board` a day.
 pub fn guest_worth(w: &World, h: HouseholdId, unit: UnitId, people: usize, board: f32) -> f32 {
