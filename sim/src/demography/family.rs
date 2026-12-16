@@ -127,10 +127,11 @@ pub(super) fn child_worth_to(w: &World, p: PersonId, m: PersonId, f: PersonId) -
     let empathy = crate::life::empathy_with(w, per, per.prefs[Pref::Bond], fares) - crate::life::empathy(w, per);
     let gain = (wt[Pref::Meaning as usize] * meaning + wt[Pref::Empathy as usize] * empathy) * ever;
     let heads = w.households[h.ix()].members.iter().filter(|q| w.persons[q.ix()].present).count().max(1) as f32;
-    let keep_day: f32 = (0..w.codex.goods.len()).map(|g| { let g = GoodId(g as u16); crate::npu::rate(w, h, g) / heads * crate::npu::mv(w, p, crate::npu::Kind::Good(g), 0.0) }).sum();
+    let l = crate::npu::larder(w, h);
+    let keep_day: f32 = (0..w.codex.goods.len()).map(|g| { let g = GoodId(g as u16); crate::npu::rate(w, h, g) / heads * crate::npu::mv_in(w, p, Some(&l), crate::npu::Kind::Good(g), 0.0) }).sum();
     let childhood = ADULT_AGE * DAYS_PER_YEAR as f32;
     let keep = keep_day * (1.0 - d.powf(childhood)) * ever;
-    let law = birth_rules(w, m, Some(f)) * crate::npu::mv(w, p, crate::npu::Kind::Coin, 0.0);
+    let law = birth_rules(w, m, Some(f)) * crate::npu::mv_in(w, p, Some(&l), crate::npu::Kind::Coin, 0.0);
     let v = gain - keep + law;
     if v.is_finite() { v } else { 0.0 }
 }

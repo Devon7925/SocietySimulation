@@ -6,6 +6,7 @@
 //! The neighbouring modules are reached through the few wrappers at the top: `economy` and `housing` in a real
 //! game, `standin` while they are being written (`LifeState::standin`).
 use super::menu;
+use crate::npu;
 use super::plan::{flag, Ctx};
 use super::{set_out, standin, Intent, Mark};
 use crate::codex::{GoodClass, Practice, Venue};
@@ -214,53 +215,61 @@ const ASK_SLOTS: u32 = 2;
 fn kin_with_food(w: &World, p: PersonId) -> Option<(f32, PlaceId)> {
     let per = &w.persons[p.ix()];
     let mine = per.household;
+    let theirs = npu::larder(w, mine);
     let mut best: Option<(f32, PlaceId)> = None;
     let near = [per.mother, per.father, per.spouse].into_iter().flatten().chain(per.children.iter().copied()).chain(per.friends.iter().map(|f| f.id));
     for q in near {
         let Some(o) = w.persons.get(q.ix()) else { continue };
         if !o.present || o.household == mine || !w.is_adult(q) { continue; }
         let Some(home) = w.home_place_of(o.household) else { continue };
-        let Some((g, n, v)) = best_gift(w, q, p) else { continue };
+        let Some((g, n, v)) = best_of(w, q, p, &helpings(w, q), &theirs) else { continue };
         if v <= 0.0 { continue; }
-        let worth = crate::npu::worth(w, p, crate::npu::Holding::Good(g), n);
+        let worth = npu::worth_in(w, p, &theirs, npu::Holding::Good(g), n);
         if best.is_none_or(|b| worth > b.0) { best = Some((worth, home)); }
     }
     best
 }
 
-/// What giving `q` of good `g` from their own house to `to`'s is worth to `giver`: what it does for `to` (its worth
-/// to them, at their house's holdings), felt through the giver's empathy - their weight on it, how close `to` is
-/// and how the rest of those they care for fare (`life::empathy_slope`), on `to`'s own wellbeing (which leaves out
-/// their own empathy) - against what giving it up costs the giver's house. Positive when it is worth giving.
-pub fn gift_worth(w: &World, giver: PersonId, to: PersonId, g: GoodId, q: f32) -> f32 {
-    let (Some(a), Some(b)) = (w.get_person(giver), w.get_person(to)) else { return 0.0 };
-    if a.household == b.household || q <= 0.0 { return 0.0; }
-    let slope = crate::life::empathy_slope(w, a, to);
-    if slope <= 0.0 { return f32::NEG_INFINITY; }
-    let (wa, wb) = (crate::npu::weights(&a.prefs), crate::npu::weights(&b.prefs));
-    let own = 1.0 / (1.0 - wb[Pref::Empathy as usize]).max(1e-6);
-    let theirs = crate::npu::worth(w, to, crate::npu::Holding::Good(g), q) * own;
-    let mine = crate::npu::cost(w, giver, crate::npu::Holding::Good(g), q);
-    let v = wa[Pref::Empathy as usize] * slope * theirs - mine;
-    if v.is_finite() { v } else { 0.0 }
-}
-
-/// The helping of food the giver's house could best give `to` (good, quantity: one use of it by a practice that
-/// feeds), and what giving it is worth to the giver. Bounded by the practices that answer hunger.
-pub fn best_gift(w: &World, giver: PersonId, to: PersonId) -> Option<(GoodId, f32, f32)> {
+/// The helpings of food the giver's house could give (good, quantity: one use of it by a practice that feeds), and
+/// what giving each up costs the giver. Bounded by the practices that answer hunger.
+fn helpings(w: &World, giver: PersonId) -> Vec<(GoodId, f32, f32)> {
     let h = w.persons[giver.ix()].household;
+    let mine = npu::larder(w, h);
     let eats = w.life.index.by_want.get(Want::Sustenance as usize).map(|v| v.as_slice()).unwrap_or(&[]);
-    let mut best: Option<(GoodId, f32, f32)> = None;
-    let mut seen: Vec<(GoodId, f32)> = Vec::new();
+    let mut out: Vec<(GoodId, f32, f32)> = Vec::new();
     for id in eats.iter().take(16) {
         for (g, q) in &w.codex.practice(*id).inputs {
-            if w.codex.good(*g).class == GoodClass::Service || w.households[h.ix()].has(*g) < *q || seen.contains(&(*g, *q)) { continue; }
-            seen.push((*g, *q));
-            let v = gift_worth(w, giver, to, *g, *q);
-            if best.is_none_or(|b| v > b.2) { best = Some((*g, *q, v)); }
+            if w.codex.good(*g).class == GoodClass::Service || w.households[h.ix()].has(*g) < *q || out.iter().any(|x| x.0 == *g && x.1 == *q) { continue; }
+            out.push((*g, *q, npu::cost_in(w, giver, &mine, npu::Holding::Good(*g), *q)));
         }
     }
+    out
+}
+
+/// Of the giver's helpings, the one whose giving is worth most to them, and what it is worth: what it does for
+/// `to` (its worth to them, at their house's holdings, `theirs`), felt through the giver's empathy - their weight
+/// on it, how close `to` is and how the rest of those they care for fare (`life::empathy_slope`), on `to`'s own
+/// wellbeing (which leaves out their own empathy) - against what giving it up costs the giver's house.
+fn best_of(w: &World, giver: PersonId, to: PersonId, helpings: &[(GoodId, f32, f32)], theirs: &npu::Larder) -> Option<(GoodId, f32, f32)> {
+    let (Some(a), Some(b)) = (w.get_person(giver), w.get_person(to)) else { return None };
+    if a.household == b.household || helpings.is_empty() { return None; }
+    let slope = crate::life::empathy_slope(w, a, to);
+    if slope <= 0.0 { return None; }
+    let (wa, wb) = (npu::weights(&a.prefs), npu::weights(&b.prefs));
+    let feel = wa[Pref::Empathy as usize] * slope / (1.0 - wb[Pref::Empathy as usize]).max(1e-6);
+    let mut best: Option<(GoodId, f32, f32)> = None;
+    for (g, q, cost) in helpings {
+        let v = feel * npu::worth_in(w, to, theirs, npu::Holding::Good(*g), *q) - cost;
+        let v = if v.is_finite() { v } else { 0.0 };
+        if best.is_none_or(|b| v > b.2) { best = Some((*g, *q, v)); }
+    }
     best
+}
+
+/// The helping of food the giver's house could best give `to`, and what giving it is worth to the giver.
+pub fn best_gift(w: &World, giver: PersonId, to: PersonId) -> Option<(GoodId, f32, f32)> {
+    let hh = w.get_person(to)?.household;
+    best_of(w, giver, to, &helpings(w, giver), &npu::larder(w, hh))
 }
 
 /// Taking food to someone they care for in another house: the best such gift among those they hold dear, worth its
@@ -268,14 +277,16 @@ pub fn best_gift(w: &World, giver: PersonId, to: PersonId) -> Option<(GoodId, f3
 fn give_option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32, u32)> {
     if food_in(w, c.hh) <= 0.0 { return None; }
     let per = &w.persons[c.p.ix()];
+    let mut mine: Option<Vec<(GoodId, f32, f32)>> = None;
     let mut best: Option<(f32, PersonId, PlaceId, u32)> = None;
     for f in per.friends.iter().take(16) {
         let Some(o) = w.persons.get(f.id.ix()).filter(|o| o.present && o.household != c.hh) else { continue };
         let Some(home) = w.home_place_of(o.household) else { continue };
-        let Some((_, _, v)) = best_gift(w, c.p, o.id) else { continue };
-        if v <= 0.0 { continue; }
         let walk = c.walk(w, home);
-        if 2 * walk + 1 > avail { continue; }
+        if 2 * walk + 1 > avail || crate::life::empathy_slope(w, per, o.id) <= 0.0 { continue; }
+        let mine = mine.get_or_insert_with(|| helpings(w, c.p));
+        let Some((_, _, v)) = best_of(w, c.p, o.id, mine, &npu::larder(w, o.household)) else { continue };
+        if v <= 0.0 { continue; }
         let r = v / (2 * walk + 1) as f32;
         if best.is_none_or(|b| r > b.0) { best = Some((r, o.id, home, 2 * walk + 1)); }
     }

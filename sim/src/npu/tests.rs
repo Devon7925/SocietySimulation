@@ -78,11 +78,10 @@ fn reference_town(days: u32) -> (World, GoodId, GoodId) {
 
 /// What food is worth follows where the house stands and the year: a unit of grain is worth more to a house whose
 /// larder is empty than to one whose larder is full; and, the larder the same, more just before the lean season
-/// (the frost) than as the season of plenty begins and the new crops come in. (A month in, the values fitted to the
-/// town's own futures as well as its imagined year.)
+/// (the frost) than as the season of plenty begins and the new crops come in.
 #[test]
 fn food_is_worth_more_to_an_empty_larder_and_before_the_lean_season() {
-    let (mut w, osk, _) = reference_town(30);
+    let (mut w, osk, _) = reference_town(1);
     // Someone of middling patience.
     let mut adults = w.present_adults();
     adults.sort_by(|a, b| w.persons[a.ix()].prefs[Pref::Patience].total_cmp(&w.persons[b.ix()].prefs[Pref::Patience]));

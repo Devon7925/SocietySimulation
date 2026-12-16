@@ -2054,8 +2054,8 @@ Per town, fed by year (luck 1 & luck 2):
 - **The imagined year is computed once per world per process** (`npu::imagine_year`). It reads the world and
   writes only `expect`, so a world founded alike gets what was imagined for it before. The memo key is a hash of
   the serialised world (with seed and population). Threads asking for the same world wait on a `OnceLock` while one
-  thread imagines it. Up to 32 worlds are kept. Tests found the same town many times over (life.rs founds town(3, 400) in five tests; the npu and life lib tests found the reference town at day 1 in
-  several), so most warm-ups become lookups. The four
+  thread imagines it. Up to 32 worlds are kept. Tests found the same town many times over (life.rs founds town(3, 400) in
+  five tests; the npu and life lib tests found the reference town at day 1 in several), so most warm-ups become lookups. The four
   npu/life tests together now take 106 s; before, each test imagined its own year.
 - **Larder computed once per decision.** `Larder` (the house's fed days and store days) is worked out once and
   passed down: `worth_in`, `cost_in`, `mv_in`, `coin_mv`, `good_worth_in`, and `features`. Before, it was
@@ -2065,7 +2065,29 @@ Per town, fed by year (luck 1 & luck 2):
 - Warm-up of the 120-person reference town: 106 s (round 10, measured beside another run) and 54 s now (alone).
   The remaining profile is the sim itself, about 95% of the warm-up. That is errands and gift options, the refit,
   `roof_worth`, and `want_worth`.
-- Suite time: see numbers_r11.txt.
+- **Suite time** (release, 3 threads, `--lib --tests`): **78 min** end to end, every test finishing. Round 10's
+  run exceeded 2 hours, and two research tests had to be stopped unfinished.
+
+  | target | round 10 | now |
+  |---|---|---|
+  | lib unit tests | 535 s | 329 s |
+  | life.rs | 2,700 s | 1,229 s |
+  | charters.rs | 239 s | 173 s |
+  | gov_institutions.rs | 244 s | 179 s |
+  | town.rs | 362 s | 217 s |
+  | research.rs | unfinished | 2,447 s |
+
+  - **Not under an hour.** research.rs is the long pole. It founds six distinct generated towns
+    (`a_firm_holds_its_find…`) and one of 2,000 people (`research_costs_little_per_person_day`), and each imagines
+    its own year. Everything else together takes about 38 min.
+  - Getting further needs the imagined year itself to be cheaper, for example run on a sample of the town. That
+    changes behaviour, and I did not do it in this round.
+- Results: 137 failed. That is round 10's 136 plus `a_firm_holds_its_find_and_a_statute_can_shorten_the_hold`,
+  which round 10 never finished and round 9 also failed: no town had a find in time.
+  `research_costs_little_per_person_day` now finishes and passes. No other changes.
+- `the_futures_leave_persistence_and_drawdown` (retired carry) and `a_draught_that_halves_the_need_for_sleep_shortens_it`
+  (flat rest, above) still fail.
+- The wasm build is clean. The server tests are 7 of 10, as before.
 
 **Lines.** npu/mod.rs went from 1,191 to 1,258 lines (+67: `Larder`, `mv_in`/`cost_in`, the memo; the debug hook
 went). life/errands.rs went from 647 to 658, demography/family.rs from 458 to 459, and npu/tests.rs from 134 to 133.

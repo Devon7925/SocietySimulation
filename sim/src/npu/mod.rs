@@ -143,6 +143,9 @@ pub struct Value {
     pub pts: Vec<f32>,
     /// The known ways a house can put each good to use itself (by good): `want_points`'s, each with what it needs.
     pub ways: Vec<Vec<Way>>,
+    /// What one person's own ways would need of each good a day (`rate` before a house has seen its own), as of
+    /// the morning.
+    pub need: Vec<f32>,
     /// Each person's coefficients for the day (by person; empty for the absent), on the day's features (`Shape`).
     pub coef: Vec<Vec<f32>>,
     pub day: i32,
@@ -272,7 +275,8 @@ fn use_qty_of(w: &World, g: GoodId) -> f32 {
 /// what its own ways would need of it.
 pub fn rate(w: &World, hh: HouseholdId, g: GoodId) -> f32 {
     if let Some(r) = w.households[hh.ix()].belief.rate.get(g.ix()).filter(|x| x.1 > 0 && x.0 > 0.0) { return r.0; }
-    need_rate(w, g, 0) * heads(w, hh)
+    let need = w.expect.value.need.get(g.ix()).copied().unwrap_or_else(|| need_rate(w, g, 0));
+    need * heads(w, hh)
 }
 fn need_rate(w: &World, g: GoodId, depth: usize) -> f32 {
     let c = &w.codex;
@@ -404,8 +408,13 @@ fn house_ways<'a>(w: &'a World, hh: HouseholdId, g: GoodId) -> impl Iterator<Ite
 
 /// The household's stores of each want: days of its people's need of it that what it holds would meet, used the
 /// best way known (sustenance's left at nothing); and its food as (good, days of need, share lost a day), the food
-/// that spoils soonest first.
-fn stores(w: &World, hh: HouseholdId) -> (Vec<(GoodId, f32, f32)>, [f32; N_WANT]) {
+/// What a household holds, as the value function reads it: its food as (good, days of its people's need, share
+/// lost a day), the food that spoils soonest first; the days of need of each other want its stores would meet,
+/// each used the best way known; and its people. Worked out once for as many valuations as are made of it.
+pub struct Larder { hh: HouseholdId, food: Vec<(GoodId, f32, f32)>, store: [f32; N_WANT], n: f32 }
+
+/// A household's larder as it stands.
+pub fn larder(w: &World, hh: HouseholdId) -> Larder {
     let n = heads(w, hh);
     let fall = &w.codex.want_fall;
     let mut store = [0.0f32; N_WANT];
@@ -422,11 +431,11 @@ fn stores(w: &World, hh: HouseholdId) -> (Vec<(GoodId, f32, f32)>, [f32; N_WANT]
         }
     }
     food.sort_by(|a, b| b.2.total_cmp(&a.2));
-    (food, store)
+    Larder { hh, food, store, n }
 }
 
 /// Days a larder would keep its people fed, eaten at their need with nothing more coming in, the food that spoils
-/// soonest eaten first while the rest keeps as it keeps (the larder as `stores` gives it, with `more` days of need
+/// soonest eaten first while the rest keeps as it keeps (the larder's food, with `more` days of need
 /// of one good added).
 fn fed_days(food: &[(GoodId, f32, f32)], more: Option<(GoodId, f32, f32)>) -> f32 {
     let mut t = 0.0f32;
@@ -447,7 +456,7 @@ fn fed_days(food: &[(GoodId, f32, f32)], more: Option<(GoodId, f32, f32)>) -> f3
 }
 
 /// Where a person stands, as the day's features.
-fn features(w: &World, p: PersonId, sh: &Shape, out: &mut Vec<f32>) {
+fn features(w: &World, p: PersonId, sh: &Shape, l: &Larder, out: &mut Vec<f32>) {
     out.clear();
     out.resize(sh.base(), 0.0);
     let Some(per) = w.get_person(p) else { return };
@@ -459,9 +468,8 @@ fn features(w: &World, p: PersonId, sh: &Shape, out: &mut Vec<f32>) {
     let house = &w.households[per.household.ix()];
     let present: Vec<&Person> = house.members.iter().map(|m| &w.persons[m.ix()]).filter(|m| m.present).collect();
     out[sh.child() + 1] = present.iter().filter(|m| m.age_on(day) < ADULT_AGE).count() as f32 / present.len().max(1) as f32;
-    let (food, st) = stores(w, per.household);
-    out[sh.food()] = days_level(fed_days(&food, None));
-    for k in 1..N_WANT { out[sh.store(k)] = days_level(st[k]); }
+    out[sh.food()] = days_level(fed_days(&l.food, None));
+    for k in 1..N_WANT { out[sh.store(k)] = days_level(l.store[k]); }
     for (i, g) in w.expect.value.kit.iter().enumerate() { out[sh.kit(i)] = kit_level(w, *g, house.has(*g)); }
 }
 
@@ -531,45 +539,73 @@ pub fn want_worth(w: &World, p: PersonId, want: Want, points: f32) -> f32 {
 }
 
 /// What `qty` more of a good does to where this person stands (`qty` < 0: what giving it up costs, negative).
-fn good_worth(w: &World, p: PersonId, g: GoodId, qty: f32) -> f32 { good_worth_by(w, p, &coef(w, p), g, qty) }
+
 
 /// `good_worth` by a given set of the person's coefficients.
+#[cfg(test)]
 fn good_worth_by(w: &World, p: PersonId, c: &[f32], g: GoodId, qty: f32) -> f32 {
     let Some(per) = w.get_person(p) else { return 0.0 };
+    good_worth_in(w, c, &larder(w, per.household), g, qty)
+}
+
+/// `good_worth_by` with the house's larder worked out.
+fn good_worth_in(w: &World, c: &[f32], l: &Larder, g: GoodId, qty: f32) -> f32 {
     let sh = Shape::of(w);
     if c.len() != sh.base() { return 0.0; }
-    let hh = per.household;
+    let hh = l.hh;
     let held = w.households[hh.ix()].has(g);
     let q = qty.max(-held);
     let mut out = 0.0f32;
     // Each unit is put to one use: the best of the ways the house can use it (judged by what more of it would
     // give, and what less of it would cost, alike).
-    if house_ways(w, hh, g).next().is_some() {
-        let (food, s0) = stores(w, hh);
-        let (n, fall) = (heads(w, hh), &w.codex.want_fall);
-        let f0 = days_level(fed_days(&food, None));
-        let by = |x: &Way, q: f32| -> f32 {
-            let days = |k: usize| q * x.y(k) / (fall[k].max(1e-3) * n);
-            let mut v = 0.0f32;
-            let k0 = Want::Sustenance as usize;
-            if x.y(k0) > 0.0 {
-                let more = (g, days(k0), w.codex.good(g).perish.clamp(0.0, 1.0));
-                v += c[sh.food()] * (days_level(fed_days(&food, Some(more))) - f0);
-            }
-            for k in 1..N_WANT { if x.y(k) > 0.0 { v += c[sh.store(k)] * (days_level(s0[k] + days(k)) - days_level(s0[k])); } }
-            v
-        };
-        let best = house_ways(w, hh, g).max_by(|a, b| by(a, q.abs()).total_cmp(&by(b, q.abs())));
-        if let Some(x) = best { out += by(x, q); }
-    }
+    let fall = &w.codex.want_fall;
+    let f0 = days_level(fed_days(&l.food, None));
+    let by = |x: &Way, q: f32| -> f32 {
+        let days = |k: usize| q * x.y(k) / (fall[k].max(1e-3) * l.n);
+        let mut v = 0.0f32;
+        let k0 = Want::Sustenance as usize;
+        if x.y(k0) > 0.0 {
+            let more = (g, days(k0), w.codex.good(g).perish.clamp(0.0, 1.0));
+            v += c[sh.food()] * (days_level(fed_days(&l.food, Some(more))) - f0);
+        }
+        for k in 1..N_WANT { if x.y(k) > 0.0 { v += c[sh.store(k)] * (days_level(l.store[k] + days(k)) - days_level(l.store[k])); } }
+        v
+    };
+    let mut best: Option<(f32, &Way)> = None;
+    for x in house_ways(w, hh, g) { let v = by(x, q.abs()); if best.is_none_or(|b| v >= b.0) { best = Some((v, x)); } }
+    if let Some((_, x)) = best { out += by(x, q); }
     if let Some(i) = w.expect.value.kit.iter().position(|x| *x == g) { out += c[sh.kit(i)] * (kit_level(w, g, held + q) - kit_level(w, g, held)); }
     if out.is_finite() { out } else { 0.0 }
+}
+
+/// A good's marginal value by a set of coefficients and a larder, with `extra` more of it.
+fn good_mv(w: &World, c: &[f32], l: &Larder, g: GoodId, extra: f32) -> f32 {
+    let u = use_qty(w, g).max(1e-3);
+    (good_worth_in(w, c, l, g, extra + u) - good_worth_in(w, c, l, g, extra)) / u
+}
+
+/// What a coin is worth to this person: the most it buys of what the house believes it can buy, at the prices it
+/// has seen.
+fn coin_mv(w: &World, p: PersonId, l: &Larder) -> f32 {
+    let b = &w.households[l.hh.ix()].belief;
+    let c = coef(w, p);
+    let v = b.price.iter().filter(|(_, pr, _)| *pr > 0.0).map(|(g, pr, _)| good_mv(w, &c, l, *g, 0.0).max(0.0) / pr).fold(0.0f32, f32::max);
+    if v.is_finite() { v } else { 0.0 }
 }
 
 /// A kind's marginal value to this person (utility per unit), with `extra` more of it: the slope of their value
 /// where they stand. A coin: the most a coin buys of what the house believes it can buy.
 pub fn mv(w: &World, p: PersonId, k: Kind, extra: f32) -> f32 {
     let Some(per) = w.get_person(p) else { return 0.0 };
+    match k {
+        Kind::Want(_) => mv_in(w, p, None, k, extra),
+        _ => mv_in(w, p, Some(&larder(w, per.household)), k, extra),
+    }
+}
+
+/// `mv` with this person's house's larder worked out (`larder`; needed for a good or a coin).
+pub fn mv_in(w: &World, p: PersonId, l: Option<&Larder>, k: Kind, extra: f32) -> f32 {
+    if w.get_person(p).is_none() { return 0.0; }
     let v = match k {
         Kind::Want(want) => {
             let sh = Shape::of(w);
@@ -580,14 +616,8 @@ pub fn mv(w: &World, p: PersonId, k: Kind, extra: f32) -> f32 {
             let cw = &c[sh.want(want as usize)..sh.want(want as usize) + 2];
             want_value(cw, x + 1.0) - want_value(cw, x)
         }
-        Kind::Good(g) => {
-            let u = use_qty(w, g).max(1e-3);
-            (good_worth(w, p, g, extra + u) - good_worth(w, p, g, extra)) / u
-        }
-        Kind::Coin => {
-            let b = &w.households[per.household.ix()].belief;
-            b.price.iter().filter(|(_, pr, _)| *pr > 0.0).map(|(g, pr, _)| mv(w, p, Kind::Good(*g), 0.0) / pr).fold(0.0f32, f32::max)
-        }
+        Kind::Good(g) => match l { Some(l) => good_mv(w, &coef(w, p), l, g, extra), None => 0.0 },
+        Kind::Coin => match l { Some(l) => coin_mv(w, p, l), None => 0.0 },
     };
     if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
@@ -596,18 +626,28 @@ pub fn mv(w: &World, p: PersonId, k: Kind, extra: f32) -> f32 {
 /// household holds it now: the difference it makes to their value; never below nothing for more of a good, nor
 /// above nothing for less.
 pub fn worth(w: &World, p: PersonId, h: Holding, qty: f32) -> f32 {
+    let Some(per) = w.get_person(p) else { return 0.0 };
+    if !qty.is_finite() || qty == 0.0 { return 0.0; }
+    worth_in(w, p, &larder(w, per.household), h, qty)
+}
+
+/// `worth` with this person's house's larder worked out (`larder`).
+pub fn worth_in(w: &World, p: PersonId, l: &Larder, h: Holding, qty: f32) -> f32 {
     if !qty.is_finite() || qty == 0.0 { return 0.0; }
     match h {
         Holding::Good(g) => {
-            let v = good_worth(w, p, g, qty);
+            let v = good_worth_in(w, &coef(w, p), l, g, qty);
             if qty > 0.0 { v.max(0.0) } else { v.min(0.0) }
         }
-        Holding::Coin => qty * mv(w, p, Kind::Coin, 0.0),
+        Holding::Coin => qty * coin_mv(w, p, l),
     }
 }
 
 /// What giving up `qty` of a holding costs this person (positive).
 pub fn cost(w: &World, p: PersonId, h: Holding, qty: f32) -> f32 { -worth(w, p, h, -qty.max(0.0)) }
+
+/// `cost` with this person's house's larder worked out.
+pub fn cost_in(w: &World, p: PersonId, l: &Larder, h: Holding, qty: f32) -> f32 { -worth_in(w, p, l, h, -qty.max(0.0)) }
 
 // ------------------------------------------------------------ looking ahead
 
@@ -617,7 +657,7 @@ pub fn on_step(w: &mut World) {
     let cfg = w.settings.foresight;
     if !w.is_fork() && cfg.futures > 0 {
         if w.expect.looks == 0 {
-            warm_up(w);
+            imagine_year(w);
             look(w);
         } else if w.day() - w.expect.last_day >= cfg.cadence_days.max(1) as i32 && w.slot_of_day() == look_slot(w) {
             look(w);
@@ -640,6 +680,7 @@ pub fn morning(w: &mut World) {
         let (pts, ways) = want_points(w);
         w.expect.value.pts = pts;
         w.expect.value.ways = ways;
+        w.expect.value.need = (0..w.codex.goods.len()).map(|g| need_rate(w, GoodId(g as u16), 0)).collect();
         w.expect.value.coef.clear();
     }
     let from = w.expect.value.coef.len();
@@ -814,7 +855,14 @@ impl Window {
 /// Everyone's day features as they stand (nothing for the absent).
 fn all_features(f: &World, sh: &Shape) -> Vec<Vec<f32>> {
     let mut x = Vec::new();
-    (0..f.persons.len()).map(|i| if f.persons[i].present { features(f, PersonId(i as u32), sh, &mut x); x.clone() } else { Vec::new() }).collect()
+    let mut larders: Vec<Option<Larder>> = (0..f.households.len()).map(|_| None).collect();
+    (0..f.persons.len()).map(|i| {
+        let per = &f.persons[i];
+        if !per.present { return Vec::new(); }
+        let l = larders[per.household.ix()].get_or_insert_with(|| larder(f, per.household));
+        features(f, PersonId(i as u32), sh, l, &mut x);
+        x.clone()
+    }).collect()
 }
 
 /// What a future showed, folded into the value function's statistics (older ones counting for less).
@@ -848,7 +896,7 @@ fn fold_in(w: &mut World, win: &Window, f: &World) {
                 x1.resize(dim, 0.0);
                 for (kk, d) in grid.iter().enumerate() { let tail = -(d.powf(t) as f64) / (1.0 - *d as f64).max(1e-9); for j in 0..N_PARTS { r[kk * N_PARTS + j] += tail; } }
             }
-            None => { features(f, PersonId(i as u32), &sh, &mut base); sh.full(&base, &h1, &mut x1); }
+            None => { let p = PersonId(i as u32); features(f, p, &sh, &larder(f, f.persons[i].household), &mut base); sh.full(&base, &h1, &mut x1); }
         }
         let nz: Vec<usize> = (0..dim).filter(|a| x0[*a] != 0.0).collect();
         let nz1: Vec<usize> = (0..dim).filter(|a| x1[*a] != 0.0).collect();
@@ -1046,6 +1094,32 @@ fn explore(f: &mut World) {
     }
 }
 
+/// The imagined year, once for each world it is imagined from: it is a matter of the world alone (it reads the world
+/// and writes only what the town knows, `expect`), so a world founded alike - as tests found the same town many
+/// times over - is given what was imagined for it before, and threads asking for the same world wait for the one
+/// imagining it. (Kept for the run of the program, as many worlds as `REMEMBERED`.)
+fn imagine_year(w: &mut World) {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    const REMEMBERED: usize = 32;
+    static YEARS: OnceLock<Mutex<HashMap<(u64, u64, u32), Arc<OnceLock<ExpectState>>>>> = OnceLock::new();
+    struct Hash(std::collections::hash_map::DefaultHasher);
+    impl std::io::Write for Hash {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { std::hash::Hasher::write(&mut self.0, b); Ok(b.len()) }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let mut h = Hash(Default::default());
+    if serde_json::to_writer(&mut h, &*w).is_err() { return warm_up(w); }
+    let id = (std::hash::Hasher::finish(&h.0), w.seed, w.persons.len() as u32);
+    let cell = {
+        let mut years = YEARS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        if years.len() >= REMEMBERED && !years.contains_key(&id) { years.retain(|_, c| c.get().is_none()); }
+        years.entry(id).or_default().clone()
+    };
+    let known = cell.get_or_init(|| { warm_up(w); w.expect.clone() });
+    w.expect = known.clone();
+}
+
 /// Before the first day: the town imagines its year - a copy of it run ahead `warmup` looks' worth of days, its
 /// households now and then given or relieved of a good as a look would, each stretch of `horizon_days` taken as
 /// a look and the values fitted afresh as they come, so that the imagined people learn as they go. What it showed
@@ -1077,13 +1151,6 @@ fn warm_up(w: &mut World) {
             f.expect.value.day = i32::MIN;
             morning(&mut f);
             f.expect.looks += 1;
-            if std::env::var("NPU_DEBUG").is_ok() && f.expect.looks % 10 == 1 {
-                let alive: Vec<PersonId> = f.persons.iter().filter(|p| p.present).map(|p| p.id).collect();
-                let sus = alive.iter().map(|p| crate::life::want_now(&f, *p, Want::Sustenance)).sum::<f32>() / alive.len().max(1) as f32;
-                let well = alive.iter().map(|p| crate::life::wellbeing_now(&f, *p).total).sum::<f32>() / alive.len().max(1) as f32;
-                let q = alive.get(alive.len() / 2).copied();
-                eprintln!("warm-up look {} day {}: {} alive, sustenance {:.0}, wellbeing {:.2}; {}", f.expect.looks, f.day(), alive.len(), sus, well, q.map(|q| describe(&f, q)).unwrap_or_default());
-            }
         }
     }
     w.expect.looks = f.expect.looks;
