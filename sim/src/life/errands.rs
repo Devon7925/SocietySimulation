@@ -88,7 +88,7 @@ pub(super) fn feeds_from_larder(w: &World, pr: &Practice) -> bool {
 }
 
 /// The good of a practice's inputs that the rest go with (the one that costs most): what makes it this meal.
-fn principal(w: &World, pr: &Practice) -> Option<GoodId> {
+pub fn principal(w: &World, pr: &Practice) -> Option<GoodId> {
     pr.inputs.iter().max_by(|a, b| (a.1 * w.codex.good(a.0).base_price).total_cmp(&(b.1 * w.codex.good(b.0).base_price))).map(|(g, _)| *g)
 }
 
@@ -251,9 +251,11 @@ pub fn best_gift(w: &World, giver: PersonId, to: PersonId) -> Option<(GoodId, f3
     let h = w.persons[giver.ix()].household;
     let eats = w.life.index.by_want.get(Want::Sustenance as usize).map(|v| v.as_slice()).unwrap_or(&[]);
     let mut best: Option<(GoodId, f32, f32)> = None;
+    let mut seen: Vec<(GoodId, f32)> = Vec::new();
     for id in eats.iter().take(16) {
         for (g, q) in &w.codex.practice(*id).inputs {
-            if w.codex.good(*g).class == GoodClass::Service || w.households[h.ix()].has(*g) < *q { continue; }
+            if w.codex.good(*g).class == GoodClass::Service || w.households[h.ix()].has(*g) < *q || seen.contains(&(*g, *q)) { continue; }
+            seen.push((*g, *q));
             let v = gift_worth(w, giver, to, *g, *q);
             if best.is_none_or(|b| v > b.2) { best = Some((*g, *q, v)); }
         }
@@ -279,8 +281,6 @@ fn give_option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32, u32)> {
     }
     best.map(|(r, to, place, d)| (Errand::Give { to, place }, r, d))
 }
-
-/// Units of goods in a household that some known practice eats (a rough count of food in the house).
 
 /// Units of goods in a household that some known practice eats (a rough count of food in the house).
 fn food_in(w: &World, h: HouseholdId) -> f32 {

@@ -339,8 +339,7 @@ pub fn choose(w: &mut World, p: PersonId) {
             c.need_offer = h.need_offer;
         }
     }
-    let (best, _, instead) = best_two(w, &c);
-    if w.is_fork() { crate::npu::chose(w, p, instead); }
+    let (best, _, _) = best_two(w, &c);
     carry_out(w, &c, best);
     // Whatever happened, they have something to do that ends in the future.
     if w.persons[p.ix()].until <= slot { w.wake_at(p, slot + 1); }

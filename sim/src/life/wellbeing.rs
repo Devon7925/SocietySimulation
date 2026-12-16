@@ -52,6 +52,10 @@ fn lvl(x: f32) -> f32 { let short = (1.0 - x / 100.0).clamp(0.0, 1.0); 1.0 - 2.0
 /// notes, section 15).
 const DEEP_POWER: f32 = 4.0;
 
+/// A want level 0..100 as the two terms wellbeing takes it in: its curve (`lvl`), and the deep shortfall of a basic
+/// need (`DEEP_POWER`). (The value function's terms in each want.)
+pub fn want_terms(x: f32) -> [f32; 2] { let s = (0.5 * (1.0 - lvl(x))).clamp(0.0, 1.0); [lvl(x), s.powf(DEEP_POWER)] }
+
 /// The comfort part from the body's want levels and how well they are housed (home quality 0..~1, or None for
 /// nobody's roof), each term weighed as this person weighs it (`Within::comfort`), with deep want weighing beyond
 /// its share (`DEEP_POWER`); below -1 where more than one basic need is wholly unmet. The term every estimator of

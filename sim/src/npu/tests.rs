@@ -66,3 +66,69 @@ fn a_tenfold_purse_is_valued_as_it_was() {
         for (g, x) in goods.iter().zip(gs) { assert!(close(mv(&w, *p, Kind::Good(*g), 0.0), x), "a good is worth what it was"); }
     }
 }
+
+/// The reference town `days` in, and its two foods: osk, a hard grain that keeps (and bakes into loaves), and tull,
+/// a sweet root that rots within weeks.
+fn reference_town(days: u32) -> (World, GoodId, GoodId) {
+    let mut w = crate::health::found(2, 120, true);
+    engine::run_days(&mut w, days);
+    let (osk, tull) = (w.codex.good_named("osk").unwrap(), w.codex.good_named("tull").unwrap());
+    (w, osk, tull)
+}
+
+/// What food is worth follows where the house stands and the year: a unit of grain is worth more to a house whose
+/// larder is empty than to one whose larder is full; and, the larder the same, more just before the lean season
+/// (the frost) than as the season of plenty begins and the new crops come in. (A month in, the values fitted to the
+/// town's own futures as well as its imagined year.)
+#[test]
+fn food_is_worth_more_to_an_empty_larder_and_before_the_lean_season() {
+    let (mut w, osk, _) = reference_town(30);
+    // Someone of middling patience.
+    let mut adults = w.present_adults();
+    adults.sort_by(|a, b| w.persons[a.ix()].prefs[Pref::Patience].total_cmp(&w.persons[b.ix()].prefs[Pref::Patience]));
+    let p = adults[adults.len() / 2];
+    let hh = w.persons[p.ix()].household;
+    let food: Vec<GoodId> = (0..w.codex.goods.len()).map(|g| GoodId(g as u16)).filter(|g| pts(&w, *g, Want::Sustenance as usize) > 0.0).collect();
+    let need = heads(&w, hh) * w.codex.want_fall[Want::Sustenance as usize];
+    let per_unit = house_pts(&w, hh, osk)[Want::Sustenance as usize];
+    assert!(per_unit > 0.0, "the house can eat osk");
+    for g in &food { w.households[hh.ix()].stock[g.ix()] = 0.0; }
+    let empty = mv(&w, p, Kind::Good(osk), 0.0);
+    w.households[hh.ix()].stock[osk.ix()] = DAYS_PER_YEAR as f32 * need / per_unit;
+    let full = mv(&w, p, Kind::Good(osk), 0.0);
+    println!("a unit of osk: {empty:.3e} to an empty larder, {full:.3e} to a year's");
+    assert!(empty > full && full >= 0.0, "empty {empty} full {full}");
+    // A month's food in the larder, valued by the same fitted function on two days of the year.
+    w.households[hh.ix()].stock[osk.ix()] = 30.0 * need / per_unit;
+    let frost = w.codex.seasons.iter().find(|s| s.name == "the frost").unwrap().start as u32;
+    let on = |doy: u32| good_worth_by(&w, p, &coef_of(&w, p, &harmonics(&w, doy)), osk, 1.0);
+    let (before, after) = (on(frost - 7), on(7));
+    println!("a unit of osk with a month in store: {before:.3e} a week before the frost, {after:.3e} a week into the long light");
+    assert!(before > after, "before the lean season {before}, after the harvest {after}");
+}
+
+/// Facing a long lean season, the town lays by the food that keeps rather than the one that rots, and enough of
+/// it: at the frost's start the houses hold more osk than tull, and through the frost nine in ten or more are fed
+/// (the town's own bar, `health`).
+#[test]
+fn the_town_stores_what_keeps_and_enough_of_it_for_the_lean_season() {
+    let (mut w, osk, tull) = reference_town(1);
+    let frost = w.codex.seasons.iter().find(|s| s.name == "the frost").unwrap().start as i32;
+    while w.day() < frost { engine::step(&mut w); }
+    let held = |w: &World, g: GoodId| w.households.iter().map(|h| h.has(g)).sum::<f32>();
+    let (o, t) = (held(&w, osk), held(&w, tull));
+    println!("at the frost: osk {o:.0}, tull {t:.0}");
+    assert!(o > t, "osk {o} tull {t}");
+    let mut book = crate::health::FedBook::new(&w);
+    let (mut sum, mut n) = (0.0f32, 0u32);
+    while w.day() < DAYS_PER_YEAR as i32 {
+        engine::step(&mut w);
+        if w.slot_of_day() == 88 {
+            let eaten = book.read(&w);
+            if w.day() >= frost + crate::health::FED_DAYS as i32 { sum += crate::health::fed_share(&w, &eaten); n += 1; }
+        }
+    }
+    let fed = sum / n.max(1) as f32;
+    println!("fed through the frost: {fed:.3}");
+    assert!(fed >= 0.9, "fed through the frost {fed}");
+}

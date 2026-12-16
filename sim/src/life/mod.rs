@@ -69,9 +69,10 @@ mod wellbeing;
 pub use index::Index;
 pub use menu::Entry;
 pub use errands::larder_days;
+pub use errands::principal;
 pub use plan::explain;
 pub use trace::trace;
-pub use wellbeing::{children_term, empathy, empathy_slope, empathy_with, comfort_at, comfort_part, part_slope, part_slope_at, free_slope, relish_slope, roof_slope, parts_now, shield, ward};
+pub use wellbeing::{children_term, empathy, empathy_slope, empathy_with, comfort_at, comfort_part, part_slope, part_slope_at, free_slope, relish_slope, roof_slope, parts_now, want_terms, shield, ward};
 pub use sense::{broke, hear, saw};
 
 /// Points a day each want falls by of itself on a world that does not say otherwise (the test fixture's rates).
@@ -935,6 +936,60 @@ mod tests {
         learn(&mut w, t.idle, common, 5.0);
         assert_eq!(w.skill_of(t.idle, common), 1.0);
         assert!(w.person(t.idle).skills.iter().all(|(s, _)| *s != common));
+    }
+
+    /// The reference town a couple of days in, at mid-morning: someone of the given ages at home, their house
+    /// holding a few days of tull and the fuel to boil it, and their belly emptied. What they would do now, and
+    /// every option they weighed.
+    fn hungry_at_home(young: bool) -> (World, PersonId, plan::Opt, Vec<plan::Cand>) {
+        let mut w = crate::health::found(2, 120, true);
+        crate::engine::run_days(&mut w, 2);
+        while w.hour() < 10.0 { crate::engine::step(&mut w); }
+        // The first moment someone of those ages is at home.
+        let at_home = |w: &World| {
+            let day = w.day();
+            w.persons.iter().find(|p| {
+                let age = p.age_on(day);
+                p.present && (if young { age >= 1.0 && age < SMALL_CHILD_AGE } else { age >= ADULT_AGE }) && Some(p.loc) == w.home_place_of(p.household)
+            }).map(|p| p.id)
+        };
+        for _ in 0..SLOTS_PER_DAY { if at_home(&w).is_some() { break; } crate::engine::step(&mut w); }
+        let p = at_home(&w).expect("someone of that age at home");
+        let hh = w.persons[p.ix()].household;
+        let (tull, wend) = (w.codex.good_named("tull").unwrap(), w.codex.good_named("wend").unwrap());
+        w.households[hh.ix()].stock[tull.ix()] += 20.0;
+        w.households[hh.ix()].stock[wend.ix()] += 5.0;
+        add_want(&mut w, p, Want::Sustenance, -100.0);
+        index::ensure(&mut w);
+        menu::ensure(&mut w, p);
+        let c = plan::context(&w, p);
+        let (best, _, _) = plan::best_two(&w, &c);
+        let cands = plan::candidates(&w, &c);
+        (w, p, best, cands)
+    }
+
+    fn feeds(w: &World, o: &plan::Opt) -> bool {
+        matches!(o, plan::Opt::Practice { practice, .. } if w.codex.practice(*practice).yields.iter().any(|(k, y)| *k == Want::Sustenance && *y > 0.0))
+    }
+
+    /// Someone starving with food at hand eats before they go out to gather more.
+    #[test]
+    fn a_starving_adult_with_food_at_hand_eats_before_gathering() {
+        let (mut w, p, best, _) = hungry_at_home(false);
+        let why = explain(&mut w, p);
+        println!("{why}");
+        assert!(feeds(&w, &best), "chose {best:?}:\n{why}");
+    }
+
+    /// A small child's meal is worth something to them: the best way of eating open to a hungry toddler scores
+    /// above nothing.
+    #[test]
+    fn a_toddlers_meal_scores_positive() {
+        let (mut w, p, _, cands) = hungry_at_home(true);
+        let meal = cands.iter().filter(|x| feeds(&w, &x.opt)).map(|x| x.value).fold(f32::NEG_INFINITY, f32::max);
+        let why = explain(&mut w, p);
+        println!("{why}");
+        assert!(meal > 0.0, "the best meal is worth {meal}:\n{why}");
     }
 
     #[test]
