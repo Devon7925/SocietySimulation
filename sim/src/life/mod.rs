@@ -131,6 +131,10 @@ pub struct LifeState {
     /// What that work brought in, in points of sustenance by the best known way of eating each thing (a diagnostic).
     #[serde(skip)]
     pub gathered_pts: f32,
+    /// Units of each good won from the land for households since the counter was last cleared, kept only while a
+    /// diagnostic has sized it. Not saved.
+    #[serde(skip)]
+    pub gathered_by: Vec<f32>,
     /// What spoiled of households' food since the counter was last cleared, in points by the best way of eating each
     /// good (a diagnostic). Not saved.
     #[serde(skip)]

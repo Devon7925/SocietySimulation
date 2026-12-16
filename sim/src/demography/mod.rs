@@ -340,6 +340,11 @@ pub fn bond(w: &mut World, parent: PersonId, child: PersonId) {
 /// A child is born to this mother (and father, if known): makes the person (`inherit`, `inherit_taste`), ties
 /// the kin, `law::emit(Birth)`, counts it. The decision and `law::attempt(HaveChild)` come before. REAL.
 pub fn birth(w: &mut World, mother: PersonId, father: Option<PersonId>) -> Option<PersonId> {
+    // The child's draws (sex, name, nature, taste) are the birth's own: keyed by the mother and the hour, so that
+    // a birth in one future and not in its twin moves nobody else's luck.
+    w.with_dice(crate::rng::key("birth"), mother, |w| born(w, mother, father))
+}
+fn born(w: &mut World, mother: PersonId, father: Option<PersonId>) -> Option<PersonId> {
     let m = w.get_person(mother)?;
     if !m.present { return None; }
     let (h, surname) = (m.household, m.surname.clone());

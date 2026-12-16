@@ -59,6 +59,7 @@ macro_rules! id_type {
             #[inline]
             pub fn ix(self) -> usize { self.0 as usize }
         }
+        impl crate::rng::Who for $name { fn who(&self) -> u64 { self.0 as u64 | crate::rng::kind_bits(stringify!($name)) } }
     };
 }
 pub(crate) use id_type;
@@ -1101,6 +1102,17 @@ impl World {
     /// Absolute slot for `hour` today.
     pub fn slot_at(&self, hour: f32) -> u32 { self.day() as u32 * SLOTS_PER_DAY + (hour * SLOTS_PER_HOUR as f32).round() as u32 }
     pub fn is_fork(&self) -> bool { self.depth > 0 }
+    /// The luck of one event: what it is for (`rng::key("...")`) and whose it is, this slot (`Rng::event`).
+    #[inline]
+    pub fn dice(&self, purpose: u64, who: impl crate::rng::Who) -> Rng { Rng::event(self.luck, self.slot, purpose, &who) }
+    /// Run `f` with the common stream set to this event's own (`dice`), then put the common stream back as it was.
+    pub fn with_dice<T>(&mut self, purpose: u64, who: impl crate::rng::Who, f: impl FnOnce(&mut World) -> T) -> T {
+        let r = self.dice(purpose, who);
+        let old = std::mem::replace(&mut self.rng, r);
+        let t = f(self);
+        self.rng = old;
+        t
+    }
     /// What a customary day's work pays at the median hourly wage: the yardstick for "a day's coin"
     /// where someone has no income of their own to go by.
     pub fn day_wage(&self) -> f32 { let (a, b) = self.work_hours(); self.stats.median_wage.max(self.codex.base_wage) * (b - a - 1.0).max(1.0) }

@@ -164,6 +164,7 @@ pub fn done(w: &mut World, p: PersonId, recipe: RecipeId, parcel: Option<ParcelI
         if let Some(&(g, _)) = w.codex.recipe(recipe).outputs.first() {
             let pts = w.codex.practices.iter().filter(|x| x.inputs.first().is_some_and(|(i, _)| *i == g)).map(|x| x.yields.iter().filter(|(k, _)| *k == Want::Sustenance).map(|(_, y)| *y).sum::<f32>() / x.inputs[0].1.max(1e-3)).fold(0.0f32, f32::max);
             w.life.gathered_pts += kept * pts;
+            if let Some(x) = w.life.gathered_by.get_mut(g.ix()) { *x += kept; }
         }
     }
     let hh = w.persons[p.ix()].household;

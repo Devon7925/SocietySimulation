@@ -54,7 +54,8 @@ pub(super) fn mortality(w: &mut World) {
         if !w.persons[i].present { continue; }
         let id = PersonId(i as u32);
         // The same draws for everyone, whatever befalls them, so that one fate does not shift the next.
-        let (r_ill, severity, r_death) = (w.rng.f32(), w.rng.range(8.0, 30.0), w.rng.f32());
+        let mut dice = w.dice(crate::rng::key("mortality"), id);
+        let (r_ill, severity, r_death) = (dice.f32(), dice.range(8.0, 30.0), dice.f32());
         let age = w.persons[i].age_on(day);
         let home = w.home_of(id).unwrap_or(w.persons[i].loc);
         let contagion = public::effect_at(w, home, PlaceEffect::Contagion).clamp(0.2, 5.0);

@@ -351,10 +351,11 @@ pub struct Plan {
 /// empty. (rent a day for a unit of quality 1, share standing empty).
 fn rents_near(w: &mut World, parcel: ParcelId, nightly: bool) -> Option<(f32, f32)> {
     let pos = w.parcels[parcel.ix()].door;
+    let mut dice = w.dice(crate::rng::key("rents.sample"), (parcel, nightly as u32));
     let (mut sum, mut n, mut empty) = (0.0f32, 0u32, 0u32);
     if w.units.is_empty() { return None; }
     for _ in 0..40 {
-        let u = w.rng.index(w.units.len());
+        let u = dice.index(w.units.len());
         let unit = &w.units[u];
         let b = &w.buildings[unit.building.ix()];
         if !b.standing || unit.quality <= 0.0 { continue; }
@@ -384,10 +385,11 @@ fn rents_near(w: &mut World, parcel: ParcelId, nightly: bool) -> Option<(f32, f3
 /// living in it would be worth to it.
 pub fn would_build(w: &mut World, owner: Owner) -> Option<Plan> {
     let holdings = w.holdings_of(owner)?.parcels.clone();
+    let mut dice = w.dice(crate::rng::key("build.sample"), owner);
     let mut parcels: Vec<(ParcelId, f32)> = holdings.into_iter().filter(|p| w.parcels[p.ix()].building.is_none() && !w.housing.sites.iter().any(|s| s.parcel == *p)).take(3).map(|p| (p, 0.0)).collect();
     for _ in 0..2 {
         if w.housing.for_sale.is_empty() { break; }
-        let p = w.housing.for_sale[w.rng.index(w.housing.for_sale.len())];
+        let p = w.housing.for_sale[dice.index(w.housing.for_sale.len())];
         if w.parcels[p.ix()].building.is_none() && w.parcels[p.ix()].owner != owner && !parcels.iter().any(|(x, _)| *x == p) {
             if let Some(a) = w.parcels[p.ix()].ext.ask { parcels.push((p, a)); }
         }

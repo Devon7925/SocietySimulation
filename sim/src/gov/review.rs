@@ -84,6 +84,7 @@ pub(super) fn bring_challenge(w: &mut World, challenger: PersonId, sid: StatuteI
 
 /// Who sits in judgment: the judge, a jury drawn by lot, or the bench in turn.
 fn judges(w: &mut World, court: JurId, exclude: &[PersonId]) -> Vec<PersonId> {
+    let mut dice = w.dice(crate::rng::key("review.jury"), court);
     let def = w.polity.jur(court).court.clone();
     let usable = |w: &World, p: PersonId| w.persons.get(p.ix()).is_some_and(|x| x.present && x.alive && x.jailed_until.is_none()) && !exclude.contains(&p);
     match def.mode {
@@ -99,7 +100,7 @@ fn judges(w: &mut World, court: JurId, exclude: &[PersonId]) -> Vec<PersonId> {
             // Rejection sampling: bounded by twenty tries a seat.
             for _ in 0..size * 20 {
                 if out.len() >= size || n == 0 { break; }
-                let q = PersonId(w.rng.index(n) as u32);
+                let q = PersonId(dice.index(n) as u32);
                 if out.contains(&q) || !usable(w, q) || !w.is_adult(q) { continue; }
                 if !super::select::lives_in(w, q, court) || !scope::person_bool(w, &pool, q, true) { continue; }
                 out.push(q);

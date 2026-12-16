@@ -75,7 +75,7 @@ pub(crate) fn daily(w: &mut World) {
             capacity -= 1;
             let sd = examination_sd(w, def.cost, office);
             let truth = w.person(pid).prefs[def.measures];
-            let score = (truth + w.rng.gauss(0.0, sd)).clamp(0.0, 1.0);
+            let score = (truth + w.dice(crate::rng::key("law.exam"), (pid, sid)).gauss(0.0, sd)).clamp(0.0, 1.0);
             let p = w.person_mut(pid);
             p.scores.retain(|(i, _, _)| *i as usize != ix);
             p.scores.push((ix as u16, score, day));

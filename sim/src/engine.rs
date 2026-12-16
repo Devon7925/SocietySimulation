@@ -65,7 +65,7 @@ pub const GOV_MORNING_SLOT: u32 = 1;
 
 /// Begin the random stream afresh for one phase of the step (see `Rng::keyed`).
 #[inline]
-fn phase(w: &mut World, key: u64) { w.rng = Rng::keyed(w.luck, w.slot, key); }
+fn phase(w: &mut World, key: u64) { w.rng = Rng::keyed(w.luck, w.slot, key).tagged(crate::rng::key("phase"), key); }
 
 /// Keys of the phases of a step, apart from those of the people woken (a person's key is their id, below these).
 const PHASE: u64 = 1 << 40;
@@ -138,7 +138,7 @@ fn wake(w: &mut World) {
         // A stale entry: they were re-filed for another slot since this one was written. Or they are gone.
         let Some(per) = w.persons.get(p.ix()) else { continue };
         if !per.present || per.until > slot { continue; }
-        w.rng = Rng::keyed(w.luck, slot, p.0 as u64);
+        w.rng = Rng::keyed(w.luck, slot, p.0 as u64).tagged(crate::rng::key("wake"), crate::rng::Who::who(&p));
         life::catch_up(w, p);
         probe("life: catch_up");
         life::next(w, p);
@@ -155,7 +155,7 @@ pub fn step(w: &mut World) {
     probe("forecast::begin_slot");
     crate::npu::on_step(w);
     probe("npu::on_step");
-    w.rng = Rng::for_slot(w.luck, w.slot);
+    w.rng = Rng::for_slot(w.luck, w.slot).tagged(crate::rng::key("slot"), 0);
     let day = w.day();
     if w.day_begun != day {
         w.day_begun = day;

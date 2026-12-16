@@ -694,3 +694,62 @@ mod tests {
         assert!(stored(&w, StatuteId(5)).is_some() && stored(&w, StatuteId(6)).is_none());
     }
 }
+
+/// Diagnostics: two futures alike but for `qty` of good `g` given to house `hh` at the start. Day by day: how many
+/// streams of luck drew differently in the two, charged to the house given (its members' and its own), to other
+/// houses and their members, and to anything else (by purpose); and how many other houses' holdings, and other
+/// people's wants, had come to differ. With every draw keyed to its event, the other houses' streams stay alike
+/// until something they meet (a market, a neighbour, a gift) truly differs.
+pub fn pair_trace(w: &World, hh: HouseholdId, g: GoodId, qty: f32, days: u32, names: &[&str]) -> Vec<String> {
+    use crate::rng::{kind_bits, key, take_trace, trace, Who};
+    let luck = w.seed ^ (w.slot as u64).wrapping_mul(0x51_7CC1_B727_220A);
+    let (mut a, mut b) = (fork_of(w, luck), fork_of(w, luck));
+    let st = &mut b.households[hh.ix()].stock;
+    if st.len() <= g.ix() { st.resize(g.ix() + 1, 0.0); }
+    st[g.ix()] += qty;
+    let (pk, hk) = (kind_bits("PersonId"), kind_bits("HouseholdId"));
+    let name = |k: u64| names.iter().find(|n| key(n) == k).map_or(format!("{k:x}"), |n| n.to_string());
+    let name = |k: u64, owner: u64| { let n = name(k); if n.contains('/') || n.ends_with(".rs") { format!("{n}:{owner}") } else { n } };
+    let mut out = Vec::new();
+    let mut first: Vec<(u32, String)> = Vec::new();
+    for d in 0..days {
+        let (mut own, mut other, mut misc) = (0u32, 0u32, 0u32);
+        let mut houses_drawn: std::collections::BTreeSet<u32> = Default::default();
+        for _ in 0..SLOTS_PER_DAY {
+            trace(true);
+            engine::step(&mut a);
+            let ta = take_trace();
+            engine::step(&mut b);
+            let tb = take_trace();
+            trace(false);
+            let mut keys: Vec<&(u64, u64)> = ta.keys().chain(tb.keys().filter(|k| !ta.contains_key(k))).collect();
+            keys.sort();
+            for k in keys {
+                if ta.get(k) == tb.get(k) { continue; }
+                let (purpose, owner) = *k;
+                let house = if owner & !0xFFFF_FFFF == pk { a.persons.get((owner & 0xFFFF_FFFF) as usize).map(|p| p.household) } else if owner & !0xFFFF_FFFF == hk { Some(HouseholdId((owner & 0xFFFF_FFFF) as u32)) } else { None };
+                match house {
+                    Some(h) if h == hh => own += 1,
+                    Some(h) => {
+                        other += 1;
+                        if houses_drawn.insert(h.0) && first.len() < 12 && !first.iter().any(|f| f.0 == h.0) { first.push((h.0, format!("day {d} slot {}: house {} first drew apart in {}", a.slot_of_day(), h.0, name(purpose, owner)))); }
+                    }
+                    None => {
+                        misc += 1;
+                        if first.len() < 12 { first.push((u32::MAX, format!("day {d} slot {}: a draw of {} owned by {owner:x} drew apart", a.slot_of_day(), name(purpose, owner)))); }
+                    }
+                }
+            }
+        }
+        let n = a.households.len().min(b.households.len());
+        let held = (0..n).filter(|i| *i != hh.ix() && ((a.households[*i].money - b.households[*i].money).abs() > 1e-3 || a.households[*i].stock.iter().zip(b.households[*i].stock.iter()).any(|(x, y)| (x - y).abs() > 1e-4))).count();
+        let mine: Vec<PersonId> = a.households[hh.ix()].members.clone();
+        let np = a.persons.len().min(b.persons.len());
+        let wants = (0..np).filter(|i| !mine.contains(&PersonId(*i as u32)) && a.persons[*i].present && (a.persons[*i].wants.iter().zip(b.persons[*i].wants.iter()).any(|(x, y)| (x - y).abs() > 1e-3) || a.persons[*i].activity != b.persons[*i].activity)).count();
+        let others = n.saturating_sub(1);
+        out.push(format!("day {d}: streams apart: own house {own}, other houses {other} (of {} houses drawn apart), other {misc}; other houses with different holdings {held}/{others}, other people with different wants or doings {wants}/{}", houses_drawn.len(), np.saturating_sub(mine.len())));
+        let _ = Who::who(&hh);
+    }
+    out.extend(first.into_iter().map(|f| f.1));
+    out
+}

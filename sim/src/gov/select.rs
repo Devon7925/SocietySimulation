@@ -181,8 +181,9 @@ pub(super) fn may_hold(w: &World, seat: SeatRef, p: PersonId) -> bool {
 }
 fn is_played(w: &World, p: PersonId) -> bool { w.polity.player.possessing == Some(p) }
 fn lot(w: &mut World, n: usize) -> Vec<u32> {
+    let mut dice = w.dice(crate::rng::key("gov.lot"), n);
     let mut l: Vec<u32> = (0..n as u32).collect();
-    w.rng.shuffle(&mut l);
+    dice.shuffle(&mut l);
     l
 }
 fn retry_blocked(w: &World, seat: SeatRef, group: u8) -> bool { let d = w.day(); w.gov.retry.iter().any(|(s, g, until)| *s == seat && *g == group && d < *until) }
@@ -528,9 +529,10 @@ fn may_stand(w: &World, e: &Election, p: PersonId) -> bool {
 /// share of it and shares no factor with its length, so every person is still asked once before anyone twice.
 fn volunteers(w: &mut World, seat: SeatRef, cap: usize, ok: &dyn Fn(&World, PersonId) -> bool) -> Vec<PersonId> {
     let n = w.persons.len();
+    let mut dice = w.dice(crate::rng::key("gov.volunteers"), seat);
     let mut out = Vec::new();
     if n == 0 || cap == 0 { return out; }
-    let start = w.rng.index(n);
+    let start = dice.index(n);
     let step = across(n);
     // Bounded by the number of people: once, in the morning an election is called.
     let mut at = start;
@@ -1086,12 +1088,13 @@ fn auction(w: &mut World, seat: SeatRef, g: u8, district: Option<JurId>) -> Fill
 
 /// One way of filling a seat (an office, or one place in a body group), other than by election.
 fn fill_one(w: &mut World, seat: SeatRef, g: u8, district: Option<JurId>, sel: &Selection, prev: Option<Actor>) -> Fill {
+    let mut dice = w.dice(crate::rng::key("gov.fill"), (seat, g as u32));
     match sel {
         Selection::Lottery { pool } => {
             // Bounded by the people: once, when a seat falls to be filled.
             let c: Vec<PersonId> = w.persons.iter().map(|p| p.id).filter(|p| may_hold(w, seat, *p) && !sits(w, seat, Actor::Person(*p)) && holds(w, pool, *p) && match seat { SeatRef::Body(b) => in_constituency(w, *p, b, g, district), _ => true }).collect();
             if c.is_empty() { return Fill::Nobody; }
-            let pick = c[w.rng.index(c.len())];
+            let pick = c[dice.index(c.len())];
             install(w, seat, g, district, pick, "drawn by lot");
             Fill::Done
         }
@@ -1117,7 +1120,7 @@ fn fill_one(w: &mut World, seat: SeatRef, g: u8, district: Option<JurId>, sel: &
                     if w.polity.body(b).seats.is_empty() {
                         // Nobody sits yet to do the choosing: the first is drawn by lot from the willing.
                         if pool.is_empty() { return Fill::Nobody; }
-                        let pick = pool[w.rng.index(pool.len())];
+                        let pick = pool[dice.index(pool.len())];
                         install(w, seat, g, district, pick, "drawn by lot to begin it");
                         Fill::Done
                     } else {

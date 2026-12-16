@@ -114,10 +114,11 @@ pub(super) fn post_for(w: &mut World, e: PersonId) -> Option<PlaceId> {
     let since = slot.saturating_sub(2 * SLOTS_PER_DAY);
     // A handful of the squad's posts, chosen at random, and wherever trouble or orders call: a bounded choice.
     let all = w.enforce.cache.posts.get(si).cloned().unwrap_or_default();
+    let mut dice = w.dice(crate::rng::key("watch.post"), e);
     let mut cands: Vec<PlaceId> = Vec::new();
     for d in w.enforce.directed.iter().filter(|d| d.squad == sid && d.until > slot) { cands.push(d.place); }
     for (pl, s) in w.enforce.hot.iter().rev().take(8) { if *s >= since && writ_at(w, &w.polity.squads[si], *pl) && !cands.contains(pl) { cands.push(*pl); } }
-    for _ in 0..10.min(all.len()) { let pl = all[w.rng.index(all.len())]; if !cands.contains(&pl) { cands.push(pl); } }
+    for _ in 0..10.min(all.len()) { let pl = all[dice.index(all.len())]; if !cands.contains(&pl) { cands.push(pl); } }
     let mut weights = Vec::with_capacity(cands.len());
     let mut total = 0.0;
     for &pl in &cands {
@@ -136,7 +137,7 @@ pub(super) fn post_for(w: &mut World, e: PersonId) -> Option<PlaceId> {
         let firm = w.polity.squads[si].firm;
         w.firms.get(firm.ix()).and_then(|f| f.sites.first()).and_then(|b| w.buildings.get(b.ix())).map(|b| b.place).unwrap_or(w.map.heart)
     } else {
-        let mut r = w.rng.f32() * total;
+        let mut r = dice.f32() * total;
         let mut chosen = cands[cands.len() - 1];
         for (i, wt) in weights.iter().enumerate() {
             if r < *wt { chosen = cands[i]; break; }

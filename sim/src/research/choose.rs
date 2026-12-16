@@ -100,9 +100,10 @@ pub fn pick_in_field(w: &mut World, firm: FirmId, field: FieldId) -> Option<Tech
     let lean = leanings(w, director(w, firm));
     let open: Vec<TechId> = available(w).into_iter().filter(|t| w.codex.tech(*t).field == field).collect();
     let mut best: Option<(f32, TechId)> = None;
+    let mut dice = w.dice(crate::rng::key("research.hunch"), firm);
     for t in open {
         let worth = tech_worth(w, t, &lean);
-        let hunch = (HUNCH * w.rng.gauss(0.0, 1.0)).exp();
+        let hunch = (HUNCH * dice.gauss(0.0, 1.0)).exp();
         let score = worth * hunch / outlay(w, t, w.day_wage()).max(1e-3);
         if best.is_none_or(|(s, _)| score > s) { best = Some((score, t)); }
     }

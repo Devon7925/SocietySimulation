@@ -846,7 +846,7 @@ fn dispatch(slot: &mut Option<World>, c: &Value) -> Result<Value, String> {
                 "possess_random" => {
                     let adults = w.present_adults();
                     if adults.is_empty() { return Err("there is nobody to become".into()); }
-                    let pick = adults[w.rng.index(adults.len())];
+                    let pick = adults[w.dice(crate::rng::key("api.possess"), adults.len()).index(adults.len())];
                     gov::possess(w, Some(pick))?;
                     Ok(json!({"possessing": pick.0, "name": person_name(w, pick)}))
                 }

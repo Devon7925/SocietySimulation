@@ -39,8 +39,9 @@ fn buy_ground(w: &mut World, firm: FirmId, recipe: RecipeId, sb: &super::book::S
     if per_station <= 0.0 || !materials_to_be_had(w, kind) { return; }
     let cands: Vec<ParcelId> = w.parcels.iter().filter(|p| p.owner != Owner::Firm(firm) && !taken.contains(&p.id) && p.rect.w >= min_w && p.rect.h >= min_h && site.is_none_or(|(res, _)| p.deposit(res) > 0.0)).map(|p| p.id).collect();
     let mut best: Option<(f32, ParcelId, f32, f32, u32)> = None;
+    let mut dice = w.dice(crate::rng::key("firm.ground"), firm);
     for _ in 0..cands.len().min(8) {
-        let p = cands[w.rng.index(cands.len())];
+        let p = cands[dice.index(cands.len())];
         let Some(ask) = crate::housing::parting_price(w, p) else { continue };
         let pc = &w.parcels[p.ix()];
         let stands = pc.building.map(|b| &w.buildings[b.ix()]).filter(|b| b.standing);
@@ -87,10 +88,11 @@ fn ground(w: &mut World, recipe: RecipeId, holder: Owner, skip: &[ParcelId], rec
     let mut cands: Vec<(ParcelId, f32)> = Vec::new();
     if let Some(hd) = w.holdings_of(holder) { for p in hd.parcels.iter().take(4) { cands.push((*p, 0.0)); } }
     let salt = match holder { Owner::Firm(f) => f.0 as u64, Owner::Household(h) => h.0 as u64 + (1 << 20), _ => 0 };
+    let mut dice = w.dice(crate::rng::key("ground.sample"), (holder, recipe.0));
     for k in 0..6u64 {
         if w.housing.for_sale.is_empty() { break; }
         let n = w.housing.for_sale.len();
-        let i = if reckon { ((hash01(salt, w.day() as u64, k) * n as f32) as usize).min(n - 1) } else { w.rng.index(n) };
+        let i = if reckon { ((hash01(salt, w.day() as u64, k) * n as f32) as usize).min(n - 1) } else { dice.index(n) };
         let p = w.housing.for_sale[i];
         if let Some(a) = w.parcels[p.ix()].ext.ask { if w.parcels[p.ix()].owner != holder && !cands.iter().any(|(x, _)| *x == p) { cands.push((p, a)); } }
     }

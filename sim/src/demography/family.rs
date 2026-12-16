@@ -88,7 +88,7 @@ pub(super) fn lay_together(w: &mut World, a: PersonId, b: PersonId) {
     if w.persons[m.ix()].felt.lain > 0.0 { return; }
     w.persons[m.ix()].felt.lain = 1.0;
     let p = conception_chance(w, m, f);
-    if p <= 0.0 || !w.rng.chance(p) { return; }
+    if p <= 0.0 || !w.dice(crate::rng::key("conceive"), (m, f)).chance(p) { return; }
     let place = w.home_of(m).unwrap_or(w.persons[m.ix()].loc);
     let mut act = Act::new(Action::HaveChild, place, in_coins(w, m, child_worth(w, m, f)));
     act.other = Some(f);

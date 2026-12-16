@@ -63,6 +63,9 @@ pub enum SeatRef {
     Office(OfficeId),
     Body(BodyId),
 }
+impl crate::rng::Who for SeatRef {
+    fn who(&self) -> u64 { match self { SeatRef::Office(o) => o.who(), SeatRef::Body(b) => b.who() } }
+}
 
 /// A bill someone would introduce: what a candidate's platform or a drafter's morning comes to.
 #[derive(Clone, Debug, Serialize, Deserialize)]

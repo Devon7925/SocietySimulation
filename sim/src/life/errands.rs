@@ -443,8 +443,9 @@ pub fn steal_now(w: &mut World, p: PersonId, from: Mark, good: Option<GoodId>, v
     let seen = crate::enforce::chance_seen(w, p, loc, trail, victim);
     // Whoever is here sees the disorder, if it is seen (bounded by a constant). Caught in the act by those about:
     // shamed and sent off empty-handed (what the law then does is enforcement's).
-    let caught = !forbidden && w.rng.chance(seen * 0.6);
-    if w.rng.chance(seen) {
+    let mut dice = w.dice(crate::rng::key("theft.seen"), p);
+    let caught = !forbidden && dice.chance(seen * 0.6);
+    if dice.chance(seen) {
         let here: Vec<PersonId> = w.people_at(loc).iter().copied().take(20).collect();
         for o in here { if o != p { w.persons[o.ix()].felt.disorder += 1.0; super::add_want(w, o, Want::Safety, -2.0); } }
     }

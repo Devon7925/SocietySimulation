@@ -102,6 +102,7 @@ fn main() {
         Some("npu") => return npu_report(&args[1..]),
         Some("forage") => return forage_report(&args[1..]),
         Some("why") => return why(&args[1..]),
+        Some("pair") => return pair(&args[1..]),
         Some("platforms") => return platforms(&args[1..]),
         Some("budget") => return budget(&args[1..]),
         Some("trend") => return trend(&args[1..]),
@@ -698,6 +699,14 @@ fn calib(args: &[String]) {
     let mut ways_n = [0.0f32; 2];
     let mut lean_acc: Vec<(String, usize, [f32; 11])> = Vec::new();
     let (mut round_days, mut round_adults, mut round_eaten, mut round_people) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let (mut round_used, mut round_held): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
+    if show("round") {
+        let ng = w.codex.goods.len();
+        round_used = (0..ng).map(|g| w.households.iter().map(|h| h.used.get(g).copied().unwrap_or(0.0)).sum()).collect();
+        round_held = (0..ng).map(|g| w.households.iter().map(|h| h.has(GoodId(g as u16))).sum()).collect();
+        w.life.gathered_by = vec![0.0; ng];
+        if w.life.eaten_by.is_empty() { w.life.eaten_by = vec![0.0; w.codex.practices.len()]; }
+    }
     // `--show births`: women of childbearing age a day, and of them: with a partner present, in energy balance, not
     // too wasted, carrying or nursing by the breast, ovulating, and lain with their partner that day; births.
     let mut births_acc = [0.0f64; 8];
@@ -867,6 +876,29 @@ fn calib(args: &[String]) {
                 let (mut bw, mut nw, mut bo, mut no) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
                 for p in w.persons.iter().filter(|p| p.present) { if p.body.wasted <= -0.19 { bo += p.body.balance; no += 1.0; } else if p.body.wasted < 0.10 { bw += p.body.balance; nw += 1.0; } }
                 println!("BALANCE day {day}: last day's balance, days of need: well {:+.3} ({:.0}), over {:+.3} ({:.0})", bw / nw.max(1.0), nw, bo / no.max(1.0), no);
+                // Where each good won went over the round: won, used (eaten or worked up), held more at the end, and the
+                // rest (spoiled, given out of the houses, taken).
+                {
+                    let ng = w.codex.goods.len();
+                    let used: Vec<f32> = (0..ng).map(|g| w.households.iter().map(|h| h.used.get(g).copied().unwrap_or(0.0)).sum()).collect();
+                    let held: Vec<f32> = (0..ng).map(|g| w.households.iter().map(|h| h.has(GoodId(g as u16))).sum()).collect();
+                    let mut rows = Vec::new();
+                    for g in 0..ng {
+                        let won = w.life.gathered_by.get(g).copied().unwrap_or(0.0);
+                        let u = used[g] - round_used.get(g).copied().unwrap_or(0.0);
+                        let dh = held[g] - round_held.get(g).copied().unwrap_or(0.0);
+                        if won.abs() + u.abs() + dh.abs() < 1.0 { continue; }
+                        rows.push(format!("{} won {:.0} used {:.0} held {:+.0} rest {:.0}", w.codex.goods[g].name, won, u, dh, won - u - dh));
+                    }
+                    println!("GOODS day {day} (units over the round): {}", rows.join("; "));
+                    let mut ways: Vec<(f32, String)> = w.life.eaten_by.iter().enumerate().filter(|(_, x)| **x > 0.0).map(|(i, x)| (*x, format!("{} {:.0}", w.codex.practices[i].name, x / pp))).collect();
+                    ways.sort_by(|a, b| b.0.total_cmp(&a.0));
+                    println!("EATEN day {day} (points a person a day): {}", ways.into_iter().map(|x| x.1).collect::<Vec<_>>().join("; "));
+                    round_used = used;
+                    round_held = held;
+                    w.life.gathered_by = vec![0.0; ng];
+                    w.life.eaten_by = vec![0.0; w.codex.practices.len()];
+                }
                 w.life.past_full = (0.0, 0.0);
                 w.life.gathered = 0.0;
                 w.life.gathered_pts = 0.0;
@@ -1982,21 +2014,6 @@ fn why(args: &[String]) {
         {
             let hid = w.persons[p.ix()].household;
             if let Some(l) = w.expect.lean.get(hid.ix()) { println!("    lean: store {:.0} points in {:?}, {:.1} points a unit, {:.0} days ahead", l.store, l.good.map(|g| w.codex.good(g).name.clone()), l.points, l.ahead); }
-            let mut probes = Vec::new();
-            for g in 0..w.codex.goods.len() {
-                for b in 0..society::npu::HELD_BANDS {
-                    let Some(x) = w.expect.goods.get(g * society::npu::HELD_BANDS + b) else { continue };
-                    if x.2 == 0 { continue; }
-                    let var = (x.1 - x.0 * x.0).max(0.0) / (x.2.max(2) - 1) as f32;
-                    probes.push(format!("{} b{} mean {:+.2e} se {:.1e} n {}", w.codex.goods[g].name, b, x.0, var.sqrt(), x.2));
-                }
-            }
-            let gid = |n: &str| w.codex.goods.iter().position(|g| g.name == n);
-            let _ = gid;
-            println!("    probes: {}", probes.join("; "));
-            let hh2 = &w.households[hid.ix()];
-            let bands: Vec<String> = (0..w.codex.goods.len()).map(|g| GoodId(g as u16)).filter(|g| hh2.has(*g) > 0.05).map(|g| format!("{} band {} ({:.1}/day)", w.codex.good(g).name, society::npu::held_band(&w, hid, g, hh2.has(g)), society::npu::rate(&w, hid, g))).collect();
-            println!("    held bands: {}", bands.join(", "));
         }
         if std::env::var("WHY_RECIPES").is_ok() {
             for r in w.codex.recipes.iter().filter(|r| w.codex.recipe_known(r.id)) {
@@ -2131,4 +2148,22 @@ fn sleepwhy() {
             if before > 0.0 && before <= 3.0 && !matches!(per.activity, Activity::Sleep) { println!("{}", life::explain(&mut w, p)); }
         }
     }
+}
+
+/// `pair <seed> <people> <day> <days> [house] [good]`: two futures alike but for half a day's use of a good given to
+/// one house; how far each other house's luck and life drew apart, day by day (`forecast::pair_trace`).
+fn pair(args: &[String]) {
+    let arg = |i: usize, default: f64| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (seed, population, day, days) = (arg(0, 1.0) as u64, arg(1, 120.0) as u32, arg(2, 30.0) as u32, arg(3, 3.0) as u32);
+    let mut w = found_town(seed, population);
+    while w.slot < day * SLOTS_PER_DAY { engine::step(&mut w); }
+    let hh = args.get(4).and_then(|s| s.parse().ok()).map(HouseholdId).unwrap_or_else(|| w.households.iter().find(|h| h.members.iter().any(|m| w.persons[m.ix()].present) && h.stock.iter().any(|x| *x > 1.0)).map(|h| h.id).unwrap_or(HouseholdId(0)));
+    let g = args.get(5).and_then(|s| s.parse().ok()).map(GoodId).unwrap_or_else(|| {
+        let h = &w.households[hh.ix()];
+        (0..w.codex.goods.len()).map(|g| GoodId(g as u16)).filter(|g| w.codex.good(*g).class == society::codex::GoodClass::Consumable).max_by(|a, b| h.has(*a).total_cmp(&h.has(*b))).unwrap_or(GoodId(0))
+    });
+    let qty = w.households[hh.ix()].members.len().max(1) as f32;
+    println!("house {} ({} members), given {qty} of {} on day {day}", hh.0, w.households[hh.ix()].members.len(), w.codex.good(g).name);
+    const NAMES: &[&str] = &["src/polity.rs","src/npu/tests.rs","src/npu/mod.rs","src/rng.rs","src/stats.rs","src/health.rs","src/codex/reference.rs","src/codex/bands.rs","src/codex/gen/tests.rs","src/codex/gen/kinds.rs","src/codex/gen/gloss.rs","src/codex/gen/effects.rs","src/codex/gen/techs.rs","src/codex/gen/validate.rs","src/codex/gen/mod.rs","src/codex/gen/describe.rs","src/codex/gen/practices.rs","src/codex/gen/names.rs","src/codex/gen/planner.rs","src/codex/gen/hazards.rs","src/codex/gen/buildings.rs","src/codex/gen/goods.rs","src/codex/mod.rs","src/public/monetary.rs","src/public/mod.rs","src/public/reach.rs","src/public/harness.rs","src/public/hazards.rs","src/public/agencies.rs","src/public/subscribe.rs","src/research/work.rs","src/research/choose.rs","src/research/mod.rs","src/research/private.rs","src/research/staff.rs","src/engine.rs","src/decide.rs","src/enforce/court.rs","src/enforce/tests.rs","src/enforce/chain.rs","src/enforce/units.rs","src/enforce/mod.rs","src/enforce/instruments.rs","src/enforce/bribe.rs","src/enforce/punish.rs","src/enforce/detect.rs","src/worldgen/charter.rs","src/worldgen/bands.rs","src/worldgen/layout.rs","src/worldgen/mod.rs","src/worldgen/plan.rs","src/worldgen/terrain.rs","src/worldgen/people.rs","src/worldgen/names.rs","src/worldgen/render.rs","src/worldgen/town.rs","src/firm.rs","src/economy/manage.rs","src/economy/produce.rs","src/economy/labour.rs","src/economy/trade.rs","src/economy/mod.rs","src/economy/book.rs","src/economy/enterprise.rs","src/economy/bank.rs","src/economy/market.rs","src/housing/works.rs","src/housing/value.rs","src/housing/seek.rs","src/housing/tenancy.rs","src/housing/mod.rs","src/housing/land.rs","src/types.rs","src/lib.rs","src/budget.rs","src/scope.rs","src/testkit.rs","src/gov/tally.rs","src/gov/select.rs","src/gov/coalition.rs","src/gov/procedure.rs","src/gov/politics.rs","src/gov/politics/draft.rs","src/gov/politics/unrest.rs","src/gov/politics/office.rs","src/gov/politics/parties.rs","src/gov/politics/voters.rs","src/gov/mod.rs","src/gov/review.rs","src/expr.rs","src/law/debt.rs","src/law/index.rs","src/law/property.rs","src/law/enact.rs","src/law/fiscal.rs","src/law/plans.rs","src/law/events.rs","src/law/validate.rs","src/law/mod.rs","src/law/manual.rs","src/law/describe.rs","src/law/ctx.rs","src/law/conduct.rs","src/law/assess.rs","src/law/review.rs","src/law/districts.rs","src/law/status.rs","src/law/zoning.rs","src/law/impact.rs","src/space.rs","src/api.rs","src/forecast.rs","src/statute.rs","src/demography/kin.rs","src/demography/body.rs","src/demography/death.rs","src/demography/mod.rs","src/demography/family.rs","src/demography/upbringing.rs","src/demography/migration.rs","src/bin/codex.rs","src/bin/run.rs","src/life/voice.rs","src/life/index.rs","src/life/trace.rs","src/life/tend.rs","src/life/sense.rs","src/life/opinion.rs","src/life/menu.rs","src/life/standin.rs","src/life/mod.rs","src/life/plan.rs","src/life/acts.rs","src/life/wellbeing.rs","src/life/errands.rs","src/life/efficacy.rs","api.possess","birth","bribe.found_out","build.sample","chain.act","chain.books","chain.desk","chain.notice","chain.reporter","chain.unseen","conceive","court.doubt","court.hear","court.jury","firm.ground","gov.fill","gov.lot","gov.volunteers","ground.sample","hazard.catch","hazard.derange","hazard.fatal","hazard.gate","hazard.raid","hazard.ruin","hazard.where","law.exam","law.lottery","law.select","mortality","phase","rents.sample","research.hunch","review.jury","slot","theft.seen","unrest.battle","wake","watch.post"];
+    for l in society::forecast::pair_trace(&w, hh, g, qty, days, NAMES) { println!("{l}"); }
 }

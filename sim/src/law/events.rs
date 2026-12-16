@@ -75,10 +75,11 @@ pub(crate) fn select(w: &mut World, jur: JurId, sel: &Selector, subject: Option<
     }
     let mut c: Vec<PersonId> = residents(w, jur).into_iter().filter(|p| subject_truth(w, &sel.filter, *p, subject)).collect();
     let n = sel.n.max(1) as usize;
+    let mut dice = w.dice(crate::rng::key("law.select"), (jur, subject.map_or(u32::MAX, |s| s.0)));
     match sel.pick {
         Pick::All | Pick::Subject => {}
         Pick::Random => {
-            w.rng.shuffle(&mut c);
+            dice.shuffle(&mut c);
             c.truncate(n);
         }
         Pick::Top | Pick::Bottom => {

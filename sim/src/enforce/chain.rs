@@ -134,13 +134,14 @@ pub(super) fn report_offence(w: &mut World, off: Offence, firm: Option<FirmId>) 
     let (offender, sid, place, trail, victim) = (off.offender, off.statute, off.place, off.trail, off.victim);
     let mut case = Case::new(off, w.slot);
     case.firm = firm;
+    let mut dice = w.dice(crate::rng::key("chain.notice"), (offender, sid));
 
     // Who noticed: each pair of eyes in a position to, by its own chance.
-    let offset = w.rng.index(1 << 16);
+    let offset = dice.index(1 << 16);
     let eyes = detect::eyes(w, offender, place, trail, victim, offset);
     let mut noticed: Vec<detect::Eye> = Vec::new();
-    for e in eyes { if w.rng.chance(e.p) { noticed.push(e); } }
-    let post_saw = trail == Trail::Seen && instruments::marked(w, place, instruments::WATCHPOST) && w.rng.chance(instruments::post_notices(w) * detect::scene(w, offender, place, victim).min(1.0));
+    for e in eyes { if dice.chance(e.p) { noticed.push(e); } }
+    let post_saw = trail == Trail::Seen && instruments::marked(w, place, instruments::WATCHPOST) && dice.chance(instruments::post_notices(w) * detect::scene(w, offender, place, victim).min(1.0));
     // Townspeople who saw it know it was done (a watchman on duty sees offences because his post takes him to them:
     // what he sees there is the job's, not the town's).
     for e in &noticed { if Some(e.who) != wronged && e.duty.is_none() { crate::life::saw(w, e.who, sid); } }
@@ -235,9 +236,10 @@ fn unseen_loss(w: &mut World, case: &Case, noticed: &[detect::Eye]) {
     // Who could tell the watch something, if asked: those who noticed it and said nothing then, and those who may
     // have marked the offender about.
     let mut seen: Vec<PersonId> = noticed.iter().filter(|e| e.duty.is_none() && e.who != o.offender).map(|e| e.who).collect();
-    let offset = w.rng.index(1 << 16);
+    let mut dice = w.dice(crate::rng::key("chain.unseen"), (o.offender, o.statute));
+    let offset = dice.index(1 << 16);
     for (q, p) in detect::seen_near(w, o.offender, o.place, offset) {
-        if !seen.contains(&q) && w.rng.chance(p) { seen.push(q); }
+        if !seen.contains(&q) && dice.chance(p) { seen.push(q); }
     }
     seen.truncate(8);
     if w.enforce.losses.len() >= LOSSES_CAP { w.enforce.losses.remove(0); }
@@ -325,12 +327,13 @@ fn inquire(w: &mut World, case: &mut Case) -> bool {
 fn find_in_books(w: &mut World, case: &Case) -> bool {
     let o = &case.offence;
     let (offender, sid) = (o.offender, o.statute);
+    let mut dice = w.dice(crate::rng::key("chain.books"), (offender, sid));
     let Some(jur) = w.statute(sid).map(|s| s.jur) else { return false };
     let clerks: Vec<PersonId> = super::clerks_of(w, jur).into_iter().filter(|c| *c != offender).collect();
     if clerks.is_empty() { return false; }
     let p = (detect::paper_chance(w, jur, detect::register_of(w, sid, o.clause)) * o.exposure.max(0.0)).min(0.95);
-    if !w.rng.chance(p) { return false; }
-    let clerk = clerks[w.rng.index(clerks.len())];
+    if !dice.chance(p) { return false; }
+    let clerk = clerks[dice.index(clerks.len())];
     let severity = severity_of(w, o);
     // The one who keeps the books may be bought like anyone in office.
     if bribe::offer(w, offender, clerk, severity, Some(sid), "a hole in the books").bought() { return false; }
@@ -344,7 +347,7 @@ fn find_in_books(w: &mut World, case: &Case) -> bool {
     if let Some(st) = w.statute_mut(sid) { st.stats.ignored += 1; }
     w.enforce.today.ignored += 1;
     // A clerk who leaves a hole in the books alone is sometimes found out, like a watchman who looks away.
-    if w.rng.chance(p_sup) {
+    if dice.chance(p_sup) {
         let docked = 2.0 * units::official_pay(w, clerk);
         let hid = w.person(clerk).household;
         let took = law::treasury_collect(w, jur, Owner::Household(hid), docked, None);
@@ -360,6 +363,7 @@ fn find_in_books(w: &mut World, case: &Case) -> bool {
 /// Two may look at it; if both let it pass it is dropped. True if it ended in a conviction.
 fn summon(w: &mut World, mut case: Case) -> bool {
     let (off, sid, place) = (case.offence.offender, case.offence.statute, case.offence.place);
+    let mut dice = w.dice(crate::rng::key("chain.desk"), (off, sid));
     for _ in 0..2 {
         // Whoever of them is on duty just now, if any is; otherwise any of them. Not always the same hands: the
         // desk it lands on is a matter of chance.
@@ -375,7 +379,7 @@ fn summon(w: &mut World, mut case: Case) -> bool {
             }
         }
         if desk.is_empty() { return false; }
-        let e = desk[w.rng.index(desk.len())];
+        let e = desk[dice.index(desk.len())];
         match act_on(w, e, &case) {
             Outcome::Convicted => return true,
             Outcome::Acquitted | Outcome::Bribed | Outcome::Adjourned => return false,
@@ -410,9 +414,10 @@ fn find_reporter(w: &mut World, case: &Case, noticed: &[detect::Eye]) -> Option<
         if decide::would_report(w, v, offender, sid, reward + loss, severity) { return Some(Some(v)); }
     }
     let others: Vec<PersonId> = noticed.iter().filter(|e| Some(e.who) != o.victim).map(|e| e.who).collect();
+    let mut dice = w.dice(crate::rng::key("chain.reporter"), (offender, sid));
     let n = others.len();
     if n == 0 { return None; }
-    let start = w.rng.index(n);
+    let start = dice.index(n);
     for k in 0..n.min(12) {
         let q = others[(start + k) % n];
         let (duty, at_risk) = if w.enforce.depth <= 1 { silence_cost(w, q, o.place) } else { (None, 0.0) };
@@ -439,6 +444,7 @@ fn acting_squad(w: &World, e: PersonId, sid: StatuteId, place: PlaceId) -> Optio
 pub(super) fn act_on(w: &mut World, enforcer: PersonId, case: &Case) -> Outcome {
     let o = &case.offence;
     let (offender, sid, place) = (o.offender, o.statute, o.place);
+    let mut dice = w.dice(crate::rng::key("chain.act"), (enforcer, (offender, sid)));
     let Some(si) = acting_squad(w, enforcer, sid, place) else { return Outcome::Ignored };
     if enforcer == offender || !w.get_person(offender).is_some_and(|p| p.present) { return Outcome::Ignored; }
     let Some(jur) = w.statute(sid).filter(|s| s.clause_binds(o.clause)).map(|s| s.jur) else { return Outcome::Ignored };
@@ -452,7 +458,7 @@ pub(super) fn act_on(w: &mut World, enforcer: PersonId, case: &Case) -> Outcome 
             w.enforce.today.ignored += 1;
             w.note(enforcer, "work", format!("Knew of {name} {} and let it pass.", o.what));
             // Looking away is sometimes noticed from above.
-            if w.rng.chance(p_sup) { units::reprimand(w, enforcer, si); }
+            if dice.chance(p_sup) { units::reprimand(w, enforcer, si); }
             return Outcome::Ignored;
         }
     }
