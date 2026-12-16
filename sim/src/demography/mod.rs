@@ -391,17 +391,16 @@ pub fn pref_means(w: &World) -> [f32; N_PREFS] {
 
 // ------------------------------------------------------------ reckoning worth
 
-/// A lasting change in wellbeing of this much, as coins: what a coin a day is worth to them (`decide::daily_scale`)
-/// times `WELLBEING_DAYS` days per point of wellbeing, over the days they look to (half a year for the
-/// impatient, two years for the patient). What goes into an `Act::value` the law weighs.
-pub(crate) fn in_coins(w: &World, p: PersonId, wellbeing: f32) -> f32 {
-    let Some(per) = w.get_person(p) else { return 0.0 };
-    let horizon = DAYS_PER_YEAR as f32 * (0.5 + 1.5 * per.prefs[Pref::Patience]);
-    wellbeing * WELLBEING_DAYS * crate::decide::daily_scale(w, p) * horizon
+/// A worth in utility (`npu`) as coins: what that many coins are worth to them now (`npu::mv` of coin), for an
+/// `Act::value` the law weighs until the law is rebuilt on the same footing. 0 where a coin is worth nothing to them.
+pub(crate) fn in_coins(w: &World, p: PersonId, worth: f32) -> f32 {
+    let mv = crate::npu::mv(w, p, crate::npu::Kind::Coin, 0.0);
+    let x = worth / mv;
+    if mv > 0.0 && x.is_finite() { x } else { 0.0 }
 }
 /// Days of a person's coin a day that one point of `Wellbeing::total`, held for a day, is worth to them: a change
 /// of a tenth in how they fare matches about a day's income.
-pub const WELLBEING_DAYS: f32 = 10.0;
+
 
 // ------------------------------------------------------------ time
 

@@ -57,6 +57,12 @@ pub const PAR_FIELD: f32 = 4.1;
 /// The activity level of the people the day's need (`codex::bands::KCAL_A_DAY`) was measured on: Hadza adults by
 /// doubly labelled water, about 2.3 for men and 1.8 for women (Pontzer et al. 2012).
 const PAL_MEASURED: f32 = 2.0;
+/// Hours of sleep the body needs a night by age (years, hours): the middle of the US National Sleep Foundation's
+/// recommended ranges (Hirshkowitz et al. 2015, Sleep Health 1: infants 12-15, toddlers 11-14, pre-school 10-13,
+/// school age 9-11, teenagers 8-10, adults 7-9, older adults 7-8).
+const SLEEP_NEED: [(f32, f32); 7] = [(0.0, 13.5), (2.0, 12.5), (4.0, 11.5), (9.0, 10.0), (15.5, 9.0), (25.0, 8.0), (65.0, 7.5)];
+/// Hours of sleep a night the body needs at this age (`SLEEP_NEED`).
+pub fn sleep_need(age: f32) -> f32 { interp(&SLEEP_NEED, age) }
 /// A mother's extra need: milk at full feeding (FAO/WHO/UNU 2004: 505 kcal a day over the first six months), and
 /// a pregnancy's mean over its trimesters (85, 285, 475 kcal a day, the same).
 const MILK_KCAL: f32 = 505.0;

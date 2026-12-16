@@ -390,12 +390,10 @@ pub(super) fn coming_of_age(w: &mut World) {
     }
 }
 
-/// The cheapest of a few dwellings on offer (drawn at random from the list, never all of it), and its asking rent.
+/// The cheapest dwelling on offer, and its asking rent. Bounded by the dwellings on offer.
 fn a_home_on_offer(w: &mut World) -> Option<f32> {
     let mut best: Option<f32> = None;
-    for _ in 0..4 {
-        if w.housing.to_let.is_empty() { break; }
-        let u = w.housing.to_let[w.rng.index(w.housing.to_let.len())];
+    for &u in &w.housing.to_let {
         let Some(unit) = w.units.get(u.ix()) else { continue };
         if unit.tenure != Tenure::Vacant || unit.kind != UnitKind::Dwelling || !w.buildings[unit.building.ix()].standing { continue; }
         if best.is_none_or(|b| unit.ask < b) { best = Some(unit.ask); }

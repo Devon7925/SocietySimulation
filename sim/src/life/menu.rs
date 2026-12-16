@@ -107,14 +107,6 @@ pub fn draw(w: &World, p: PersonId) -> Vec<Entry> {
         let extra = if has_own { None } else { own.1.map(|e| (own.0, Some(e))) };
         for (s, e) in best.into_iter().chain(extra) { if let Some(e) = e { if !picked.iter().any(|(x, _)| x.practice == e.practice) { picked.push((e, s)); } } }
     }
-    // Children of school age keep a lesson or two in mind (whether they go is the household's to decide each morning).
-    if (5.0..ADULT_AGE).contains(&age) {
-        let mut n = 0;
-        for pr in c.practices.iter().filter(|pr| c.practice_known(pr.id) && is_lesson(pr) && of_age(pr, age)) {
-            if n >= 2 || picked.iter().any(|(x, _)| x.practice == pr.id) { continue; }
-            if let Some(e) = entry(w, p, pr, home, from) { picked.push((e, 0.0)); n += 1; }
-        }
-    }
     picked.into_iter().map(|(e, _)| e).collect()
 }
 
@@ -127,7 +119,7 @@ fn entry(w: &World, p: PersonId, pr: &Practice, home: Option<PlaceId>, from: Pla
     match pr.venue {
         // (Without a roof, what the larder makes is made over a fire out of doors: `plan::hearth`.)
         Venue::Home => { if home.is_none() && !super::errands::feeds_from_larder(w, pr) { return None; } }
-        Venue::Visit => { if !per.friends.iter().any(|f| f.affinity > 0.1) { return None; } }
+        Venue::Visit => { if !per.friends.iter().any(|f| f.affinity > 0.0) { return None; } }
         Venue::Anywhere => {}
         Venue::Outdoors => {
             // One of the few nearest open places, the same one each time for the same practice (a habit of place).

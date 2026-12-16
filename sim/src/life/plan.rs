@@ -72,7 +72,7 @@ pub struct Ctx {
     pub rise: f32,
     pub in_bed_hours: bool,
     /// Bedtime is within the hour and a half: a sleep begun now is the night's, not a nap.
-    pub near_bed: bool,
+
     pub rest_day: bool,
     /// They are the one staying in with small children just now.
     pub minding: bool,
@@ -106,31 +106,35 @@ pub fn wrap24(mut x: f32) -> f32 {
     x
 }
 
-/// A person's own night (bed hour, rising hour): the custom's, shifted a little by temperament and age, and moved
-/// about their work if their work keeps them up or gets them up.
+/// A person's own night (bed hour, rising hour): they rise at the custom's hour (`World::rise_hour`) shifted by
+/// their own chronotype - a trait of theirs, spread as people's are (`CHRONOTYPE_SD`) - and go to bed as long before
+/// as their body needs sleep at their age (`body::sleep_need`); work that ends in their night, or begins in it,
+/// moves the night about it.
 pub fn own_night(w: &World, p: PersonId) -> (f32, f32) {
     let per = &w.persons[p.ix()];
-    let age = per.age_on(w.day());
-    let mut rise = w.rise_hour() + (hash01(p.0, 7, 1) - 0.4) * 1.5 + if age < ADULT_AGE { 0.5 } else { 0.0 } - if age > ELDER_AGE { 0.4 } else { 0.0 };
-    // Children need more sleep: earlier to bed the younger they are.
-    let mut bed = rise - 8.0 - if age < ADULT_AGE { 1.0 + (12.0 - age).clamp(0.0, 8.0) * 0.25 } else { 0.0 };
+    let need = crate::demography::body::sleep_need(per.age_on(w.day()));
+    // A uniform draw spread as the measured spread (its standard deviation is width / sqrt 12).
+    let mut rise = w.rise_hour() + (hash01(p.0, 7, 1) - 0.5) * CHRONOTYPE_SD * 12f32.sqrt();
+    let mut bed = rise - need;
     // Work that ends in their night, or begins in it, moves the night (bounded by their engagements, a handful).
     for e in &per.jobs {
         let (from, slots) = e.terms.hours();
-        let (start, end) = (from as f32 / 4.0, ((from as f32 + slots as f32) / 4.0).rem_euclid(24.0));
+        let (start, end) = (from as f32 / SLOTS_PER_HOUR as f32, ((from as f32 + slots as f32) / SLOTS_PER_HOUR as f32).rem_euclid(24.0));
         let (b, r) = (bed.rem_euclid(24.0), rise.rem_euclid(24.0));
         if in_hours(end, b, r) && end != r {
-            // A late finisher: to bed after work, up eight hours later.
-            bed = end + 0.5;
-            rise = bed + 8.0;
+            bed = end;
+            rise = bed + need;
         } else if in_hours(start, b, r) {
-            // An early starter: up before work, to bed eight hours before that.
-            rise = start - 0.75;
-            bed = rise - 8.0;
+            rise = start;
+            bed = rise - need;
         }
     }
     (bed.rem_euclid(24.0), rise.rem_euclid(24.0))
 }
+/// How far people's own hour of rising spreads about the custom's, in hours (one standard deviation): mid-sleep
+/// on free days spreads by about an hour among adults (Roenneberg et al. 2007, "Epidemiology of the human circadian
+/// clock", Sleep Medicine Reviews 11).
+const CHRONOTYPE_SD: f32 = 1.0;
 
 /// The part of a helping of a practice the household's larder holds (1 a whole one or more), for a way of eating:
 /// what is left of a meal's goods is eaten as a smaller meal, in its share of the time, for its share of what it
@@ -158,7 +162,7 @@ pub(super) fn context(w: &World, p: PersonId) -> Ctx {
     let levels = per.wants;
     let deadline = next_binding(w, p, slot);
     let minding = w.life.hh.get(hh.ix()).and_then(|h| h.minder) == Some(p) && small_ones_at_home(w, hh);
-    Ctx { p, slot, hour, age, hh, home, loc: per.loc, levels, deadline, rise, in_bed_hours, near_bed: hours_until(hour, bed) < 1.5, rest_day: w.is_rest_day(), minding, pace: per.pace(slot).max(0.1),
+    Ctx { p, slot, hour, age, hh, home, loc: per.loc, levels, deadline, rise, in_bed_hours, rest_day: w.is_rest_day(), minding, pace: per.pace(slot).max(0.1),
         q_home: home.map(|h| super::acts::home_factor(w, hh, h)).unwrap_or(1.0),
         q_household: home.map(|h| super::acts::company_factor(w, p, crate::codex::Company::Household, h, None, hh)).unwrap_or(0.35),
         going: w.going(), need: None, need_offer: None, bed, season: w.season().ix() }
@@ -483,8 +487,7 @@ pub(super) fn rest_rate(w: &World) -> f32 {
 fn sleep_slots(c: &Ctx, per_slot: f32, cap: u32, avail: u32) -> u32 {
     let need = ((100.0 - c.levels[Want::Rest as usize]).max(0.0) / per_slot.max(1e-3)).ceil() as u32;
     let to_rise = (hours_until(c.hour, c.rise) * SLOTS_PER_HOUR as f32).round() as u32;
-    let night = c.in_bed_hours || c.near_bed;
-    let s = if night { need.min(to_rise.max(1)) } else { need };
+    let s = if c.in_bed_hours { need.min(to_rise.max(1)) } else { need };
     s.min(cap).min(avail).max(1)
 }
 
@@ -525,7 +528,7 @@ pub(super) fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, sm
         Venue::Outdoors => { if small { return None; } e.place? }
         Venue::At(_) => {
             // Children do not spend the household's coin on themselves.
-            if small || c.age < 14.0 && f.service { return None; }
+            if small || c.age < ALONE_AGE && f.service { return None; }
             // They know whether it is open.
             let pl = e.place?;
             if let Some(firm) = e.firm { if (e.walk as u32) <= 4 && !errands::serving(w, firm, pl) { return None; } }
@@ -641,7 +644,7 @@ pub fn idle(w: &mut World, c: &Ctx) {
     w.persons[p.ix()].mind.intent = Intent::None;
     // Until the hour after next turns (an idle hour is chosen again little differently).
     let to_hour = SLOTS_PER_HOUR - c.slot % SLOTS_PER_HOUR;
-    let mut slots = (to_hour + if c.minding || c.age < 12.0 { 0 } else { SLOTS_PER_HOUR }).max(2);
+    let mut slots = (to_hour + if c.minding || c.age < ALONE_AGE { 0 } else { SLOTS_PER_HOUR }).max(2);
     if let Some(d) = c.deadline { slots = slots.min(d.saturating_sub(c.slot).max(1)); }
     let fork = w.is_fork();
     // In their own night with nothing pressing: to bed, or lying in it, until they rise.

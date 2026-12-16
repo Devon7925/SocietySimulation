@@ -75,7 +75,7 @@ fn stint(w: &World, c: &Ctx, r: &Recipe, good: GoodId, parcel: Option<ParcelId>,
 /// buyers want, by each known recipe yielding it, worked where the house may. Bounded by the goods (the codex's),
 /// the recipes yielding each (a few) and the sites of each (a handful).
 pub fn weigh(w: &World, c: &Ctx) -> Option<Tend> {
-    if c.age < 12.0 { return None; }
+    if c.age < ALONE_AGE { return None; }
     let most = w.settings.foresight.stint_slots.max(1);
     let mut best: Option<(f32, Tend)> = None;
     let consider = |r: &Recipe, good: GoodId, use_: Use, best: &mut Option<(f32, Tend)>| {
@@ -115,7 +115,7 @@ fn uses(w: &World) -> Vec<GoodId> {
 /// Tending as this person would do it now, if the household has settled on something to make: its worth a slot,
 /// at their own pace, for as long as the larder and the land allow and they have free, out of their night.
 pub fn option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32)> {
-    if c.age < 12.0 || c.in_bed_hours { return None; }
+    if c.age < ALONE_AGE || c.in_bed_hours { return None; }
     let most = w.settings.foresight.stint_slots.max(1);
     let raise = works_option(w, c, avail, most);
     let Some(t) = w.life.hh.get(c.hh.ix())?.tend else { return raise };
