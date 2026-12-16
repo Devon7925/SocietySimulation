@@ -1254,5 +1254,22 @@ pub fn describe(w: &World, p: PersonId) -> String {
     s
 }
 
+/// A house's food as this person values it (for reports): the larder's days fed, and for each food held or
+/// eaten, its sustenance a unit the best way the house can, how much it loses a day, the days of need held, and
+/// what one more unit and one less are worth to them.
+pub fn food_report(w: &World, p: PersonId) -> String {
+    let Some(per) = w.get_person(p) else { return String::new() };
+    let l = larder(w, per.household);
+    let c = coef(w, p);
+    let mut s = format!("fed {:.0} d, food coef {:.2}:", fed_days(&l.food, None), c.get(Shape::of(w).food()).copied().unwrap_or(0.0));
+    for g in (0..w.codex.goods.len()).map(|g| GoodId(g as u16)) {
+        let y = house_pts(w, l.hh, g)[Want::Sustenance as usize];
+        if y <= 0.0 { continue; }
+        let held = w.households[l.hh.ix()].has(g);
+        s += &format!(" {} {:.1}pt/u p{:.3} {:.1}d +1 {:.2e} -1 {:.2e};", w.codex.good(g).name, y, w.codex.good(g).perish, held * y / (w.codex.want_fall[Want::Sustenance as usize] * l.n), good_worth_in(w, &c, &l, g, 1.0), -good_worth_in(w, &c, &l, g, -1.0));
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests;

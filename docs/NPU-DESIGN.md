@@ -2093,3 +2093,121 @@ Per town, fed by year (luck 1 & luck 2):
 went). life/errands.rs went from 647 to 658, demography/family.rs from 458 to 459, and npu/tests.rs from 134 to 133.
 The decision code did not shrink: no old machinery became removable this round, because no estimator change
 landed.
+
+## 23. Round 12: two imagined years, osk against tull, a one-sided prior, every recipe chain
+
+Work from 1eab06f. **The defaults are unchanged from round 11 (one imagined year, sign clamp, food-only chains).**
+No step left the reduced gate better on both fed share and deaths, so none is committed as the default. The
+commit adds `npu::food_report`, a diagnostic printed weekly by `run npu`. For the median adult's house it gives the
+days the larder would feed it, the food coefficient, and for each food: sustenance a unit by the house's best way,
+the share lost a day, the days held, and what one unit more and one less are worth. The variants are saved as
+patches in the scratchpad (`npu/r12/`).
+
+**Reduced gate, 2 lucks (30 town-years); year 1 listed apart, since the gate does not judge it.**
+
+| variant | mean fed | min | hunger deaths | passes | lowest pop | year 1 fed (mean/min) | year 1 hunger deaths |
+|---|---|---|---|---|---|---|---|
+| round 11 default (one imagined year) | .869 | .479 | 53 | 2/10 | 95 | .794 / .479 | 20 |
+| W2: two imagined years | .840 | .506 | 164 | 4/10 | 60 | .726 / .506 | 109 |
+| W2 + one-sided prior (stopped after s1, s4) | — | .061 | 265 by y1 alone | 0/4 | 2 | .330 / .061 | 265 |
+| W2 + every recipe chain | .799 | .075 | 256 | 4/10 | 0 | .796 / .384 | 20 |
+
+Fed by town, year by year (luck 1 & luck 2):
+- **W2 + every recipe chain:**
+  - s1 .81/.99/.97 & .87/.93/.99, PASS ×2, no hunger deaths at all (W2 alone lost about 50 a luck in year 1);
+  - s4 .38/.52/.63 & .71/.67/.08, collapses;
+  - s5 .66/.57/.72 & .68/.74/.55;
+  - s7 .95/.99/.97 & .95/.98/1.0, PASS ×2;
+  - ref .97/.93/.95 & .97/.93/.92, fails on 3–4 hunger deaths a year.
+- **W2 + one-sided prior:**
+  - s1 .06/0/0 (died out) & .17/.73/.88;
+  - s4 .63/.80/.74 & .46/.65/.32.
+
+**Step 2: why two imagined years stock tull, not osk.**
+- **Per-unit values in the weeks before the frost** (reference town, median adult's house):
+
+  | day | W2 osk | W2 tull | v11 osk | v11 tull |
+  |---|---|---|---|---|
+  | 126 | 6.2e-4 (holds 0) | 1.2e-3 (holds 353) | 1.6e-3 (holds 2,073) | 2.7e-3 (holds 443) |
+  | 140 | 4.5e-4 | 8.1e-4 | 3.8e-4 | 9.5e-4 |
+  | 154 | 3.5e-4 | 6.3e-4 | 3.2e-4 | 9.1e-4 |
+  | 168 | 6.0e-4 | 1.1e-3 | 2.8e-4 | 8.3e-4 |
+  | 182 (frost) | 8.0e-4 (holds 12) | 1.3e-3 (holds 475) | 2.4e-4 (holds 1,011) | 7.1e-4 (holds 123) |
+
+- **Per point of sustenance**, osk is valued above tull in both: a unit of osk is 6.5 points and a unit of tull is
+  28 (bands' `digest` keeps food through recipes: an oskloaf is 2.6). At day 154, osk is 5.4e-5 a point against
+  2.3e-5 under W2 (2.4×), and 4.9e-5 against 3.2e-5 under v11. So **the value function does credit osk for keeping**.
+  The difference between the two is in how much the store is worth at all, and in what gathering pays.
+- **The food coefficient falls before the frost under W2:**
+  - 23.5 at day 35, 15 at day 63, 8.5 at day 91, 4.5 at day 119, 2.5 at days 140–154;
+  - it rises again after the frost begins (10.6 at day 196).
+  - So the seasonal term is in the wrong phase. A store's worth is lowest just before the lean season.
+  - I have not found why the TD fit puts it there. What follows explains why the town that results does not
+    starve.
+- **What the codex makes worth doing:**
+  - **Long light:**
+    - Tilling osk wins 1.13 units an hour × 1.8 = 13.2 points an hour.
+    - Lifting tull wins 0.92 × 1.4 units an hour, which boiled (with its wend) is about 28 points an hour.
+  - **Frost:**
+    - Lifting tull still wins 0.92 × 0.6 units an hour: about 13.7 points an hour boiled.
+    - Osk stored from the long light and eaten in the frost keeps 0.995^t of itself: 0.64 after 90 days, 0.43
+      after 170. That is 8.4 and 5.6 points for each hour it took.
+    - Tull lifted late in the long light and kept: 0.97^t, so about 20 points an hour after 10 days and 11 after 30.
+  - So by labour, the town does better to keep tull into the early frost and lift tull through the rest of it
+    than to lay osk by. This is what W2's town does. It goes through the frost holding 130–330 tull a house with
+    nothing else, and it passes the gate on the reference town both lucks (fed .93/.93/.91 and .96/.94/.98).
+  - Round 10's v11 met test 3's "osk > tull at the frost" by laying by 22,628 osk. Those are the same stores that
+    round 11 called hoarding: 2,412 osk in the median house by day 90.
+- **Conclusion.** In this codex, at its labour rates and spoilage, laying osk by is not what maximises expected
+  utility unless the frost's other costs (working out in it) outweigh about 40% more food an hour. Test 3's first
+  assertion (`osk > tull` at the frost) encodes the old rule ("lay by the food that keeps"). **I did not make test
+  3 pass and did not change it.** It fails under W2 (at the frost: osk 34, tull 19,496) and passes under the
+  default only through the hoarding. This is for the user.
+  - The wrong-phase seasonal food coefficient is a separate fault, and it is not fixed. Under it, the town values
+    any store least just before the lean season.
+
+**Step 3: one-sided shrinkage instead of the clamp.**
+- **Built:** a coefficient that comes out the wrong sign gets a further ridge penalty, μ times the plain one. μ is
+  chosen as the ridge is, by GCV, between μ→0 (the plain fit) and μ→∞ (the clamp). The degrees of freedom are
+  tr((C+P)⁻¹C) and the residual uses the plain sums. No tuned number.
+- **Result:** GCV chooses a small μ. The fit is close to unconstrained, and **the slopes go wrong**. For the median
+  reference adult (day 30 / 60 / 90):
+  - rest lvl −0.47 / −0.14 / −0.07;
+  - health lvl −0.77 / −0.47 / −0.40;
+  - standing −0.48 / −0.26 / −0.26;
+  - the sustenance deep term comes out +0.09 / +0.05 / +0.05 (it should be ≤ 0);
+  - store coefficients: standing −16.8, fencloak kit −12.
+- Towns collapse as they did unclamped: seed 1 luck 1 died out (year 1 fed .06), and seed 4 fell to .32. I stopped
+  the gate after s1 and s4.
+- The warm-up also took 203 s, against about 110 s with the clamp, for the 120-person reference town.
+- **Reading:** the data, one-day TD targets, prefer the wrong signs. The sign is structural knowledge: a want more
+  met never lowers wellbeing now. The futures cannot outweigh it with this estimator, so the clamp (μ = ∞) stays.
+
+**Step 4: every recipe chain, all wants, on top of W2.**
+- Year 1 is much better: mean fed .796, 20 hunger deaths, against W2's .726 and 109. Seed 1 has no hunger deaths
+  at all, and seed 7 passes both lucks.
+- But **seed 4 collapses and seed 5 starves** in years 2–3. This is the brew-over-meal pattern. Seed 4's median
+  adult (days 30, 120, 210, 300):
+  - sustenance lvl/deep 0.00/−0.02, 0.02/−0.23, 0.24/−0.29, 0.21/−0.15;
+  - **food coefficient 5.6, 1.0, 1.7, 15.5**;
+  - **diversion store 7.6, 9.6, 6.8, 6.2; company store 0.07, 6.5, 25.8, 8.7; health store 0.12, 16.0, 24.7, 24.5;
+    comfort store 0.6, 3.7, 26.9, 32.4**.
+  - Under W2 alone, the same town's food coefficient is 3.8, 14.6, 58.6, 18.1.
+- **The cause is the larder's features, not the want slopes.**
+  - `larder` counts every unit of a food toward the store of every want any of its ways serves: sustenance, and
+    through brewing, diversion and company.
+  - With chains through all wants, a food's holdings move the diversion, company, health and comfort store
+    features as much as the food feature. The fit then gives the value of holding food to whichever of those
+    collinear features it picks. Here that is the other stores (6–32), not food (1–15).
+  - `good_worth_in` then values each unit by its one best way. Brewing reads the large diversion or company store
+    coefficient, so a unit kept for the brew outranks a meal.
+- **The fix this points to:** count each unit toward one use in the features too, the same best way the valuation
+  uses. That makes the larder depend on the person's coefficients, a fixed point. Not built this round.
+
+**Cost.**
+- Two imagined years double the warm-up: about 110 s against 54 s for the 120-person reference town, and 2× for
+  every test world (the round-11 memo still applies).
+- The one-sided prior adds about another 90 s.
+
+**What is committed:** `npu::food_report` and its weekly line in `run npu`, and this section. No behaviour change.
+The test suite was not rerun: the change adds a report function and one print in the binary.

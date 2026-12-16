@@ -2090,6 +2090,7 @@ fn npu_report(args: &[String]) {
             d += &format!(" {} {:.2e}/u (has {:.1}, rate {:.2}/d)", w.codex.good(*g).name, npu::mv(&w, p, npu::Kind::Good(*g), 0.0), held, npu::rate(&w, hh, *g));
         }
         println!("{d}");
+        if w.day() % 7 == 0 { println!("    {}", npu::food_report(&w, p)); }
         if w.day() % 30 == 0 { println!("{}", npu::describe(&w, p)); }
         if w.day() == 1 {
             let c = &w.codex;
