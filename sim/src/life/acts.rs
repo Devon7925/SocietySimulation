@@ -110,7 +110,12 @@ fn begin_practice(w: &mut World, p: PersonId, practice: PracticeId, firm: Option
     let carried = w.persons[p.ix()].mind.carried.is_some_and(|(x, _)| x == practice) && w.home_of(p) != Some(loc);
     // A part of a helping left in the larder is eaten as a smaller meal (`plan::helping`): its goods taken
     // in that part, and what it gives credited so when it ends.
-    let part = match w.life.index.facts.get(practice.ix()) { Some(f) if f.n_goods > 0 && reps == 1 && !carried => super::plan::helping(w, hh, f), _ => 1.0 };
+    // No more than their body takes (`plan::portion`): one already full eats nothing.
+    let (part, full) = match w.life.index.facts.get(practice.ix()) {
+        Some(f) if f.n_goods > 0 && reps == 1 && !carried => { let h = super::plan::helping(w, hh, f); (h.min(super::plan::appetite_for(w, p, f)), h > 0.0 && super::plan::appetite_for(w, p, f) <= 0.0) }
+        _ => (1.0, false),
+    };
+    if full { return fizzle(w, p, "Not hungry after all"); }
     w.persons[p.ix()].mind.portion = if part > 0.0 && part < 1.0 { part } else { 0.0 };
     let part = if part > 0.0 { part } else { 1.0 };
     for (g, q) in &inputs[..ni] {

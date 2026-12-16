@@ -84,6 +84,7 @@ fn main() {
     let _ = REFERENCE.set(args.windows(2).any(|x| x[0] == "--town" && x[1] == "reference"));
     let _ = SHOW.set(args.windows(2).filter(|x| x[0] == "--show").flat_map(|x| x[1].split(',').map(String::from)).collect());
     match args.first().map(|s| s.as_str()) {
+        Some("sleepwhy") => return sleepwhy(),
         Some("trace") => return trace(&args[1..], false),
         Some("bench") => return bench(&args[1..], false),
         Some("trace-real") => return trace(&args[1..], true),
@@ -860,7 +861,13 @@ fn calib(args: &[String]) {
                 // Where what was gathered went: points a person a day gathered (by the best way of eating each), eaten
                 // (as eaten), and spoiled in larders (by the best way).
                 let pp = round_people.max(1.0);
-                println!("FOOD day {day}: a person a day gathered {:.0}, ate {:.0}, spoiled {:.0} points (need {:.0})", w.life.gathered_pts / pp, round_eaten / pp, w.life.spoiled_pts / pp, w.codex.want_fall[Want::Sustenance as usize]);
+                println!("FOOD day {day}: a person a day gathered {:.0}, ate {:.0}, spoiled {:.0} points (need {:.0}); past fullness {:.1} made up a loss, {:.1} laid on", w.life.gathered_pts / pp, round_eaten / pp, w.life.spoiled_pts / pp, w.codex.want_fall[Want::Sustenance as usize], w.life.past_full.0 / pp, w.life.past_full.1 / pp);
+                // Each body's balance by its state: the mean of the last reckoning's balance (days of need) among the
+                // well and among those above BMI 25, and their mean activity (as the body reckons it).
+                let (mut bw, mut nw, mut bo, mut no) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                for p in w.persons.iter().filter(|p| p.present) { if p.body.wasted <= -0.19 { bo += p.body.balance; no += 1.0; } else if p.body.wasted < 0.10 { bw += p.body.balance; nw += 1.0; } }
+                println!("BALANCE day {day}: last day's balance, days of need: well {:+.3} ({:.0}), over {:+.3} ({:.0})", bw / nw.max(1.0), nw, bo / no.max(1.0), no);
+                w.life.past_full = (0.0, 0.0);
                 w.life.gathered = 0.0;
                 w.life.gathered_pts = 0.0;
                 w.life.spoiled_pts = 0.0;
@@ -2099,6 +2106,29 @@ fn npu_report(args: &[String]) {
                     println!("        recipe {} in {:?} out {:?} hours {:.2} yield {:.2}", r.name, r.inputs.iter().map(|(y, q)| (c.goods[y.ix()].name.clone(), *q)).collect::<Vec<_>>(), r.outputs.iter().map(|(y, q)| (c.goods[y.ix()].name.clone(), *q)).collect::<Vec<_>>(), r.labour.iter().map(|(_, h)| h).sum::<f32>(), c.yield_now(r.id));
                 }
             }
+        }
+    }
+}
+
+/// `run sleepwhy`: the stand-in town of `tests/life.rs`'s sleep test (seed 3, 400 people), its day worker picked as
+/// the test picks them, and what they do hour by hour over two days, with their reasons whenever they are up in the
+/// three hours before rising.
+fn sleepwhy() {
+    let mut w = life::standin::town(3, 400);
+    engine::run_days(&mut w, 1);
+    let day = w.day();
+    let p = w.persons.iter().find(|p| p.present && p.age_on(day) >= ADULT_AGE && !p.jobs.is_empty() && p.jobs.iter().all(|e| { let (f, s) = e.terms.hours(); f as u32 + s as u32 <= 72 })).map(|p| p.id).unwrap();
+    let rise = w.rise_hour();
+    println!("day worker {} (rise {rise:.1}), jobs {:?}", p.0, w.persons[p.ix()].jobs.iter().map(|e| e.terms.hours()).collect::<Vec<_>>());
+    for _ in 0..2 * SLOTS_PER_DAY {
+        engine::step(&mut w);
+        if w.slot % SLOTS_PER_HOUR == 0 {
+            let per = &w.persons[p.ix()];
+            let lv: Vec<String> = [Want::Sustenance, Want::Rest, Want::Health].iter().map(|k| format!("{} {:.0}", k.name(), life::want_now(&w, p, *k))).collect();
+            println!("d{} h{:02} {:?} until +{} at {} | {}", w.day(), w.hour(), per.activity, per.until.saturating_sub(w.slot), w.place(per.loc).name, lv.join(" "));
+            let h = w.hour();
+            let before = (rise - h + 24.0) % 24.0;
+            if before > 0.0 && before <= 3.0 && !matches!(per.activity, Activity::Sleep) { println!("{}", life::explain(&mut w, p)); }
         }
     }
 }

@@ -135,6 +135,10 @@ pub struct LifeState {
     /// good (a diagnostic). Not saved.
     #[serde(skip)]
     pub spoiled_pts: f32,
+    /// Sustenance eaten past fullness since the counter was last cleared, in points: what went to making up a loss
+    /// (`room`), and what was laid on above a well-fed body (a diagnostic). Not saved.
+    #[serde(skip)]
+    pub past_full: (f32, f32),
     /// In a future run to measure what things are worth (`npu`): keep each night's day, part by part, for everyone
     /// (`day_parts`, by person; absent people's rows are zeros). Never set in the real world.
     #[serde(skip)]
@@ -517,7 +521,12 @@ pub fn add_want(w: &mut World, p: PersonId, want: Want, points: f32) {
         if want == Want::Sustenance { beyond = (was + points - 100.0).max(0.0); }
         if want == Want::Sustenance { per.mind.ate += (*v - was).max(0.0) + beyond; }
     }
-    if beyond > 0.0 { crate::demography::body::add_reserve(w, p, beyond); }
+    if beyond > 0.0 {
+        let made_up = beyond.min(room(w, p, Want::Sustenance));
+        w.life.past_full.0 += made_up;
+        w.life.past_full.1 += beyond - made_up;
+        crate::demography::body::add_reserve(w, p, beyond);
+    }
 }
 
 /// Something begins to work on a person: a good's or a practice's effect, a sickness, a derangement. Effects that

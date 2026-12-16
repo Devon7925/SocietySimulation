@@ -148,6 +148,26 @@ pub fn helping(w: &World, hh: HouseholdId, f: &super::index::Facts) -> f32 {
     if feeds && part > 0.0 { part } else { 0.0 }
 }
 
+/// How much of a helping of a way of eating this person's body would take now (1 a whole one; more than 1 for a body
+/// that would take more): enough to fill them, and for a body making up a loss what it lacks beyond (`life::room`).
+/// Eating stops at fullness - satiation, the signals of a filling stomach and of nutrients absorbed that end a meal
+/// (the satiety cascade: Blundell, Rogers & Hill 1987) - so a body of a well-fed weight lays nothing on from a meal.
+/// What does not feed is had whole.
+pub fn appetite_for(w: &World, p: PersonId, f: &super::index::Facts) -> f32 {
+    let y: f32 = f.yields().iter().filter(|(k, _)| *k == Want::Sustenance).map(|(_, y)| *y).sum();
+    if y <= 0.0 { return 1.0; }
+    let s = Want::Sustenance;
+    let v = (100.0 - super::want_now(w, p, s) + super::room(w, p, s)) / y;
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
+/// The part of a helping this person eats now: what the larder holds of one (`helping`), no more than their body
+/// takes (`appetite_for`).
+pub fn portion(w: &World, p: PersonId, hh: HouseholdId, f: &super::index::Facts) -> f32 {
+    let h = helping(w, hh, f);
+    if h <= 0.0 { 0.0 } else { h.min(appetite_for(w, p, f)) }
+}
+
 pub(super) fn context(w: &World, p: PersonId) -> Ctx {
     let per = &w.persons[p.ix()];
     let slot = w.slot;
@@ -509,12 +529,15 @@ pub(super) fn rest_rate(w: &World) -> f32 {
     w.life.index.by_want.get(Want::Rest as usize).and_then(|v| v.iter().map(|id| w.codex.practice(*id)).filter(|p| p.slots >= 12 && p.venue == Venue::Home && p.kit.is_empty()).map(|p| p.yields.iter().filter(|(x, _)| *x == Want::Rest).map(|(_, y)| *y).sum::<f32>() / p.slots as f32).fold(None, |a: Option<f32>, b| Some(a.map_or(b, |a| a.max(b))))).unwrap_or(85.0 / 32.0)
 }
 
-/// How many slots of sleep: enough to be rested, no later than their rising (in their night) or what binds them,
-/// no more than the practice runs.
+/// How many slots of sleep: enough to be rested; but sleep begun in their own night, or that would end in it, runs
+/// to their rising - the body's clock holds a sleeper asleep through their biological night whatever the pressure
+/// to sleep has fallen to (the two-process model of sleep: Borbely 1982; Daan, Beersma & Borbely 1984). No longer
+/// than what binds them, no more than the practice runs.
 fn sleep_slots(c: &Ctx, per_slot: f32, cap: u32, avail: u32) -> u32 {
     let need = ((100.0 - c.levels[Want::Rest as usize]).max(0.0) / per_slot.max(1e-3)).ceil() as u32;
     let to_rise = (hours_until(c.hour, c.rise) * SLOTS_PER_HOUR as f32).round() as u32;
-    let s = if c.in_bed_hours { need.min(to_rise.max(1)) } else { need };
+    let wake = wrap24(c.hour + need as f32 / SLOTS_PER_HOUR as f32);
+    let s = if c.in_bed_hours || (in_hours(wake, c.bed, c.rise) && to_rise > need) { to_rise.max(1) } else { need };
     s.min(cap).min(avail).max(1)
 }
 
@@ -551,7 +574,7 @@ pub(super) fn score_cand(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small:
     // eaten as a smaller meal (see `helping`).
     let mut part = 1.0f32;
     if f.n_goods > 0 {
-        part = helping(w, c.hh, f);
+        part = portion(w, c.p, c.hh, f);
         if part <= 0.0 { return None; }
     }
     // Where.

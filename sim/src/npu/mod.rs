@@ -118,7 +118,7 @@ pub struct ExpectState {
     /// utility hour by hour over the horizon (their parts, weighed by their own preferences and discounted by their
     /// own patience), the deaths it averted, and what it left at the horizon - of each want and the reserve, of every
     /// good and of coin - at its worth then (bootstrapped from the estimates of the day). Read shrunk by its noise
-    /// (`read_seen`), as a correction to what the analytic reckoning makes of a unit.
+    /// (`probed`), as a correction to what the analytic reckoning makes of a unit.
     pub goods: Vec<Seen>,
 }
 
@@ -143,9 +143,18 @@ pub fn held_band(w: &World, hh: HouseholdId, g: GoodId, held: f32) -> usize {
 }
 
 /// What the futures' paired probes say a unit of a good is worth to a house holding `held`, beyond what the analytic
-/// reckoning makes of it (shrunk to nothing where the probes are too few or too noisy to tell).
+/// reckoning makes of it: the band's mean, shrunk by empirical Bayes toward nothing - by how much of the spread of
+/// the good's bands' means is more than their noise (the spread of true corrections, `tau2`, against the band's own
+/// noise). Where the probes cannot tell a correction from noise, none.
 fn probed(w: &World, hh: HouseholdId, g: GoodId, held: f32) -> f32 {
-    let v = w.expect.goods.get(g.ix() * HELD_BANDS + held_band(w, hh, g, held)).map_or(0.0, read_seen);
+    let Some(cells) = w.expect.goods.get(g.ix() * HELD_BANDS..(g.ix() + 1) * HELD_BANDS) else { return 0.0 };
+    let noise = |c: &Seen| (c.1 - c.0 * c.0).max(0.0) / (c.2.max(2) - 1) as f32;
+    let (mut sum, mut k) = (0.0f32, 0u32);
+    for c in cells.iter().filter(|c| c.2 >= 2) { sum += c.0 * c.0 - noise(c); k += 1; }
+    let tau2 = if k > 0 { (sum / k as f32).max(0.0) } else { 0.0 };
+    let c = &cells[held_band(w, hh, g, held)];
+    if c.2 < 2 || tau2 <= 0.0 { return 0.0; }
+    let v = c.0 * tau2 / (tau2 + noise(c));
     if v.is_finite() { v } else { 0.0 }
 }
 
