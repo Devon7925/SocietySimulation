@@ -36,9 +36,15 @@ pub const SLOT_MINUTES: u32 = 15;
 pub const SLOTS_PER_HOUR: u32 = 4;
 pub const SLOTS_PER_DAY: u32 = 96;
 pub const DAYS_PER_WEEK: u32 = 7;
-pub const DAYS_PER_YEAR: u32 = 28;
+/// A real year: 52 weeks, so that a week and the calendar keep step (four seasons of 91 days where a codex has four).
+pub const DAYS_PER_YEAR: u32 = 364;
 pub const ADULT_AGE: f32 = 16.0;
 pub const ELDER_AGE: f32 = 60.0;
+/// The age from which a child goes about on its own, minds the younger ones and runs errands: a custom of the
+/// world, as `ADULT_AGE` is.
+pub const ALONE_AGE: f32 = 12.0;
+/// Under this age a child cannot be left without someone old enough to mind it: a fact of the body.
+pub const SMALL_CHILD_AGE: f32 = 6.0;
 /// The slot of day 0 at which a newly founded world's clock stands (06:00).
 pub const FOUNDING_SLOT: u32 = 6 * SLOTS_PER_HOUR;
 
@@ -53,6 +59,7 @@ macro_rules! id_type {
             #[inline]
             pub fn ix(self) -> usize { self.0 as usize }
         }
+        impl crate::rng::Who for $name { fn who(&self) -> u64 { self.0 as u64 | crate::rng::kind_bits(stringify!($name)) } }
     };
 }
 pub(crate) use id_type;
@@ -78,27 +85,23 @@ id_type!(SquadId);
 #[serde(rename_all = "snake_case")]
 #[repr(usize)]
 pub enum Pref {
-    // What they want (weights on the components of wellbeing).
-    /// Being fed, rested, well, sheltered and furnished.
+    // What they want (weights on the parts of wellbeing).
+    /// The body's needs met: food, rest, health, warmth, a roof, feeling safe.
     Comfort = 0,
-    /// Free time, fun and company.
+    /// Company, amusement, intimacy and time of one's own.
     Leisure,
-    /// Accumulated money and property.
-    Wealth,
-    /// The wellbeing of their own household and close kin.
-    Family,
-    /// The wellbeing of friends, neighbours and townsfolk at large.
-    Community,
+    /// How the people they are close to are faring (`life::wellbeing`'s closeness-weighted sum).
+    Empathy,
     /// Not being commanded, forbidden, or watched.
     Autonomy,
-    /// Dislike of inequality and of rules that treat people unequally.
-    Fairness,
-    /// Dislike of crime, disorder and danger.
-    Security,
-    /// Dislike of change from the customs and rules they grew up with.
+    /// Custom and habit kept; the discomfort of upheaval.
     Continuity,
-    /// Standing in the eyes of others: office, rank, respect.
+    /// Standing in the eyes of others, relative standing among them included.
     Esteem,
+    /// Learning, novelty, understanding.
+    Curiosity,
+    /// Feeling one's life matters: rites kept, something greater belonged to.
+    Meaning,
     // How they decide.
     /// Willingness to gamble on uncertain outcomes.
     Risk,
@@ -112,18 +115,37 @@ pub enum Pref {
     Temperance,
     /// Appetite for company.
     Sociability,
+    // Of the people they care for.
+    /// The wish to have and raise children of one's own (each further child worth less).
+    Children,
+    /// How steeply their feeling for others falls off with closeness: high, only the closest few matter; low,
+    /// everyone they know counts nearly alike.
+    Closeness,
+    /// How close a newborn child of theirs starts out to them (closeness then grows or fades as they live).
+    Bond,
 }
-pub const N_PREFS: usize = 16;
+pub const N_PREFS: usize = 17;
 pub const ALL_PREFS: [Pref; N_PREFS] = [
-    Pref::Comfort, Pref::Leisure, Pref::Wealth, Pref::Family, Pref::Community, Pref::Autonomy, Pref::Fairness, Pref::Security,
-    Pref::Continuity, Pref::Esteem, Pref::Risk, Pref::Patience, Pref::Conformity, Pref::Diligence, Pref::Temperance, Pref::Sociability,
+    Pref::Comfort, Pref::Leisure, Pref::Empathy, Pref::Autonomy, Pref::Continuity, Pref::Esteem, Pref::Curiosity, Pref::Meaning,
+    Pref::Risk, Pref::Patience, Pref::Conformity, Pref::Diligence, Pref::Temperance, Pref::Sociability,
+    Pref::Children, Pref::Closeness, Pref::Bond,
 ];
-/// The first ten preferences are the weights on the ten parts of wellbeing.
-/// (v1 called this `N_WANTS`; renamed so as not to be taken for the codex's eight material wants, `N_WANT`.)
-pub const N_PARTS: usize = 10;
+/// The first eight preferences are the weights on the eight parts of wellbeing.
+pub const N_PARTS: usize = 8;
+/// Parts of the old wellbeing that are gone, read by the decision families not yet rebuilt as the part each was
+/// folded into (family and community into empathy, fairness into empathy, security's felt fear into comfort,
+/// wealth's standing into esteem). Transitional: each goes when the last reader of it is ported.
+#[allow(non_upper_case_globals)]
+impl Pref {
+    pub const Family: Pref = Pref::Empathy;
+    pub const Community: Pref = Pref::Empathy;
+    pub const Fairness: Pref = Pref::Empathy;
+    pub const Security: Pref = Pref::Comfort;
+    pub const Wealth: Pref = Pref::Esteem;
+}
 impl Pref {
     pub fn name(self) -> &'static str {
-        ["comfort", "leisure", "wealth", "family", "community", "autonomy", "fairness", "security", "continuity", "esteem", "risk", "patience", "conformity", "diligence", "temperance", "sociability"][self as usize]
+        ["comfort", "leisure", "empathy", "autonomy", "continuity", "esteem", "curiosity", "meaning", "risk", "patience", "conformity", "diligence", "temperance", "sociability", "children", "closeness", "bond"][self as usize]
     }
     pub fn from_name(s: &str) -> Option<Pref> { ALL_PREFS.iter().copied().find(|p| p.name() == s) }
 }
@@ -142,6 +164,68 @@ impl std::ops::Index<Pref> for Prefs {
 impl std::ops::IndexMut<Pref> for Prefs {
     #[inline]
     fn index_mut(&mut self, p: Pref) -> &mut f32 { &mut self.0[p as usize] }
+}
+
+/// How a person weighs the terms within the comfort and leisure parts (each set sums to one). Comfort's terms are
+/// drawn around what people are seen to give each (`COMFORT_MEANS`), as spread as households are seen to differ
+/// (`COMFORT_SPREAD`); leisure's, with nothing measured, with every weighing equally likely (a flat Dirichlet).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Within {
+    /// Food, rest, health, warmth, a roof, feeling safe.
+    pub comfort: [f32; 6],
+    /// Company, amusement, intimacy, hours of one's own.
+    pub leisure: [f32; 4],
+    /// The share of the leisure part that is the pleasure of eating, apart from the relief of hunger (`relish`).
+    #[serde(default = "relish_mean")]
+    pub relish: f32,
+}
+/// The pleasure of eating, as a share of the leisure part: on average one term beside its four others (eating ranks
+/// among the day's most enjoyed activities with company and relaxing, Kahneman et al. 2004; no measure puts it
+/// above or below them), spread across people as much as the Enjoyment of Food scale is (mean 4.00, SD 0.74 on
+/// 1..5, so an SD of a quarter of the mean once 1 is taken as none: Hunot et al. 2016).
+pub const RELISH_MEAN: f32 = 0.2;
+pub const RELISH_CV: f32 = 0.74 / 3.0;
+fn relish_mean() -> f32 { RELISH_MEAN }
+/// The mean weights of comfort's terms: the shares of a poor household's full day (its earnings and its hours) that
+/// go to each, as a Cobb-Douglas reading of it. Food two thirds of spending (56-78%, Banerjee & Duflo 2007),
+/// health a twentieth, fuel, light and clothing a tenth, housing a twentieth, of about eight hours' earnings; sleep
+/// about 6.4 hours (5.7-7.1 among Hadza, San and Tsimane, Yetish et al. 2015). Safety has no measure of its own
+/// and keeps the flat mean (a sixth); the five measured share the rest in their ratios. See the design notes, 14.
+pub const COMFORT_MEANS: [f32; 6] = [0.3283, 0.4040, 0.0253, 0.0505, 0.0253, 0.1667];
+/// The Dirichlet concentration that gives the food share the spread seen between poor households (an SD of about
+/// 0.11 around 0.65: Deaton 1997).
+pub const COMFORT_SPREAD: f32 = 18.0;
+impl Default for Within {
+    fn default() -> Self { Within { comfort: COMFORT_MEANS, leisure: [0.25; 4], relish: RELISH_MEAN } }
+}
+impl Within {
+    pub fn draw(rng: &mut crate::rng::Rng) -> Within {
+        /// A gamma draw of shape `a` (scale 1): Marsaglia and Tsang, boosted below shape 1.
+        fn gamma(rng: &mut crate::rng::Rng, a: f32) -> f32 {
+            if a < 1.0 { return gamma(rng, a + 1.0) * rng.f32().max(1e-12).powf(1.0 / a); }
+            let d = a - 1.0 / 3.0;
+            let c = 1.0 / (9.0 * d).sqrt();
+            for _ in 0..64 {
+                let x = rng.gauss(0.0, 1.0);
+                let v = (1.0 + c * x).powi(3);
+                if v <= 0.0 { continue; }
+                let u = rng.f32().max(1e-12);
+                if u.ln() < 0.5 * x * x + d - d * v + d * v.ln() { return d * v; }
+            }
+            d
+        }
+        fn dirichlet<const N: usize>(rng: &mut crate::rng::Rng, alpha: [f32; N]) -> [f32; N] {
+            let mut x = [0.0f32; N];
+            for (v, a) in x.iter_mut().zip(alpha) { *v = gamma(rng, a.max(1e-3)); }
+            let s: f32 = x.iter().sum();
+            for v in x.iter_mut() { *v /= s.max(1e-9); }
+            x
+        }
+        let comfort = dirichlet(rng, COMFORT_MEANS.map(|m| m * COMFORT_SPREAD));
+        let leisure = dirichlet(rng, [1.0; 4]);
+        let relish = (RELISH_MEAN * (1.0 + RELISH_CV * rng.gauss(0.0, 1.0))).clamp(0.0, 1.0);
+        Within { comfort, leisure, relish }
+    }
 }
 
 /// A person's wellbeing, component by component. Components are roughly in
@@ -180,6 +264,21 @@ pub struct Felt {
     /// coin-equivalent (written by `public` when a strike falls on them).
     #[serde(default)]
     pub stricken: f32,
+    /// What they learned today: lessons taken, ways tried for the first time (a count).
+    #[serde(default)]
+    pub learned: f32,
+    /// Rites kept today (a count).
+    #[serde(default)]
+    pub rites: f32,
+    /// Lain with their partner today (her day's chance of conceiving is taken once).
+    #[serde(default)]
+    pub lain: f32,
+    /// The pleasure of today's eating, in servings as they relished them (`life::relish`).
+    #[serde(default)]
+    pub relished: f32,
+    /// The food they last ate today (its good's index + 1; 0 none yet) and the servings of it eaten so far today.
+    #[serde(default)]
+    pub ate_last: (u32, f32),
 }
 
 // ----------------------------------------------------------------- people
@@ -322,6 +421,12 @@ pub struct Person {
     pub genes: Prefs,
     /// Expressed base preferences: genes shaped by upbringing, lessons and peers. (Owner: `demography`.)
     pub prefs: Prefs,
+    /// How they weigh the terms within comfort and leisure.
+    #[serde(default)]
+    pub within: Within,
+    /// The body's state: reserve, growth, appetite (`demography::body`).
+    #[serde(default)]
+    pub body: crate::demography::body::Body,
     /// The corner of flavour space they like best: partly inherited, partly picked up at home. (Owner: `demography`.)
     #[serde(default)]
     pub taste: Taste,
@@ -408,7 +513,7 @@ impl Person {
     pub fn new(id: PersonId, name: &str, surname: &str, sex: Sex, birth_day: i32, household: HouseholdId, loc: PlaceId) -> Person {
         Person {
             id, name: name.to_string(), surname: surname.to_string(), sex, birth_day, alive: true, present: true, household,
-            genes: Prefs::default(), prefs: Prefs::default(), taste: [0.0; TASTE_DIMS],
+            genes: Prefs::default(), prefs: Prefs::default(), within: Within::default(), body: Default::default(), taste: [0.0; TASTE_DIMS],
             wants: [75.0; N_WANT], wants_at: 0, education: 0.0, skills: Vec::new(), jobs: Vec::new(), doses: Vec::new(),
             loc, activity: Activity::Idle, until: 0, doing: String::new(), thought: String::new(), travel: None, next: None,
             spouse: None, mother: None, father: None, children: Vec::new(), friends: Vec::new(),
@@ -454,7 +559,12 @@ impl Person {
         self.doses.iter().filter(|d| d.until > slot).filter_map(|d| f(&d.effect)).product()
     }
     /// How fast a want falls for them just now, as a multiple of its usual rate.
-    pub fn want_rate(&self, want: Want, slot: u32) -> f32 { self.dose_product(slot, |e| match e { crate::codex::Effect::WantRate { want: w, factor, .. } if *w == want => Some(*factor), _ => None }) }
+    /// How fast a want returns against its plain rate: doses, and for hunger the body's appetite (making up a
+    /// deficit, a mother's extra).
+    pub fn want_rate(&self, want: Want, slot: u32) -> f32 {
+        let r = self.dose_product(slot, |e| match e { crate::codex::Effect::WantRate { want: w, factor, .. } if *w == want => Some(*factor), _ => None });
+        if want == Want::Sustenance { r * self.body.appetite() } else { r }
+    }
     pub fn vigour(&self, slot: u32) -> f32 { self.dose_product(slot, |e| match e { crate::codex::Effect::Vigour { factor, .. } => Some(*factor), _ => None }) }
     pub fn aptitude(&self, slot: u32) -> f32 { self.dose_product(slot, |e| match e { crate::codex::Effect::Aptitude { factor, .. } => Some(*factor), _ => None }) }
     pub fn pace(&self, slot: u32) -> f32 { self.dose_product(slot, |e| match e { crate::codex::Effect::Pace { factor, .. } => Some(*factor), _ => None }) }
@@ -520,10 +630,17 @@ pub struct Household {
     pub econ: crate::economy::HouseholdExt,
     #[serde(default)]
     pub home: crate::housing::HouseholdExt,
+    /// What the house believes of prices, from its own dealings (`npu::Belief`).
+    #[serde(default)]
+    pub belief: crate::npu::Belief,
+    /// Units of each good the house has drawn from its stock, ever (eaten, used up, given or taken): what `npu`
+    /// reads its drawdown from.
+    #[serde(default)]
+    pub used: Vec<f32>,
 }
 impl Household {
     pub fn new(id: HouseholdId, name: &str, n_goods: usize) -> Household {
-        Household { id, name: name.to_string(), members: Vec::new(), money: 0.0, stock: vec![0.0; n_goods], housing: Housing::Rough, deposits: Vec::new(), loans: Vec::new(), holdings: Holdings::default(), firms: Vec::new(), wealth: 0.0, wealth_rank: 0, wealth_pct: 50.0, econ: Default::default(), home: Default::default() }
+        Household { id, name: name.to_string(), members: Vec::new(), money: 0.0, stock: vec![0.0; n_goods], housing: Housing::Rough, deposits: Vec::new(), loans: Vec::new(), holdings: Holdings::default(), firms: Vec::new(), wealth: 0.0, wealth_rank: 0, wealth_pct: 50.0, econ: Default::default(), home: Default::default(), belief: Default::default(), used: Vec::new() }
     }
     pub fn has(&self, g: GoodId) -> f32 { self.stock.get(g.ix()).copied().unwrap_or(0.0) }
     pub fn deposited(&self) -> f32 { self.deposits.iter().map(|(_, v)| *v).sum() }
@@ -565,10 +682,14 @@ pub struct Settings {
     pub population: u32,
     /// How large and how strange a world the codex generator is asked for.
     pub gen: crate::codex::gen::GenOptions,
+    /// How the townspeople look ahead to learn what things are worth to them (`npu`): the futures run, how far,
+    /// how often, and how many are probed. The only numbers the valuation of anything rests on besides the world's
+    /// own facts and each person's preferences.
+    pub foresight: crate::npu::Foresight,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { heritability: 0.5, forecast: ForecastMode::Blend { horizon_days: 14, samples: 1 }, forecast_noise: 0.35, npc_legislation: true, immigration: true, population: 2000, gen: Default::default() }
+        Settings { heritability: 0.5, forecast: ForecastMode::Blend { horizon_days: 14, samples: 1 }, forecast_noise: 0.35, npc_legislation: true, immigration: true, population: 2000, gen: Default::default(), foresight: Default::default() }
     }
 }
 
@@ -890,6 +1011,9 @@ pub struct World {
     // protest reckonings, the programme of a rising (`gov::politics::PoliticsState`).
     #[serde(default)]
     pub politics: crate::gov::politics::PoliticsState,
+    /// What the townspeople have learned from the futures about what things are worth to them (`npu`).
+    #[serde(default)]
+    pub expect: crate::npu::ExpectState,
     // engine: where each person stands in their place's list in `here` (a hint kept by `set_loc`, checked before
     // it is trusted, so that moving someone out of a crowded street is not a search of it). Not saved.
     #[serde(skip)]
@@ -937,7 +1061,7 @@ impl World {
             stats, history: Vec::new(), chronicle: Vec::new(), day_begun: -1,
             econ: Default::default(), housing: Default::default(), public: Default::default(), law: Default::default(), enforce: Default::default(), gov: Default::default(),
             life: Default::default(), demo: Default::default(), research: Default::default(), forecast: Default::default(),
-            politics: Default::default(), here_ix: Vec::new(), place_road: Vec::new(), wish_clean: Vec::new(), ledger: Default::default(), gig_board: Default::default(),
+            politics: Default::default(), expect: Default::default(), here_ix: Vec::new(), place_road: Vec::new(), wish_clean: Vec::new(), ledger: Default::default(), gig_board: Default::default(),
         }
     }
     /// As `new`, with an empty codex (for tests of things that need no codex).
@@ -978,6 +1102,17 @@ impl World {
     /// Absolute slot for `hour` today.
     pub fn slot_at(&self, hour: f32) -> u32 { self.day() as u32 * SLOTS_PER_DAY + (hour * SLOTS_PER_HOUR as f32).round() as u32 }
     pub fn is_fork(&self) -> bool { self.depth > 0 }
+    /// The luck of one event: what it is for (`rng::key("...")`) and whose it is, this slot (`Rng::event`).
+    #[inline]
+    pub fn dice(&self, purpose: u64, who: impl crate::rng::Who) -> Rng { Rng::event(self.luck, self.slot, purpose, &who) }
+    /// Run `f` with the common stream set to this event's own (`dice`), then put the common stream back as it was.
+    pub fn with_dice<T>(&mut self, purpose: u64, who: impl crate::rng::Who, f: impl FnOnce(&mut World) -> T) -> T {
+        let r = self.dice(purpose, who);
+        let old = std::mem::replace(&mut self.rng, r);
+        let t = f(self);
+        self.rng = old;
+        t
+    }
     /// What a customary day's work pays at the median hourly wage: the yardstick for "a day's coin"
     /// where someone has no income of their own to go by.
     pub fn day_wage(&self) -> f32 { let (a, b) = self.work_hours(); self.stats.median_wage.max(self.codex.base_wage) * (b - a - 1.0).max(1.0) }

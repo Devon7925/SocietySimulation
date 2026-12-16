@@ -6,7 +6,7 @@ use crate::codex::{Capability, Want};
 use crate::polity::{Actor, Squad};
 use crate::statute::*;
 use crate::types::*;
-use crate::{economy, law, scope};
+use crate::{economy, law};
 
 // ------------------------------------------------------------- membership
 
@@ -114,10 +114,11 @@ pub(super) fn post_for(w: &mut World, e: PersonId) -> Option<PlaceId> {
     let since = slot.saturating_sub(2 * SLOTS_PER_DAY);
     // A handful of the squad's posts, chosen at random, and wherever trouble or orders call: a bounded choice.
     let all = w.enforce.cache.posts.get(si).cloned().unwrap_or_default();
+    let mut dice = w.dice(crate::rng::key("watch.post"), e);
     let mut cands: Vec<PlaceId> = Vec::new();
     for d in w.enforce.directed.iter().filter(|d| d.squad == sid && d.until > slot) { cands.push(d.place); }
     for (pl, s) in w.enforce.hot.iter().rev().take(8) { if *s >= since && writ_at(w, &w.polity.squads[si], *pl) && !cands.contains(pl) { cands.push(*pl); } }
-    for _ in 0..10.min(all.len()) { let pl = all[w.rng.index(all.len())]; if !cands.contains(&pl) { cands.push(pl); } }
+    for _ in 0..10.min(all.len()) { let pl = all[dice.index(all.len())]; if !cands.contains(&pl) { cands.push(pl); } }
     let mut weights = Vec::with_capacity(cands.len());
     let mut total = 0.0;
     for &pl in &cands {
@@ -136,7 +137,7 @@ pub(super) fn post_for(w: &mut World, e: PersonId) -> Option<PlaceId> {
         let firm = w.polity.squads[si].firm;
         w.firms.get(firm.ix()).and_then(|f| f.sites.first()).and_then(|b| w.buildings.get(b.ix())).map(|b| b.place).unwrap_or(w.map.heart)
     } else {
-        let mut r = w.rng.f32() * total;
+        let mut r = dice.f32() * total;
         let mut chosen = cands[cands.len() - 1];
         for (i, wt) in weights.iter().enumerate() {
             if r < *wt { chosen = cands[i]; break; }
@@ -150,42 +151,6 @@ pub(super) fn post_for(w: &mut World, e: PersonId) -> Option<PlaceId> {
     p.post = Some(post);
     p.post_until = until;
     Some(post)
-}
-
-/// Once an hour: count where the watch stands (`EnforceState::cover`, each district's `Local::watch`); those
-/// around a watchman on duty feel steadier, and in a home, intruded upon; those under a watch-post feel watched.
-/// Bounded by the enforcers and a few dozen people at each of their places.
-pub(super) fn hourly(w: &mut World) {
-    let n_places = w.places.len();
-    w.enforce.cover.clear();
-    w.enforce.cover.resize(n_places, 0);
-    let n_jur = w.polity.jurisdictions.len();
-    if w.enforce.local.len() < n_jur { w.enforce.local.resize(n_jur, Default::default()); }
-    for l in w.enforce.local.iter_mut() { l.watch = 0; }
-    let mut spots: Vec<PlaceId> = Vec::new();
-    for si in 0..w.polity.squads.len() {
-        if w.polity.squads[si].disbanded { continue; }
-        let on: Vec<PersonId> = staff(w, si).filter(|e| duty_squad(w, *e).is_some()).collect();
-        for e in on {
-            let loc = w.person(e).loc;
-            if let Some(c) = w.enforce.cover.get_mut(loc.ix()) { *c = c.saturating_add(1); }
-            let j = w.jur_of_place(loc);
-            if let Some(l) = w.enforce.local.get_mut(j.ix()) { l.watch = l.watch.saturating_add(1); }
-            if w.person(e).travel.is_none() && !spots.contains(&loc) { spots.push(loc); }
-        }
-    }
-    for &pl in &spots {
-        let private = !w.place(pl).public;
-        let here: Vec<PersonId> = w.people_at(pl).iter().copied().take(40).collect();
-        for q in here {
-            if duty_squad(w, q).is_some() { continue; }
-            let f = &mut w.person_mut(q).felt;
-            f.disorder -= 0.04;
-            if private { f.watched += 0.25; }
-        }
-    }
-    let posts = w.enforce.cache.watchposts.clone();
-    instruments::watchposts_felt(w, &posts);
 }
 
 // ------------------------------------------------- incentives and oversight
@@ -274,54 +239,6 @@ pub(super) fn dismiss(w: &mut World, e: PersonId, why: &str) {
 }
 
 // ------------------------------------------------------------ the morning
-
-/// Settle the parts of the pay scheme that depend on results, and let go anyone the squad's rule no longer allows
-/// to serve. Each morning: bounties and fine shares earned since the last settlement, paid from the squad's
-/// treasury as far as it can. On the first day of the week: pay docked for each conviction short of the quota, and
-/// the tally starts again. Bounded by squads and their staff.
-pub(super) fn morning(w: &mut World) {
-    let day = w.day();
-    let weekly = w.weekday() == 0 && day > 0;
-    for si in 0..w.polity.squads.len() {
-        let (jur, firm, source, quota, penalty, disbanded, elig, name) = { let s = &w.polity.squads[si]; (s.jur, s.firm, s.created_by, s.def.quota_per_week, s.def.quota_penalty, s.disbanded, s.def.eligibility.clone(), s.def.name.clone()) };
-        if disbanded { continue; }
-        let members = w.firms.get(firm.ix()).map(|f| f.staff.clone()).unwrap_or_default();
-        for e in members {
-            if !w.get_person(e).is_some_and(|p| p.present) { continue; }
-            if !scope::person_bool(w, &elig, e, true) {
-                w.note(e, "work", format!("No longer allowed to serve in the {name}."));
-                economy::leave_engagement(w, e, firm, "no longer eligible");
-                continue;
-            }
-            let due = w.person(e).legal.bonus_due;
-            if due > 0.01 {
-                let got = law::pay_income(w, Owner::State(jur), e, due, IncomeKind::Wage);
-                if got > 0.0 {
-                    w.polity.jurisdictions[jur.ix()].spending_today += got;
-                    if let Some(st) = source.and_then(|s| w.statute_mut(s)) { st.stats.paid_out += got; }
-                    w.note(e, "money", format!("Paid {got:.1} coins for the cases I brought."));
-                }
-                w.person_mut(e).legal.bonus_due = (due - got).max(0.0);
-                if got + 0.01 < due {
-                    law::treasury_shortfall(w, jur, due - got);
-                    let p = w.person_mut(e);
-                    p.trust = (p.trust - 0.02).max(0.0);
-                    w.note(e, "money", "The treasury could not pay all I was owed for my cases.");
-                }
-            }
-            if !weekly { continue; }
-            let (cases, served, hid) = { let p = w.person(e); (p.legal.cases_week, p.job_at(firm).is_some_and(|j| j.since <= day - DAYS_PER_WEEK as i32), p.household) };
-            let short = (quota - cases as f32).max(0.0);
-            if served && penalty > 0.0 && short > 0.0 {
-                let cap = 5.0 * daily_pay(w, e, firm);
-                let took = law::treasury_collect(w, jur, Owner::Household(hid), (short * penalty).min(cap), source);
-                w.person_mut(e).felt.punished += took;
-                w.note(e, "money", format!("Docked {took:.1} coins for bringing {cases} cases against a quota of {quota:.0}."));
-            }
-            w.person_mut(e).legal.cases_week = 0;
-        }
-    }
-}
 
 // ------------------------------------------------------------- force
 

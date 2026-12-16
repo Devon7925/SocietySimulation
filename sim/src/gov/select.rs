@@ -6,7 +6,7 @@
 //! to serve; whether a consenting member agrees is their rating of the nominee. This file only counts and seats.
 use super::tally::{self, ListRules};
 use super::*;
-use crate::{decide, enforce, law, scope};
+use crate::{decide, law, scope};
 
 /// Days between the call of an election and polling day.
 pub const NOMINATION_DAYS: i32 = 3;
@@ -23,10 +23,6 @@ const SHORTLIST: usize = 6;
 const LONE_LISTS: usize = 4;
 /// Days before a seat nobody could be found for is looked at again.
 const RETRY_DAYS: i32 = 7;
-/// No coup against someone who took the office this recently.
-const COUP_REST_DAYS: i32 = 14;
-/// A consenting member whose rating of a nominee is fainter than this, either way, abstains.
-const INDIFFERENT: f32 = 0.05;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -185,8 +181,9 @@ pub(super) fn may_hold(w: &World, seat: SeatRef, p: PersonId) -> bool {
 }
 fn is_played(w: &World, p: PersonId) -> bool { w.polity.player.possessing == Some(p) }
 fn lot(w: &mut World, n: usize) -> Vec<u32> {
+    let mut dice = w.dice(crate::rng::key("gov.lot"), n);
     let mut l: Vec<u32> = (0..n as u32).collect();
-    w.rng.shuffle(&mut l);
+    dice.shuffle(&mut l);
     l
 }
 fn retry_blocked(w: &World, seat: SeatRef, group: u8) -> bool { let d = w.day(); w.gov.retry.iter().any(|(s, g, until)| *s == seat && *g == group && d < *until) }
@@ -343,50 +340,6 @@ pub(super) fn group_size(w: &World, body: BodyId, g: u8) -> u32 { constituencies
 
 // ------------------------------------------------------------ the morning
 
-pub(super) fn morning(w: &mut World) {
-    departures(w);
-    crate::engine::probe("gov: select departures");
-    regencies(w);
-    review_offices(w);
-    super::coalition::morning(w);
-    crate::engine::probe("gov: select review_offices");
-    review_bodies(w);
-    crate::engine::probe("gov: select review_bodies");
-    confirmations(w);
-    crate::engine::probe("gov: select confirmations");
-    polls_morning(w);
-    crate::engine::probe("gov: select polls_morning");
-    coups(w);
-    crate::engine::probe("gov: select coups");
-    let day = w.day();
-    w.gov.retry.retain(|(_, _, until)| *until > day);
-    w.gov.rejected.retain(|(_, _, d)| *d + 28 > day);
-}
-
-/// Seats whose holders have died or left fall vacant; a hereditary seat passes to the heir at once, a list seat to
-/// the next on the list.
-fn departures(w: &mut World) {
-    for i in 0..w.polity.offices.len() {
-        let o = &w.polity.offices[i];
-        if o.abolished { continue; }
-        let Some(Actor::Person(p)) = o.holder else { continue };
-        if alive_here(w, p) { continue; }
-        let why = if w.person(p).alive { "they left the town" } else { "they died" };
-        super::seat(w, OfficeId(i as u32), None, why);
-    }
-    for i in 0..w.polity.bodies.len() {
-        if w.polity.bodies[i].abolished { continue; }
-        let id = BodyId(i as u32);
-        let gone: Vec<Seat> = w.polity.bodies[i].seats.iter().filter(|s| matches!(s.member, Actor::Person(p) if !alive_here(w, p))).copied().collect();
-        for s in gone {
-            let Actor::Person(p) = s.member else { continue };
-            let why = if w.person(p).alive { "they left the town" } else { "they died" };
-            remove_seat(w, id, s.member, why);
-            refill_seat(w, id, s, Some(p));
-        }
-    }
-}
-
 /// A seat has fallen empty before its time: a hereditary seat passes to the heir, a list seat to the next on the
 /// party's list who will serve. Anything else waits for the review (a by-election, a fresh appointment).
 pub(super) fn refill_seat(w: &mut World, body: BodyId, s: Seat, prev: Option<PersonId>) {
@@ -409,56 +362,6 @@ pub(super) fn refill_seat(w: &mut World, body: BodyId, s: Seat, prev: Option<Per
             }
         }
         _ => {}
-    }
-}
-
-fn review_offices(w: &mut World) {
-    let day = w.day();
-    for i in 0..w.polity.offices.len() {
-        let o = &w.polity.offices[i];
-        if o.abolished { continue; }
-        let id = o.id;
-        let seat = SeatRef::Office(id);
-        let (vacant, ends, term_days) = (o.holder.is_none(), o.term_ends, o.def.term_days);
-        match o.def.selection.clone() {
-            Selection::Fixed | Selection::Force => {}
-            // An office held on merit is held on the standing list: one filled before everyone had sat the
-            // examination goes to a later sitter who scores higher (the place was the best score's, not the first).
-            Selection::Merit { score } if !vacant && !ends.is_some_and(|t| t <= day) => {
-                let Some(Actor::Person(h)) = w.polity.office(id).holder else { continue };
-                let held = scope::person_num(w, &score, h, f32::NEG_INFINITY);
-                if let Some((p, _)) = best_on_merit(w, seat, 0, None, &score).filter(|(_, s)| *s > held + 1e-6) {
-                    super::seat(w, id, Some(Actor::Person(p)), "on merit, scoring above the holder");
-                }
-            }
-            Selection::Election { .. } | Selection::Indirect { .. } => {
-                let due = vacant || ends.is_some_and(|t| t - day <= NOMINATION_DAYS);
-                if due && !pending(w, seat, 0) && !retry_blocked(w, seat, 0) {
-                    let poll = match ends { Some(t) if !vacant && t > day => t, _ => day + NOMINATION_DAYS };
-                    call_office(w, id, poll);
-                }
-            }
-            _ => {
-                let due = vacant || ends.is_some_and(|t| t <= day);
-                if !due || retry_blocked(w, seat, 0) || w.gov.appointments.iter().any(|a| a.seat == seat) || w.gov.confirmations.iter().any(|c| c.seat == seat) || w.gov.formations.iter().any(|f| f.office == id) { continue; }
-                // An office whose term ran with a body just returned: the seat is given up, so that whoever held it
-                // may be chosen again with the rest.
-                let with = w.polity.office(id).def.serves_with.trim().to_string();
-                let invested = matches!(w.polity.office(id).def.selection, Selection::Investiture { .. });
-                if !vacant && !with.is_empty() && !invested { super::seat(w, id, None, &format!("the {with} was returned anew")); }
-                if fill_office(w, id) == Fill::Nobody { set_retry(w, seat, 0); }
-                // Whoever holds it now (confirmed in place, or because nobody else could be found) begins a new term.
-                let o = w.polity.office_mut(id);
-                if o.holder.is_some() && o.term_ends.is_some_and(|t| t <= day) { o.term_ends = if term_days > 0 { Some(day + term_days as i32) } else { None }; }
-            }
-        }
-    }
-}
-
-fn review_bodies(w: &mut World) {
-    for i in 0..w.polity.bodies.len() {
-        if w.polity.bodies[i].abolished { continue; }
-        review_body(w, BodyId(i as u32));
     }
 }
 
@@ -626,9 +529,10 @@ fn may_stand(w: &World, e: &Election, p: PersonId) -> bool {
 /// share of it and shares no factor with its length, so every person is still asked once before anyone twice.
 fn volunteers(w: &mut World, seat: SeatRef, cap: usize, ok: &dyn Fn(&World, PersonId) -> bool) -> Vec<PersonId> {
     let n = w.persons.len();
+    let mut dice = w.dice(crate::rng::key("gov.volunteers"), seat);
     let mut out = Vec::new();
     if n == 0 || cap == 0 { return out; }
-    let start = w.rng.index(n);
+    let start = dice.index(n);
     let step = across(n);
     // Bounded by the number of people: once, in the morning an election is called.
     let mut at = start;
@@ -745,66 +649,7 @@ fn announce(w: &mut World, e: &Election) {
 
 // ------------------------------------------------------------ polling
 
-/// On polling day nominations close and the polls open: the roll is fixed. An uncontested field is returned at once;
-/// an empty one puts the election off (sitting members serve on meanwhile).
-fn polls_morning(w: &mut World) {
-    let day = w.day();
-    let mut ix = 0;
-    while ix < w.gov.elections.len() {
-        let e = &w.gov.elections[ix];
-        if e.phase == Phase::Polling || e.poll_day > day { ix += 1; continue; }
-        let mut e = w.gov.elections.remove(ix);
-        if !seat_exists(w, e.seat) { continue; }
-        // Those who have died or gone are struck off; the lists' and the second round's numbers follow.
-        let keep: Vec<bool> = e.candidates.iter().map(|c| alive_here(w, c.person)).collect();
-        if keep.iter().any(|k| !k) {
-            let mut new_ix = vec![u16::MAX; keep.len()];
-            let mut k = 0u16;
-            for (i, ok) in keep.iter().enumerate() { if *ok { new_ix[i] = k; k += 1; } }
-            let mut i = 0;
-            e.candidates.retain(|_| { i += 1; keep[i - 1] });
-            for l in e.lists.iter_mut() { l.members = l.members.iter().map(|m| new_ix[*m as usize]).filter(|m| *m != u16::MAX).collect(); }
-            e.lists.retain(|l| !l.members.is_empty());
-            e.runoff = e.runoff.and_then(|(a, b)| { let (x, y) = (new_ix[a as usize], new_ix[b as usize]); if x == u16::MAX || y == u16::MAX { None } else { Some((x, y)) } });
-            // A second round one of whose two has gone is won by the other.
-            if e.phase == Phase::SecondRound && e.runoff.is_none() && e.candidates.len() <= 1 { e.phase = Phase::Polling; }
-        }
-        let title = seat_title(w, e.seat, e.district);
-        if e.candidates.is_empty() {
-            w.chronicle("politics", format!("Nobody stood for {title}. The election is put off."));
-            set_retry(w, e.seat, e.group);
-            postpone(w, &e);
-            continue;
-        }
-        if !e.method.is_list() && e.by_body.is_none() && e.college.is_none() && e.candidates.len() <= e.seats as usize && e.phase != Phase::SecondRound {
-            let winners: Vec<(PersonId, Option<PartyId>)> = e.candidates.iter().map(|c| (c.person, c.party)).collect();
-            let names: Vec<String> = winners.iter().map(|(p, _)| w.person(*p).full_name()).collect();
-            w.chronicle_about("politics", format!("{} stood unopposed for {title}.", names.join(" and ")), winners.iter().map(|x| x.0).collect(), None);
-            seat_winners(w, &e, &winners);
-            continue;
-        }
-        if e.phase == Phase::Nominations { e.phase = Phase::Polling; }
-        e.electorate = roll_of(w, &e);
-        e.closes = if e.by_body.is_some() { w.slot_at(super::procedure::SITTING_CLOSES) } else { w.slot_at(POLL_CLOSES) };
-        w.gov.polls_today = true;
-        w.gov.next_due = w.gov.next_due.min(e.closes);
-        w.gov.elections.insert(ix, e);
-        ix += 1;
-    }
-}
 fn seat_exists(w: &World, seat: SeatRef) -> bool { seat_jur(w, seat).is_some() }
-
-/// Who may vote in an election: everyone franchised, on the group's roll, living in the constituency (for a
-/// college that is a body: its members). Sorted.
-fn roll_of(w: &World, e: &Election) -> Vec<PersonId> {
-    if let Some(b) = e.by_body { let mut v: Vec<PersonId> = w.polity.body(b).members().filter_map(|a| match a { Actor::Person(p) => Some(p), _ => None }).collect(); v.sort(); return v; }
-    let jur = seat_jur(w, e.seat).unwrap_or(w.polity.town);
-    // Bounded by the people: once, the morning the polls open.
-    w.persons.iter().filter(|p| p.present && p.alive).map(|p| p.id).filter(|p| {
-        let here = match e.seat { SeatRef::Office(_) => lives_in(w, *p, jur), SeatRef::Body(b) => in_constituency(w, *p, b, e.group, e.district) };
-        here && holds(w, &e.franchise, *p) && holds(w, &e.roll, *p)
-    }).collect()
-}
 
 /// An election that could not be held: those sitting serve on a little longer.
 fn postpone(w: &mut World, e: &Election) {
@@ -1243,12 +1088,13 @@ fn auction(w: &mut World, seat: SeatRef, g: u8, district: Option<JurId>) -> Fill
 
 /// One way of filling a seat (an office, or one place in a body group), other than by election.
 fn fill_one(w: &mut World, seat: SeatRef, g: u8, district: Option<JurId>, sel: &Selection, prev: Option<Actor>) -> Fill {
+    let mut dice = w.dice(crate::rng::key("gov.fill"), (seat, g as u32));
     match sel {
         Selection::Lottery { pool } => {
             // Bounded by the people: once, when a seat falls to be filled.
             let c: Vec<PersonId> = w.persons.iter().map(|p| p.id).filter(|p| may_hold(w, seat, *p) && !sits(w, seat, Actor::Person(*p)) && holds(w, pool, *p) && match seat { SeatRef::Body(b) => in_constituency(w, *p, b, g, district), _ => true }).collect();
             if c.is_empty() { return Fill::Nobody; }
-            let pick = c[w.rng.index(c.len())];
+            let pick = c[dice.index(c.len())];
             install(w, seat, g, district, pick, "drawn by lot");
             Fill::Done
         }
@@ -1274,7 +1120,7 @@ fn fill_one(w: &mut World, seat: SeatRef, g: u8, district: Option<JurId>, sel: &
                     if w.polity.body(b).seats.is_empty() {
                         // Nobody sits yet to do the choosing: the first is drawn by lot from the willing.
                         if pool.is_empty() { return Fill::Nobody; }
-                        let pick = pool[w.rng.index(pool.len())];
+                        let pick = pool[dice.index(pool.len())];
                         install(w, seat, g, district, pick, "drawn by lot to begin it");
                         Fill::Done
                     } else {
@@ -1347,23 +1193,6 @@ fn succeed(w: &mut World, o: OfficeId, prev: Option<Actor>) -> Fill {
     Fill::Done
 }
 
-/// Each morning: a child heir who has come of age takes the office from their regent; one who has died or left
-/// passes the line on (the regent stays while the next heir is a child too).
-fn regencies(w: &mut World) {
-    let due: Vec<(OfficeId, PersonId)> = w.gov.regencies.clone();
-    for (o, h) in due {
-        let seat = SeatRef::Office(o);
-        if w.polity.offices.get(o.ix()).is_none_or(|x| x.abolished || !matches!(x.def.selection, Selection::Heredity)) { w.gov.regencies.retain(|(x, _)| *x != o); continue; }
-        if heir_eligible(w, seat, h) && !w.is_adult(h) { continue; }
-        // Grown (or gone): the line is settled again.
-        let held = w.polity.office(o).holder;
-        match held {
-            Some(Actor::Person(_)) => { if succeed(w, o, held) == Fill::Nobody { w.gov.regencies.retain(|(x, _)| *x != o); } }
-            _ => {}
-        }
-    }
-}
-
 /// A body has been returned whole at an election: the offices whose term runs with it (`OfficeDef::serves_with`)
 /// fall to be filled afresh at the next morning's review.
 fn renew_with(w: &mut World, b: BodyId) {
@@ -1420,38 +1249,6 @@ pub(super) fn fill_office_now(w: &mut World, id: OfficeId) {
 
 // ------------------------------------------------------------ consent
 
-/// Nominees whose consenting body sits today are voted on: each member for, against, or (indifferent) neither, by
-/// their rating of the nominee.
-fn confirmations(w: &mut World) {
-    let day = w.day();
-    let due: Vec<Confirmation> = w.gov.confirmations.iter().filter(|c| c.day <= day).cloned().collect();
-    for c in due {
-        if !seat_exists(w, c.seat) || w.polity.bodies.get(c.body.ix()).is_none_or(|b| b.abolished) { w.gov.confirmations.retain(|x| x != &c); continue; }
-        if !super::procedure::sits_today(w, c.body) {
-            let next = super::procedure::next_sitting(w, c.body, day);
-            if let Some(x) = w.gov.confirmations.iter_mut().find(|x| **x == c) { x.day = next; }
-            continue;
-        }
-        w.gov.confirmations.retain(|x| x != &c);
-        let (mut yes, mut no) = (0.0, 0.0);
-        let members: Vec<PersonId> = w.polity.body(c.body).members().filter_map(|a| match a { Actor::Person(p) if alive_here(w, p) => Some(p), _ => None }).collect();
-        for m in members {
-            let r = super::rates(w, m, c.nominee, false);
-            if r > INDIFFERENT { yes += 1.0; } else if r < -INDIFFERENT { no += 1.0; }
-        }
-        let bname = w.polity.body(c.body).def.name.clone();
-        let who = w.person(c.nominee).full_name();
-        let title = seat_title(w, c.seat, None);
-        if yes + no > 0.0 && super::procedure::carries(yes, no, c.share) && may_hold(w, c.seat, c.nominee) {
-            w.chronicle_about("politics", format!("The {bname} consents, {} to {}, to {who} for {title}.", num(yes), num(no)), vec![c.nominee], None);
-            install(w, c.seat, c.group, None, c.nominee, &format!("appointed by the {} with the consent of the {bname}", c.by));
-        } else {
-            w.chronicle_about("politics", format!("The {bname} refuses its consent, {} to {}, to {who} for {title}.", num(yes), num(no)), vec![c.nominee], None);
-            w.gov.rejected.push((c.seat, c.nominee, day));
-        }
-    }
-}
-
 // ------------------------------------------------------------ the player
 
 pub(super) fn player_appoint(w: &mut World, seat: SeatRef, whom: PersonId) -> Result<(), String> {
@@ -1483,61 +1280,3 @@ pub(super) fn player_appoint(w: &mut World, seat: SeatRef, whom: PersonId) -> Re
 }
 
 // ------------------------------------------------------------ force
-
-/// Each commander of armed hands (the holder of the office a watch answers to), with the hands.
-fn followings(w: &World) -> Vec<(Actor, Vec<PersonId>)> {
-    let mut out: Vec<(Actor, Vec<PersonId>)> = Vec::new();
-    for s in w.polity.squads.iter().filter(|s| !s.disbanded && !s.def.commander.trim().is_empty()) {
-        let Some(oid) = w.polity.office_by_name(s.jur, &s.def.commander) else { continue };
-        let Some(holder) = w.polity.office(oid).holder else { continue };
-        let Some(firm) = w.firms.get(s.firm.ix()) else { continue };
-        let men: Vec<PersonId> = firm.staff.iter().copied().filter(|p| alive_here(w, *p) && w.person(*p).jailed_until.is_none()).collect();
-        match out.iter_mut().find(|(a, _)| *a == holder) {
-            Some(e) => { for m in men { if !e.1.contains(&m) { e.1.push(m); } } }
-            None => out.push((holder, men)),
-        }
-    }
-    out
-}
-
-/// Offices held by force change hands when the commander of the strongest armed following finds the office worth
-/// taking (`politics::office_worth` against the danger) and enough of their hands would follow them against
-/// whoever holds it (`follows`).
-fn coups(w: &mut World) {
-    let day = w.day();
-    let ids: Vec<OfficeId> = w.polity.offices.iter().filter(|o| !o.abolished && matches!(o.def.selection, Selection::Force)).map(|o| o.id).collect();
-    if ids.is_empty() { return; }
-    let groups = followings(w);
-    if groups.is_empty() { return; }
-    let force = |w: &World, men: &[PersonId]| -> f32 { men.iter().map(|m| enforce::force_of(w, *m)).sum() };
-    for id in ids {
-        let o = w.polity.office(id).clone();
-        if o.holder.is_some() && day - o.since_day < COUP_REST_DAYS { continue; }
-        let mut best: Option<(PersonId, Vec<PersonId>, f32)> = None;
-        for (a, men) in &groups {
-            let Actor::Person(c) = a else { continue };
-            if Some(*a) == o.holder || !may_hold(w, SeatRef::Office(id), *c) { continue; }
-            let f = force(w, men);
-            if f > 0.0 && best.as_ref().is_none_or(|(_, _, b)| f > *b) { best = Some((*c, men.clone(), f)); }
-        }
-        let Some((chief, men, all)) = best else { continue };
-        if is_played(w, chief) && w.polity.player.overrides.rebel != Some(true) { continue; }
-        let with: Vec<PersonId> = men.iter().copied().filter(|m| super::follows(w, *m, chief)).collect();
-        let mine = force(w, &with);
-        if mine < 0.5 * all { continue; }
-        let defenders: Vec<PersonId> = match o.holder {
-            Some(h) => groups.iter().filter(|(a, _)| *a == h).flat_map(|(_, m)| m.iter().copied()).filter(|m| !men.contains(m)).filter(|m| match h { Actor::Person(hp) => super::follows(w, *m, hp), Actor::Player => true }).collect(),
-            None => Vec::new(),
-        };
-        if mine <= force(w, &defenders) * 1.2 { continue; }
-        let worth = super::worth(w, chief, SeatRef::Office(id));
-        let danger = 0.1 + 0.3 * (1.0 - w.person(chief).prefs[Pref::Risk]);
-        if !is_played(w, chief) && worth <= if o.holder.is_some() { danger } else { 0.0 } { continue; }
-        let against = o.holder.map(|h| format!(" from {}", actor_name(w, h))).unwrap_or_default();
-        let mut persons = vec![chief];
-        if let Some(h) = o.holder { persons.extend(actor_persons(h)); }
-        let who = w.person(chief).full_name();
-        w.chronicle_about("unrest", format!("{who} marched with {} armed followers and took the office of {}{against}.", with.len(), o.def.name), persons, None);
-        super::seat(w, id, Some(Actor::Person(chief)), "seized by force");
-    }
-}

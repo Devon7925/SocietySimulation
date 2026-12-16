@@ -80,7 +80,7 @@ fn make(w: &mut World, firm: FirmId, ix: usize) -> f32 {
     let out_mult = out_mult(w, &r, parcel, w.buildings[line.site.ix()].place);
     // Draw down.
     for (g, q) in &r.inputs { super::take_firm_stock(w, firm, *g, batches * q * w.codex.thrift(r.id, *g)); }
-    for (g, q) in &r.tools { super::take_firm_stock(w, firm, *g, batches * q * (all / 8.0) / w.codex.good(*g).life_days.max(1.0)); }
+    for (g, q) in &r.tools { super::take_firm_stock(w, firm, *g, batches * q * (all / crate::codex::gen::planner::STATION_HOURS) / w.codex.good(*g).life_days.max(1.0)); }
     if let Some((res, per)) = r.site {
         if let Some(d) = w.parcels[parcel.ix()].resources.iter_mut().find(|d| d.res == res) { d.amount = (d.amount - batches * per).max(0.0); }
         if !w.econ.drawn.contains(&parcel) { w.econ.drawn.push(parcel); }
@@ -157,21 +157,27 @@ pub fn home(w: &mut World, p: PersonId, rid: RecipeId, parcel: Option<ParcelId>,
     let begun = (rate * slots as f32).min(most).max(0.0);
     if begun <= 1e-5 { return 0.0; }
     for (g, q) in &r.inputs { super::take_stock(w, h, *g, begun * q * w.codex.thrift(rid, *g)); }
-    for (g, q) in &r.tools { super::take_stock(w, h, *g, begun * q * (all / 8.0) / w.codex.good(*g).life_days.max(1.0)); }
-    let owner = parcel.map(|pc| w.parcels[pc.ix()].owner).filter(|o| *o != Owner::Household(h) && !matches!(o, Owner::None | Owner::State(_)));
+    for (g, q) in &r.tools { super::take_stock(w, h, *g, begun * q * (all / crate::codex::gen::planner::STATION_HOURS) / w.codex.good(*g).life_days.max(1.0)); }
     if let (Some((res, per)), Some(pc)) = (r.site, parcel) {
         if let Some(d) = w.parcels[pc.ix()].resources.iter_mut().find(|d| d.res == res) { d.amount = (d.amount - begun * per).max(0.0); }
         if !w.econ.drawn.contains(&pc) { w.econ.drawn.push(pc); }
     }
     let hours = slots as f32 / SLOTS_PER_HOUR as f32;
     for (s, q) in &r.labour { crate::life::learn(w, p, *s, hours * q / all / 8.0); }
+    // What the work yielded, against its plain yield at the pace it went: what the house now believes of the
+    // recipe's seasons (`npu::Belief::season_mult`), the land's running short and its bounty included.
+    if r.season.len() == w.codex.seasons.len() && rate > 0.0 {
+        let found = begun / (rate * slots as f32) * made / w.codex.yield_now(rid).max(1e-6);
+        let doy = w.day_of_year();
+        let c = &w.codex;
+        w.households[h.ix()].belief.found(c, &r, doy, found, hours / 8.0);
+    }
     let mut kept = 0.0;
     for (i, (g, q)) in r.outputs.iter().enumerate() {
         let n = begun * made * q;
-        let share = if owner.is_some() { n * crate::decide::CROP_SHARE } else { 0.0 };
-        match owner { Some(Owner::Household(o)) => super::give_stock(w, o, *g, share), Some(Owner::Firm(f)) => super::give_firm_stock(w, f, *g, share), _ => {} }
-        super::give_stock(w, h, *g, n - share);
-        if i == 0 { kept = n - share; }
+        // (A share for the ground's holder is a bargain of the land market, not yet rebuilt: the grower keeps it all.)
+        super::give_stock(w, h, *g, n);
+        if i == 0 { kept = n; }
     }
     kept
 }
@@ -193,14 +199,18 @@ pub fn perish(w: &mut World) {
         }
     }
     let storage = 1.0 / (1.0 + 0.3 * w.codex.level(Capability::Storage) as f32);
+    // (What spoils of the households' food, in points by the best way of eating each good: a diagnostic.)
+    let pts = if w.is_fork() { Vec::new() } else { crate::health::food_points(w) };
+    let mut spoiled = 0.0;
     for h in w.households.iter_mut() {
         if h.members.is_empty() { continue; }
         for (g, s) in h.stock.iter_mut().enumerate().take(n) {
             if *s <= 0.0 { continue; }
             let loss = rate[g] * storage + wear[g];
-            if loss > 0.0 { *s *= 1.0 - loss.min(1.0); if *s < 1e-4 { *s = 0.0; } }
+            if loss > 0.0 { spoiled += *s * loss.min(1.0) * pts.get(g).copied().unwrap_or(0.0); *s *= 1.0 - loss.min(1.0); if *s < 1e-4 { *s = 0.0; } }
         }
     }
+    w.life.spoiled_pts += spoiled;
 }
 
 /// What a deposit regains a day: its resource's renewal for each tile of ground it covers.

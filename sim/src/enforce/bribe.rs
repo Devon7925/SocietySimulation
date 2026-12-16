@@ -189,13 +189,14 @@ fn told_by(w: &mut World, official: PersonId, off: Offence) {
 /// the official was found out and dismissed.
 pub(super) fn found_out(w: &mut World, official: PersonId, jur: JurId, sid: Option<StatuteId>, forfeit: f32, wrong: &str) -> bool {
     let p = units::supervision(w, official, jur);
-    if p <= 0.0 || !w.rng.chance(p) { return false; }
+    let mut dice = w.dice(crate::rng::key("bribe.found_out"), (official, jur));
+    if p <= 0.0 || !dice.chance(p) { return false; }
     let rule = sid.unwrap_or(NO_RULE);
     let stakes = dismissal_cost(w, official) + forfeit;
     let name = w.person(official).full_name();
     let watchers: Vec<PersonId> = super::inspectors_of(w, jur).into_iter().filter(|i| *i != official).collect();
     if !watchers.is_empty() {
-        let inspector = watchers[w.rng.index(watchers.len())];
+        let inspector = watchers[dice.index(watchers.len())];
         if offer(w, official, inspector, stakes, sid, "an inspector's silence").bought() { return false; }
         if !decide::would_enforce(w, inspector, official, rule, 0.0, 0.0, 0.0, stakes) {
             w.note(inspector, "work", format!("Learned that {name} had been {wrong}, and let it lie."));

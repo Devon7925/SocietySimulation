@@ -86,8 +86,22 @@ pub(super) fn split_off(w: &mut World, people: &[PersonId], surname: &str, share
     let new = super::new_household(w, surname);
     let purse = w.households[old.ix()].money.max(0.0) * share.clamp(0.0, 1.0);
     w.transfer(Owner::Household(old), Owner::Household(new), purse);
+    move_goods(w, old, new, share);
     for p in people { move_person(w, *p, new); }
     new
+}
+
+/// A share of what one household holds in its larder goes with those leaving it for another.
+pub(super) fn move_goods(w: &mut World, from: HouseholdId, to: HouseholdId, share: f32) {
+    let share = share.clamp(0.0, 1.0);
+    if from == to || share <= 0.0 { return; }
+    let n = w.households[from.ix()].stock.len();
+    if w.households[to.ix()].stock.len() < n { w.households[to.ix()].stock.resize(n, 0.0); }
+    for g in 0..n {
+        let q = w.households[from.ix()].stock[g].max(0.0) * share;
+        w.households[from.ix()].stock[g] -= q;
+        w.households[to.ix()].stock[g] += q;
+    }
 }
 
 /// How well housed a household is, for deciding who moves in with whom: 3 in a home of its own, 2 leasing,

@@ -121,8 +121,12 @@ fn people_in(w: &World, view: Rect) -> Vec<i64> {
     let seen = |place: PlaceId| w.places.get(place.ix()).is_some_and(|pl| view.contains(pl.pos.0, pl.pos.1) || view.overlaps(&pl.rect));
     for pl in &w.places {
         if pl.kind == PlaceKind::Street {
-            // Walkers are at a street: show those setting out from or bound for somewhere in view.
-            for p in w.people_at(pl.id) { let per = &w.persons[p.ix()]; if per.travel.is_some_and(|t| seen(t.from) || seen(t.to)) { push(per); } }
+            // Walkers are at a street: show those setting out from or bound for somewhere in view; anyone else there
+            // (working a bare plot of the quarter) where the street itself is in view.
+            for p in w.people_at(pl.id) {
+                let per = &w.persons[p.ix()];
+                if match per.travel { Some(t) => seen(t.from) || seen(t.to), None => seen(pl.id) } { push(per); }
+            }
         } else if view.contains(pl.pos.0, pl.pos.1) || view.overlaps(&pl.rect) {
             for p in w.people_at(pl.id) { push(&w.persons[p.ix()]); }
         }
@@ -842,7 +846,7 @@ fn dispatch(slot: &mut Option<World>, c: &Value) -> Result<Value, String> {
                 "possess_random" => {
                     let adults = w.present_adults();
                     if adults.is_empty() { return Err("there is nobody to become".into()); }
-                    let pick = adults[w.rng.index(adults.len())];
+                    let pick = adults[w.dice(crate::rng::key("api.possess"), adults.len()).index(adults.len())];
                     gov::possess(w, Some(pick))?;
                     Ok(json!({"possessing": pick.0, "name": person_name(w, pick)}))
                 }

@@ -136,7 +136,14 @@ pub fn people_of(w: &mut World, h: HouseholdId, f: &Folk, taste: Taste) -> Vec<P
     }
     let head = ids[0];
     let spouse = f.members.iter().position(|m| m.role == Role::Spouse).map(|i| ids[i]);
-    if let Some(s) = spouse { w.persons[head.ix()].spouse = Some(s); w.persons[s.ix()].spouse = Some(head); }
+    if let Some(s) = spouse {
+        w.persons[head.ix()].spouse = Some(s);
+        w.persons[s.ix()].spouse = Some(head);
+        // Fond of each other, by chance how much.
+        let a = crate::rng::Rng::keyed(w.seed ^ 0x5B0_5E, head.0, s.0 as u64).range(0.0, 1.0);
+        w.persons[head.ix()].befriend(s, a);
+        w.persons[s.ix()].befriend(head, a);
+    }
     // The children are the head's, and the spouse's if there is one.
     let (mother, father) = {
         let pair = [Some(head), spouse];
@@ -156,12 +163,14 @@ pub fn people_of(w: &mut World, h: HouseholdId, f: &Folk, taste: Taste) -> Vec<P
         p.father = father;
         if let Some(x) = mother { w.persons[x.ix()].children.push(c); }
         if let Some(x) = father { w.persons[x.ix()].children.push(c); }
+        for x in [mother, father].into_iter().flatten() { crate::demography::bond(w, x, c); }
     }
     // An elder living with them is the head's parent.
     if let Some(i) = f.members.iter().position(|m| m.role == Role::Elder) {
         let e = ids[i];
         if w.persons[e.ix()].sex == Sex::Female { w.persons[head.ix()].mother = Some(e); } else { w.persons[head.ix()].father = Some(e); }
         w.persons[e.ix()].children.push(head);
+        crate::demography::bond(w, e, head);
     }
     ids
 }
@@ -175,5 +184,6 @@ pub fn tie_kin(w: &mut World, child_head: PersonId, parents_head: PersonId) {
         let c = &mut w.persons[child_head.ix()];
         if sex == Sex::Female && c.mother.is_none() { c.mother = Some(p); } else if sex == Sex::Male && c.father.is_none() { c.father = Some(p); } else { continue; }
         w.persons[p.ix()].children.push(child_head);
+        crate::demography::bond(w, p, child_head);
     }
 }

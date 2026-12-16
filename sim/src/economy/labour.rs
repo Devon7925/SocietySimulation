@@ -343,7 +343,6 @@ pub fn payroll(w: &mut World) {
         let firm = FirmId(fi as u32);
         let staff = w.firms[fi].staff.clone();
         let mut paid_total = 0.0;
-        let mut leavers = Vec::new();
         for p in staff {
             let per = &w.persons[p.ix()];
             let mut due = 0.0;
@@ -361,17 +360,12 @@ pub fn payroll(w: &mut World) {
             let short = (due - gross_paid).max(0.0);
             let ws = &mut w.persons[p.ix()].work;
             if short > 0.01 * due { ws.unpaid_days += 1; w.firms[fi].ext.wages_owed += short; } else { ws.unpaid_days = 0; }
-            if w.persons[p.ix()].work.unpaid_days >= 3 { leavers.push(p); }
+            // (Quitting is a decision not yet rebuilt: nobody quits until the labour step.)
         }
         w.firms[fi].today.wages += paid_total;
         if paid_total > 0.0 {
             let tax = crate::law::payroll_tax(w, firm, paid_total);
             w.firms[fi].today.tax += tax;
-        }
-        for p in leavers {
-            w.persons[p.ix()].work.unpaid_days = 0;
-            super::leave_engagement(w, p, firm, "went unpaid");
-            w.note(p, "work", "Gave up working where the wages had not been paid.");
         }
     }
 }

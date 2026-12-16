@@ -80,6 +80,7 @@ use crate::codex::gen::planner;
 use crate::rng::Rng;
 use crate::types::*;
 
+pub mod bands;
 mod charter;
 mod layout;
 mod names;
@@ -122,8 +123,16 @@ pub fn ground_heights(seed: u64, pop: u32, side: i32) -> Vec<f32> {
     out
 }
 
-/// Found a town on a given codex. See the module comment for what it must deliver.
-pub fn found(codex: Codex, seed: u64, settings: &Settings) -> World {
+/// Found the world's first people on a codex: bands of foragers (`bands`), the codex made the foragers' first
+/// (`codex::bands::wild`, which leaves a codex already theirs as it is).
+pub fn found(mut codex: Codex, seed: u64, settings: &Settings) -> World {
+    crate::codex::bands::wild(&mut codex);
+    bands::found(codex, seed, settings)
+}
+
+/// Found a town on a given codex (the town as it was founded before the bands: kept until each of its parts has
+/// arisen again by people's own choices). See the module comment for what it must deliver.
+pub fn found_town(codex: Codex, seed: u64, settings: &Settings) -> World {
     let mut w = World::new(codex, seed);
     w.settings = settings.clone();
     w.seed = seed;

@@ -324,7 +324,7 @@ impl Check<'_> {
     fn sanction(&mut self, field: &str, s: &Sanction, sc: Sc) {
         self.expr(&format!("{field}.fine"), &s.fine, sc, false);
         self.const_range(&format!("{field}.fine"), &s.fine, 0.0, 100_000.0, " coins");
-        self.range(&format!("{field}.jail_days"), s.jail_days, 0.0, 280.0, " (a year is 28 days)");
+        self.range(&format!("{field}.jail_days"), s.jail_days, 0.0, 10.0 * DAYS_PER_YEAR as f32, &format!(" (a year is {DAYS_PER_YEAR} days)"));
         for (which, name) in [("add_status", &s.add_status), ("remove_status", &s.remove_status)] {
             if name.trim().is_empty() { continue; }
             if !status_name_ok(name.trim()) { self.bad(format!("{field}.{which} \"{name}\" is not a valid status name; use a short snake_case name such as \"felon\"")); }
@@ -648,7 +648,7 @@ impl Check<'_> {
         if self.w.polity.offices.iter().any(|o| !o.abolished && o.def.name.eq_ignore_ascii_case(b.name.trim())) { self.bad(format!("name \"{}\" is already the name of an office; choose another", b.name)); }
         let total = b.total_seats();
         if total == 0 || total > 200 { self.bad(format!("a body needs between 1 and 200 seats in all (got {total}); give `seats`, or `groups` with seats")); }
-        if b.term_days > 2800 { self.bad("term_days must be at most 2800 (0 = for life; a year is 28 days)"); }
+        if b.term_days > 100 * DAYS_PER_YEAR { self.bad(format!("term_days must be at most {} (0 = for life; a year is {DAYS_PER_YEAR} days)", 100 * DAYS_PER_YEAR)); }
         self.range("salary", b.salary, 0.0, 1000.0, " coins a day per member");
         self.expr("eligibility", &b.eligibility, Sc::Person, true);
         if b.groups.is_empty() {
@@ -690,7 +690,7 @@ impl Check<'_> {
         self.name("name", &o.name);
         if w.polity.bodies.iter().any(|b| !b.abolished && b.def.name.eq_ignore_ascii_case(o.name.trim())) { self.bad(format!("name \"{}\" is already the name of a body; choose another", o.name)); }
         self.selection("selection", &o.selection, &o.name, 1, false);
-        if o.term_days > 2800 { self.bad("term_days must be at most 2800 (0 = for life; a year is 28 days)"); }
+        if o.term_days > 100 * DAYS_PER_YEAR { self.bad(format!("term_days must be at most {} (0 = for life; a year is {DAYS_PER_YEAR} days)", 100 * DAYS_PER_YEAR)); }
         self.range("salary", o.salary, 0.0, 1000.0, " coins a day");
         self.expr("eligibility", &o.eligibility, Sc::Person, true);
         let h = o.holder.trim();

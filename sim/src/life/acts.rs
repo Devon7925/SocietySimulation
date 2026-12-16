@@ -70,6 +70,7 @@ pub fn on_begin(w: &mut World, p: PersonId) {
         }
         (Activity::Crime, Intent::Steal { from, good, value }) => errands::steal_now(w, p, from, good, value),
         (Activity::Seek, Intent::Ask) => errands::ask(w, p),
+        (Activity::Seek, Intent::Give { to }) => errands::give(w, p, to),
         (Activity::Gig(g), _) => {
             let skill = w.gig(g).map(|x| x.skill).unwrap_or(w.codex.common);
             let pay = w.gig(g).map(|x| x.pay).unwrap_or(0.0);
@@ -107,9 +108,14 @@ fn begin_practice(w: &mut World, p: PersonId, practice: PracticeId, firm: Option
     let hh = w.persons[p.ix()].household;
     // A cooked meal carried from home, eaten away from it: its goods left the larder when it was put up.
     let carried = w.persons[p.ix()].mind.carried.is_some_and(|(x, _)| x == practice) && w.home_of(p) != Some(loc);
-    // A part of a helping left in the larder is eaten as a smaller meal (`plan::LEAST_HELPING`): its goods taken
+    // A part of a helping left in the larder is eaten as a smaller meal (`plan::helping`): its goods taken
     // in that part, and what it gives credited so when it ends.
-    let part = match w.life.index.facts.get(practice.ix()) { Some(f) if f.n_goods > 0 && reps == 1 && !carried => super::plan::helping(w, hh, f), _ => 1.0 };
+    // No more than their body takes (`plan::portion`): one already full eats nothing.
+    let (part, full) = match w.life.index.facts.get(practice.ix()) {
+        Some(f) if f.n_goods > 0 && reps == 1 && !carried => { let h = super::plan::helping(w, hh, f); (h.min(super::plan::appetite_for(w, p, f)), h > 0.0 && super::plan::appetite_for(w, p, f) <= 0.0) }
+        _ => (1.0, false),
+    };
+    if full { return fizzle(w, p, "Not hungry after all"); }
     w.persons[p.ix()].mind.portion = if part > 0.0 && part < 1.0 { part } else { 0.0 };
     let part = if part > 0.0 { part } else { 1.0 };
     for (g, q) in &inputs[..ni] {
@@ -142,10 +148,22 @@ pub(super) fn repeats(slots: u32, planned: u32) -> u32 { if slots >= 12 { 1 } el
 
 /// Whatever was being done has ended (or is being cut short, `cut`): reckon it.
 pub fn finish(w: &mut World, p: PersonId, cut: bool) {
+    // The practice facts are a cache a loaded world rebuilds on first use: make sure they are there.
+    super::index::ensure(w);
     let slot = w.slot;
     let per = &w.persons[p.ix()];
     let (activity, intent, began) = (per.activity, per.mind.intent, per.mind.began);
     let done = slot.saturating_sub(began);
+    use crate::demography::body as b;
+    let par = match activity {
+        Activity::Sleep => b::PAR_SLEEP,
+        Activity::Practice(id) => if w.life.index.facts.get(id.ix()).is_some_and(|f| f.long_rest) { b::PAR_SLEEP } else { b::PAR_EASE },
+        Activity::Travel | Activity::Shop | Activity::Seek => b::PAR_WALK,
+        Activity::Tend => match intent { Intent::Tend { parcel: Some(_), .. } | Intent::Raise { .. } => b::PAR_FIELD, _ => b::PAR_HANDWORK },
+        Activity::Work(_) | Activity::Gig(_) | Activity::Patrol | Activity::Corvee | Activity::Protest | Activity::Rebel | Activity::Crime => b::PAR_TRADE,
+        _ => b::PAR_EASE,
+    };
+    b::exert(w, p, par, done);
     match activity {
         Activity::Work(i) => {
             if done > 0 {
@@ -193,15 +211,9 @@ pub fn finish(w: &mut World, p: PersonId, cut: bool) {
         Activity::Sleep => {
             if intent == Intent::Sleep && done > 0 {
                 let rough = w.home_of(p).is_none_or(|h| h != w.persons[p.ix()].loc);
-                let per_slot = super::plan::rest_rate(w) * if rough { 0.6 } else { 0.85 * home_factor(w, w.persons[p.ix()].household, w.persons[p.ix()].loc) };
+                let (per_slot, bed) = super::plan::plain_rest(w, rough, home_factor(w, w.persons[p.ix()].household, w.persons[p.ix()].loc));
                 super::add_want(w, p, Want::Rest, per_slot * done as f32);
-                let bed = if rough { 0.5 } else { home_factor(w, w.persons[p.ix()].household, w.persons[p.ix()].loc).min(1.2) };
                 mend(w, p, done, bed);
-                // Sleeping out of doors leaves one exposed, and the cold gets in.
-                if rough && w.places.get(w.persons[p.ix()].loc.ix()).is_some_and(|x| x.outdoor) {
-                    super::add_want(w, p, Want::Safety, -6.0);
-                    super::add_want(w, p, Want::Health, -0.5);
-                }
             }
         }
         Activity::Seek => { if !cut { errands::seek_done(w, p, intent); } add_free(w, p, done); }
@@ -213,53 +225,74 @@ pub fn finish(w: &mut World, p: PersonId, cut: bool) {
 
 fn add_free(w: &mut World, p: PersonId, done: u32) { let m = &mut w.persons[p.ix()].mind; m.free = m.free.saturating_add(done as u16); }
 
-/// How a home's quality scales what resting and taking one's ease there gives: about 1 for an ordinary home,
-/// less for a poor or crowded one, more for a good one; and the neighbourhood's pleasantness.
-/// Read once a day per household (kept by `plan`, which reads it first).
+/// How much more (or less) a practice gives of diversion, company and comfort to someone, by how near its flavour
+/// sits to their taste.
+pub fn liked(w: &World, p: PersonId, taste: &Taste) -> f32 { 0.85 + 0.3 * super::menu::liking(&w.persons[p.ix()].taste, taste) }
+
+/// How the place scales what resting and taking one's ease at home gives: the neighbourhood's pleasantness, as
+/// the works the town keeps make it (`public::PlaceEffect::Amenity`; 1 where none). What the home itself is like
+/// counts in the comfort of being under it (`life::wellbeing`'s roof). Read once a day per household (kept by
+/// `plan`, which reads it first).
 pub fn home_factor(w: &World, hh: HouseholdId, place: PlaceId) -> f32 {
     if let Some(m) = w.life.hh.get(hh.ix()) { if m.q_home.0 == w.day() + 1 { return m.q_home.1; } }
-    let q = crate::housing::home_quality(w, hh);
-    let amenity = crate::public::effect_at(w, place, crate::public::PlaceEffect::Amenity);
-    ((0.55 + 0.9 * q) * amenity.sqrt()).clamp(0.3, 1.6)
+    crate::public::effect_at(w, place, crate::public::PlaceEffect::Amenity).max(0.0)
 }
 
-/// How much company a practice will give, as a multiple, by who is there: the household at home, the friend
-/// visited, a crowd at the venue.
+/// Their partner (spouse), if at `place` and not on the way somewhere.
+pub fn partner_here(w: &World, p: PersonId, place: PlaceId) -> bool { partner_free(w, p, place).is_some() }
+
+/// Their partner, if at `place` and free to join them: idle there, or about something of their leisure there (not
+/// asleep, not at work).
+pub fn partner_free(w: &World, p: PersonId, place: PlaceId) -> Option<PersonId> {
+    let s = w.persons[p.ix()].spouse.and_then(|s| w.persons.get(s.ix()))?;
+    let free = match s.activity { Activity::Idle => true, Activity::Practice(x) => { let x = w.codex.practice(x); x.venue == Venue::Home && x.slots < 12 } _ => false };
+    (s.present && s.loc == place && s.travel.is_none() && s.jailed_until.is_none() && free).then_some(s.id)
+}
+
+/// How much company a practice will give, as a multiple, by whether those it is kept with are there: the partner,
+/// others of the household, the friend visited or a friend, anyone at all for a crowd. Company is the presence of
+/// others: with nobody there it gives none.
 pub fn company_factor(w: &World, p: PersonId, company: Company, place: PlaceId, host: Option<PersonId>, hh: HouseholdId) -> f32 {
     let here = w.people_at(place);
     match company {
         Company::Alone => 1.0,
+        // Only with one's partner there.
+        Company::Partner => if partner_here(w, p, place) { 1.0 } else { 0.0 },
         Company::Household => {
             // Bounded by the household's members (a handful), whoever else is there.
             let n = w.households.get(hh.ix()).map(|h| h.members.iter().take(16).filter(|o| **o != p && w.persons[o.ix()].loc == place && w.persons[o.ix()].travel.is_none()).count()).unwrap_or(0);
-            if n == 0 { 0.35 } else { (0.9 + 0.1 * n as f32).min(1.3) }
+            if n == 0 { 0.0 } else { 1.0 }
         }
         Company::Friends => match host {
-            Some(h) => if w.persons.get(h.ix()).is_some_and(|x| x.loc == place) { 1.0 } else { 0.35 },
+            Some(h) => if w.persons.get(h.ix()).is_some_and(|x| x.loc == place) { 1.0 } else { 0.0 },
             None => {
                 let me = &w.persons[p.ix()];
                 // Bounded by their friends (a short list, kept short weekly), not by the crowd.
-                let friend = me.friends.iter().take(32).any(|f| f.affinity > 0.1 && w.persons.get(f.id.ix()).is_some_and(|o| o.loc == place && o.travel.is_none()));
-                if friend { 1.0 } else { (0.4 + 0.1 * here.len().min(5) as f32).min(0.9) }
+                let friend = me.friends.iter().take(32).any(|f| f.affinity > 0.0 && w.persons.get(f.id.ix()).is_some_and(|o| o.loc == place && o.travel.is_none()));
+                if friend { 1.0 } else { 0.0 }
             }
         },
-        // A few people make a gathering; a crush is less of one.
-        Company::Crowd => { let n = here.len() as f32; if n <= 20.0 { 0.35 + 0.65 * (n / 6.0).min(1.0) } else { (1.0 - (n - 20.0) / 80.0).max(0.5) } }
+        Company::Crowd => if here.iter().any(|o| *o != p) { 1.0 } else { 0.0 },
     }
 }
 
 /// The body mends in sleep: `slots` of sleep in a bed of quality `quality` (1 a sound home) give back health at
-/// the rate it falls of itself (`Codex::want_fall`) for a full night, if they have been fed, up to twice that for
-/// someone below a sound body's health (75) - so the fed and rested keep their health and get over an illness
-/// in a few nights, the hungry do not. (The codex's practices that yield health - physic, a bath - come on top.)
+/// the rate it falls of itself (`Codex::want_fall`) for a full night, as far as the body is nourished (what wasting
+/// has left of it, `demography::body::nourished`), up to twice that for someone below a sound body's health (75) -
+/// so the nourished and rested keep their health and get over an illness in a few nights, the wasted do not. (The codex's practices that yield health - physic, a bath - come on top.)
 fn mend(w: &mut World, p: PersonId, slots: u32, quality: f32) {
-    if slots == 0 { return; }
+    let g = mend_gain(w, p, slots, quality);
+    if g > 0.0 { super::add_want(w, p, Want::Health, g); }
+}
+
+/// The health `slots` of sleep in a bed of quality `quality` would give back (see `mend`).
+pub(super) fn mend_gain(w: &World, p: PersonId, slots: u32, quality: f32) -> f32 {
+    if slots == 0 { return 0.0; }
     let fall = w.codex.want_fall[Want::Health as usize];
-    // Fed: as they have eaten over the day so far (a body goes to bed with the day's last meal some hours behind it).
-    let fed = super::fed(w, p);
+    let fed = crate::demography::body::nourished(w, p);
     let short = ((75.0 - super::want_now(w, p, Want::Health)) / 75.0).clamp(0.0, 1.0);
     let night = (slots as f32 / (8 * SLOTS_PER_HOUR) as f32).min(1.25);
-    super::add_want(w, p, Want::Health, fall * night * fed * quality.max(0.0) * (1.0 + short));
+    fall * night * fed * quality.max(0.0) * (1.0 + short)
 }
 
 /// A practice is done (or a long one cut short): its yields, its effects, what it teaches, the company kept.
@@ -269,7 +302,6 @@ fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<P
     let mut yields = [(Want::Sustenance, 0.0f32); N_WANT];
     let mut ny = 0;
     for x in pr.yields.iter().take(N_WANT) { yields[ny] = *x; ny += 1; }
-    let vice = super::menu::vice_of(w, pr);
     let goods_act = pr.inputs.iter().any(|(g, _)| !w.codex.good(*g).effects.is_empty());
     let long = slots >= 12;
     if cut && !long { return; }
@@ -278,17 +310,32 @@ fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<P
     let (loc, hh) = (w.persons[p.ix()].loc, w.persons[p.ix()].household);
     let q_home = if venue == Venue::Home { home_factor(w, hh, loc) } else { 1.0 };
     let q_company = company_factor(w, p, company, loc, host, hh);
-    let liked = 0.85 + 0.3 * super::menu::liking(&w.persons[p.ix()].taste, &taste);
+    let liked = liked(w, p, &taste);
     for (want, y) in &yields[..ny] {
         let mut y = *y * share;
         if matches!(want, Want::Rest | Want::Comfort) { y *= q_home; }
-        if *want == Want::Company { y *= q_company; }
+        if *want == Want::Company || company == Company::Partner { y *= q_company; }
         if matches!(want, Want::Diversion | Want::Company | Want::Comfort) { y *= liked; }
-        if *want == Want::Sustenance && y > 0.0 { let room = (100.0 - super::want_now(w, p, Want::Sustenance)).max(0.0); w.life.eaten += y.min(room); if let Some(x) = w.life.eaten_by.get_mut(practice.ix()) { *x += y.min(room); } }
+        if *want == Want::Sustenance && y > 0.0 { let room = (100.0 - super::want_now(w, p, Want::Sustenance)).max(0.0) + super::room(w, p, Want::Sustenance); w.life.eaten += y.min(room); if let Some(x) = w.life.eaten_by.get_mut(practice.ix()) { *x += y.min(room); } super::relished(w, p, practice, y); }
         super::add_want(w, p, *want, y);
     }
+    // What is done with one's partner is done by both: an idle partner shares in it (one about it themselves has
+    // their own), and a child may come of it.
+    if company == Company::Partner && !cut {
+        // They were together when it began (`plan` asks it): whether the partner shares the yield now depends on
+        // what they are about; a child may come of it either way.
+        let spouse = w.persons[p.ix()].spouse.filter(|s| w.persons.get(s.ix()).is_some_and(|x| x.present && x.loc == loc && x.travel.is_none()));
+        if let Some(s) = spouse {
+            let theirs = matches!(w.persons[s.ix()].activity, Activity::Practice(x) if w.codex.practice(x).company == Company::Partner);
+            if !theirs && partner_free(w, p, loc).is_some() { for (want, y) in &yields[..ny] { super::add_want(w, s, *want, *y * share); } }
+            crate::demography::lay_together(w, p, s);
+        }
+    }
     // A night's sleep mends the body, as far as the sleeper is fed.
-    if long { mend(w, p, done.min(slots as u32), q_home.min(1.2)); }
+    if long { mend(w, p, done.min(slots as u32), q_home); }
+    // What it taught them, and the rites they kept (curiosity and meaning).
+    if teaches.is_some() { w.persons[p.ix()].felt.learned += share; }
+    if rite { w.persons[p.ix()].felt.rites += share; }
     if !cut {
         if has_effects { let effects = w.codex.practice(practice).effects.clone(); for e in effects { apply_effect(w, p, e); } }
         // What its goods do beyond the practice that uses them (a draught, a balm).
@@ -301,14 +348,12 @@ fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<P
             super::learn(w, p, skill, days * teaching);
         }
     }
-    // What they have done lately, the pull of a vice, the custom kept.
+    // What they have done today.
     let slot = w.slot;
     {
         let m = &mut w.persons[p.ix()].mind;
         if m.recent.len() >= 8 { m.recent.remove(0); }
         m.recent.push((practice, slot));
-        if vice > 0.0 { m.habit = (m.habit + 0.15 * vice).min(1.5); }
-        if rite { m.custom = (m.custom + 0.5).min(3.0); }
     }
     // Company kept: the friend visited is glad of it; among others, acquaintance grows.
     if company != Company::Alone {
@@ -360,7 +405,7 @@ pub fn go_to_work(w: &mut World, p: PersonId, job: usize, ends: u32) -> bool {
     if crate::enforce::shift_terms(w, e.firm).is_some() {
         if let Some(post) = crate::enforce::post_for(w, p).filter(|x| x.ix() < w.places.len()) {
             // Between one posting and the next, hungry, with something in the pocket: a bite first.
-            if w.persons[p.ix()].activity == Activity::Patrol && !w.life.skeleton && errands::snack(w, p) { return true; }
+            if w.persons[p.ix()].activity == Activity::Patrol && !w.life.skeleton && errands::bite(w, p) { return true; }
             let walk = w.travel_slots_for(p, w.persons[p.ix()].loc, post);
             let until = w.persons[p.ix()].legal.post_until.min(ends).max(slot + walk + 1);
             let slots = until.saturating_sub(slot + walk).clamp(1, CHUNK);
@@ -372,7 +417,7 @@ pub fn go_to_work(w: &mut World, p: PersonId, job: usize, ends: u32) -> bool {
     }
     let here = w.persons[p.ix()].loc == place;
     // At the bench already, hungry, with something in the pocket: a bite first.
-    if here && !w.life.skeleton && errands::snack(w, p) { return true; }
+    if here && !w.life.skeleton && errands::bite(w, p) { return true; }
     let walk = w.travel_slots_for(p, w.persons[p.ix()].loc, place);
     let left = ends.saturating_sub(slot + walk);
     if left == 0 { return false; }

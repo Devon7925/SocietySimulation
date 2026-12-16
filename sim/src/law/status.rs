@@ -171,13 +171,14 @@ pub fn buy_licence(w: &mut World, p: PersonId, l: &Licence) -> bool {
 }
 
 fn lottery(w: &mut World, r: &Ref, ix: usize, pool: &str, count: u32, replace: bool) {
+    let mut dice = w.dice(crate::rng::key("law.lottery"), (r.jur, ix));
     let mut cands: Vec<PersonId> = residents(w, r.jur).into_iter().filter(|p| person_truth(w, pool, *p)).collect();
     if replace {
         for p in &cands { set_ix(w, *p, ix, false); }
     } else {
         cands.retain(|p| !w.person(*p).has_status(ix));
     }
-    w.rng.shuffle(&mut cands);
+    dice.shuffle(&mut cands);
     for p in cands.into_iter().take(count as usize) { set_ix(w, p, ix, true); }
 }
 

@@ -133,6 +133,11 @@ pub enum Owner {
     /// Public property of a jurisdiction.
     State(JurId),
 }
+impl crate::rng::Who for Owner {
+    fn who(&self) -> u64 {
+        match self { Owner::None => 0, Owner::Household(h) => h.who(), Owner::Firm(f) => f.who(), Owner::State(j) => j.who() }
+    }
+}
 impl Owner {
     /// As statutes name it: "none", "private" (a household), "firm", "state".
     pub fn kind_name(self) -> &'static str { match self { Owner::None => "none", Owner::Household(_) => "private", Owner::Firm(_) => "firm", Owner::State(_) => "state" } }
@@ -223,6 +228,8 @@ pub struct Parcel {
 }
 impl Parcel {
     pub fn deposit(&self, res: ResourceId) -> f32 { self.resources.iter().find(|d| d.res == res).map(|d| d.amount).unwrap_or(0.0) }
+    /// The most of a resource the parcel holds (None where it holds none).
+    pub fn deposit_cap(&self, res: ResourceId) -> Option<f32> { self.resources.iter().find(|d| d.res == res).map(|d| d.cap) }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

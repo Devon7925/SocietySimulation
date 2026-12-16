@@ -115,7 +115,7 @@ pub fn validate(c: &Codex) -> Vec<String> {
         k.need((-1.0..=1.0).contains(&s.harshness) && s.going > 0.0, || format!("season {} has weather out of range", s.name));
         day += s.days;
     }
-    k.need(day == 28, || format!("the seasons cover {day} days, not 28"));
+    k.need(day as u32 == crate::types::DAYS_PER_YEAR, || format!("the seasons cover {day} days, not {}", crate::types::DAYS_PER_YEAR));
     let cu = &c.culture;
     k.need(cu.weekdays.len() == 7, || "a week must have seven named days".into());
     k.need(cu.rest_days.len() <= 2 && cu.rest_days.iter().all(|d| *d < 7) && cu.rest_days.iter().collect::<BTreeSet<_>>().len() == cu.rest_days.len(), || "rest days out of range".into());
@@ -172,7 +172,7 @@ pub fn validate(c: &Codex) -> Vec<String> {
         k.need(r.tools.iter().all(|x| c.goods[x.0.ix()].life_days > 0.0), || format!("recipe {n} has a tool that cannot wear"));
         k.need(r.outputs.iter().all(|o| !r.inputs.iter().any(|i| i.0 == o.0)), || format!("recipe {n} uses up what it makes"));
         k.need(r.outputs.iter().skip(1).all(|o| c.goods[o.0.ix()].class != GoodClass::Service), || format!("recipe {n} has a service as a by-product"));
-        let mean: f32 = r.season.iter().zip(&c.seasons).map(|(m, s)| m * s.days as f32).sum::<f32>() / 28.0;
+        let mean: f32 = r.season.iter().zip(&c.seasons).map(|(m, s)| m * s.days as f32).sum::<f32>() / crate::types::DAYS_PER_YEAR as f32;
         k.need(r.season.len() == c.seasons.len() && r.season.iter().all(|m| *m >= 0.0 && m.is_finite()), || format!("recipe {n} has a season vector of the wrong length"));
         k.need(r.season.len() != c.seasons.len() || (0.97..=1.03).contains(&mean), || format!("recipe {n}: its seasons average {mean:.3} over the year, not 1"));
         k.need(r.tech.map(|t| t.ix() < c.techs.len()).unwrap_or(true), || format!("recipe {n} waits on a tech that does not exist"));

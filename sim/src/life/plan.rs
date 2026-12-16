@@ -4,22 +4,21 @@
 //! ----------------------
 //! First what binds them: a stint of work whose hours have come (or are near enough that they must set out now), a
 //! lesson the household has sent a child to, a post, a ballot, a summons, a crowd they mean to join. Otherwise
-//! every option they have is given one number - what it is worth per slot of their time - and they take the best:
+//! every option they have is given its net present worth to them (`npu`), over the slots of their time it takes,
+//! and they take the best:
 //!
 //!  * each practice on their shortlist (`menu`) that can be begun here and now (its hours, season, day, their
-//!    age, its kit owned, its goods in the larder or its service on sale where they would go), worth what it yields
-//!    of each want, each point weighed by how much that want matters to them (`menu::weights`) and how low it has
-//!    fallen (a want nearly sated is worth little more; one near empty, a great deal), times their standing
-//!    liking for it (taste, vice, company, custom, quirk), less for having done it lately, less what it costs in
-//!    coin (weighed by how dear coin is to them: `decide::dearness`), over the slots it takes with the walk there;
-//!  * sleep where they lie, when no practice of sleep begins at this hour (a night-worker coming off at three);
-//!  * the errands (`errands`): buying for the household, looking for work or a gig, looking for a roof, asking kin
-//!    for food, taking what is not theirs - each valued in the same units by what it would let them do or spare them;
-//!  * doing nothing much where they are, which is worth a little.
+//!    age, its kit owned, its goods in the larder or its service on sale where they would go), worth what it would
+//!    give of each want as they would have it (their home, the company, their taste) - each point worth what a
+//!    point of that want is worth to them now, as measured in the town's futures - less what it uses up of the
+//!    house's holdings (its goods, or the coin its service costs), each worth what it is to them;
+//!  * sleep where they lie, when no practice of sleep can be begun;
+//!  * the errands (`errands`): buying for the household, making for it (`tend`), looking for work or a gig,
+//!    looking for a roof, asking kin for food, taking what is not theirs - each valued the same way;
+//!  * doing nothing much where they are, which gives nothing but the hours, as every pastime does.
 //!
-//! Custom enters as the hour: the culture's rising and supper and the number of its meals make hunger press harder
-//! at mealtimes and sleep press at night (each person keeping their own hours about the custom, and a night-worker
-//! keeping theirs about their work). Nothing else is scheduled: a day is whatever these choices add up to.
+//! The culture's night is kept: in their own night (bed to rising) they sleep or stay in. Nothing else is
+//! scheduled: a day is whatever these choices add up to.
 //!
 //! Cost: one waking scores the shortlist (about 15-25 entries, each a few dozen operations) and a handful of
 //! errands. Nothing here walks the town.
@@ -44,12 +43,6 @@ pub mod flag {
     pub const SUMMONED: u32 = 1 << 11;
 }
 
-/// Coin-equivalent of a day's income, in the planner's units of value (a point of a want, weighed): what lets a
-/// purchase be set against what it does for them.
-pub const COIN_UNITS: f32 = 70.0;
-/// What an idle slot is worth: pottering about, sitting, being.
-pub const IDLE_RATE: f32 = 0.25;
-
 /// Everything a choice is made from, read once per waking.
 impl Ctx {
     /// Slots to walk from where they are to a place, near enough for choosing (straight line, a usual road, the
@@ -73,18 +66,14 @@ pub struct Ctx {
     pub home: Option<PlaceId>,
     pub loc: PlaceId,
     pub levels: [f32; N_WANT],
-    /// How much a point of each want is worth just now (weight x how low it is x the hour).
-    pub urgency: [f32; N_WANT],
     /// The slot by which they must be setting out for something that binds them (a stint, a lesson), if any.
     pub deadline: Option<u32>,
     /// Their own night: the hour they go to bed and the hour they rise.
     pub rise: f32,
     pub in_bed_hours: bool,
     /// Bedtime is within the hour and a half: a sleep begun now is the night's, not a nap.
-    pub near_bed: bool,
+
     pub rest_day: bool,
-    /// How heavily a coin weighs with them (1 comfortable, up to 4 with nothing put by), per day of income.
-    pub coin: f32,
     /// They are the one staying in with small children just now.
     pub minding: bool,
     /// Their pace just now (anything quickening or slowing them).
@@ -117,69 +106,69 @@ pub fn wrap24(mut x: f32) -> f32 {
     x
 }
 
-/// A person's own night (bed hour, rising hour): the custom's, shifted a little by temperament and age, and moved
-/// about their work if their work keeps them up or gets them up.
+/// A person's own night (bed hour, rising hour): they rise at the custom's hour (`World::rise_hour`) shifted by
+/// their own chronotype - a trait of theirs, spread as people's are (`CHRONOTYPE_SD`) - and go to bed as long before
+/// as their body needs sleep at their age (`body::sleep_need`); work that ends in their night, or begins in it,
+/// moves the night about it.
 pub fn own_night(w: &World, p: PersonId) -> (f32, f32) {
     let per = &w.persons[p.ix()];
-    let age = per.age_on(w.day());
-    let mut rise = w.rise_hour() + (hash01(p.0, 7, 1) - 0.4) * 1.5 + if age < ADULT_AGE { 0.5 } else { 0.0 } - if age > ELDER_AGE { 0.4 } else { 0.0 };
-    // Children need more sleep: earlier to bed the younger they are.
-    let mut bed = rise - 8.0 - if age < ADULT_AGE { 1.0 + (12.0 - age).clamp(0.0, 8.0) * 0.25 } else { 0.0 };
+    let need = crate::demography::body::sleep_need(per.age_on(w.day()));
+    // A uniform draw spread as the measured spread (its standard deviation is width / sqrt 12).
+    let mut rise = w.rise_hour() + (hash01(p.0, 7, 1) - 0.5) * CHRONOTYPE_SD * 12f32.sqrt();
+    let mut bed = rise - need;
     // Work that ends in their night, or begins in it, moves the night (bounded by their engagements, a handful).
     for e in &per.jobs {
         let (from, slots) = e.terms.hours();
-        let (start, end) = (from as f32 / 4.0, ((from as f32 + slots as f32) / 4.0).rem_euclid(24.0));
+        let (start, end) = (from as f32 / SLOTS_PER_HOUR as f32, ((from as f32 + slots as f32) / SLOTS_PER_HOUR as f32).rem_euclid(24.0));
         let (b, r) = (bed.rem_euclid(24.0), rise.rem_euclid(24.0));
         if in_hours(end, b, r) && end != r {
-            // A late finisher: to bed after work, up eight hours later.
-            bed = end + 0.5;
-            rise = bed + 8.0;
+            bed = end;
+            rise = bed + need;
         } else if in_hours(start, b, r) {
-            // An early starter: up before work, to bed eight hours before that.
-            rise = start - 0.75;
-            bed = rise - 8.0;
+            rise = start;
+            bed = rise - need;
         }
     }
     (bed.rem_euclid(24.0), rise.rem_euclid(24.0))
 }
+/// How far people's own hour of rising spreads about the custom's, in hours (one standard deviation): mid-sleep
+/// on free days spreads by about an hour among adults (Roenneberg et al. 2007, "Epidemiology of the human circadian
+/// clock", Sleep Medicine Reviews 11).
+const CHRONOTYPE_SD: f32 = 1.0;
 
-/// How full someone must be for a meal just eaten to hold them till the next (on the want's 0..100 scale): below
-/// it, a second helping is still wanted. A meal's helping is about a quarter of a day's want, so that a day of the
-/// customary meals only keeps a person level; someone who lets the want run near empty at night sits down to the
-/// first meal famished, and one helping leaves them as hungry as the day goes on.
-pub const SATED: f32 = 50.0;
-
-/// The least of a helping that is still sat down to: what is left in the larder of a meal's goods (a part kept
-/// over, or what spoiled of it overnight) is eaten as a smaller meal - in its share of the time, for its share of
-/// what it gives - rather than thrown out for want of a whole one.
-pub const LEAST_HELPING: f32 = 0.3;
-
-/// The part of a helping of a practice the household's larder holds (1 a whole one or more), for a way of eating;
-/// a practice that does not feed is had whole or not at all.
+/// The part of a helping of a practice the household's larder holds (1 a whole one or more), for a way of eating:
+/// what is left of a meal's goods is eaten as a smaller meal, in its share of the time, for its share of what it
+/// gives (worth what it is, `score_practice`); a practice that does not feed is had whole or not at all.
 pub fn helping(w: &World, hh: HouseholdId, f: &super::index::Facts) -> f32 {
     let h = &w.households[hh.ix()];
     let mut part = 1.0f32;
     for (g, q) in f.goods() { part = part.min(h.has(*g) / q.max(1e-4)); }
     if part >= 1.0 - 1e-4 { return 1.0; }
     let feeds = f.yields().iter().any(|(x, y)| *x == Want::Sustenance && *y > 0.0);
-    if feeds && part >= LEAST_HELPING { part } else { 0.0 }
+    if feeds && part > 0.0 { part } else { 0.0 }
 }
 
-/// The customary mealtimes: the first soon after rising, the last at supper or, where supper comes early in their
-/// day, an hour and a half before bed (the day's eating spread over the hours they are up), the rest between.
-pub fn near_meal(w: &World, hour: f32, rise: f32, bed: f32) -> bool {
-    let cu = &w.codex.culture;
-    let meals = cu.meals.clamp(1, 6) as f32;
-    let first = rise + 0.5;
-    let sup = if cu.sup > first { cu.sup } else { first + 11.0 };
-    let last = rise + hours_until(rise, bed) - 1.5;
-    let sup = if last > sup { last } else { sup };
-    if meals <= 1.0 { return (hour - sup).abs() < 1.25; }
-    let step = (sup - first) / (meals - 1.0);
-    (0..meals as usize).any(|k| { let t = first + step * k as f32; (hour - t).abs() < 1.0 || (hour + 24.0 - t).abs() < 1.0 })
+/// How much of a helping of a way of eating this person's body would take now (1 a whole one; more than 1 for a body
+/// that would take more): enough to fill them, and for a body making up a loss what it lacks beyond (`life::room`).
+/// Eating stops at fullness - satiation, the signals of a filling stomach and of nutrients absorbed that end a meal
+/// (the satiety cascade: Blundell, Rogers & Hill 1987) - so a body of a well-fed weight lays nothing on from a meal.
+/// What does not feed is had whole.
+pub fn appetite_for(w: &World, p: PersonId, f: &super::index::Facts) -> f32 {
+    let y: f32 = f.yields().iter().filter(|(k, _)| *k == Want::Sustenance).map(|(_, y)| *y).sum();
+    if y <= 0.0 { return 1.0; }
+    let s = Want::Sustenance;
+    let v = (100.0 - super::want_now(w, p, s) + super::room(w, p, s)) / y;
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
 
-fn context(w: &World, p: PersonId) -> Ctx {
+/// The part of a helping this person eats now: what the larder holds of one (`helping`), no more than their body
+/// takes (`appetite_for`).
+pub fn portion(w: &World, p: PersonId, hh: HouseholdId, f: &super::index::Facts) -> f32 {
+    let h = helping(w, hh, f);
+    if h <= 0.0 { 0.0 } else { h.min(appetite_for(w, p, f)) }
+}
+
+pub(super) fn context(w: &World, p: PersonId) -> Ctx {
     let per = &w.persons[p.ix()];
     let slot = w.slot;
     let hour = w.hour();
@@ -188,35 +177,14 @@ fn context(w: &World, p: PersonId) -> Ctx {
     let home = w.home_of(p);
     let today = w.day() + 1;
     let (bed, rise) = if per.mind.night.0 == today && per.mind.night.1 as usize == per.jobs.len() { (per.mind.night.2, per.mind.night.3) } else { own_night(w, p) };
-    // Their night - unless they are already rested (a draught that halves the need for sleep leaves them up early).
-    // (Rested in the small hours, they lie on till nearer the morning, unless wholly rested: a draught that halves the need for sleep has them up.)
-    let in_bed_hours = in_hours(hour, bed, rise) && (per.wants[Want::Rest as usize] < 88.0 || (hours_until(hour, rise) > 3.5 && per.wants[Want::Rest as usize] < 97.0));
+    // Their own night, by the culture's custom and their work.
+    let in_bed_hours = in_hours(hour, bed, rise);
     let levels = per.wants;
-    let wt = menu::weights(&per.prefs, age < ADULT_AGE);
-    let mut urgency = [0.0; N_WANT];
-    let meal = near_meal(w, hour, rise, bed);
-    for want in ALL_WANTS {
-        let i = want as usize;
-        let d = ((100.0 - levels[i]) / 100.0).clamp(0.0, 1.0);
-        let custom = match want {
-            Want::Rest => if in_bed_hours { 5.0 } else if levels[i] < 25.0 { 1.0 } else { 0.25 },
-            Want::Sustenance => if meal { 2.0 } else if levels[i] < 30.0 { 1.2 } else { 0.45 },
-            _ => 1.0,
-        };
-        urgency[i] = wt[i] * custom * (0.03 + 2.2 * d * d);
-    }
-    // A meal lately eaten: the next can wait (one meal at a sitting, not three) - once it has filled them. Someone who
-    // sat down famished and rises still hungry takes a second helping while the meal is on.
-    let ate = per.mind.recent.iter().any(|(x, s)| slot.saturating_sub(*s) < 2 * SLOTS_PER_HOUR && w.life.index.facts.get(x.ix()).is_some_and(|f| f.meal));
-    if ate && levels[Want::Sustenance as usize] >= SATED { urgency[Want::Sustenance as usize] *= 0.25; }
-    // In their own night, being up is for something pressing: everything but sleep counts for less.
-    if in_bed_hours { for want in ALL_WANTS { if want != Want::Rest { urgency[want as usize] *= 0.35; } } }
     let deadline = next_binding(w, p, slot);
-    let coin = crate::decide::dearness(w, p) * COIN_UNITS / crate::decide::daily_scale(w, p);
     let minding = w.life.hh.get(hh.ix()).and_then(|h| h.minder) == Some(p) && small_ones_at_home(w, hh);
-    Ctx { p, slot, hour, age, hh, home, loc: per.loc, levels, urgency, deadline, rise, in_bed_hours, near_bed: hours_until(hour, bed) < 1.5, rest_day: w.is_rest_day(), coin, minding, pace: per.pace(slot).max(0.1),
+    Ctx { p, slot, hour, age, hh, home, loc: per.loc, levels, deadline, rise, in_bed_hours, rest_day: w.is_rest_day(), minding, pace: per.pace(slot).max(0.1),
         q_home: home.map(|h| super::acts::home_factor(w, hh, h)).unwrap_or(1.0),
-        q_household: home.map(|h| super::acts::company_factor(w, p, crate::codex::Company::Household, h, None, hh)).unwrap_or(0.35),
+        q_household: super::acts::company_factor(w, p, crate::codex::Company::Household, home.unwrap_or(per.loc), None, hh),
         going: w.going(), need: None, need_offer: None, bed, season: w.season().ix() }
 }
 
@@ -228,13 +196,30 @@ fn remember(w: &mut World, c: &Ctx) {
         per.mind.night = (today, per.jobs.len().min(255) as u8, c.bed, c.rise);
     }
     if c.home.is_some() { if let Some(h) = w.life.hh.get_mut(c.hh.ix()) { if h.q_home.0 != today { h.q_home = (today, c.q_home); } } }
+    // At home, they see whether their partner is home and free.
+    if c.home == Some(c.loc) && w.persons[c.p.ix()].spouse.is_some() {
+        let seen = super::acts::partner_here(w, c.p, c.loc) as u8 as f32;
+        let window = w.settings.foresight.window.max(1);
+        let b = &mut w.persons[c.p.ix()].mind.partner_home;
+        b.resize(24, (0.0, 0));
+        let e = &mut b[(c.hour as usize).min(23)];
+        e.1 = (e.1 + 1).min(window);
+        e.0 += (seen - e.0) / e.1 as f32;
+    }
+}
+
+/// Their belief that their partner will be home and free at an hour: what they have seen at that hour (Laplace's
+/// rule of succession over it: a half before anything is seen).
+fn partner_expected(w: &World, p: PersonId, hour: f32) -> f32 {
+    let e = w.persons[p.ix()].mind.partner_home.get((wrap24(hour) as usize).min(23)).copied().unwrap_or((0.0, 0));
+    (e.0 * e.1 as f32 + 1.0) / (e.1 as f32 + 2.0)
 }
 
 /// Are any of the household's small children at home just now?
 fn small_ones_at_home(w: &World, hh: HouseholdId) -> bool {
     let day = w.day();
     let Some(home) = w.home_place_of(hh) else { return false };
-    w.households[hh.ix()].members.iter().any(|m| { let o = &w.persons[m.ix()]; o.present && o.age_on(day) < 6.0 && o.loc == home })
+    w.households[hh.ix()].members.iter().any(|m| { let o = &w.persons[m.ix()]; o.present && o.age_on(day) < SMALL_CHILD_AGE && o.loc == home })
 }
 
 /// The slot by which they must set out for the next thing that binds them today: a stint (from the next start of
@@ -286,30 +271,23 @@ pub fn morning(w: &mut World) {
         m.toil = 0;
         m.free = 0;
         m.blocked.clear();
-        m.habit *= 0.93;
-        m.custom *= 0.9;
         m.robbed *= 0.85;
         m.wards.retain(|(_, u)| *u > slot);
-        m.recent.retain(|(_, s)| slot.saturating_sub(*s) < 3 * SLOTS_PER_DAY);
+        let today = slot - slot % SLOTS_PER_DAY;
+        m.recent.retain(|(_, s)| *s >= today);
     }
-    // Households: a minder for the small children, and the children's lessons.
+    // Households: a minder for the small children - whichever of those old enough to mind them gives up least by
+    // it (whose slot is worth least to them: `npu::slot_worth`). (Lessons are kept by firms and agencies, inert
+    // until their step.)
     for h in 0..w.households.len() {
         let hid = HouseholdId(h as u32);
         let members = w.members(hid);
         if members.is_empty() { continue; }
-        let small = members.iter().any(|m| w.age(*m) < 6.0);
+        let small = members.iter().any(|m| w.age(*m) < SMALL_CHILD_AGE);
         let minder = if small {
-            // Whoever of the grown-ups is least bound today: fewest hours of work, then the eldest.
-            members.iter().copied().filter(|m| w.age(*m) >= 12.0).min_by_key(|m| {
-                let hours: u32 = w.persons[m.ix()].jobs.iter().filter(|e| e.terms.works_on(day)).map(|e| e.terms.hours().1 as u32).sum();
-                (hours, w.persons[m.ix()].birth_day)
-            })
+            members.iter().copied().filter(|m| w.age(*m) >= ALONE_AGE).min_by(|a, b| crate::npu::slot_worth(w, *a).total_cmp(&crate::npu::slot_worth(w, *b)))
         } else { None };
         w.life.hh[h].minder = minder;
-        for m in members {
-            let age = w.age(m);
-            if (5.0..ADULT_AGE).contains(&age) && errands::send_to_lessons(w, m) { w.persons[m.ix()].mind.flags |= flag::SCHOOL; }
-        }
     }
     super::wellbeing::apply_dispositions(w);
 }
@@ -345,21 +323,23 @@ pub fn choose(w: &mut World, p: PersonId) {
     let mut c = context(w, p);
     remember(w, &c);
     // What the house lacks, looked into by one of them at most every hour or two (and again once someone has shopped).
-    if c.age >= 12.0 {
+    if c.age >= ALONE_AGE {
         let quiet = w.life.hh.get(c.hh.ix()).map(|h| h.quiet_until).unwrap_or(0);
         if slot >= quiet {
             let pick;
             (c.need, c.need_offer, pick) = errands::shopping(w, &c);
             let (need, offer, day) = (c.need, c.need_offer, w.day() + 1);
+            let _ = pick;
             let tend = super::tend::weigh(w, &c);
-            if let Some(h) = w.life.hh.get_mut(c.hh.ix()) { h.need = need; h.need_offer = offer; h.tend = tend; if pick.is_some() { h.food_pick = (day, pick); } h.quiet_until = slot + if need.is_some() { 2 * SLOTS_PER_HOUR } else { 3 * SLOTS_PER_HOUR }; }
+            if let (Some((g, _, _)), Some((_, _, price))) = (need, offer) { w.households[c.hh.ix()].belief.saw(g, price, day - 1); }
+            let every = w.settings.foresight.reweigh_slots.max(1);
+            if let Some(h) = w.life.hh.get_mut(c.hh.ix()) { h.need = need; h.need_offer = offer; h.tend = tend; h.quiet_until = slot + every; }
         } else if let Some(h) = w.life.hh.get(c.hh.ix()) {
             c.need = h.need;
             c.need_offer = h.need_offer;
         }
     }
-    let (best, rate) = best_option(w, &c);
-    let _ = rate;
+    let (best, _, _) = best_two(w, &c);
     carry_out(w, &c, best);
     // Whatever happened, they have something to do that ends in the future.
     if w.persons[p.ix()].until <= slot { w.wake_at(p, slot + 1); }
@@ -444,9 +424,7 @@ fn bound(w: &mut World, p: PersonId) -> bool {
             return true;
         }
         // A crowd they mean to join: asked once a day, in the day; the law has its say before they go.
-        // (Not on an empty stomach with food in the house: they eat first, and are asked again after.)
-        let famished = super::want_now(w, p, Want::Sustenance) < 25.0 && errands::food_in_house(w, w.persons[p.ix()].household) >= 1.0;
-        if !rising && !famished && flags & flag::PROTEST_ASKED == 0 && (10.0..18.0).contains(&hour) {
+        if !rising && flags & flag::PROTEST_ASKED == 0 && (10.0..18.0).contains(&hour) {
             w.persons[p.ix()].mind.flags |= flag::PROTEST_ASKED;
             if crate::gov::wants_to_protest(w, p) {
                 let heart = w.map.heart;
@@ -460,70 +438,125 @@ fn bound(w: &mut World, p: PersonId) -> bool {
             }
         }
     }
-    // Off a stint in the field and hungry: a meal there from what they brought, as at the bench.
-    if w.persons[p.ix()].activity == Activity::Tend && errands::snack(w, p) { return true; }
-    // A small child with no grown-up of the house at home goes where one of them is; away from home and hungry, they
-    // have a bite from the pocket first, as the grown-up has at work (`errands::snack`).
-    if age < 6.0 {
-        if w.home_of(p).is_some_and(|h| h != w.persons[p.ix()].loc) && errands::snack(w, p) { return true; }
+    // A small child with no grown-up of the house at home goes where one of them is; away from home, they eat there
+    // first if that is worth more, as the grown-up does at work (`errands::bite`).
+    if age < SMALL_CHILD_AGE {
+        if w.home_of(p).is_some_and(|h| h != w.persons[p.ix()].loc) && errands::bite(w, p) { return true; }
         if errands::tag_along(w, p) { return true; }
     }
     false
 }
 
-/// The best thing to do now, and what it is worth per slot.
-pub fn best_option(w: &World, c: &Ctx) -> (Opt, f32) {
+/// An option as the planner weighs it: what it is worth (in utility, `npu`), the slots it takes (the walk there and
+/// back included).
+#[derive(Clone, Copy, Debug)]
+pub struct Cand { pub opt: Opt, pub value: f32, pub slots: u32 }
+
+/// Every option open to them now, weighed (`Cand`). Idle is among them: worth nothing, a slot.
+pub fn candidates(w: &World, c: &Ctx) -> Vec<Cand> {
     let per = &w.persons[c.p.ix()];
-    // Lying in bed in the night is worth more than being up and about for nothing.
-    let mut best = (Opt::Idle, if c.in_bed_hours { 4.0 * IDLE_RATE } else { IDLE_RATE });
+    let mut out = vec![Cand { opt: Opt::Idle, value: 0.0, slots: 1 }];
     let avail = c.deadline.map(|d| d.saturating_sub(c.slot)).unwrap_or(u32::MAX);
-    let small = c.age < 6.0;
+    let small = c.age < SMALL_CHILD_AGE;
     let mut had_sleep = false;
     // Bounded by the shortlist (a couple of dozen entries).
     for e in &per.mind.menu {
         if e.kit_missing || per.mind.blocked.contains(&e.practice) { continue; }
-        let Some((opt, rate)) = score_practice(w, c, e, avail, small) else { continue };
-        if matches!(opt, Opt::Practice { slots, .. } if slots >= 12) { had_sleep = true; }
-        if rate > best.1 { best = (opt, rate); }
+        let Some(x) = score_cand(w, c, e, avail, small) else { continue };
+        if w.life.index.facts.get(e.practice.ix()).is_some_and(|f| f.long_rest) { had_sleep = true; }
+        out.push(x);
+    }
+    // Every way of eating what the larder holds, beside the shortlist: what to eat, in what form, is weighed afresh
+    // each time (bounded by the practices answering hunger, a dozen or two).
+    for e in larder_ways(w, c) {
+        if per.mind.blocked.contains(&e.practice) { continue; }
+        if let Some(x) = score_cand(w, c, &e, avail, small) { out.push(x); }
     }
     // Sleep where they lie, when no practice of sleep can be begun.
-    if !had_sleep && (c.in_bed_hours || c.levels[Want::Rest as usize] < 20.0) {
-        if let Some((opt, rate)) = plain_sleep(w, c, avail) { if rate > best.1 { best = (opt, rate); } }
-    }
+    if !had_sleep { if let Some(x) = plain_sleep(w, c, avail) { out.push(x); } }
     if !small {
-        for e in errands::options(w, c, avail).iter() { if e.1 > best.1 { best = (Opt::Errand(e.0), e.1); } }
+        for (e, rate, slots) in errands::options(w, c, avail).iter() {
+            out.push(Cand { opt: Opt::Errand(e), value: rate * slots.max(1) as f32, slots: slots.max(1) });
+        }
     }
-    best
+    out
 }
 
-/// The rest a practice gives per slot (for sleep without a practice, set against the best sleep they know).
-pub(super) fn rest_rate(w: &World) -> f32 {
-    w.life.index.by_want.get(Want::Rest as usize).and_then(|v| v.iter().map(|id| w.codex.practice(*id)).filter(|p| p.slots >= 12 && p.venue == Venue::Home && p.kit.is_empty()).map(|p| p.yields.iter().filter(|(x, _)| *x == Want::Rest).map(|(_, y)| *y).sum::<f32>() / p.slots as f32).fold(None, |a: Option<f32>, b| Some(a.map_or(b, |a| a.max(b))))).unwrap_or(85.0 / 32.0)
+/// Each option's score: what it is worth a slot of the time it takes. (Charging each option for what its time puts
+/// off of the other wants, or ordering the day's acts by Smith's rule, was tried: neither did better, and the second
+/// starved the long acts - re-weighed every few slots, a gathering trip that waiting costs little is put off behind
+/// one short thing after another and never done. See the design notes, section 20.)
+pub fn scores(_w: &World, _c: &Ctx, cands: &[Cand]) -> Vec<f32> {
+    cands.iter().map(|x| x.value / x.slots.max(1) as f32).collect()
 }
 
-/// How many slots of sleep: enough to be rested, no later than their rising or what binds them, no more than the practice runs.
+/// The best option now, what it is worth a slot of the time it takes, and the worth a slot of the best other
+/// option (what the slot costs them at the margin).
+pub fn best_two(w: &World, c: &Ctx) -> (Opt, f32, f32) {
+    let cands = candidates(w, c);
+    let s = scores(w, c, &cands);
+    let i = (0..cands.len()).max_by(|a, b| s[*a].total_cmp(&s[*b])).unwrap_or(0);
+    let rate = |x: &Cand| x.value / x.slots.max(1) as f32;
+    let instead = cands.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, x)| rate(x)).fold(0.0f32, f32::max);
+    let x = &cands[i];
+    (x.opt, rate(x), instead)
+}
+
+/// The ways of eating from the larder not on their shortlist (done at home or anywhere, the house's kit to hand),
+/// as entries to be weighed.
+pub(super) fn larder_ways<'a>(w: &'a World, c: &'a Ctx) -> impl Iterator<Item = menu::Entry> + 'a {
+    let per = &w.persons[c.p.ix()];
+    let hh = &w.households[c.hh.ix()];
+    w.life.index.by_want.get(Want::Sustenance as usize).map(|v| v.as_slice()).unwrap_or(&[]).iter().copied().filter_map(move |id| {
+        let pr = w.codex.practice(id);
+        if !errands::feeds_from_larder(w, pr) || per.mind.menu.iter().any(|e| e.practice == id) { return None; }
+        if pr.kit.iter().any(|g| hh.has(*g) < menu::KIT_HELD) || pr.inputs.iter().any(|(g, _)| hh.has(*g) <= 0.0) { return None; }
+        Some(menu::Entry { practice: id, place: None, firm: None, price: 0.0, kit_missing: false, walk: u16::MAX })
+    })
+}
+
+/// The rest a slot of the best night's sleep the codex knows in a venue gives, without kit (the codex always has one
+/// at home and one out of doors: `codex::gen::validate`).
+fn rest_rate_at(w: &World, venue: Venue) -> Option<f32> {
+    w.life.index.by_want.get(Want::Rest as usize).and_then(|v| v.iter().map(|id| w.codex.practice(*id)).filter(|p| p.slots >= 12 && p.venue == venue && p.kit.is_empty()).map(|p| p.yields.iter().filter(|(x, _)| *x == Want::Rest).map(|(_, y)| *y).sum::<f32>() / p.slots as f32).fold(None, |a: Option<f32>, b| Some(a.map_or(b, |a| a.max(b)))))
+}
+
+/// Sleep without a practice of its own, where they lie: the rest a slot gives, and the bed's quality for mending
+/// (`acts::mend`). Under their own roof, as the best night's sleep at home gives, in the home's quality; without
+/// one, as the best night in the open gives, its bed as good as that is against a night at home.
+pub(super) fn plain_rest(w: &World, rough: bool, q_home: f32) -> (f32, f32) {
+    let home = rest_rate_at(w, Venue::Home).filter(|r| *r > 0.0);
+    let open = rest_rate_at(w, Venue::Outdoors).filter(|r| *r > 0.0);
+    match (rough, home, open) {
+        (true, Some(h), Some(o)) => (o, o / h),
+        (true, None, Some(o)) => (o, 1.0),
+        (_, Some(h), _) => (h * q_home, q_home),
+        (_, None, Some(o)) => (o * q_home, q_home),
+        _ => (0.0, 0.0),
+    }
+}
+
+/// How many slots of sleep: enough to be rested; but sleep begun in their own night, or that would end in it, runs
+/// to their rising - the body's clock holds a sleeper asleep through their biological night whatever the pressure
+/// to sleep has fallen to (the two-process model of sleep: Borbely 1982; Daan, Beersma & Borbely 1984). No longer
+/// than what binds them, no more than the practice runs.
 fn sleep_slots(c: &Ctx, per_slot: f32, cap: u32, avail: u32) -> u32 {
-    let need = ((100.0 - c.levels[Want::Rest as usize]).max(0.0) / per_slot.max(0.1) * 1.05).ceil() as u32;
+    let need = ((100.0 - c.levels[Want::Rest as usize]).max(0.0) / per_slot.max(1e-3)).ceil() as u32;
     let to_rise = (hours_until(c.hour, c.rise) * SLOTS_PER_HOUR as f32).round() as u32;
-    // In their night they sleep through to their rising, unless they need much less (a draught that halves the need).
-    let night = c.in_bed_hours || c.near_bed;
-    let mut s = if night && need * 13 >= to_rise * 10 { to_rise } else { need };
-    s = s.min(cap + cap / 4);
-    if night { s = s.min(to_rise.max(4)); } else { s = s.min(if c.levels[Want::Rest as usize] < 10.0 { 16 } else { 8 }); } // by day, a nap
-    s.min(avail).max(2)
+    let wake = wrap24(c.hour + need as f32 / SLOTS_PER_HOUR as f32);
+    let s = if c.in_bed_hours || (in_hours(wake, c.bed, c.rise) && to_rise > need) { to_rise.max(1) } else { need };
+    s.min(cap).min(avail).max(1)
 }
 
-fn plain_sleep(w: &World, c: &Ctx, avail: u32) -> Option<(Opt, f32)> {
-    if c.levels[Want::Rest as usize] >= 88.0 { return None; }
+fn plain_sleep(w: &World, c: &Ctx, avail: u32) -> Option<Cand> {
     let rough = c.home.is_none();
-    let per_slot = rest_rate(w) * if rough { 0.6 } else { 0.85 };
-    let slots = sleep_slots(c, per_slot, 40, avail);
-    if slots < 2 { return None; }
+    let (per_slot, bed) = plain_rest(w, rough, c.q_home);
+    let slots = sleep_slots(c, per_slot, u32::MAX, avail);
     let place = c.home.unwrap_or_else(|| hearth(w, c));
     let walk = c.walk(w, place);
-    let gain = (per_slot * slots as f32).min(100.0 - c.levels[Want::Rest as usize]);
-    let rate = gain * c.urgency[Want::Rest as usize] / (slots + walk) as f32;
-    Some((Opt::Sleep { place, slots }, rate))
+    let (rest, mend) = (per_slot * slots as f32, super::acts::mend_gain(w, c.p, slots, bed));
+    let value = crate::npu::want_worth(w, c.p, Want::Rest, rest) + crate::npu::want_worth(w, c.p, Want::Health, mend);
+    Some(Cand { opt: Opt::Sleep { place, slots }, value, slots: slots + walk })
 }
 
 /// Where someone without a roof lies and keeps their fire: where they are, if it is out of doors, or open ground.
@@ -531,26 +564,23 @@ fn hearth(w: &World, c: &Ctx) -> PlaceId { if w.places.get(c.loc.ix()).is_some_a
 
 /// Score one shortlisted practice for now, or None if it cannot be begun. Reads the practice's facts as laid out
 /// in the index (see `index::Facts`), not the codex's entry.
-fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) -> Option<(Opt, f32)> {
+pub(super) fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) -> Option<(Opt, f32)> {
+    score_cand(w, c, e, avail, small).map(|x| (x.opt, x.value / x.slots.max(1) as f32))
+}
+
+/// `score_practice`, as the planner weighs it (`Cand`).
+pub(super) fn score_cand(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) -> Option<Cand> {
     let f = w.life.index.facts.get(e.practice.ix())?;
     if !in_hours(c.hour, f.from, f.to) { return None; }
     if f.rest_day_only && !c.rest_day { return None; }
     if f.seasons & (1u64 << (c.season as u64).min(63)) == 0 { return None; }
     if c.age < f.min_age || c.age > f.max_age || !f.known || (f.lesson && c.age < ADULT_AGE) { return None; } // a child's lessons are bound (see `errands::to_lesson`)
-    // Its goods must be in the larder (services are bought where it is done).
-    // (And how plentifully: what a house holds more of than it will soon use is worth less to it, a unit at a time.)
-    // (A part of a helping left over is eaten as a smaller meal: see `LEAST_HELPING`.)
-    let mut plenty = 1.0f32;
+    // Its goods must be in the larder (services are bought where it is done); a part of a helping left over is
+    // eaten as a smaller meal (see `helping`).
     let mut part = 1.0f32;
     if f.n_goods > 0 {
-        part = helping(w, c.hh, f);
+        part = portion(w, c.p, c.hh, f);
         if part <= 0.0 { return None; }
-        let hh = &w.households[c.hh.ix()];
-        let uses = 2.0 * hh.members.len().max(1) as f32;
-        for (g, q) in f.goods() {
-            let held = hh.has(*g);
-            plenty = plenty.min((uses * q.max(1e-3) / held.max(1e-3)).min(1.0));
-        }
     }
     // Where.
     let mut host = None;
@@ -560,7 +590,7 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
         Venue::Outdoors => { if small { return None; } e.place? }
         Venue::At(_) => {
             // Children do not spend the household's coin on themselves.
-            if small || c.age < 14.0 && f.service { return None; }
+            if small || c.age < ALONE_AGE && f.service { return None; }
             // They know whether it is open.
             let pl = e.place?;
             if let Some(firm) = e.firm { if (e.walk as u32) <= 4 && !errands::serving(w, firm, pl) { return None; } }
@@ -573,59 +603,54 @@ fn score_practice(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small: bool) 
             pl
         }
     };
+    // In their own night they stay in; whoever is minding the small children stays with them.
+    if (c.in_bed_hours || c.minding) && Some(place) != c.home && place != c.loc { return None; }
     // The walk: from home as reckoned when the shortlist was drawn, else as the way lies now.
     let from_home = e.walk != u16::MAX && e.place == Some(place);
     let walk = if place == c.loc { 0 } else if from_home && c.home == Some(c.loc) { ((e.walk as f32 / c.pace).ceil() as u32).max(1) } else { c.walk(w, place) };
     // It must still be its hour when they get there.
     if walk > 0 && !in_hours(wrap24(c.hour + walk as f32 / SLOTS_PER_HOUR as f32), f.from, f.to) { return None; }
-    let back = match c.home { Some(h) if h != place => if from_home { e.walk as u32 } else { c.walk_between(w, place, h) }, _ => 0 };
-    // Nobody settles to a night's sleep already rested (they lie in bed, or get up).
-    if f.long_rest && c.levels[Want::Rest as usize] >= 88.0 { return None; }
     // A night out of doors is for those without a roof (its exposure is felt when it is done: see `acts::finish`).
     if f.long_rest && matches!(f.venue, Venue::Outdoors) && c.home.is_some() { return None; }
+    // What is done with one's partner wants them there: there now, or as they expect them to be at home by then.
+    let q_partner = if f.company != Company::Partner { 1.0 }
+        else if super::acts::partner_here(w, c.p, place) { 1.0 }
+        else if Some(place) == c.home && w.persons[c.p.ix()].spouse.is_some_and(|s| w.persons[s.ix()].present) { partner_expected(w, c.p, c.hour + walk as f32 / SLOTS_PER_HOUR as f32) }
+        else { return None };
     let slots = if f.long_rest { sleep_slots(c, f.rest_per_slot, f.slots as u32, avail.saturating_sub(walk)) } else if part < 1.0 { ((f.slots as f32 * part).ceil() as u32).max(1) } else { f.slots.max(1) as u32 };
     if walk + slots > avail { return None; }
-    // What it yields of each want, as they would have it: a home's quality in rest and comfort, company found or not.
+    // What it gives of each want, as they would have it (as `acts::finish` gives it): a home's quality in rest and
+    // comfort, company found or not, their taste for it.
     let share = if part < 1.0 { part } else { slots as f32 / f.slots.max(1) as f32 };
     let at_home = matches!(f.venue, Venue::Home);
     let q_home = if at_home { c.q_home } else { 1.0 };
-    let q_company = if !f.social { 1.0 } else if at_home && f.company == Company::Household { c.q_household } else { super::acts::company_factor(w, c.p, f.company, place, host, c.hh) };
+    let q_company = if !f.social || f.company == Company::Partner { 1.0 } else if at_home && f.company == Company::Household { c.q_household } else { super::acts::company_factor(w, c.p, f.company, place, host, c.hh) };
+    let pr = w.codex.practice(e.practice);
+    let liked = super::acts::liked(w, c.p, &pr.taste);
     let mut value = 0.0;
     for (want, y) in f.yields() {
-        let i = *want as usize;
         let mut y = *y * share;
         if matches!(want, Want::Rest | Want::Comfort) { y *= q_home; }
         if *want == Want::Company { y *= q_company; }
-        let room = (100.0 - c.levels[i]).max(0.0);
-        value += y.min(room) * c.urgency[i];
-        if y < 0.0 { value += y * c.urgency[i]; }
+        if matches!(want, Want::Diversion | Want::Company | Want::Comfort) { y *= liked; }
+        value += crate::npu::want_worth(w, c.p, *want, y * q_partner);
+        if *want == Want::Sustenance && y > 0.0 { value += crate::npu::relish_worth(w, c.p, super::relish(w, c.p, pr, y)); }
     }
-    // Their liking, the pull of a vice they have taken to, the wish for something different, a jitter of the day.
-    let m = &w.persons[c.p.ix()].mind;
-    let mut mult = e.mult * (1.0 + m.habit * f.vice);
-    // Done already this morning or afternoon: little wish to do it again so soon; done yesterday, a little less.
-    // (The hungry are less particular: the same food again is food.)
-    let feeds = f.yields().iter().any(|(x, y)| *x == Want::Sustenance && *y > 0.0);
-    let hunger = if feeds { (1.0 - c.levels[Want::Sustenance as usize] / 50.0).clamp(0.0, 1.0) } else { 0.0 };
-    for (x, s) in m.recent.iter() {
-        if *x != e.practice { continue; }
-        let ago = c.slot.saturating_sub(*s);
-        let pen = if ago < 8 * SLOTS_PER_HOUR { 0.2 } else if ago < SLOTS_PER_DAY { 0.7 } else { 0.9 };
-        mult *= pen + (1.0 - pen) * hunger;
+    // What may come of lying with one's partner.
+    if f.company == Company::Partner { value += q_partner * crate::demography::lying_together_worth(w, c.p); }
+    // A long rest mends the body (`acts::mend`).
+    if f.slots >= 12 {
+        let mend = super::acts::mend_gain(w, c.p, slots, q_home);
+        value += crate::npu::want_worth(w, c.p, Want::Health, mend);
     }
-    mult *= 0.85 + 0.3 * hash01(c.p.0, e.practice.0 as u32, c.slot / SLOTS_PER_DAY);
-    if c.minding && place != c.home.unwrap_or(place) { mult *= 0.3; }
-    // A child's outings are a child's: near home.
-    if c.age < 12.0 && walk > 3 { mult *= 0.5; }
-    // What it costs: a service bought in full; goods from the larder at half what they would cost to replace, and
-    // less where the house holds more of them than it will use in a day (a store eaten down is not bought again
-    // unit for unit, and what lies over spoils).
-    let cost = e.price * c.coin * if matches!(f.venue, Venue::At(_)) { 1.0 } else { 0.5 * plenty * part };
-    let rate = (value * mult - cost) / (slots as f32 + walk as f32 + 0.5 * back as f32);
-    Some((Opt::Practice { practice: e.practice, place, firm: e.firm, host, slots }, rate))
+    // Less what it uses up: the larder's goods (worth what they are to the house), and the coin its service costs.
+    for (g, q) in f.goods() { value -= crate::npu::cost(w, c.p, crate::npu::Holding::Good(*g), q * part); }
+    if e.price > 0.0 { value -= crate::npu::cost(w, c.p, crate::npu::Holding::Coin, e.price); }
+    let back = match c.home { Some(h) if h != place => if from_home { e.walk as u32 } else { c.walk_between(w, place, h) }, _ => 0 };
+    Some(Cand { opt: Opt::Practice { practice: e.practice, place, firm: e.firm, host, slots }, value, slots: slots + walk + back })
 }
 
-/// Why they would do what they would do now: each option they have, with its worth per slot, best first (for
+/// Why they would do what they would do now: each option they have, with its score (`scores`), best first (for
 /// traces and for the player asking "why").
 pub fn explain(w: &mut World, p: PersonId) -> String {
     super::index::ensure(w);
@@ -633,23 +658,29 @@ pub fn explain(w: &mut World, p: PersonId) -> String {
     let mut c = context(w, p);
     (c.need, c.need_offer, _) = errands::shopping(w, &c);
     let avail = c.deadline.map(|d| d.saturating_sub(c.slot)).unwrap_or(u32::MAX);
+    let cands = candidates(w, &c);
+    let s = scores(w, &c, &cands);
+    let name = |o: &Opt| match o {
+        Opt::Idle => "nothing much".to_string(),
+        Opt::Practice { practice, .. } => w.codex.practice(*practice).name.clone(),
+        Opt::Sleep { .. } => "sleep where they lie".to_string(),
+        Opt::Errand(e) => format!("{e:?}"),
+    };
+    let mut rows: Vec<(f32, String)> = cands.iter().zip(&s).map(|(x, sc)| (*sc, format!("{} (worth {:.2e} over {} slots, {:.2e} a slot)", name(&x.opt), x.value, x.slots, x.value / x.slots.max(1) as f32))).collect();
     let per = &w.persons[p.ix()];
-    let mut rows: Vec<(f32, String)> = vec![(IDLE_RATE, "nothing much".into())];
     for e in &per.mind.menu {
-        let name = w.codex.practice(e.practice).name.clone();
-        if e.kit_missing { rows.push((f32::NEG_INFINITY, format!("{name} (lacks its kit)"))); continue; }
-        match score_practice(w, &c, e, avail, c.age < 6.0) { Some((_, r)) => rows.push((r, name)), None => rows.push((f32::NEG_INFINITY, format!("{name} (not now)"))) }
+        let n = w.codex.practice(e.practice).name.clone();
+        if e.kit_missing { rows.push((f32::NEG_INFINITY, format!("{n} (lacks its kit)"))); }
+        else if score_cand(w, &c, e, avail, c.age < SMALL_CHILD_AGE).is_none() { rows.push((f32::NEG_INFINITY, format!("{n} (not now)"))); }
     }
-    if let Some((_, r)) = plain_sleep(w, &c, avail) { rows.push((r, "sleep where they lie".into())); }
-    for (e, r) in errands::options(w, &c, avail).iter() { rows.push((r, format!("{e:?}"))); }
     rows.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut s = format!("    urgency: {}\n", ALL_WANTS.iter().map(|x| format!("{} {:.2}", x.name(), c.urgency[*x as usize])).collect::<Vec<_>>().join(" "));
-    for (r, n) in rows { if r.is_finite() { s += &format!("    {r:>7.2}  {n}\n"); } else { s += &format!("       --  {n}\n"); } }
-    s
+    let mut out = format!("    worth of a point: {}; a slot of their time {:.2e}\n", ALL_WANTS.iter().map(|x| format!("{} {:.1e}", x.name(), crate::npu::mv(w, p, crate::npu::Kind::Want(*x), 0.0))).collect::<Vec<_>>().join(" "), crate::npu::slot_worth(w, p));
+    for (r, n) in rows { if r.is_finite() { out += &format!("    {r:>10.2e}  {n}\n"); } else { out += &format!("            --  {n}\n"); } }
+    out
 }
 
 /// Set them about the chosen option.
-fn carry_out(w: &mut World, c: &Ctx, o: Opt) {
+pub(super) fn carry_out(w: &mut World, c: &Ctx, o: Opt) {
     let p = c.p;
     match o {
         Opt::Idle => idle(w, c),
@@ -679,7 +710,7 @@ pub fn idle(w: &mut World, c: &Ctx) {
     w.persons[p.ix()].mind.intent = Intent::None;
     // Until the hour after next turns (an idle hour is chosen again little differently).
     let to_hour = SLOTS_PER_HOUR - c.slot % SLOTS_PER_HOUR;
-    let mut slots = (to_hour + if c.minding || c.age < 12.0 { 0 } else { SLOTS_PER_HOUR }).max(2);
+    let mut slots = (to_hour + if c.minding || c.age < ALONE_AGE { 0 } else { SLOTS_PER_HOUR }).max(2);
     if let Some(d) = c.deadline { slots = slots.min(d.saturating_sub(c.slot).max(1)); }
     let fork = w.is_fork();
     // In their own night with nothing pressing: to bed, or lying in it, until they rise.

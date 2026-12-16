@@ -167,10 +167,10 @@ pub fn tiny_codex() -> Codex {
         tech(2, "deep pressing", 1, &[1], 30.0, vec![TechGrant::Recipe { recipe: RecipeId(9) }, TechGrant::Capability { capability: Capability::Storeys, levels: 1 }]),
         tech(3, "the still watch", 0, &[2], 60.0, vec![TechGrant::Building { building: BuildingTypeId(8) }, TechGrant::Shield { hazard: HazardId(0), factor: 0.5 }, TechGrant::Standing { effect: Effect::Keeping { factor: 0.9 } }]),
     ];
-    let hazards = vec![HazardDef { id: HazardId(0), name: "greyrot".into(), gloss: "a blight of the root-beds".into(), kind: HazardKind::Blight, chance: vec![0.0, 0.02], severity: 0.5, days: 5, strikes: vec![ResourceId(0)], below: 0.0, deranges: Vec::new() }];
+    let hazards = vec![HazardDef { id: HazardId(0), name: "greyrot".into(), gloss: "a blight of the root-beds".into(), kind: HazardKind::Blight, chance: vec![0.0, 0.0015], severity: 0.5, days: 5, strikes: vec![ResourceId(0)], below: 0.0, deranges: Vec::new() }];
     let seasons = vec![
-        SeasonDef { id: SeasonId(0), name: "brightening".into(), start: 0, days: 14, harshness: 0.2, going: 1.0 },
-        SeasonDef { id: SeasonId(1), name: "dimming".into(), start: 14, days: 14, harshness: -0.5, going: 0.8 },
+        SeasonDef { id: SeasonId(0), name: "brightening".into(), start: 0, days: 182, harshness: 0.2, going: 1.0 },
+        SeasonDef { id: SeasonId(1), name: "dimming".into(), start: 182, days: 182, harshness: -0.5, going: 0.8 },
     ];
     let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let culture = Culture {
@@ -657,7 +657,7 @@ mod tests {
         let (open, road) = (w.travel_slots(a, b), w.travel_slots(c, d));
         assert!(open > road && road >= 4, "{open} {road}");
         assert_eq!(open, ((198.0 * DETOUR / WALK_TILES_PER_SLOT).ceil()) as u32);
-        w.slot += 14 * SLOTS_PER_DAY; // the second season, with worse going
+        w.slot += 182 * SLOTS_PER_DAY; // the second season, with worse going
         assert!(w.going() < 1.0 && w.travel_slots(a, b) > open);
         // Someone quickened gets there sooner.
         crate::life::dose(&mut w, t.owner, crate::codex::Effect::Pace { factor: 2.0, days: 1.0 });

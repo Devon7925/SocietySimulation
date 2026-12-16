@@ -167,104 +167,10 @@ pub fn discover(w: &mut World, tech: TechId, by: Option<FirmId>) {
     crate::law::emit_about(w, crate::statute::EventKind::Discovery, None);
 }
 
-/// Morning (after `public` has funded the agencies, before `economy` plans): held recipes whose time is up become
-/// common knowledge, and holders ask the law whether they may go on holding (`private::holds`); agencies with a
-/// `research` task choose or confirm what they study (`begin`; told a field, the director picks by the town's
-/// guesses and what is shown, see `choose`), are seated, and offer the places their budget pays for; firms at their
-/// own research keep on or give up, and a rotating share of firms weigh beginning (`consider_private`); every
-/// funder lays in the materials for the day's work (`economy::procure`). Bounded by the agencies, the projects, a
-/// twenty-eighth of the firms, and - only on a morning when some funder is short of scholars - one walk over the
-/// people per craft wanted.
+/// Morning: held recipes released. (What is studied, by whom and with what, is decided by firms and agencies, not
+/// yet rebuilt on `npu`: inert until their step.)
 pub fn start_of_day(w: &mut World) {
     private::holds(w);
-    // Projects whose funder has shut, whose tech is found, or (an agency) whose mandate no longer asks for it, end.
-    let keep: Vec<bool> = w.research.projects.iter().map(|p| {
-        let open = w.get_firm(p.funder).is_some_and(|f| f.open);
-        let known = w.codex.known.get(p.tech.ix()).copied().unwrap_or(true);
-        let mandated = !w.get_firm(p.funder).is_some_and(|f| f.is_agency()) || research_task(w, p.funder).is_some();
-        open && !known && mandated
-    }).collect();
-    let mut i = 0;
-    w.research.projects.retain(|_| { i += 1; keep[i - 1] });
-    // Agencies: bounded by the agencies.
-    // (funder, craft, scholars wanted, most it would offer an hour, and for an agency whose budget is all it has to go
-    // on: that budget, the materials a scholar uses a day, a scholar's hours a day)
-    let mut short: Vec<(FirmId, SkillId, u16, f32, Option<(f32, f32, f32)>)> = Vec::new();
-    for ai in 0..w.polity.agencies.len() {
-        let a = &w.polity.agencies[ai];
-        if a.dissolved || !w.get_firm(a.firm).is_some_and(|f| f.open) { continue; }
-        let firm = a.firm;
-        let Some(subject) = research_task(w, firm) else { continue };
-        let current = w.research.projects.iter().find(|p| p.funder == firm).map(|p| p.tech);
-        match choose::agency_target(w, firm, &subject) {
-            Some(t) if current != Some(t) => { let _ = begin(w, firm, t); }
-            Some(_) => {}
-            None => { w.research.projects.retain(|p| p.funder != firm); continue; }
-        }
-        staff::seat(w, firm);
-        let Some(tech) = w.research.projects.iter().find(|p| p.funder == firm).map(|p| p.tech) else { continue };
-        let craft = w.codex.field(w.codex.tech(tech).field).scholars;
-        let have = work::scholars(w, firm, craft).len() as u16;
-        let def = &w.polity.agencies[ai].def;
-        // Its budget buys so many scholars at the going wage for the craft (or its own set wage), with their materials;
-        // it will offer up to what keeps that many within the budget.
-        let budget = crate::public::allotment(w, firm, def);
-        let tm = staff::terms(w);
-        let h_day = (tm.hours_per_week() / DAYS_PER_WEEK as f32).max(1.0);
-        let mats = staff::materials_a_day(w, tech) * h_day / work::DAY_HOURS;
-        let base = if def.wage > 0.0 { def.wage } else { staff::going(w, craft) };
-        let want = if def.staff > 0 { have + w.firms[firm.ix()].wants(craft) } else {
-            (budget / (base * h_day + mats).max(1e-3)).floor().clamp(0.0, MOST_AGENCY_SCHOLARS as f32) as u16
-        };
-        let cap = if def.wage > 0.0 { def.wage } else { ((budget / want.max(1) as f32 - mats) / h_day).max(base) };
-        let spread = if def.wage > 0.0 || def.staff > 0 { None } else { Some((budget, mats, h_day)) };
-        if want > have { short.push((firm, craft, want, cap, spread)); }
-    }
-    private::keep_on(w);
-    // A rotating share of firms weigh research of their own. Bounded by a twenty-eighth of the firms.
-    let day = w.day();
-    let n = w.firms.len();
-    for fi in 0..n {
-        if (fi as i32 + day).rem_euclid(private::LOOK_EVERY) != 0 { continue; }
-        consider_private(w, FirmId(fi as u32));
-    }
-    for p in w.research.private.clone() {
-        let craft = w.codex.field(w.codex.tech(p.tech).field).scholars;
-        let cap = 2.0 * staff::going(w, craft);
-        if (work::scholars(w, p.firm, craft).len() as u16) < p.scholars { short.push((p.firm, craft, p.scholars, cap, None)); }
-    }
-    // Places offered to those who know the craft: one walk over the people for each craft wanted this morning.
-    let mut pools: Vec<(SkillId, Vec<PersonId>)> = Vec::new();
-    for (firm, craft, want, cap, spread) in short {
-        if !pools.iter().any(|(c, _)| *c == craft) { let k = staff::knowers(w, craft); pools.push((craft, k)); }
-        let pool = &pools.iter().find(|(c, _)| *c == craft).map(|(_, k)| k.clone()).unwrap_or_default();
-        // Where fewer know the craft than the budget would pay for, it may offer those few more.
-        let (want, cap) = match spread {
-            Some((budget, mats, h_day)) => { let n = want.min(pool.len().max(1) as u16).max(1); (n, cap.max((budget / n as f32 - mats) / h_day)) }
-            None => (want, cap),
-        };
-        staff::recruit(w, firm, craft, want, pool, cap);
-    }
-    // Materials for the day's work. Bounded by the projects and their materials.
-    let tm = staff::terms(w);
-    let working = tm.works_on(day);
-    for p in w.research.projects.clone() {
-        if !working { break; }
-        let t = w.codex.tech(p.tech);
-        if t.materials.is_empty() { continue; }
-        let craft = w.codex.field(t.field).scholars;
-        let mats = t.materials.clone();
-        let n = work::scholars(w, p.funder, craft).len() as f32;
-        if n <= 0.0 { continue; }
-        let days = n * tm.hours().1 as f32 / SLOTS_PER_HOUR as f32 / work::DAY_HOURS * 1.2;
-        for (g, q) in mats {
-            let need = days * q - w.firms[p.funder.ix()].has(g);
-            if need <= 1e-3 { continue; }
-            let cap = staff::price(w, g) * 2.0;
-            let (_, paid) = crate::economy::procure(w, Owner::Firm(p.funder), g, need, cap, Some(p.funder));
-            w.firms[p.funder.ix()].today.input_cost += paid;
-        }
-    }
 }
 
 /// Most scholars an agency's budget engages.

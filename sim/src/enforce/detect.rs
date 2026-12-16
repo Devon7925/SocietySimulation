@@ -432,31 +432,3 @@ pub(super) fn note_theft_at(w: &mut World, place: PlaceId, victim: Option<Person
         w.person_mut(v).felt.victimized += value.max(0.0);
     }
 }
-
-/// Morning: count who lives where, and fold yesterday's offences and thefts into each district's rate (the parents
-/// of districts take the mean of what lies under them). Walks the households once.
-pub(super) fn morning(w: &mut World) {
-    let n = w.polity.jurisdictions.len();
-    if w.enforce.local.len() < n { w.enforce.local.resize(n, Local::default()); }
-    let mut count = vec![0u32; n];
-    for h in 0..w.households.len() {
-        if w.households[h].members.is_empty() { continue; }
-        // Those without a home live where they are.
-        let Some(home) = w.home_place_of(HouseholdId(h as u32)).or_else(|| w.households[h].members.first().and_then(|m| w.get_person(*m)).map(|p| p.loc)) else { continue };
-        for j in w.polity.chain(w.jur_of_place(home)) { if let Some(c) = count.get_mut(j.ix()) { *c += 1; } }
-    }
-    let mut events = vec![0u32; n];
-    for (j, l) in w.enforce.local.iter().enumerate().take(n) {
-        let e = l.noticed + l.thefts;
-        for a in w.polity.chain(JurId(j as u32)) { if let Some(x) = events.get_mut(a.ix()) { *x += e; } }
-    }
-    for (j, l) in w.enforce.local.iter_mut().enumerate().take(n) {
-        l.residents = count[j];
-        let today = events[j] as f32 / count[j].max(1) as f32;
-        l.rate = 0.85 * l.rate + 0.15 * today;
-        l.offences = 0;
-        l.noticed = 0;
-        l.thefts = 0;
-        l.punished = 0;
-    }
-}

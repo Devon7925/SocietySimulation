@@ -64,17 +64,6 @@ pub(super) fn ask_now(w: &World, unit: UnitId) -> f32 {
     anchor(w, unit) * level_of(w, w.unit_owner(unit)) * (1.0 - book(w, unit).cut)
 }
 
-/// What the owner asks of household `h` for a unit on offer: its asking rent, except that a household already
-/// renting from the same owner is not given the markdown meant to fill an empty unit (moving it would only empty
-/// the one it pays full rent for).
-pub(super) fn ask_of(w: &World, unit: UnitId, h: HouseholdId) -> f32 {
-    let ask = w.units[unit.ix()].ask;
-    let Housing::Unit { unit: cur } = w.households[h.ix()].housing else { return ask };
-    let (owner, tenant) = (w.unit_owner(cur), Owner::Household(h));
-    let renting = matches!(w.units[cur.ix()].tenure, Tenure::Lease { tenant: t, .. } if t == tenant);
-    if renting && owner == w.unit_owner(unit) && owner != tenant { ask.max(anchor(w, unit) * level_of(w, owner)) } else { ask }
-}
-
 /// Keep the book as long as the units, anchoring units never reckoned. Cheap when nothing is new.
 pub(super) fn sync_book(w: &mut World) {
     let day = w.day();
@@ -166,37 +155,6 @@ pub(super) fn refresh_offers(w: &mut World) {
     }
 }
 
-/// Weekly: each landlord looks at what it took in and keeps or turns its course; sitting tenants' rents are
-/// brought toward what is now asked (by a tenth at most), and the tenants weigh that at their next look round.
-pub(super) fn weekly(w: &mut World) {
-    refresh_offers(w);
-    // What each took in is weighed against how many households rent in the town: a market that grows or shrinks
-    // (a town settling after its founding, renters buying homes of their own, leaving) moves everyone's takings
-    // alike and says nothing about one's own asking. Walks units once.
-    let renting = w.units.iter().filter(|u| matches!(u.tenure, Tenure::Lease { tenant: Owner::Household(_), .. })).count().max(1) as f32;
-    for l in w.housing.landlords.iter_mut() {
-        l.earned /= renting;
-        if matches!(l.owner, Owner::State(_)) { l.last = l.earned; l.earned = 0.0; continue; }
-        if l.last > 0.0 || l.earned > 0.0 {
-            if l.earned < l.last * 0.97 { l.step = -l.step * 0.8; } else if l.earned > l.last * 1.03 { l.step = (l.step * 1.1).clamp(-0.08, 0.08); }
-            if l.step.abs() < 0.01 { l.step = 0.01f32.copysign(l.step); }
-            l.level = (l.level * (1.0 + l.step)).clamp(0.2, 8.0);
-        }
-        l.last = l.earned;
-        l.earned = 0.0;
-    }
-    // Sitting rents follow the asking rent, a step at a time. Walks units once.
-    for u in 0..w.units.len() {
-        let Tenure::Lease { tenant: Owner::Household(_), rent, since, arrears } = w.units[u].tenure else { continue };
-        let uid = UnitId(u as u32);
-        if !w.buildings[w.units[u].building.ix()].standing { continue; }
-        let target = anchor(w, uid) * level_of(w, w.unit_owner(uid));
-        let new = rent + (target - rent).clamp(-0.1 * rent, 0.1 * rent);
-        if let Tenure::Lease { tenant, .. } = w.units[u].tenure { w.units[u].tenure = Tenure::Lease { tenant, rent: new, since, arrears }; }
-        w.units[u].ask = target;
-    }
-}
-
 /// Pay what is owed for a roof from one purse to its owner by the proper door: to a household's head as rent
 /// (`law::pay_income`), into a firm's till, into a treasury (`law::treasury_collect`). Returns what moved.
 pub(super) fn pay_owner(w: &mut World, from: Owner, to: Owner, amount: f32) -> f32 {
@@ -256,34 +214,6 @@ pub(super) fn collect_rents(w: &mut World) {
     }
 }
 
-/// Morning: landlords with tenants in arrears decide whether to put them out. A household landlord is the more
-/// patient the more its head cares for the tenants (`decide::regard`) and the less it needs the coin; a firm or
-/// the state waits a set while. Eviction emits `EventKind::Eviction` (the law may answer it) and the tenants are
-/// without a roof. Walks households once.
-pub(super) fn evictions(w: &mut World) {
-    for h in 0..w.households.len() {
-        let hid = HouseholdId(h as u32);
-        let Housing::Unit { unit } = w.households[h].housing else { continue };
-        let Tenure::Lease { rent, arrears, .. } = w.units[unit.ix()].tenure else { continue };
-        if arrears <= 0.0 { continue; }
-        let owner = w.unit_owner(unit);
-        let tenant = w.head_of(hid);
-        let patience = match (owner, w.answerable(owner), tenant) {
-            (Owner::Household(o), Some(lord), Some(t)) => (3.0 + 14.0 * crate::decide::regard(w, lord, t)) / value::dearness(w, o).max(1.0),
-            (Owner::Household(_), _, _) => 4.0,
-            _ => 7.0,
-        };
-        if arrears <= rent.max(0.01) * patience { continue; }
-        if let Some(t) = tenant { law::emit(w, crate::statute::EventKind::Eviction, t); }
-        let name = w.households[h].name.clone();
-        let place = w.unit_place(unit);
-        vacate(w, hid, "evicted");
-        w.housing.tally.evictions += 1;
-        for m in w.members(hid) { w.note(m, "home", format!("We were put out of our home at {} for the rent we owed.", w.place(place).name)); }
-        w.chronicle_about("land", format!("The {name} household was evicted for {arrears:.0} owed in rent."), tenant.into_iter().collect(), None);
-    }
-}
-
 /// A landlord's consent to a tenant: it lets to those whose household can pay - an income that covers the rent
 /// with something over, or a purse that would carry it for some weeks - and whom its manager or head may lawfully
 /// let to (`law::attempt(Let)`).
@@ -302,9 +232,6 @@ pub(super) fn would_let(w: &mut World, unit: UnitId, h: HouseholdId, rent: f32) 
     }
     true
 }
-
-/// A looker would have taken the unit at its asking rent: the owner hears of it.
-pub(super) fn note_looker(w: &mut World, unit: UnitId) { let b = book_mut(w, unit); b.lookers = b.lookers.saturating_add(1); }
 
 /// A unit has been let: the owner's markdown is forgotten.
 pub(super) fn let_done(w: &mut World, unit: UnitId) {

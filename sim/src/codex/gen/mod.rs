@@ -50,13 +50,35 @@ pub fn generate(seed: u64, opt: GenOptions) -> Codex {
     let opt = GenOptions { goods: opt.goods.clamp(40, 220), strangeness: if opt.strangeness.is_finite() { opt.strangeness.clamp(0.0, 1.0) } else { 0.5 } };
     let mut last = None;
     for attempt in 0..12u64 {
-        let c = attempt_world(seed, attempt, opt).c;
-        if planner::liveability(&c).problems.is_empty() && validate(&c).is_empty() {
-            return c;
-        }
+        let g = attempt_world(seed, attempt, opt);
+        let kinds = g.gk.clone();
+        let mut c = g.c;
+        let sound = planner::liveability(&c).problems.is_empty() && validate(&c).is_empty();
+        // The world as its first people find it: bands of foragers (`codex::bands`), who must be able to eat from
+        // the land with their hands alone, at the rates foragers are found to win food, through every stretch of
+        // the year within a forager's ordinary hours (`bands::bands_fed`).
+        super::bands::wild(&mut c);
+        forage_rates(&mut c, &kinds);
+        if sound && forager_fed(&c) && super::bands::bands_fed(&c) { return c; }
         last = Some(c);
     }
     last.unwrap_or_default()
+}
+
+/// The generator's kinds of wild food, as the foraging record knows them (`bands::Forage`): the food in what the
+/// foragers eat made to add up (`bands::digest`), then the work of winning it set from what foragers win.
+fn forage_rates(c: &mut Codex, kinds: &[K]) {
+    use super::bands::Forage as F;
+    let of: Vec<Option<F>> = kinds.iter().map(|k| match k { K::Root => Some(F::Root), K::Grain => Some(F::Seed), K::Fruit => Some(F::Fruit), K::Sap => Some(F::Sap), K::Fungus => Some(F::Fungus), K::Beast => Some(F::Game), K::Fish => Some(F::Fish), _ => None }).collect();
+    super::bands::digest(c, |g| of.get(g.ix()).copied().flatten());
+    super::bands::forage_rates(c, |g| of.get(g.ix()).copied().flatten());
+}
+
+/// Whether the foragers' ways feed: some known practice yielding sustenance, whose goods some known recipe makes.
+pub fn forager_fed(c: &Codex) -> bool {
+    c.practices.iter().filter(|p| c.practice_known(p.id) && p.yields.iter().any(|(w, y)| *w == Want::Sustenance && *y > 0.0)).any(|p| {
+        p.inputs.iter().all(|(g, _)| c.recipes.iter().any(|r| c.recipe_known(r.id) && r.outputs.iter().any(|(o, _)| o == g)))
+    })
 }
 
 fn attempt_world(seed: u64, attempt: u64, opt: GenOptions) -> Gen {
@@ -66,6 +88,7 @@ fn attempt_world(seed: u64, attempt: u64, opt: GenOptions) -> Gen {
     techs::fields(&mut g);
     goods::land(&mut g);
     goods::network(&mut g);
+    goods::forager_food(&mut g);
     buildings::build(&mut g);
     practices::build(&mut g);
     hazards::build(&mut g);
@@ -242,17 +265,20 @@ impl Gen {
     /// The tongue, the calendar, the customary day, and who comes to trade.
     fn culture(&mut self) {
         let rng = &mut self.rng;
-        // Seasons: two to five, sharing out the 28 days, none shorter than four.
+        // Seasons: two to five, sharing out the year, none shorter than a seventh of it; uneven by steps of a
+        // twenty-eighth (four weeks less a third).
+        let year = crate::types::DAYS_PER_YEAR as u16;
+        let (step, least) = (year / 28, year / 7);
         let n = [2usize, 3, 3, 4, 4, 4, 5, 5][rng.index(8)];
-        let mut len = vec![28 / n as u16; n];
-        for i in 0..(28 - (28 / n) * n) {
+        let mut len = vec![year / n as u16; n];
+        for i in 0..(year - (year / n as u16) * n as u16) as usize {
             len[i] += 1;
         }
         for _ in 0..n * 3 {
             let (a, b) = (rng.index(n), rng.index(n));
-            if a != b && len[a] > 4 {
-                len[a] -= 1;
-                len[b] += 1;
+            if a != b && len[a] >= least + step {
+                len[a] -= step;
+                len[b] += step;
             }
         }
         let phase = rng.range(0.0, std::f32::consts::TAU);
@@ -307,7 +333,7 @@ impl Gen {
         };
         self.c.base_wage = [1.0, 2.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0][rng.index(8)];
         // What a day takes out of each want here.
-        let fall = [100.0, 100.0, 34.0, 32.0, 6.0, 28.0, 12.0, 10.0];
+        let fall = [100.0, 100.0, 34.0, 32.0, 6.0, 28.0, 12.0, 10.0, 20.0];
         for (i, f) in fall.iter().enumerate() {
             self.c.want_fall[i] = if i < 2 { *f } else { (f * rng.range(0.8, 1.25) * 10.0).round() / 10.0 };
         }

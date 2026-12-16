@@ -2,13 +2,13 @@
 //! raises the chance that an offence comes to light; none of them punishes anyone by itself - what they turn up
 //! still has to be acted on by an enforcer and heard by the court. Those who are checked, watched and searched feel
 //! it (`Felt::watched`). Also the look-up tables the rest of the module reads (`Cache`).
-use super::chain::{self, Case};
-use super::{units, Offence, Trail};
+use super::chain::Case;
+use super::{units, Trail};
 use crate::codex::{Capability, Effect, GoodClass, Want};
 use crate::polity::Instrument;
 use crate::statute::*;
 use crate::types::*;
-use crate::{law, scope};
+use crate::scope;
 use serde::{Deserialize, Serialize};
 
 pub(super) const CHECKPOINT: u8 = 1;
@@ -18,8 +18,6 @@ pub(super) const MEMORY_DAYS: i32 = 5;
 /// How many offences waiting to be found are remembered at once, and per household.
 const LATENT_CAP: usize = 300;
 const LATENT_PER_HOUSEHOLD: usize = 6;
-/// People one watchman at a checkpoint can stop in a slot.
-const CHECKS_PER_SLOT: usize = 6;
 
 /// Look-up tables over the statute book, the instruments, the squads and the places. Rebuilt when any of those
 /// change (`sig`) and each morning; kept with the world, so that a save carries on exactly as it would have.
@@ -159,8 +157,6 @@ pub(super) fn marked(w: &World, place: PlaceId, bit: u8) -> bool { w.enforce.cac
 pub(super) fn watching(w: &World) -> f32 { 1.0 + 0.25 * w.codex.level(Capability::Watching) as f32 }
 /// Chance a search of a home turns up a given hidden offence.
 pub(super) fn search_finds(w: &World) -> f32 { (0.6 * watching(w)).min(0.95) }
-/// Chance a check of a person turns up goods they got unlawfully today.
-fn check_finds(w: &World) -> f32 { (0.55 * watching(w)).min(0.95) }
 /// Chance a watch-post notices an offence done in the open in front of it.
 pub(super) fn post_notices(w: &World) -> f32 { (0.45 * watching(w)).min(0.95) }
 
@@ -207,158 +203,4 @@ pub(super) fn remember(w: &mut World, case: Case) {
 
 // ------------------------------------------------- checkpoints and watch-posts
 
-/// Every slot, if there are checkpoints: at each one a watchman on duty stands at, those there who have not been
-/// stopped there today are stopped, a few a slot. Bounded by checkpoints and those at them.
-pub(super) fn man_checkpoints(w: &mut World) {
-    let day = w.day();
-    let points = w.enforce.cache.checkpoints.clone();
-    for place in points {
-        let guards: Vec<PersonId> = units::on_duty_at(w, place);
-        if guards.is_empty() { continue; }
-        let mut stop: Vec<PersonId> = Vec::new();
-        for &q in w.people_at(place).iter().take(CHECKS_PER_SLOT * 8) {
-            if stop.len() >= CHECKS_PER_SLOT * guards.len() { break; }
-            let per = w.person(q);
-            if guards.contains(&q) || per.jailed_until.is_some() || per.legal.checked == Some((place, day)) || per.age_on(day) < 10.0 { continue; }
-            if units::duty_squad(w, q).is_some() { continue; }
-            stop.push(q);
-        }
-        for (k, q) in stop.into_iter().enumerate() {
-            let e = guards[k % guards.len()];
-            check_person(w, e, q, place);
-        }
-    }
-}
-
-/// The rule in clause `ci` of `sid`, if `p` is breaking it simply by being at `place` now.
-fn standing_offence(w: &World, p: PersonId, sid: StatuteId, ci: usize, place: PlaceId) -> Option<Offence> {
-    let st = w.statute(sid)?;
-    if !st.clause_binds(ci) { return None; }
-    let Clause::Conduct(c) = st.clauses.get(ci)? else { return None };
-    if c.mode != Mode::Forbid { return None; }
-    let pl = w.place(place);
-    let what = match c.action {
-        Action::BeOutside if pl.outdoor => "being out of doors".to_string(),
-        Action::Visit => format!("being at {}", pl.name),
-        _ => return None,
-    };
-    if !law::applies_at(w, sid, place) { return None; }
-    let act = Act::new(c.action, place, 0.0);
-    if !scope::person_bool(w, &c.who, p, true) || !scope::act_bool(w, &c.when, p, &act, true) { return None; }
-    let fine = scope::act_num(w, &c.sanction.fine, p, &act, 0.0).max(0.0);
-    Some(Offence { offender: p, statute: sid, clause: ci, place, trail: Trail::Seen, gain: 0.0, stake: 0.0, what, sanction: c.sanction.clone(), fine, victim: None, exposure: 1.0 })
-}
-
-/// A watchman at a checkpoint stops someone: they are questioned, what they carry is looked through, and their
-/// right to be there is checked.
-fn check_person(w: &mut World, e: PersonId, p: PersonId, place: PlaceId) {
-    let day = w.day();
-    w.enforce.today.checks += 1;
-    let first_today = {
-        let q = w.person_mut(p);
-        q.felt.watched += 1.0;
-        q.legal.checked = Some((place, day));
-        let first = q.legal.stopped_day != Some(day);
-        q.legal.stopped_day = Some(day);
-        first
-    };
-    if first_today {
-        let at = w.place(place).name.clone();
-        w.note(p, "law", format!("Stopped and questioned by the watch at {at}."));
-    }
-    // Goods got unlawfully today are still on them.
-    let find = check_finds(w);
-    let mut found = Vec::new();
-    let mut i = 0;
-    while i < w.enforce.latent.len() {
-        let c = &w.enforce.latent[i];
-        let carried = c.offence.offender == p && c.offence.trail == Trail::Seen && c.slot / SLOTS_PER_DAY == day as u32;
-        if carried && units::enforces(w, e, c.offence.statute, place) && w.rng.chance(find) {
-            found.push(w.enforce.latent.remove(i));
-            continue;
-        }
-        i += 1;
-    }
-    for c in found { chain::act_on(w, e, &c); }
-    // Rules they break by being here at all: a curfew, a place barred to them, a pass they lack.
-    let standing = w.enforce.cache.standing.clone();
-    for (sid, ci) in standing.into_iter().take(16) {
-        let q = w.person(p);
-        if !q.present || q.jailed_until.is_some() { break; }
-        if q.legal.last_charge == Some((sid, day)) || !units::enforces(w, e, sid, place) { continue; }
-        let Some(off) = standing_offence(w, p, sid, ci, place) else { continue };
-        let case = Case::new(off, w.slot);
-        chain::act_on(w, e, &case);
-    }
-}
-
-/// Once an hour: those standing where a watch-post overlooks them feel watched. Bounded by the people at a few places.
-pub(super) fn watchposts_felt(w: &mut World, places: &[PlaceId]) {
-    if !w.enforce.cache.any_watchpost { return; }
-    let felt = 0.3 * watching(w).min(3.0);
-    for &pl in places {
-        if !marked(w, pl, WATCHPOST) { continue; }
-        let here: Vec<PersonId> = w.people_at(pl).iter().copied().take(40).collect();
-        for q in here { w.person_mut(q).felt.watched += felt; }
-    }
-}
-
 // ------------------------------------------------------------ home searches
-
-/// Each morning, the homes of households a search order singles out are searched with the stated frequency - if
-/// there is a watchman of the jurisdiction to do it (each can go through only a few houses before the day's work).
-/// Walks the households once per order (a morning routine), rolling the dice before reading the order's `who`.
-pub(super) fn run_searches(w: &mut World) {
-    let orders: Vec<(JurId, String, f32)> = w.polity.instruments.iter().filter(|i| in_force(w, i)).filter_map(|i| match &i.def.kind {
-        InstrumentKind::Search { who, per_week } => Some((i.jur, who.clone(), *per_week)),
-        _ => None,
-    }).collect();
-    if orders.is_empty() { return; }
-    let mut load: Vec<(PersonId, u8)> = Vec::new();
-    for (jur, who, per_week) in orders {
-        let p_day = (per_week / DAYS_PER_WEEK as f32).clamp(0.0, 1.0);
-        if p_day.is_nan() || p_day <= 0.0 { continue; }
-        for h in 0..w.households.len() {
-            if !w.rng.chance(p_day) { continue; }
-            let hid = HouseholdId(h as u32);
-            let Some(home) = w.home_place_of(hid) else { continue };
-            if !w.polity.within(w.jur_of_place(home), jur) { continue; }
-            let members = w.members(hid);
-            if members.is_empty() || !members.iter().any(|m| scope::person_bool(w, &who, *m, true)) { continue; }
-            let mut hands: Vec<PersonId> = Vec::new();
-            for s in units::squads_at(w, home) {
-                for e in units::staff(w, s) {
-                    let busy = load.iter().find(|(x, _)| *x == e).map(|(_, n)| *n).unwrap_or(0);
-                    if w.person(e).household != hid && busy < 4 && !hands.contains(&e) { hands.push(e); }
-                }
-            }
-            if hands.is_empty() { continue; }
-            let e = hands[w.rng.index(hands.len())];
-            match load.iter_mut().find(|(x, _)| *x == e) { Some(l) => l.1 += 1, None => load.push((e, 1)) }
-            search_home(w, e, hid, home);
-        }
-    }
-}
-
-fn search_home(w: &mut World, e: PersonId, hid: HouseholdId, home: PlaceId) {
-    w.enforce.today.searches += 1;
-    for m in w.members(hid) {
-        w.person_mut(m).felt.watched += 2.0;
-        if w.is_adult(m) { w.note(m, "law", "The watch came before dawn and went through the house."); }
-    }
-    let house = w.household(hid).name.clone();
-    w.note(e, "work", format!("Searched the {house} house."));
-    let find = search_finds(w);
-    let mut found = Vec::new();
-    let mut i = 0;
-    while i < w.enforce.latent.len() {
-        let c = &w.enforce.latent[i];
-        let theirs = c.offence.trail == Trail::Private && w.persons.get(c.offence.offender.ix()).is_some_and(|p| p.present && p.household == hid);
-        if theirs && units::enforces(w, e, c.offence.statute, home) && w.rng.chance(find) {
-            found.push(w.enforce.latent.remove(i));
-            continue;
-        }
-        i += 1;
-    }
-    for c in found { chain::act_on(w, e, &c); }
-}

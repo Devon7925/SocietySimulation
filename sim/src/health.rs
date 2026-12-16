@@ -9,18 +9,23 @@
 //!   at the day's end, or its mean over the day - `level`, kept beside it - a fifth of those read unfed had eaten a
 //!   full day's need having begun the day depleted, small children asleep with their level falling among them, and a
 //!   fifth of those read fed had eaten under 90% of theirs.)
-//! * **hunger**: deaths of hunger in the year (as the chronicle tells them, counted the day they happen), over
-//!   the people present on the year's first morning.
-//! * **pop**: the fewest and the most people present at any day's end in the year, against the founding.
+//! * **hunger** and **exposure**: deaths of hunger, and of a failing body left cold (`demography::death`), in the
+//!   year (as the chronicle tells them, counted the day they happen), over the people present on the year's first
+//!   morning.
+//! * **pop**: the fewest and the most people present at any day's end in the year, against the founding; births
+//!   and arrivals in the year.
+//! * **carry**: what the land could feed with the ways now known (`carrying`), reckoned at the year's end. Reported,
+//!   never judged: nothing in the simulation holds a population to it, and new ways raise it.
 //! * **food p/be**: what the food basket sold for against what it costs to make. The basket is every good some
 //!   way of eating uses up (not services); each day its goods' prices (`Stats::price`) are weighed by what sold
 //!   (`Stats::sold`) at break-even, break-even being the budget's (`budget::reckon`) at the founding: each good
 //!   made at the founding's reference wage and input prices. The year's figure is the mean of its days.
 //!
-//! The verdict (`verdict`), for every year after the first: fed at least 0.90; hunger deaths at most 1% of
-//! people; the population within 25% of the founding all year; food p/be at most twice year one's, and over the
-//! last three years not rising (the least-squares slope of the three yearly figures under 5% of their mean a
-//! year).
+//! The verdict (`verdict`), for every year after the first: (a) the population never below three quarters of the
+//! founding; (b) hunger and exposure deaths at most 1% of the people; (c) fed at least 0.90, and the population
+//! growing no faster than its births and arrivals allow (fast growth while fed is no failure); food p/be at most
+//! twice year one's, and over the last three years not rising (the least-squares slope of the three yearly
+//! figures under 5% of their mean a year), where anything is sold at all.
 use crate::codex::GoodClass;
 use crate::types::*;
 use crate::{budget, engine, life, worldgen};
@@ -51,6 +56,11 @@ pub struct Year {
     pub level: f32,
     pub cross: [u32; 4],
     pub hunger: u32,
+    /// Deaths of exposure in the year (cold and want of shelter), counted as `hunger` is.
+    pub exposure: u32,
+    /// Carrying capacity (a diagnostic, never judged): the people the land's renewal could feed a year round by the
+    /// ways of getting food the town knew at the year's end (`carrying`).
+    pub carry: f32,
     /// People present on the year's first morning; fewest and most at a day's end.
     pub pop0: u32,
     pub pop_min: u32,
@@ -313,7 +323,7 @@ pub fn run(seed: u64, population: u32, days: u32, each: impl FnMut(&Year)) -> Ve
 /// and people (`codex::reference`), through the same founding either way.
 pub fn found(seed: u64, population: u32, reference: bool) -> World {
     let settings = Settings { population, ..Settings::default() };
-    if reference { worldgen::found(crate::codex::reference::reference(), seed, &settings) } else { worldgen::generate(seed, &settings) }
+    if reference { worldgen::found(crate::codex::reference::land(), seed, &settings) } else { worldgen::generate(seed, &settings) }
 }
 
 /// A town with no capital to start from, for the rule that survival must not need it: every private firm shut at
@@ -376,6 +386,7 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
         }
         n += 1;
         y.hunger += w.chronicle.iter().rev().take_while(|c| c.slot >= start).filter(|c| c.kind == "people" && c.text.ends_with("died of hunger.")).count() as u32;
+        y.exposure += w.chronicle.iter().rev().take_while(|c| c.slot >= start).filter(|c| c.kind == "people" && c.text.ends_with("died of exposure.")).count() as u32;
         capacity_day(&w, &food, d0, &mut prev, &mut y.cap);
         let (m, h) = food_at_firms(&w, &pts);
         made_sum += m;
@@ -408,6 +419,7 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
             y.made = made_sum / n.max(1) as f32;
             y.held = held_sum / n.max(1) as f32;
             y.money = std::mem::take(&mut w.ledger.rows).into_iter().collect();
+            y.carry = carrying(&w);
             each(&y);
             out.push(y.clone());
         }
@@ -415,15 +427,26 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
     out
 }
 
-/// What fails, year by year (empty: the town passes). `start` is the founding's population.
-pub fn verdict(years: &[Year], start: u32) -> Vec<String> {
+/// What fails, year by year (empty: the town passes). The founding is the people present on the first morning
+/// (`_start`, what was asked for, may differ from what the land was founded with). For every year after the first:
+///
+/// * (a) no collapse: never fewer than three quarters of the founding at a day's end;
+/// * (b) deaths of hunger and of exposure at most 1% of the people a year;
+/// * (c) fed at least 0.90, and no more people at any day's end than the year began with and its births since
+///   (people come into the world only by being born: growth as fast as births allow is never a failure);
+/// * food p/be at most twice year one's and not rising over the last three years (where food is sold at all).
+///
+/// The land's carrying capacity (`Year::carry`) is reported, never judged: there is no limit on how many people
+/// there may be, and what the land can feed changes with what people know.
+pub fn verdict(years: &[Year], _start: u32) -> Vec<String> {
     let mut fails = Vec::new();
     let Some(first) = years.first() else { return vec!["no years lived".into()] };
-    let (lo, hi) = (start as f32 * 0.75, start as f32 * 1.25);
+    let lo = first.pop0 as f32 * 0.75;
     for y in years.iter().skip(1) {
         if y.fed < 0.90 { fails.push(format!("year {}: fed {:.3} < 0.90", y.year, y.fed)); }
-        if y.hunger as f32 > 0.01 * y.pop0 as f32 { fails.push(format!("year {}: {} hunger deaths > 1% of {}", y.year, y.hunger, y.pop0)); }
-        if (y.pop_min as f32) < lo || (y.pop_max as f32) > hi { fails.push(format!("year {}: population {}..{} outside {:.0}..{:.0}", y.year, y.pop_min, y.pop_max, lo, hi)); }
+        if (y.hunger + y.exposure) as f32 > 0.01 * y.pop0 as f32 { fails.push(format!("year {}: {} hunger and {} exposure deaths > 1% of {}", y.year, y.hunger, y.exposure, y.pop0)); }
+        if (y.pop_min as f32) < lo { fails.push(format!("year {}: population fell to {} < {:.0}", y.year, y.pop_min, lo)); }
+        if y.pop_max > y.pop0 + y.births + y.came { fails.push(format!("year {}: {} people, more than {} and {} born", y.year, y.pop_max, y.pop0, y.births)); }
         if y.pbe > 2.0 * first.pbe { fails.push(format!("year {}: food p/be {:.2} > twice year one's {:.2}", y.year, y.pbe, first.pbe)); }
     }
     if years.len() >= 4 {
@@ -434,6 +457,34 @@ pub fn verdict(years: &[Year], start: u32) -> Vec<String> {
         if slope > 0.05 * mean { fails.push(format!("food p/be rising over the last three years: {:.2} {:.2} {:.2} ({:+.1}% a year)", last[0].pbe, last[1].pbe, last[2].pbe, 100.0 * slope / mean.max(1e-6))); }
     }
     fails
+}
+
+/// The people the land could feed a year round, by what it renews and the ways of getting food known now: for each
+/// resource, what all the land holding it regains a day (`ResourceDef::renewal` a tile), turned into sustenance by the
+/// best known way from it to a meal - a recipe drawing on it whose output (or output of a known recipe one step on,
+/// as from grain to bread) some known way of eating uses, the recipe's mean over the seasons - over what a person
+/// draws a day. A diagnostic: it changes with what is known, and nothing in the town reads it.
+pub fn carrying(w: &World) -> f32 {
+    let c = &w.codex;
+    let pts = food_points(w);
+    let mean_season = |r: &crate::codex::Recipe| if r.season.is_empty() { 1.0 } else { r.season.iter().sum::<f32>() / r.season.len() as f32 };
+    // Sustenance per unit of each good, eaten as it is or by one known recipe more.
+    let mut per = pts.clone();
+    for r in c.recipes.iter().filter(|r| c.recipe_known(r.id) && r.site.is_none() && r.inputs.len() == 1) {
+        let (g, q) = r.inputs[0];
+        let v: f32 = r.outputs.iter().map(|(o, n)| pts[o.ix()] * n).sum::<f32>() * mean_season(r) / q.max(1e-6);
+        if v > per[g.ix()] { per[g.ix()] = v; }
+    }
+    let mut total = 0.0f32;
+    for res in &c.resources {
+        if res.renewal <= 0.0 { continue; }
+        let tiles: f32 = w.parcels.iter().filter_map(|p| p.deposit_cap(res.id)).map(|cap| crate::codex::gen::planner::deposit_tiles(c, res.id, cap)).sum();
+        let best = c.recipes.iter().filter(|r| c.recipe_known(r.id) && r.site.is_some_and(|(x, _)| x == res.id))
+            .map(|r| { let (_, draw) = r.site.unwrap(); r.outputs.iter().map(|(o, n)| per[o.ix()] * n).sum::<f32>() * mean_season(r) / draw.max(1e-6) })
+            .fold(0.0f32, f32::max);
+        total += tiles * res.renewal * best;
+    }
+    total / c.want_fall[Want::Sustenance as usize].max(1e-6)
 }
 
 /// One day's food-making capacity into `cap` (see `Year::cap`); `prev` holds each firm's food stations as last seen.

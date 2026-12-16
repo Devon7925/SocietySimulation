@@ -87,40 +87,25 @@ fn spread_days() -> f32 { super::RESERVE_YEARS * DAYS_PER_YEAR as f32 }
 /// One offer to lend: who, how much, at what daily rate.
 struct Offer { lender: Owner, amount: f32, rate: f32 }
 
-/// The most households asked when a treasury issues notes (every so many, from a place that moves day by day).
-const ASKED: usize = 96;
-
 /// What those who may lend under `b` have beyond their needs, with who decides for them: (lender, decider, spare,
 /// a floor on what they would ask - what they could have for it elsewhere). Households are a sample (`ASKED`)
 /// unless the loan is forced, which reaches everyone it names.
 fn lenders(w: &World, jur: JurId, b: &Borrowing) -> Vec<(Owner, PersonId, f32, f32)> {
     let mut out = Vec::new();
     let deposit = w.econ.banks.iter().filter_map(|f| w.get_firm(*f)).filter_map(|f| f.bank.as_ref()).map(|k| k.pays).fold(0.0f32, f32::max);
-    if b.lenders.contains(&Lender::Residents) {
-        let n = w.households.len();
-        if n > 0 {
-            let step = if b.compulsory { 1 } else { (n / ASKED).max(1) };
-            let start = if b.compulsory { 0 } else { (crate::economy::book::hash01(w.day() as u64, jur.0 as u64, 0xB0D5) * step as f32) as usize % step };
-            for hi in (start..n).step_by(step) {
-                let hh = &w.households[hi];
-                if hh.members.is_empty() { continue; }
-                let Some(head) = w.head_of(hh.id) else { continue };
-                if !subject(w, head, jur) { continue; }
-                let spare = hh.money - 2.0 * decide::cushion(w, hh);
-                if spare > 1.0 { out.push((Owner::Household(hh.id), head, spare, deposit)); }
-            }
+    // Lending of their own will is a decision not yet rebuilt (`npu`): until the banks' step only a forced loan
+    // reaches anyone, and it reaches what they hold.
+    if b.lenders.contains(&Lender::Residents) && b.compulsory {
+        for hh in &w.households {
+            if hh.members.is_empty() || hh.money <= 0.0 { continue; }
+            let Some(head) = w.head_of(hh.id) else { continue };
+            if subject(w, head, jur) { out.push((Owner::Household(hh.id), head, hh.money, deposit)); }
         }
     }
-    for f in w.firms.iter().filter(|f| f.open) {
+    for f in w.firms.iter().filter(|f| f.open && b.compulsory && f.cash > 0.0) {
         let Some(m) = f.manager else { continue };
-        if let Some(bk) = f.bank.as_ref() {
-            if !b.lenders.contains(&Lender::Banks) { continue; }
-            let spare = f.cash - crate::economy::bank::reserve_of(w, f.id) * bk.owed();
-            if spare > 1.0 { out.push((Owner::Firm(f.id), m, spare, bk.charges)); }
-        } else if b.lenders.contains(&Lender::Firms) && f.kind == FirmKind::Private {
-            let spare = f.cash - 2.0 * (f.ext.costs.max(0.5) * DAYS_PER_WEEK as f32).max(w.codex.base_wage * 8.0);
-            if spare > 1.0 { out.push((Owner::Firm(f.id), m, 0.5 * spare, deposit)); }
-        }
+        let named = if f.bank.is_some() { b.lenders.contains(&Lender::Banks) } else { b.lenders.contains(&Lender::Firms) && f.kind == FirmKind::Private };
+        if named { out.push((Owner::Firm(f.id), m, f.cash, deposit)); }
     }
     if b.lenders.contains(&Lender::Jurisdictions) {
         for j in w.polity.jurisdictions.iter().filter(|j| !j.dissolved && j.id != jur) {

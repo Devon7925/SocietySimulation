@@ -8,7 +8,6 @@ use crate::{decide, enforce, scope};
 const FEE_DAYS: f32 = 0.5;
 /// When a hearing sits, and when the court rises and its ruling is given.
 const HEARING_OPENS: f32 = 10.0;
-const HEARING_CLOSES: f32 = 13.0;
 /// How many weeks of what a ruling is worth to a party they would think it worth paying a judge for.
 const BRIBE_WEEKS: f32 = 2.0;
 /// Most judges a jury of review may have.
@@ -85,6 +84,7 @@ pub(super) fn bring_challenge(w: &mut World, challenger: PersonId, sid: StatuteI
 
 /// Who sits in judgment: the judge, a jury drawn by lot, or the bench in turn.
 fn judges(w: &mut World, court: JurId, exclude: &[PersonId]) -> Vec<PersonId> {
+    let mut dice = w.dice(crate::rng::key("review.jury"), court);
     let def = w.polity.jur(court).court.clone();
     let usable = |w: &World, p: PersonId| w.persons.get(p.ix()).is_some_and(|x| x.present && x.alive && x.jailed_until.is_none()) && !exclude.contains(&p);
     match def.mode {
@@ -100,7 +100,7 @@ fn judges(w: &mut World, court: JurId, exclude: &[PersonId]) -> Vec<PersonId> {
             // Rejection sampling: bounded by twenty tries a seat.
             for _ in 0..size * 20 {
                 if out.len() >= size || n == 0 { break; }
-                let q = PersonId(w.rng.index(n) as u32);
+                let q = PersonId(dice.index(n) as u32);
                 if out.contains(&q) || !usable(w, q) || !w.is_adult(q) { continue; }
                 if !super::select::lives_in(w, q, court) || !scope::person_bool(w, &pool, q, true) { continue; }
                 out.push(q);
@@ -222,24 +222,6 @@ pub(super) fn player_rule(w: &mut World, court: JurId, sid: StatuteId, strike: b
         w.note(challenger, "law", if strike { format!("Won my challenge to \"{t}\".") } else { format!("Lost my challenge to \"{t}\".") });
     }
     Ok(())
-}
-
-/// Morning: courts with a challenge due today sit (and rule when they rise, in `close_due`).
-pub(super) fn morning(w: &mut World) {
-    let day = w.day();
-    w.gov.hearings.clear();
-    let today: Vec<Challenge> = w.gov.challenges.iter().filter(|c| c.hearing_day <= day).cloned().collect();
-    for c in today {
-        if reviewing_court(w, c.court) != Some(c.court) || !w.statute(c.statute).is_some_and(|s| s.is_active()) { w.gov.challenges.retain(|x| x.statute != c.statute); continue; }
-        let sponsor = w.statute(c.statute).and_then(|s| match s.sponsor { Some(Actor::Person(p)) => Some(p), _ => None });
-        let exclude: Vec<PersonId> = std::iter::once(c.challenger).chain(sponsor).collect();
-        let js = judges(w, c.court, &exclude);
-        let closes = w.slot_at(HEARING_CLOSES);
-        let place = poll_place(w, c.court);
-        w.gov.hearings.push(Hearing { court: c.court, statute: c.statute, judges: js, place, closes });
-        w.gov.next_due = w.gov.next_due.min(closes);
-    }
-    // Who goes to law, and when, is a person's decision: `politics` brings challenges through `bring_challenge`.
 }
 
 /// Courts that rise now give their rulings.

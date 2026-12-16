@@ -91,9 +91,10 @@ fn draw_jury(w: &mut World, district: JurId, size: u32, pool: &str, accused: Per
     let n = w.persons.len();
     let mut out: Vec<PersonId> = Vec::new();
     if n == 0 { return out; }
+    let mut dice = w.dice(crate::rng::key("court.jury"), (accused, enforcer));
     for _ in 0..size * DRAWS_PER_SEAT {
         if out.len() >= size { break; }
-        let q = PersonId(w.rng.index(n) as u32);
+        let q = PersonId(dice.index(n) as u32);
         if q == accused || q == enforcer || out.contains(&q) { continue; }
         let per = w.person(q);
         if !per.present || per.jailed_until.is_some() || per.age_on(w.day()) < ADULT_AGE { continue; }
@@ -114,12 +115,13 @@ pub(super) fn hear(w: &mut World, case: &Case, enforcer: PersonId, severity: f32
     if matches!(court.mode, CourtMode::Summary) { return true; }
     let name = w.person(accused).full_name();
     let err = candour(w, jur);
+    let mut dice = w.dice(crate::rng::key("court.hear"), (accused, o.statute));
     // Where nobody can lie, a charge with nothing in it falls at once.
-    if case.baseless && w.rng.chance((1.0 - err).clamp(0.0, 1.0)) {
+    if case.baseless && dice.chance((1.0 - err).clamp(0.0, 1.0)) {
         w.note(accused, "law", format!("Charged with {}; the court saw at once there was nothing in it.", o.what));
         return false;
     }
-    if !case.baseless && w.rng.chance(DOUBT * err) {
+    if !case.baseless && dice.chance(DOUBT * err) {
         w.note(accused, "law", format!("Charged with {}; it could not be proved.", o.what));
         return false;
     }

@@ -214,6 +214,8 @@ pub fn reference() -> Codex {
         p.max_age = 20.0;
         practices.push(p);
     }
+    let n = practices.len() as u16;
+    practices.push(practice(n, "lying together", Venue::Home, Co::Partner, &[], &[], 2, &[(Intimacy, 70.0), (Rest, 2.0)], (16.5, 2.0), crate::types::ADULT_AGE));
     let walls = [(BRICK, 25.0), (BOARD, 12.0), (THATCH, 8.0)];
     let small = [(BRICK, 12.0), (BOARD, 6.0), (THATCH, 4.0)];
     let ground = [(BOARD, 0.5)];
@@ -244,8 +246,8 @@ pub fn reference() -> Codex {
     buildings[GREEN as usize].serves = vec![Effect::Amenity { factor: 1.12 }];
     buildings[GREEN as usize].reach = 26;
     let seasons = vec![
-        SeasonDef { id: SeasonId(0), name: "the long light".into(), start: 0, days: 14, harshness: 0.2, going: 1.0 },
-        SeasonDef { id: SeasonId(1), name: "the frost".into(), start: 14, days: 14, harshness: -0.4, going: 0.9 },
+        SeasonDef { id: SeasonId(0), name: "the long light".into(), start: 0, days: 182, harshness: 0.2, going: 1.0 },
+        SeasonDef { id: SeasonId(1), name: "the frost".into(), start: 182, days: 182, harshness: -0.4, going: 0.9 },
     ];
     let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let culture = Culture {
@@ -264,6 +266,25 @@ pub fn reference() -> Codex {
         founding: Vec::new(), base_wage: 4.0, want_fall: crate::life::WANT_FALL, lending: None,
     };
     finish(&mut c);
+    c
+}
+
+/// The reference world as bands find it: the reference codex, with its tull and osk eaten as they come from the
+/// land (a raw root as a handful of osk is, a fifth of a customary meal), its seasons laid by hand (tull best in
+/// the long light and lean in the frost; osk ripening in the long light), and the work of winning each set from what
+/// foragers are found to win of roots and of seeds (`bands::forage_rates`).
+pub fn land() -> Codex {
+    let mut c = reference();
+    let n = c.practices.len() as u16;
+    let raw = 0.2 * 1.13 * c.want_fall[Want::Sustenance as usize] / 3.0;
+    c.practices.push(practice(n, "a raw tull", Venue::Anywhere, Co::Alone, &[(TULL, 1.0)], &[], 1, &[(Want::Sustenance, raw)], (0.0, 24.0), 0.0));
+    for r in c.recipes.iter_mut() {
+        match r.outputs.first().map(|x| x.0.0) { Some(TULL) => r.season = vec![1.4, 0.6], Some(OSK) => r.season = vec![1.8, 0.2], _ => {} }
+    }
+    super::bands::wild(&mut c);
+    let kind = |g: GoodId| match g.0 { TULL => Some(super::bands::Forage::Root), OSK => Some(super::bands::Forage::Seed), _ => None };
+    super::bands::digest(&mut c, kind);
+    super::bands::forage_rates(&mut c, kind);
     c
 }
 

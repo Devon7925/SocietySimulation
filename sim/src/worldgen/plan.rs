@@ -134,7 +134,7 @@ pub fn firms(c: &Codex, pop: u32, rng: &mut Rng) -> (Vec<FirmPlan>, Vec<Target>)
         // What the plan asks of a recipe whose making has its seasons is its mean day's yield; kept from its good
         // seasons for its lean ones, some of that perishes on the way, so its makers are as many more as make that
         // good (`planner::kept_season` against the mean).
-        let mean = if r.season.len() == c.seasons.len() && !r.season.is_empty() { r.season.iter().zip(&c.seasons).map(|(m, s)| m * s.days as f32).sum::<f32>() / 28.0 } else { 1.0 };
+        let mean = if r.season.len() == c.seasons.len() && !r.season.is_empty() { r.season.iter().zip(&c.seasons).map(|(m, s)| m * s.days as f32).sum::<f32>() / crate::types::DAYS_PER_YEAR as f32 } else { 1.0 };
         let carry = (mean / planner::kept_season(c, r).max(1e-3)).clamp(1.0, 2.0);
         let margin = if r.outputs.first().is_some_and(|(g, _)| food.get(g.ix()).copied().unwrap_or(false)) { FOOD_MARGIN } else { 1.0 };
         Some(per_thousand * pop as f32 / 1000.0 * 7.0 / wd * carry * margin)

@@ -33,7 +33,7 @@ pub const HOUSEHOLD: f32 = 4.0;
 pub const STATION_HOURS: f32 = 8.0;
 /// The share of each want's daily fall that the subsistence standard makes good with goods
 /// (the body's needs in full; health mostly mends with rest; the others are kept around two-thirds).
-pub const STANDARD: [f32; N_WANT] = [1.0, 1.0, 0.65, 0.65, 0.35, 0.65, 0.65, 0.65];
+pub const STANDARD: [f32; N_WANT] = [1.0, 1.0, 0.65, 0.65, 0.35, 0.65, 0.65, 0.65, 0.0];
 /// The share of the town's labour the founding plan puts into services and comforts beyond subsistence.
 pub const COMFORT_SHARE: f32 = 0.25;
 /// The share of households the founding plan supposes to hold the kit for each comfort that needs one.
@@ -66,7 +66,7 @@ pub fn overhead_per_batch(r: &Recipe) -> f32 {
 /// What a batch yields of its i-th output on an average day of the year, with what is known now.
 pub fn mean_output(c: &Codex, r: &Recipe, i: usize) -> f32 {
     let season: f32 = if r.season.len() == c.seasons.len() && !r.season.is_empty() {
-        r.season.iter().zip(&c.seasons).map(|(m, s)| m * s.days as f32).sum::<f32>() / 28.0
+        r.season.iter().zip(&c.seasons).map(|(m, s)| m * s.days as f32).sum::<f32>() / crate::types::DAYS_PER_YEAR as f32
     } else {
         1.0
     };
@@ -80,7 +80,7 @@ pub fn mean_output(c: &Codex, r: &Recipe, i: usize) -> f32 {
 pub fn kept_season(c: &Codex, r: &Recipe) -> f32 {
     if r.season.len() != c.seasons.len() || r.season.is_empty() { return 1.0; }
     let p = r.outputs.first().map(|(g, _)| c.goods.get(g.ix()).map(|x| x.perish).unwrap_or(0.0).clamp(0.0, 1.0)).unwrap_or(0.0);
-    let prof: Vec<f32> = (0..28u32).map(|d| r.season.get(c.season_on(d).ix()).copied().unwrap_or(1.0).max(0.0)).collect();
+    let prof: Vec<f32> = (0..crate::types::DAYS_PER_YEAR).map(|d| r.season.get(c.season_on(d).ix()).copied().unwrap_or(1.0).max(0.0)).collect();
     let mean = prof.iter().sum::<f32>() / prof.len() as f32;
     let feasible = |rate: f32| {
         let mut store = 0.0f32;
@@ -117,7 +117,7 @@ pub fn tile_draw(c: &Codex, res: ResourceId) -> f32 {
 pub fn tile_stock(c: &Codex, res: ResourceId) -> f32 {
     let draw = tile_draw(c, res);
     if draw <= 0.0 { return 4.0; }
-    let days = if c.resources.get(res.ix()).is_some_and(|d| d.renewal > 0.0) { 2.0 * 28.0 } else { 6.0 * 28.0 };
+    let days = if c.resources.get(res.ix()).is_some_and(|d| d.renewal > 0.0) { 2.0 * crate::types::DAYS_PER_YEAR as f32 } else { 6.0 * crate::types::DAYS_PER_YEAR as f32 };
     (draw * days).max(4.0)
 }
 
@@ -156,11 +156,11 @@ pub fn kept_store(c: &Codex, r: &Recipe, day_of_year: u32) -> f32 {
     if r.season.len() != c.seasons.len() || r.season.is_empty() { return 0.0; }
     let p = r.outputs.first().map(|(g, _)| c.goods.get(g.ix()).map(|x| x.perish).unwrap_or(0.0).clamp(0.0, 1.0)).unwrap_or(0.0);
     let rate = kept_season(c, r);
-    let prof: Vec<f32> = (0..28u32).map(|d| r.season.get(c.season_on(d).ix()).copied().unwrap_or(1.0).max(0.0)).collect();
+    let prof: Vec<f32> = (0..crate::types::DAYS_PER_YEAR).map(|d| r.season.get(c.season_on(d).ix()).copied().unwrap_or(1.0).max(0.0)).collect();
     let mut store = 0.0f32;
     for year in 0..3 {
         for (d, m) in prof.iter().enumerate() {
-            if year == 2 && d as u32 == day_of_year % 28 { return store; }
+            if year == 2 && d as u32 == day_of_year % crate::types::DAYS_PER_YEAR { return store; }
             store = (store + m - rate).max(0.0) * (1.0 - p);
         }
     }
@@ -393,7 +393,7 @@ pub fn chief_want(p: &Practice) -> Option<Want> {
 
 /// Share of the year a practice can be done in.
 fn open_share(c: &Codex, p: &Practice) -> f32 {
-    let season = if p.seasons.is_empty() { 1.0 } else { c.seasons.iter().filter(|s| p.seasons.contains(&s.id)).map(|s| s.days as f32).sum::<f32>() / 28.0 };
+    let season = if p.seasons.is_empty() { 1.0 } else { c.seasons.iter().filter(|s| p.seasons.contains(&s.id)).map(|s| s.days as f32).sum::<f32>() / crate::types::DAYS_PER_YEAR as f32 };
     let days = if p.rest_day_only { c.culture.rest_days.len() as f32 / 7.0 } else { 1.0 };
     season * days
 }
@@ -656,7 +656,7 @@ pub fn plan(c: &Codex) -> Plan {
     // Every household's dwelling kept up: materials from the makers, hours from the builders.
     let (mut house_demand, mut builders, mut housing) = (Vec::new(), 0.0, 0.0);
     if let Some(house) = c.buildings.get(c.landmarks.house.ix()) {
-        let per_day = 1000.0 / HOUSEHOLD * typical_floor(house) / 10.0 * house.upkeep / 28.0;
+        let per_day = 1000.0 / HOUSEHOLD * typical_floor(house) / 10.0 * house.upkeep / crate::types::DAYS_PER_YEAR as f32;
         house_demand = house.materials.iter().map(|(g, q)| (*g, per_day * q)).collect();
         builders = per_day * house.build_hours;
         housing = per_day * building_cost(&costs, house);

@@ -63,6 +63,9 @@ pub enum SeatRef {
     Office(OfficeId),
     Body(BodyId),
 }
+impl crate::rng::Who for SeatRef {
+    fn who(&self) -> u64 { match self { SeatRef::Office(o) => o.who(), SeatRef::Body(b) => b.who() } }
+}
 
 /// A bill someone would introduce: what a candidate's platform or a drafter's morning comes to.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -209,10 +212,6 @@ pub(crate) fn rates_list(w: &mut World, voter: PersonId, party: PartyId) -> f32 
 }
 pub(crate) fn leans(w: &mut World, p: PersonId, bill: BillId) -> f32 {
     match w.gov.minds.bill_lean { Some(f) => f(w, p, bill), None => politics::bill_lean(w, p, bill) }
-}
-/// Would `follower` take up arms behind `commander`? `politics::follows`.
-pub(crate) fn follows(w: &World, follower: PersonId, commander: PersonId) -> bool {
-    match w.gov.minds.follows { Some(f) => f(w, follower, commander), None => politics::follows(w, follower, commander) }
 }
 /// What a seat is worth to a person: `politics::office_worth`.
 pub(crate) fn worth(w: &World, p: PersonId, seat: SeatRef) -> f32 {
@@ -778,13 +777,8 @@ pub fn start_of_day(w: &mut World) {
     crate::engine::probe("gov: release_the_departed");
     pay_salaries(w);
     crate::engine::probe("gov: pay_salaries");
-    select::morning(w);
-    crate::engine::probe("gov: select::morning");
-    procedure::morning(w);
-    crate::engine::probe("gov: procedure::morning");
-    review::morning(w);
-    crate::engine::probe("gov: review::morning");
-    politics::morning(w);
+    // Selections, bills, drafting, reviews and challenges, and politics are decisions not yet rebuilt (`npu`): inert
+    // until their step.
     procedure::prune(w);
     recompute_due(w);
 }
@@ -814,7 +808,6 @@ fn recompute_due(w: &mut World) {
 pub fn end_of_day(w: &mut World) {
     if w.is_fork() { return; }
     release_the_departed(w);
-    politics::night(w);
 }
 /// Inside a forecast there is no politics - no bills, no elections, no risings - but the parts of government
 /// that are only people being paid and people standing in protest go on, so that a forecast shows what an empty

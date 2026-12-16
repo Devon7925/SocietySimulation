@@ -46,7 +46,7 @@ pub fn quality_for(w: &World, unit: UnitId, people: usize) -> f32 {
     let Some(u) = w.units.get(unit.ix()) else { return 0.0 };
     let b = &w.buildings[u.building.ix()];
     if !b.standing { return 0.0; }
-    let crowd = (people as f32 / 4.0).max(1.0);
+    let crowd = (people as f32 / crate::codex::gen::planner::HOUSEHOLD).max(1.0);
     let amenity = public::effect_at(w, b.place, PlaceEffect::Amenity).clamp(0.3, 3.0);
     let plain = w.codex.buildings.get(w.codex.landmarks.house.ix()).map(|t| t.quality).filter(|q| *q > 0.0).unwrap_or(1.0);
     u.quality / plain * (0.4 + 0.6 * b.condition.clamp(0.0, 1.0)) / crowd.sqrt() * amenity
@@ -89,9 +89,6 @@ pub fn option_worth(w: &World, h: HouseholdId, unit: Option<UnitId>, people: usi
 /// What living under another household's roof is worth against the same roof of one's own: there is no room
 /// that is theirs, no say in the house, and the hosts' patience to mind.
 pub const UNDER_ANOTHERS_ROOF: f32 = 0.6;
-/// What each guest costs a host a day besides crowding (the house no longer its own), as a share of what its roof
-/// is worth to it.
-pub const GUEST_BOTHER: f32 = 0.08;
 
 /// As `option_worth`, for staying as guests (or lodgers) under another's roof, paying `board` a day.
 pub fn guest_worth(w: &World, h: HouseholdId, unit: UnitId, people: usize, board: f32) -> f32 {
@@ -100,11 +97,8 @@ pub fn guest_worth(w: &World, h: HouseholdId, unit: UnitId, people: usize, board
 }
 
 /// How many days of the future a household looks to when it weighs a cost now against coins a day later (a
-/// purchase, a move, a building): from about a year for the impatient to six for the patient. Years here are short.
+/// purchase, a move, a building): from about a year for the impatient to six for the patient.
 pub fn horizon_days(w: &World, h: HouseholdId) -> f32 {
     let patience = w.head_of(h).map(|p| w.person(p).prefs[Pref::Patience]).unwrap_or(0.5);
     DAYS_PER_YEAR as f32 * (1.0 + 5.0 * patience)
 }
-
-/// What coming and going costs: packing up and the bother of it, as days of what a roof is worth to them.
-pub const MOVE_BOTHER_DAYS: f32 = 2.0;

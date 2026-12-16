@@ -176,7 +176,7 @@ const SKY: u64 = 0x5EA5_0E5B_1A57_C10D;
 pub(super) fn morning(w: &mut World) {
     let day = w.day();
     let season = w.season();
-    let mut sky = crate::rng::Rng::for_slot(w.luck ^ SKY, day.max(0) as u32);
+    let mut sky = crate::rng::Rng::for_slot(w.luck ^ SKY, day.max(0) as u32).tagged(crate::rng::key("sky"), 0);
     for i in 0..w.codex.hazards.len() {
         let hz = HazardId(i as u16);
         let roll = sky.f32();
@@ -210,10 +210,11 @@ pub fn begin(w: &mut World, hz: HazardId) {
     let (mut centre, mut reach) = (w.map.centre, 0u16);
     if def.kind == HazardKind::Ruin {
         let standing: Vec<BuildingId> = w.buildings.iter().filter(|b| b.standing).map(|b| b.id).collect();
-        if let Some(b) = w.rng.pick(&standing).copied() { centre = w.places[w.buildings[b.ix()].place.ix()].pos; }
-        reach = w.rng.int(10, 30) as u16;
+        let mut r = w.dice(crate::rng::key("hazard.where"), hz.0);
+        if let Some(b) = r.pick(&standing).copied() { centre = w.places[w.buildings[b.ix()].place.ix()].pos; }
+        reach = r.int(10, 30) as u16;
     }
-    if def.kind == HazardKind::Incursion { if let Some(g) = w.rng.pick(&w.map.gates.clone()).copied() { centre = w.places[g.ix()].pos; } }
+    if def.kind == HazardKind::Incursion { if let Some(g) = w.dice(crate::rng::key("hazard.gate"), hz.0).pick(&w.map.gates.clone()).copied() { centre = w.places[g.ix()].pos; } }
     w.public.strikes.push(Strike { hazard: hz, began: day, until: day + def.days.max(1) as i32 - 1, centre, reach, severity: def.severity });
     harm_mut(w, hz).strikes += 1;
     crate::law::emit_about(w, crate::statute::EventKind::Calamity, None);
@@ -316,7 +317,7 @@ fn sickness_day(w: &mut World, s: &Strike, def: &HazardDef, first: bool) {
         let p = ((if new_cases { s.severity / index_days } else { 0.0 }) + 0.25 * sick_here / members.len() as f32 + 0.05 * town) * blunt;
         if p <= 0.0 { continue; }
         for m in members {
-            if sick[m.ix()] || !w.rng.chance(p.min(1.0)) { continue; }
+            if sick[m.ix()] || !w.dice(crate::rng::key("hazard.catch"), (m, s.hazard.0)).chance(p.min(1.0)) { continue; }
             sick[m.ix()] = true;
             fall_sick(w, m, s, def, day);
         }
@@ -341,7 +342,7 @@ fn fall_sick(w: &mut World, p: PersonId, s: &Strike, def: &HazardDef, day: i32) 
     let age = w.persons[p.ix()].age_on(day);
     let frail = if age >= ELDER_AGE { 4.0 } else if age < 5.0 { 2.0 } else { 1.0 };
     let healing = 1.0 / (1.0 + 0.5 * w.codex.level(crate::codex::Capability::Healing) as f32);
-    if crate::life::want_now(w, p, Want::Health) <= 0.5 || w.rng.chance(FATALITY * s.severity * frail * healing) { kill(w, p, s.hazard, def); }
+    if crate::life::want_now(w, p, Want::Health) <= 0.5 || w.dice(crate::rng::key("hazard.fatal"), (p, s.hazard.0)).chance(FATALITY * s.severity * frail * healing) { kill(w, p, s.hazard, def); }
 }
 
 /// Take a share of a household's stock (spoiled, burnt or carried off). Returns its worth.
@@ -399,9 +400,10 @@ fn ruin_day(w: &mut World, s: &Strike, _def: &HazardDef) {
         let (dx, dy) = (pos.0 - s.centre.0, pos.1 - s.centre.1);
         if dx * dx + dy * dy > r2 { continue; }
         let p = s.severity * shield_at(w, place, s.hazard);
-        if !w.rng.chance(p) { continue; }
         let bid = BuildingId(b as u32);
-        let share = w.rng.range(0.3, 1.0);
+        let mut r = w.dice(crate::rng::key("hazard.ruin"), (bid, s.hazard.0));
+        if !r.chance(p) { continue; }
+        let share = r.range(0.3, 1.0);
         let before = w.buildings[b].value;
         let goods = spoil_in(w, bid, share, s.hazard);
         if let Owner::Household(h) = w.buildings[b].owner { feel(w, h, before * share); }
@@ -481,7 +483,7 @@ fn raid_day(w: &mut World, s: &Strike, def: &HazardDef) {
         coin += c;
         goods += g;
         for m in w.adults_of(hid) {
-            if w.rng.chance(k * 0.02) { kill(w, m, s.hazard, def); dead += 1; }
+            if w.dice(crate::rng::key("hazard.raid"), (m, s.hazard.0)).chance(k * 0.02) { kill(w, m, s.hazard, def); dead += 1; }
         }
     }
     for f in 0..w.firms.len() {
@@ -521,7 +523,7 @@ fn derange(w: &mut World, s: &Strike, def: &HazardDef) {
         let place = exposed_at(w, hid);
         let p = s.severity * shield_at(w, place, s.hazard) * own_shield(w, hid, s.hazard);
         for m in members {
-            if !w.rng.chance(p.min(1.0)) { continue; }
+            if !w.dice(crate::rng::key("hazard.derange"), (m, s.hazard.0)).chance(p.min(1.0)) { continue; }
             for e in &def.deranges { crate::life::dose(w, m, *e); }
             touched += 1;
             let works = !w.persons[m.ix()].jobs.is_empty();

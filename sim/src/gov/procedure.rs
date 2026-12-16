@@ -4,7 +4,7 @@
 //! Every view comes from `politics::bill_lean`: an office holder assents unless against, a member votes aye or no
 //! by their lean (or not at all if it is nothing to them), a voter likewise. A member's vote is an official's
 //! discretion like any other, and the sponsor may try to buy it (`enforce::offer_bribe`).
-use super::select::{self, holds, lives_in, POLL_CLOSES};
+use super::select::{self, holds, POLL_CLOSES};
 use super::*;
 use crate::forecast::{Change, JobId};
 use crate::{decide, enforce, life, scope};
@@ -117,11 +117,6 @@ pub fn sits_today(w: &World, body: BodyId) -> bool { sits_on(w, body, w.day()) &
 /// Has the body anyone in town seated on it?
 fn seated(w: &World, body: BodyId) -> bool {
     w.polity.bodies.get(body.ix()).is_some_and(|b| b.members().any(|m| match m { Actor::Player => true, Actor::Person(p) => w.persons.get(p.ix()).is_some_and(|x| x.present) }))
-}
-fn sitting_now(w: &mut World, body: BodyId) {
-    let closes = w.slot_at(SITTING_CLOSES);
-    if !w.gov.sittings.iter().any(|(b, _)| *b == body) { w.gov.sittings.push((body, closes)); }
-    w.gov.next_due = w.gov.next_due.min(closes);
 }
 
 // ------------------------------------------------------------ the procedure a bill follows
@@ -435,118 +430,7 @@ fn current_step(w: &World, b: &Bill, m: &BillMeta) -> Option<Step> {
     route(w, b, m).and_then(|(_, steps, _)| steps.get(b.step).cloned())
 }
 
-/// Who may vote in a vote of the people on this bill: the franchise, among those living where it applies (for the
-/// recall of a district's member, that district).
-fn referendum_roll(w: &World, b: &Bill, m: &BillMeta, franchise: &str) -> Vec<PersonId> {
-    let area = match m.remove { Some((SeatRef::Body(bd), Some(a))) => w.polity.body(bd).seat_of(a).and_then(|s| s.district).unwrap_or(b.jur), _ => b.jur };
-    // Bounded by the people: once, the morning the polls open.
-    w.persons.iter().filter(|p| p.present && p.alive && w.is_adult(p.id)).map(|p| p.id).filter(|p| lives_in(w, *p, area) && holds(w, franchise, *p)).collect()
-}
-
 // ------------------------------------------------------------ the day
-
-/// Morning: forecasts come in; sittings open; polling days begin; empty offices a bill waits on are looked at again.
-pub(super) fn morning(w: &mut World) {
-    let day = w.day();
-    w.gov.sittings.clear();
-    let ids: Vec<BillId> = w.polity.bills.iter().filter(|b| !finished(b)).map(|b| b.id).collect();
-    for id in ids {
-        // The forecast commissioned yesterday.
-        if let Some(job) = meta(w, id).job {
-            if crate::forecast::ready(w, job) {
-                if let Some(f) = crate::forecast::take(w, job) {
-                    let (kind, sid) = w.polity.bills.iter().find(|b| b.id == id).map(|b| (b.kind, b.statute.id)).unwrap_or((BillKind::Remove, StatuteId(0)));
-                    super::attach_forecast(w, id, &f);
-                    if kind == BillKind::Enact { crate::forecast::store(w, sid, f); life::form_opinions(w, sid); }
-                }
-                meta_mut(w, id).job = None;
-            }
-        }
-        let Some(ix) = bill_ix(w, id) else { continue };
-        let b = w.polity.bills[ix].clone();
-        let m = meta(w, id);
-        match b.state {
-            BillState::Queued => {
-                if m.opens_day == i32::MIN { advance(w, id); continue; }
-                if m.opens_day > day { continue; }
-                open_vote(w, id, &b, &m);
-            }
-            BillState::Assent { office, .. } if m.stage == Stage::Steps => {
-                if matches!(w.polity.offices.get(office.ix()).and_then(|o| o.holder), Some(Actor::Person(p)) if w.polity.player.possessing != Some(p)) { w.polity.bills[ix].state = BillState::Queued; advance(w, id); }
-            }
-            _ => {}
-        }
-    }
-    // Bodies sit for whatever else they have to do today: consent to a nominee, choose an officer, hear a case.
-    let extra: Vec<BodyId> = w.gov.confirmations.iter().filter(|c| c.day == day).map(|c| c.body).chain(w.gov.elections.iter().filter(|e| e.poll_day == day).filter_map(|e| e.by_body)).collect();
-    for b in extra { if sits_today(w, b) { sitting_now(w, b); } }
-}
-
-/// Open today's vote on a bill, if its body sits today (else it waits for the next sitting).
-fn open_vote(w: &mut World, id: BillId, b: &Bill, m: &BillMeta) {
-    let day = w.day();
-    let Some(ix) = bill_ix(w, id) else { return };
-    if let Some((bid, _)) = voting_body(w, b, m) {
-        let name = w.polity.body(bid).def.name.clone();
-        if !seated(w, bid) || !sits_today(w, bid) {
-            let opens = next_sitting(w, bid, day);
-            meta_mut(w, id).opens_day = opens;
-            if !seated(w, bid) {
-                let line = format!("The {name} has no members yet; the bill waits until it has.");
-                if w.polity.bills[ix].history.last() != Some(&line) { hist(w, id, line); }
-            }
-            return;
-        }
-        let closes = w.slot_at(SITTING_CLOSES);
-        w.polity.bills[ix].state = BillState::Voting { closes, yes: 0.0, no: 0.0, voted: Vec::new() };
-        sitting_now(w, bid);
-        hist(w, id, format!("The {name} takes it up today."));
-        return;
-    }
-    match current_step(w, b, m) {
-        Some(Step::Referendum { franchise, .. }) => {
-            let roll = referendum_roll(w, b, m, &franchise);
-            meta_mut(w, id).roll = roll;
-            let closes = w.slot_at(POLL_CLOSES);
-            w.polity.bills[ix].state = BillState::Voting { closes, yes: 0.0, no: 0.0, voted: Vec::new() };
-            w.gov.polls_today = true;
-            w.gov.next_due = w.gov.next_due.min(closes);
-            hist(w, id, "The polls are open until evening.".to_string());
-            w.chronicle_about("law", format!("The people vote today on {}.", what(b)), Vec::new(), Some(b.statute.id));
-        }
-        Some(Step::Districts { by: Ratify::Body { .. }, .. }) => {
-            let today: Vec<BodyId> = m.ratifiers.iter().filter(|r| r.said.is_none()).filter_map(|r| r.body).filter(|x| seated(w, *x) && sits_today(w, *x)).collect();
-            if today.is_empty() {
-                let next = m.ratifiers.iter().filter(|r| r.said.is_none()).filter_map(|r| r.body).map(|x| next_sitting(w, x, day)).min().unwrap_or(day + 1);
-                // A district with no such body cannot ratify: it is counted as not having done so.
-                if m.ratifiers.iter().filter(|r| r.said.is_none()).all(|r| r.body.is_none()) { close_ratification(w, id); return; }
-                meta_mut(w, id).opens_day = next;
-                return;
-            }
-            let closes = w.slot_at(SITTING_CLOSES);
-            w.polity.bills[ix].state = BillState::Voting { closes, yes: 0.0, no: 0.0, voted: Vec::new() };
-            for x in today { sitting_now(w, x); }
-        }
-        Some(Step::Districts { by: Ratify::Referendum, .. }) => {
-            let ds: Vec<JurId> = m.ratifiers.iter().map(|r| r.district).collect();
-            let mut roll = Vec::new();
-            let mut area = Vec::new();
-            for p in w.persons.iter().filter(|p| p.present && p.alive && w.is_adult(p.id)).map(|p| p.id) {
-                let h = select::home_jur(w, p);
-                if let Some(i) = ds.iter().position(|d| w.polity.within(h, *d)) { roll.push(p); area.push(i as u16); }
-            }
-            let mm = meta_mut(w, id);
-            mm.roll = roll;
-            mm.roll_area = area;
-            let closes = w.slot_at(POLL_CLOSES);
-            w.polity.bills[ix].state = BillState::Voting { closes, yes: 0.0, no: 0.0, voted: Vec::new() };
-            w.gov.polls_today = true;
-            w.gov.next_due = w.gov.next_due.min(closes);
-            w.chronicle_about("law", format!("The districts vote today on {}.", what(b)), Vec::new(), Some(b.statute.id));
-        }
-        _ => { meta_mut(w, id).opens_day = i32::MIN; advance(w, id); }
-    }
-}
 
 /// Votes and assents whose time has come.
 pub(super) fn close_due(w: &mut World) {

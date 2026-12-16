@@ -7,28 +7,24 @@ use crate::types::*;
 use crate::{decide, economy, housing, law, life};
 
 // The species' biology. The codex says nothing of how long its people live, so these are the constants of the
-// one kind of body there is. Years are short (28 days): a day's hazard at 60 of 0.003 is about 8% a year.
+// one kind of body there is, each a yearly hazard spread over the year's days.
 
-/// Chance a day of dying of nothing in particular, at any age.
-pub const BACKGROUND_HAZARD: f32 = 0.00012;
-/// Extra chance a day for a newborn, falling away over the first years (`INFANT_YEARS`).
-pub const INFANT_HAZARD: f32 = 0.0012;
+/// Chance a day of dying of nothing in particular, at any age (about 0.34% a year).
+pub const BACKGROUND_HAZARD: f32 = 0.00336 / DAYS_PER_YEAR as f32;
+/// Extra chance a day for a newborn (3.4% a year at birth), falling away over the first years (`INFANT_YEARS`).
+pub const INFANT_HAZARD: f32 = 0.0336 / DAYS_PER_YEAR as f32;
 const INFANT_YEARS: f32 = 0.8;
-/// The hazard of age at sixty, and how fast it grows (doubling about every six years).
-pub const SENESCENCE_AT_60: f32 = 0.003;
+/// The hazard of age at sixty (8.4% a year), and how fast it grows (doubling about every six years).
+pub const SENESCENCE_AT_60: f32 = 0.084 / DAYS_PER_YEAR as f32;
 pub const GOMPERTZ_RATE: f32 = 0.12;
 /// Health a sound body keeps; below it the hazard is multiplied by 1 + `FRAILTY` x (shortfall / `SOUND_HEALTH`)^2,
 /// so at death's door (health 0) by 1 + `FRAILTY`.
 const SOUND_HEALTH: f32 = 75.0;
 pub const FRAILTY: f32 = 3.0;
-/// Starving (Sustenance near nothing) and going without shelter (Comfort near nothing) add to the hazard at most
-/// these shares. (Most of what hunger and exposure do to a body they do through health, which `life` keeps.)
-const HUNGER: f32 = 0.5;
-const EXPOSURE: f32 = 0.3;
-const WANTING: f32 = 25.0;
 
 /// Chance a day that someone in their prime falls ill of the ordinary run of sickness: more with age, more where
-/// sickness passes easily (`PlaceEffect::Contagion` at home), less with the town's healing.
+/// sickness passes easily (`PlaceEffect::Contagion` at home), less with the town's healing. A day's chance, as
+/// sickness runs by the day (about one bout and a half a year in the prime).
 pub const ILLNESS_RATE: f32 = 0.004;
 
 fn healing(w: &World) -> f32 { 1.0 + 0.5 * w.codex.level(Capability::Healing) as f32 }
@@ -41,10 +37,11 @@ pub(super) fn hazard(w: &World, p: PersonId) -> f32 {
     let base = BACKGROUND_HAZARD + INFANT_HAZARD * (-age / INFANT_YEARS).exp() + SENESCENCE_AT_60 * (GOMPERTZ_RATE * (age - 60.0)).exp();
     let health = life::want_now(w, p, Want::Health);
     let frail = ((SOUND_HEALTH - health) / SOUND_HEALTH).clamp(0.0, 1.0);
-    let short = |want: Want| ((WANTING - life::want_now(w, p, want)) / WANTING).clamp(0.0, 1.0);
-    let (hunger, exposure) = (short(Want::Sustenance), short(Want::Comfort));
-    let h = base * (1.0 + FRAILTY * frail * frail) * (1.0 + HUNGER * hunger * hunger) * (1.0 + EXPOSURE * exposure * exposure) / healing(w) * per.mortality(w.slot);
-    if h.is_finite() { h.clamp(0.0, 1.0) } else { 0.0 }
+    // Want of food and cold, by the body (`body::ratios`).
+    let (food, cold) = super::body::ratios(w, p);
+    let h = base * (1.0 + FRAILTY * frail * frail) * food * cold / healing(w) * per.mortality(w.slot);
+    // (A body past its limit has an infinite ratio: it dies.)
+    if h.is_nan() { 0.0 } else { h.clamp(0.0, 1.0) }
 }
 
 /// Each morning: some fall ill (a dose of lost health), some die. Walks the people once.
@@ -57,16 +54,22 @@ pub(super) fn mortality(w: &mut World) {
         if !w.persons[i].present { continue; }
         let id = PersonId(i as u32);
         // The same draws for everyone, whatever befalls them, so that one fate does not shift the next.
-        let (r_ill, severity, r_death) = (w.rng.f32(), w.rng.range(8.0, 30.0), w.rng.f32());
+        let mut dice = w.dice(crate::rng::key("mortality"), id);
+        let (r_ill, severity, r_death) = (dice.f32(), dice.range(8.0, 30.0), dice.f32());
         let age = w.persons[i].age_on(day);
         let home = w.home_of(id).unwrap_or(w.persons[i].loc);
         let contagion = public::effect_at(w, home, PlaceEffect::Contagion).clamp(0.2, 5.0);
         let p_ill = ILLNESS_RATE * (1.0 + (age - 40.0).max(0.0) / 15.0 + if age < 5.0 { 0.5 } else { 0.0 }) * contagion / heal;
         if r_ill < p_ill { ill.push((id, severity)); }
         if r_death < hazard(w, id) {
+            // A cause is named where it more than doubled the hazard (more likely than not the cause); the largest.
             let health = life::want_now(w, id, Want::Health);
-            let cause = if life::want_now(w, id, Want::Sustenance) < 5.0 && health < 40.0 { "hunger" }
-                else if health < 40.0 { "illness" }
+            let frail = ((SOUND_HEALTH - health) / SOUND_HEALTH).clamp(0.0, 1.0);
+            let (food, cold) = super::body::ratios(w, id);
+            // The body's food hazard is of want where it is wasted, of excess where it carries a surplus.
+            let food_cause = if w.persons[i].body.wasted < 0.0 { "overweight" } else { "hunger" };
+            let (cause_ratio, named) = [(food, food_cause), (cold, "exposure"), (1.0 + FRAILTY * frail * frail, "illness")].into_iter().fold((1.0f32, ""), |a, x| if x.0 > a.0 { x } else { a });
+            let cause = if cause_ratio > 2.0 { named }
                 else if age >= ELDER_AGE { "old age" }
                 else if age < 3.0 { "a childhood fever" }
                 else { "a sudden fever" };
@@ -276,7 +279,7 @@ pub(super) fn banish(w: &mut World, p: PersonId, jur: JurId, why: &str) {
     } else {
         // Going alone, they take their share of what the house has put by, up to what a month's living costs.
         let purse = w.households[h.ix()].money.max(0.0);
-        let share = if adult && purse > 0.0 { (purse / w.adults_of(h).len().max(1) as f32).min(DAYS_PER_YEAR as f32 * w.stats.cost_of_living.max(0.5)) / purse } else { 0.0 };
+        let share = if adult && purse > 0.0 { (purse / w.adults_of(h).len().max(1) as f32).min(DAYS_PER_YEAR as f32 / 12.0 * w.stats.cost_of_living.max(0.5)) / purse } else { 0.0 };
         let surname = w.households[h.ix()].name.clone();
         super::kin::split_off(w, &[p], &surname, share);
         after_loss(w, h);
