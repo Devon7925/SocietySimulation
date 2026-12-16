@@ -65,7 +65,9 @@ pub(super) fn mortality(w: &mut World) {
             let health = life::want_now(w, id, Want::Health);
             let frail = ((SOUND_HEALTH - health) / SOUND_HEALTH).clamp(0.0, 1.0);
             let (food, cold) = super::body::ratios(w, id);
-            let (cause_ratio, named) = [(food, "hunger"), (cold, "exposure"), (1.0 + FRAILTY * frail * frail, "illness")].into_iter().fold((1.0f32, ""), |a, x| if x.0 > a.0 { x } else { a });
+            // The body's food hazard is of want where it is wasted, of excess where it carries a surplus.
+            let food_cause = if w.persons[i].body.wasted < 0.0 { "overweight" } else { "hunger" };
+            let (cause_ratio, named) = [(food, food_cause), (cold, "exposure"), (1.0 + FRAILTY * frail * frail, "illness")].into_iter().fold((1.0f32, ""), |a, x| if x.0 > a.0 { x } else { a });
             let cause = if cause_ratio > 2.0 { named }
                 else if age >= ELDER_AGE { "old age" }
                 else if age < 3.0 { "a childhood fever" }
