@@ -63,10 +63,11 @@ fn stint(w: &World, c: &Ctx, r: &Recipe, good: GoodId, parcel: Option<ParcelId>,
     if slots < 1 { return None; }
     let batches = begun * slots as f32;
     let made_q = batches * per_batch;
-    let mut value = match use_ { Use::Keep => npu::worth(w, c.p, Holding::Good(good), made_q), Use::Sell(price) => npu::worth(w, c.p, Holding::Coin, price * made_q) };
-    for (g, q) in &r.inputs { value -= npu::cost(w, c.p, Holding::Good(*g), batches * q * w.codex.thrift(r.id, *g)); }
+    let l = c.larder(w);
+    let mut value = match use_ { Use::Keep => npu::worth_in(w, c.p, l, Holding::Good(good), made_q), Use::Sell(price) => npu::worth_in(w, c.p, l, Holding::Coin, price * made_q) };
+    for (g, q) in &r.inputs { value -= npu::cost_in(w, c.p, l, Holding::Good(*g), batches * q * w.codex.thrift(r.id, *g)); }
     let (all, _) = crate::economy::book::batch_hours(r);
-    for (g, q) in &r.tools { value -= npu::cost(w, c.p, Holding::Good(*g), batches * q * (all / crate::codex::gen::planner::STATION_HOURS) / w.codex.good(*g).life_days.max(1.0)); }
+    for (g, q) in &r.tools { value -= npu::cost_in(w, c.p, l, Holding::Good(*g), batches * q * (all / crate::codex::gen::planner::STATION_HOURS) / w.codex.good(*g).life_days.max(1.0)); }
     let walk = 2 * c.walk(w, place);
     Some((value / (slots + walk) as f32, slots, made_q))
 }
@@ -144,7 +145,7 @@ fn works_option(w: &World, c: &Ctx, avail: u32, most: u32) -> Option<(Errand, f3
     let slots = ((wk.hours / e).ceil() as u32).min(most).min(avail.saturating_sub(walk + 1));
     if slots < 1 { return None; }
     let hours = e * slots as f32;
-    let value = wk.worth_hour * hours - wk.uses_hour.iter().map(|(g, q)| npu::cost(w, c.p, Holding::Good(*g), q * hours)).sum::<f32>();
+    let value = wk.worth_hour * hours - wk.uses_hour.iter().map(|(g, q)| npu::cost_in(w, c.p, c.larder(w), Holding::Good(*g), q * hours)).sum::<f32>();
     let rate = value / (slots + 2 * walk) as f32;
     (rate > 0.0).then_some((Errand::Raise { parcel: wk.parcel, place: wk.place, slots }, rate, slots + 2 * walk))
 }

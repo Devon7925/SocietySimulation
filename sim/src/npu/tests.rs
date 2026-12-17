@@ -106,18 +106,23 @@ fn food_is_worth_more_to_an_empty_larder_and_before_the_lean_season() {
     assert!(before > after, "before the lean season {before}, after the harvest {after}");
 }
 
-/// Facing a long lean season, the town lays by the food that keeps rather than the one that rots, and enough of
-/// it: at the frost's start the houses hold more osk than tull, and through the frost nine in ten or more are fed
-/// (the town's own bar, `health`).
+/// Facing a long lean season, the town goes into it with food enough to see it through, in whatever form it
+/// chooses: held in its larders and its firms' stocks, or there to be won from its land over the season at the
+/// season's yields (a root lifted through the frost as well as a grain laid by). And through the frost nine in
+/// ten or more are fed (the town's own bar, `health`).
 #[test]
-fn the_town_stores_what_keeps_and_enough_of_it_for_the_lean_season() {
+fn the_town_goes_into_the_lean_season_with_food_enough_and_stays_fed() {
     let (mut w, osk, tull) = reference_town(1);
-    let frost = w.codex.seasons.iter().find(|s| s.name == "the frost").unwrap().start as i32;
+    let season = w.codex.seasons.iter().find(|s| s.name == "the frost").unwrap().clone();
+    let frost = season.start as i32;
     while w.day() < frost { engine::step(&mut w); }
     let held = |w: &World, g: GoodId| w.households.iter().map(|h| h.has(g)).sum::<f32>();
     let (o, t) = (held(&w, osk), held(&w, tull));
     println!("at the frost: osk {o:.0}, tull {t:.0}");
-    assert!(o > t, "osk {o} tull {t}");
+    let (stores, land) = reach(&w, season.start as u32, season.days as u32);
+    let need = w.present().len() as f32 * w.codex.want_fall[Want::Sustenance as usize] * season.days as f32;
+    println!("at the frost: held {:.2}, from the land {:.2} of the frost's need", stores / need, land / need);
+    assert!(stores + land >= need, "held {stores} and from the land {land} against a need of {need}");
     let mut book = crate::health::FedBook::new(&w);
     let (mut sum, mut n) = (0.0f32, 0u32);
     while w.day() < DAYS_PER_YEAR as i32 {
@@ -130,4 +135,34 @@ fn the_town_stores_what_keeps_and_enough_of_it_for_the_lean_season() {
     let fed = sum / n.max(1) as f32;
     println!("fed through the frost: {fed:.3}");
     assert!(fed >= 0.9, "fed through the frost {fed}");
+}
+
+/// The food, in points of sustenance, the town holds (in its larders and its firms' stocks, as each good is most
+/// fillingly eaten), and what its land can give over the `days` from day of the year `doy`: what the land holding
+/// each resource has now and regains over them, won by the most filling known recipe drawing on it at those days'
+/// yields (its output eaten as it is, or made by one known recipe more into what is).
+fn reach(w: &World, doy: u32, days: u32) -> (f32, f32) {
+    let c = &w.codex;
+    let pts = crate::health::food_points(w);
+    let mut per = pts.clone();
+    for r in c.recipes.iter().filter(|r| c.recipe_known(r.id) && r.site.is_none() && r.inputs.len() == 1) {
+        let (g, q) = r.inputs[0];
+        let v: f32 = r.outputs.iter().map(|(o, n)| pts[o.ix()] * n).sum::<f32>() / q.max(1e-6);
+        if v > per[g.ix()] { per[g.ix()] = v; }
+    }
+    let of = |stock: &[f32]| stock.iter().enumerate().map(|(g, q)| q.max(0.0) * per[g]).sum::<f32>();
+    let held = w.households.iter().map(|h| of(&h.stock)).sum::<f32>() + w.firms.iter().filter(|f| f.open).map(|f| of(&f.stock)).sum::<f32>();
+    let mut land = 0.0f32;
+    for res in &c.resources {
+        let has: f32 = w.parcels.iter().map(|p| p.deposit(res.id)).sum();
+        let tiles: f32 = w.parcels.iter().filter_map(|p| p.deposit_cap(res.id)).map(|cap| crate::codex::gen::planner::deposit_tiles(c, res.id, cap)).sum();
+        let drawn = has + tiles * res.renewal.max(0.0) * days as f32;
+        let best = c.recipes.iter().filter(|r| c.recipe_known(r.id) && r.site.is_some_and(|(x, _)| x == res.id)).map(|r| {
+            let (_, draw) = r.site.unwrap();
+            let season = (0..days).map(|d| crate::economy::book::season_on(w, r, doy + d)).sum::<f32>() / days.max(1) as f32;
+            r.outputs.iter().map(|(o, n)| per[o.ix()] * n).sum::<f32>() * season / draw.max(1e-6)
+        }).fold(0.0f32, f32::max);
+        land += drawn * best;
+    }
+    (held, land)
 }

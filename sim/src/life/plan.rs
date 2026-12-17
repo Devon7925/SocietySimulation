@@ -48,6 +48,7 @@ impl Ctx {
     /// Slots to walk from where they are to a place, near enough for choosing (straight line, a usual road, the
     /// season's going and their own pace). The walk itself, once chosen, is reckoned exactly (`World::travel_slots`).
     pub fn walk(&self, w: &World, to: PlaceId) -> u32 { self.walk_between(w, self.loc, to) }
+    pub fn larder(&self, w: &World) -> &crate::npu::Larder { self.larder.get_or_init(|| crate::npu::larder(w, self.hh)) }
     pub fn walk_between(&self, w: &World, a: PlaceId, b: PlaceId) -> u32 {
         if a == b { return 0; }
         let (Some(pa), Some(pb)) = (w.places.get(a.ix()), w.places.get(b.ix())) else { return 1 };
@@ -91,6 +92,8 @@ pub struct Ctx {
     /// sells it (firm, where, price).
     pub need: Option<(GoodId, f32, f32)>,
     pub need_offer: Option<(FirmId, PlaceId, f32)>,
+    /// Their house's larder, as the value function reads it, worked out once when first wanted.
+    pub larder: std::cell::OnceCell<crate::npu::Larder>,
 }
 
 #[inline]
@@ -185,7 +188,7 @@ pub(super) fn context(w: &World, p: PersonId) -> Ctx {
     Ctx { p, slot, hour, age, hh, home, loc: per.loc, levels, deadline, rise, in_bed_hours, rest_day: w.is_rest_day(), minding, pace: per.pace(slot).max(0.1),
         q_home: home.map(|h| super::acts::home_factor(w, hh, h)).unwrap_or(1.0),
         q_household: super::acts::company_factor(w, p, crate::codex::Company::Household, home.unwrap_or(per.loc), None, hh),
-        going: w.going(), need: None, need_offer: None, bed, season: w.season().ix() }
+        going: w.going(), need: None, need_offer: None, bed, season: w.season().ix(), larder: Default::default() }
 }
 
 /// Keep what `context` reckoned that holds for the day: their night, the home's quality.
@@ -644,8 +647,8 @@ pub(super) fn score_cand(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small:
         value += crate::npu::want_worth(w, c.p, Want::Health, mend);
     }
     // Less what it uses up: the larder's goods (worth what they are to the house), and the coin its service costs.
-    for (g, q) in f.goods() { value -= crate::npu::cost(w, c.p, crate::npu::Holding::Good(*g), q * part); }
-    if e.price > 0.0 { value -= crate::npu::cost(w, c.p, crate::npu::Holding::Coin, e.price); }
+    for (g, q) in f.goods() { value -= crate::npu::cost_in(w, c.p, c.larder(w), crate::npu::Holding::Good(*g), q * part); }
+    if e.price > 0.0 { value -= crate::npu::cost_in(w, c.p, c.larder(w), crate::npu::Holding::Coin, e.price); }
     let back = match c.home { Some(h) if h != place => if from_home { e.walk as u32 } else { c.walk_between(w, place, h) }, _ => 0 };
     Some(Cand { opt: Opt::Practice { practice: e.practice, place, firm: e.firm, host, slots }, value, slots: slots + walk + back })
 }

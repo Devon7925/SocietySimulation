@@ -2211,3 +2211,128 @@ Fed by town, year by year (luck 1 & luck 2):
 
 **What is committed:** `npu::food_report` and its weekly line in `run npu`, and this section. No behaviour change.
 The test suite was not rerun: the change adds a report function and one print in the binary.
+
+## 24. Round 13: test 3 restated, one use per unit, the food term on the days it is eaten
+
+Work from d12a9aa. **What is committed:**
+1. Test 3 restated.
+2. Each larder unit counted toward one use.
+3. The food term valued on the days the food would be eaten. This is what fixes the phase.
+4. The planner's larder worked out once per decision.
+The defaults stay at one imagined year and food-only chains. No variant beat them on both fed share and deaths.
+
+**Test 3, restated.** It is now `the_town_goes_into_the_lean_season_with_food_enough_and_stays_fed`; the
+coordinator's restatement. It checks two things:
+- **Food enough at the frost.** The town's food, in any form, must cover the frost's need. That is what its larders
+  and its firms hold, plus what its land holds and regains over the frost, at the frost's yields, by the most filling
+  known recipe (`reach` in npu/tests.rs).
+- **Fed through the frost.** At least nine in ten are fed, unchanged from before.
+- The "osk > tull" check is gone. Test 4's order check stays: the codex makes a store worth more before the frost,
+  since it replaces frost work at about half the long light's yield an hour (§23).
+- At the defaults, the town holds 0.48 of the frost's need and its land can give 13.6 times it. 0.999 are fed
+  through the frost. It passes.
+
+**1. One use per unit in the larder features.**
+- `larder` counts each good toward one use: the one the household's head values most by the day's coefficients
+  (the last fit's), as `good_worth_in` picks. That is the fixed point taken a day apart. Before any values exist, a
+  good counts toward every use, as before. A good with a single use has nothing to choose.
+- **Under every recipe chain, this makes the attribution confirm itself.**
+  - Reference town, W2 + every chain: tull's best use by the coefficients is the salve. A unit is 6 salves × 7
+    health, against a health fall of 2 a day, so about 21 days of health store, against 0.31 days of food.
+  - So the larder reads **0 days fed while holding 146 days of tull**.
+  - The health store's coefficient then learns what the tull holding predicts, and the choice is confirmed. Whichever
+    store a holding is attributed to learns its worth.
+  - Store coefficients, median adult, days 30/60/90/120:
+    - food 4.4 / 2.4 / 2.6 / 4.7;
+    - company 3.5 / 0.9 / 1.7 / 1.5;
+    - diversion 4.5 / 1.5 / 1.5 / 2.7;
+    - health 1.9 / 1.2 / 1.3 / 2.2;
+    - comfort 0.8 / 0.2 / 0.9 / 2.2.
+  - Seed 4 shows the same, with health and comfort stores reaching 54 and 24 while food falls to 0.3.
+- **With food-only chains it does no harm** (the gate below, defaults + fixes).
+- **What would break the self-confirmation:** attribute a holding to its uses by what the futures show is done
+  with it (the windows already count each good's use), not by the coefficients. Not built.
+
+**2. Why the seasonal food term was in the wrong phase, and the fix.**
+- **Can one harmonic represent the seasons?** Yes, as far as the phase goes: a single sinusoid can peak anywhere.
+  Three harmonics (`harmonics` 3) gave no better phase (food coefficient lowest around days 100 and 210–240).
+- **Are the windows dominated by the harvest?** No. In the warm-up a one-day window opens every day of the year.
+  The memory weighs the last imagined year most, but evenly across its seasons.
+- **The cause is the feature, not the fit.**
+  - The food term was days_level(fed days) × the year's harmonics on today. That says a store is worth more or
+    less according to today's season.
+  - TD then learns the season's value as the scarcity of the next few days. People are hungriest late in the frost
+    and least so at its start (larders full), so the term peaked late in the frost and was least just before it.
+  - What a month's store is worth depends on the season of the days it will be eaten.
+- **Fix.** The food term's harmonics are taken on the days the food would be eaten.
+  - Each day t of the larder's cover is taken in the harmonics of today + t, weighed 1/(1+t) as the log scale of days
+    weighs it. The first term is days_level itself.
+  - It is summed along the log of the days at no fewer than `Foresight::season_nodes` (24) points a year. This is a
+    new compute setting.
+  - A change in the larder integrates only the change.
+  - The day's coefficients keep the food term's harmonics unfolded, with the day of the year (`Shape::day_len`,
+    `food_h`, `doy`). Valuation uses `food_gain`.
+- **Result.** A day's food is now valued most when eaten:
+  - founding with two imagined years: around days 205–265, the frost;
+  - one imagined year: days 258–271. Later in the year the town's own looks move it toward the frost's end (days
+    330–20).
+- **Test 4 at day 1 now passes with margin.**
+
+  | | defaults | W2 |
+  |---|---|---|
+  | empty larder | 0.198 a unit | 0.037 |
+  | a year's larder | 4.9e-4 | 3.0e-4 |
+  | a month's store, a week before the frost | 8.1e-3 | 5.2e-3 |
+  | a month's store, a week into the long light | 3.0e-3 | 8.4e-4 |
+
+  Round 11 gave 1.6e-4 for the empty larder and 8.8e-6 against 5.5e-6 for the month's store.
+
+**3. Reduced gate, 2 lucks, with both fixes (year 1 apart).**
+
+| variant | mean fed | min | hunger deaths | passes | lowest pop | year 1 fed (mean/min) | year 1 hunger deaths |
+|---|---|---|---|---|---|---|---|
+| defaults before the fixes (round 11) | .869 | .479 | 53 | 2/10 | 95 | .794 / .479 | 20 |
+| **defaults + fixes** | .864 | .415 | 57 | 3/10 | 98 | .779 / .415 | 32 |
+| W2 + fixes | .853 | .572 | 126 | 3/10 | 70 | **.850 / .653** | 22 |
+| W2 + every chain + fixes | .660 | 0 | 608 | 4/10 | 0 | .661 / .488 | 133 |
+
+Fed by town, year by year (luck 1 & luck 2):
+- **Defaults + fixes:**
+  - s1 .57/.76/.97 & .76/.89/.91; s4 .87/.93/.98 & .85/.85/.89; s5 .42/.77/.87 & .46/.82/.88;
+  - s7 .97/.89/.99 & .96/.89/.98; ref .97/.99/.94 & .96/.98/.97.
+  - The reference town passes both lucks with no hunger deaths.
+- **W2 + fixes:**
+  - s1 .72/1.0/.92 & .86/.98/.86; s4 .83/.82/.81 & .78/.76/.85; s5 .72/.63/.57 & .65/.65/.63 (76 hunger deaths);
+  - s7 .97/.99/.96 & .98/.99/.97; ref .99/.95/.96 & .99/.88/.93.
+- **W2 + every chain + fixes:**
+  - the reference town collapses (.55/.59/.48, about 100 hunger deaths a luck) for the reason under 1;
+  - s5 dies out in one luck.
+
+**What these show:**
+- Defaults + fixes is within noise of the defaults (fed −.005, deaths +4).
+- W2 + fixes has the best year 1 by far: .850 against .794, min .653 against .479, the same deaths. But more deaths
+  after it, mostly seed 5, 76 of 126.
+- None beats the defaults on both fed share and deaths, so **the default stays one imagined year**.
+- The fixes stay, as within noise on the gate and right on the tests. Hoarding is not gone: at the defaults the town
+  holds 31,218 osk at the frost (W2: 16,269).
+- The full gate was not run: the reduced gate does not pass.
+
+**Cost.** The one-use larder and the food term made the warm-up 1.7× slower (85 s against 49 s, one year, 120
+people). Working the planner's larder out once per decision (`Ctx::larder`) brought it back to 59 s.
+
+**Tests and builds.**
+- Full suite (release, 3 threads): **56 min**.
+- 137 failed, the same set as round 11. The restated test 3 passes under its new name.
+- tests/town.rs passes 3 of 3 (determinism and save/load). `looks_ahead_alike_and_carries_on_after_a_save` and
+  `a_tenfold_purse_is_valued_as_it_was` pass.
+- Under two imagined years, the four key tests (1–4, test 3 restated) all pass.
+- The wasm build is clean, and the server tests are 7/10 as before.
+
+**Lines.**
+
+| file | before | after |
+|---|---|---|
+| npu/mod.rs | 1,275 | 1,351 |
+| npu/tests.rs | 133 | 168 (the `reach` helper) |
+| life/plan.rs | 735 | 738 |
+| life/tend.rs | 172 | 173 |

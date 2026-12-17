@@ -68,6 +68,9 @@ pub struct Foresight {
     pub warmup: u32,
     /// Harmonics of the year the food and constant terms are taken in.
     pub harmonics: u32,
+    /// Points a larder's days are summed over, to take the food term in the year's harmonics on the days the food
+    /// would be eaten (`food_terms`).
+    pub season_nodes: u32,
     /// Discounts the values are fitted at, spanning the town's patience.
     pub patience_grid: u32,
     /// The longest a divisible task (a stint of making or raising a roof) runs before the person chooses again:
@@ -78,7 +81,7 @@ pub struct Foresight {
 }
 impl Default for Foresight {
     fn default() -> Self {
-        Foresight { futures: 1, horizon_days: 1, cadence_days: 1, probe_share: 0.5, probe_days: 90.0, window: 12, memory_days: DAYS_PER_YEAR, warmup: DAYS_PER_YEAR, harmonics: 1, patience_grid: 3, stint_slots: 16, reweigh_slots: 8 }
+        Foresight { futures: 1, horizon_days: 1, cadence_days: 1, probe_share: 0.5, probe_days: 90.0, window: 12, memory_days: DAYS_PER_YEAR, warmup: DAYS_PER_YEAR, harmonics: 1, season_nodes: 24, patience_grid: 3, stint_slots: 16, reweigh_slots: 8 }
     }
 }
 
@@ -323,6 +326,13 @@ impl Shape {
     /// Whether a day's feature is taken in the year's harmonics.
     fn seasonal(&self, i: usize) -> bool { i == 0 || i == self.food() }
     fn dim(&self) -> usize { self.base() + (self.s - 1) * 2 }
+    /// The day's coefficients: one for each day's feature, then the food term's harmonics after the first (the
+    /// food is valued on the days it would be eaten, so its harmonics are not folded onto the day), then the day
+    /// of the year they are for.
+    fn day_len(&self) -> usize { self.base() + self.s }
+    /// The food term's `q`th harmonic in the day's features and coefficients.
+    fn food_h(&self, q: usize) -> usize { if q == 0 { self.food() } else { self.base() + q - 1 } }
+    fn doy(&self) -> usize { self.base() + self.s - 1 }
     /// Which way each full coefficient must lie for the value never to fall with more of a want met or more of a
     /// holding (wellbeing rises with every want, and a good can always be left unused): +1 not below nothing, -1
     /// not above, 0 either way. A seasonal term's harmonics are bounded with its mean (`bound_seasons`).
@@ -348,20 +358,57 @@ impl Shape {
             j += self.s;
         }
     }
-    /// The full features from the day's and the year's harmonics on the day.
+    /// The full features from the day's (the food's harmonics already among them) and the year's harmonics on
+    /// the day.
     fn full(&self, base: &[f32], harm: &[f32], out: &mut Vec<f32>) {
         out.clear();
-        for (i, x) in base.iter().enumerate() {
-            if self.seasonal(i) { for q in harm { out.push(x * q); } } else { out.push(*x); }
+        for (i, x) in base.iter().enumerate().take(self.base()) {
+            if i == self.food() { for q in 0..self.s { out.push(base.get(self.food_h(q)).copied().unwrap_or(0.0)); } }
+            else if self.seasonal(i) { for q in harm { out.push(x * q); } } else { out.push(*x); }
         }
     }
-    /// The full coefficients folded onto the day's features.
+    /// The full coefficients folded onto the day's features (the food's kept by harmonic).
     fn fold(&self, theta: &[f32], harm: &[f32], out: &mut [f32]) {
         let mut j = 0;
-        for (i, o) in out.iter_mut().enumerate().take(self.base()) {
-            if self.seasonal(i) { *o = (0..self.s).map(|q| theta[j + q] * harm[q]).sum(); j += self.s; } else { *o = theta[j]; j += 1; }
+        for i in 0..self.base() {
+            if i == self.food() { for q in 0..self.s { out[self.food_h(q)] = theta[j + q]; } j += self.s; }
+            else if self.seasonal(i) { out[i] = (0..self.s).map(|q| theta[j + q] * harm[q]).sum(); j += self.s; } else { out[i] = theta[j]; j += 1; }
         }
     }
+}
+
+/// The food term in the year's harmonics, between larders of `from` and `to` days: each day a larder would feed
+/// its people, from the day of the year `doy`, taken in the harmonics of the day it would be eaten, weighed as
+/// the log scale of days weighs it (`days_level`: the `t`th day by 1/(1+t)). The first is the change in
+/// `days_level` itself. (Summed along the log of the days at points no further apart than a `season_nodes`th of
+/// a year's.)
+fn food_terms(w: &World, from: f32, to: f32, doy: f32, out: &mut [f32]) {
+    let n = w.settings.foresight.harmonics as usize;
+    let norm = (1.0 + DAYS_PER_YEAR as f32).ln();
+    let (u0, u1) = ((1.0 + from.max(0.0)).ln(), (1.0 + to.max(0.0)).ln());
+    out[0] = (u1 - u0) / norm;
+    for x in out.iter_mut().skip(1) { *x = 0.0; }
+    if u1 == u0 { return; }
+    let m = ((u1 - u0).abs() / norm * w.settings.foresight.season_nodes.max(1) as f32).ceil().max(1.0) as u32;
+    let du = (u1 - u0) / m as f32;
+    for i in 0..m {
+        let t = (u0 + (i as f32 + 0.5) * du).exp() - 1.0;
+        let a = std::f32::consts::TAU * (doy + t) / DAYS_PER_YEAR as f32;
+        for k in 1..=n {
+            if 2 * k >= out.len() { break; }
+            out[2 * k - 1] += (a * k as f32).cos() * du / norm;
+            out[2 * k] += (a * k as f32).sin() * du / norm;
+        }
+    }
+}
+
+/// What going from a larder of `from` days to one of `to` does to the food term, by a day's coefficients.
+fn food_gain(w: &World, c: &[f32], from: f32, to: f32) -> f32 {
+    let sh = Shape::of(w);
+    let mut t = [0.0f32; 16];
+    let t = &mut t[..sh.s.min(16)];
+    food_terms(w, from, to, c.get(sh.doy()).copied().unwrap_or(0.0), t);
+    (0..t.len()).map(|q| c.get(sh.food_h(q)).copied().unwrap_or(0.0) * t[q]).sum()
 }
 
 /// The year's harmonics on a day: 1, then the cosine and sine of each.
@@ -406,32 +453,65 @@ fn house_ways<'a>(w: &'a World, hh: HouseholdId, g: GoodId) -> impl Iterator<Ite
         .filter(move |x| x.kit.iter().all(|t| house.has(*t) >= crate::life::KIT_HELD) && x.with.iter().all(|t| house.has(*t) > 0.0))
 }
 
-/// The household's stores of each want: days of its people's need of it that what it holds would meet, used the
-/// best way known (sustenance's left at nothing); and its food as (good, days of need, share lost a day), the food
 /// What a household holds, as the value function reads it: its food as (good, days of its people's need, share
-/// lost a day), the food that spoils soonest first; the days of need of each other want its stores would meet,
-/// each used the best way known; and its people. Worked out once for as many valuations as are made of it.
-pub struct Larder { hh: HouseholdId, food: Vec<(GoodId, f32, f32)>, store: [f32; N_WANT], n: f32 }
+/// lost a day), the food that spoils soonest first; the days of need of each other want its stores would meet;
+/// and its people. Each good counts toward the wants of one use of it: the use the house values most, by its
+/// head's coefficients of the day (the first of its people present; the values as last fitted, so that what a
+/// store is for and what it is worth are found together, a day apart). Before anything is valued, a good counts
+/// toward every want it could serve. Worked out once for as many valuations as are made of it.
+pub struct Larder { hh: HouseholdId, food: Vec<(GoodId, f32, f32)>, fed: f32, store: [f32; N_WANT], n: f32 }
 
 /// A household's larder as it stands.
 pub fn larder(w: &World, hh: HouseholdId) -> Larder {
     let n = heads(w, hh);
     let fall = &w.codex.want_fall;
-    let mut store = [0.0f32; N_WANT];
-    let mut food: Vec<(GoodId, f32, f32)> = Vec::new();
-    for (g, held) in w.households[hh.ix()].stock.iter().enumerate() {
-        if *held <= 0.0 { continue; }
-        let g = GoodId(g as u16);
-        let ys = house_pts(w, hh, g);
+    let held: Vec<(GoodId, f32)> = w.households[hh.ix()].stock.iter().enumerate().filter(|(_, q)| **q > 0.0).map(|(g, q)| (GoodId(g as u16), *q)).collect();
+    // First every use counted, for the uses to be weighed against.
+    let mut all = Larder { hh, food: Vec::new(), fed: 0.0, store: [0.0; N_WANT], n };
+    let add = |l: &mut Larder, g: GoodId, q: f32, ys: &[f32; N_WANT]| {
         for k in 0..N_WANT {
-            let y = ys[k];
-            if y <= 0.0 { continue; }
-            let days = held * y / (fall[k].max(1e-3) * n);
-            if k == Want::Sustenance as usize { food.push((g, days, w.codex.good(g).perish.clamp(0.0, 1.0))); } else { store[k] += days; }
+            if ys[k] <= 0.0 { continue; }
+            let days = q * ys[k] / (fall[k].max(1e-3) * n);
+            if k == Want::Sustenance as usize { l.food.push((g, days, w.codex.good(g).perish.clamp(0.0, 1.0))); } else { l.store[k] += days; }
+        }
+    };
+    for (g, q) in &held { add(&mut all, *g, *q, &house_pts(w, hh, *g)); }
+    all.food.sort_by(|a, b| b.2.total_cmp(&a.2));
+    all.fed = fed_days(&all.food, None);
+    let head = w.households[hh.ix()].members.iter().copied().find(|m| w.persons[m.ix()].present);
+    let c = head.map(|p| coef(w, p));
+    let Some(c) = c.filter(|c| c.len() == Shape::of(w).day_len()) else { return all };
+    let mut one = Larder { hh, food: Vec::new(), fed: 0.0, store: [0.0; N_WANT], n };
+    for (g, q) in &held {
+        // (A good with one way of use has nothing to choose between.)
+        let ways: Vec<&Way> = house_ways(w, hh, *g).collect();
+        let unit = use_qty(w, *g).max(1e-3);
+        let best = if ways.len() == 1 { Some((1.0, ways[0])) } else {
+            ways.iter().map(|x| (way_worth(w, &c, &all, *g, x, unit), *x)).fold(None, |b: Option<(f32, &Way)>, (v, x)| if b.is_none_or(|b| v >= b.0) { Some((v, x)) } else { b })
+        };
+        match best {
+            Some((v, x)) if v > 0.0 => { let mut ys = [0.0f32; N_WANT]; for (k, y) in &x.yields { ys[*k as usize] = *y; } add(&mut one, *g, *q, &ys); }
+            _ => add(&mut one, *g, *q, &house_pts(w, hh, *g)),
         }
     }
-    food.sort_by(|a, b| b.2.total_cmp(&a.2));
-    Larder { hh, food, store, n }
+    one.food.sort_by(|a, b| b.2.total_cmp(&a.2));
+    one.fed = fed_days(&one.food, None);
+    one
+}
+
+/// What `q` of a good put to one use does to a house's larder, by a set of coefficients.
+fn way_worth(w: &World, c: &[f32], l: &Larder, g: GoodId, x: &Way, q: f32) -> f32 {
+    let sh = Shape::of(w);
+    let fall = &w.codex.want_fall;
+    let days = |k: usize| q * x.y(k) / (fall[k].max(1e-3) * l.n);
+    let mut v = 0.0f32;
+    let k0 = Want::Sustenance as usize;
+    if x.y(k0) > 0.0 {
+        let more = (g, days(k0), w.codex.good(g).perish.clamp(0.0, 1.0));
+        v += food_gain(w, c, l.fed, fed_days(&l.food, Some(more)));
+    }
+    for k in 1..N_WANT { if x.y(k) > 0.0 { v += c[sh.store(k)] * (days_level(l.store[k] + days(k)) - days_level(l.store[k])); } }
+    v
 }
 
 /// Days a larder would keep its people fed, eaten at their need with nothing more coming in, the food that spoils
@@ -458,7 +538,7 @@ fn fed_days(food: &[(GoodId, f32, f32)], more: Option<(GoodId, f32, f32)>) -> f3
 /// Where a person stands, as the day's features.
 fn features(w: &World, p: PersonId, sh: &Shape, l: &Larder, out: &mut Vec<f32>) {
     out.clear();
-    out.resize(sh.base(), 0.0);
+    out.resize(sh.day_len(), 0.0);
     let Some(per) = w.get_person(p) else { return };
     out[0] = 1.0;
     for k in ALL_WANTS { out[sh.want(k as usize)..sh.want(k as usize) + 2].copy_from_slice(&crate::life::want_terms(crate::life::want_now(w, p, k))); }
@@ -468,7 +548,9 @@ fn features(w: &World, p: PersonId, sh: &Shape, l: &Larder, out: &mut Vec<f32>) 
     let house = &w.households[per.household.ix()];
     let present: Vec<&Person> = house.members.iter().map(|m| &w.persons[m.ix()]).filter(|m| m.present).collect();
     out[sh.child() + 1] = present.iter().filter(|m| m.age_on(day) < ADULT_AGE).count() as f32 / present.len().max(1) as f32;
-    out[sh.food()] = days_level(fed_days(&l.food, None));
+    let mut t = vec![0.0f32; sh.s];
+    food_terms(w, 0.0, l.fed, (day.max(0) as u32 % DAYS_PER_YEAR) as f32, &mut t);
+    for q in 0..sh.s { out[sh.food_h(q)] = t[q]; }
     for k in 1..N_WANT { out[sh.store(k)] = days_level(l.store[k]); }
     for (i, g) in w.expect.value.kit.iter().enumerate() { out[sh.kit(i)] = kit_level(w, *g, house.has(*g)); }
 }
@@ -488,7 +570,9 @@ fn coef_of(w: &World, p: PersonId, harm: &[f32]) -> Vec<f32> {
     let sh = Shape::of(w);
     let v = &w.expect.value;
     let dim = sh.dim();
-    let mut out = vec![0.0f32; sh.base()];
+    let mut out = vec![0.0f32; sh.day_len()];
+    // (The day of the year the coefficients are for, from its harmonics.)
+    out[sh.doy()] = if harm.len() > 2 { (harm[2].atan2(harm[1]) / std::f32::consts::TAU).rem_euclid(1.0) * DAYS_PER_YEAR as f32 } else { 0.0 };
     let Some(per) = w.get_person(p).filter(|x| x.present) else { return Vec::new() };
     if v.theta.len() != v.grid.len() * N_PARTS * dim || v.grid.is_empty() { return out; }
     let wt = weights(&per.prefs);
@@ -514,7 +598,7 @@ fn coef_of(w: &World, p: PersonId, harm: &[f32]) -> Vec<f32> {
         }
     }
     sh.fold(&theta, harm, &mut out);
-    if out.iter().all(|x| x.is_finite()) { out } else { vec![0.0; sh.base()] }
+    if out.iter().all(|x| x.is_finite()) { out } else { vec![0.0; sh.day_len()] }
 }
 
 /// The value of `points` more of a want to this person, from where it stands now (capped at the top), and of what
@@ -523,7 +607,7 @@ pub fn want_worth(w: &World, p: PersonId, want: Want, points: f32) -> f32 {
     if !points.is_finite() || points == 0.0 { return 0.0; }
     let sh = Shape::of(w);
     let c = coef(w, p);
-    if c.len() != sh.base() { return 0.0; }
+    if c.len() != sh.day_len() { return 0.0; }
     let level = crate::life::want_now(w, p, want);
     let pts = points.min(100.0 - level).max(-level);
     let cw = &c[sh.want(want as usize)..sh.want(want as usize) + 2];
@@ -551,29 +635,17 @@ fn good_worth_by(w: &World, p: PersonId, c: &[f32], g: GoodId, qty: f32) -> f32 
 /// `good_worth_by` with the house's larder worked out.
 fn good_worth_in(w: &World, c: &[f32], l: &Larder, g: GoodId, qty: f32) -> f32 {
     let sh = Shape::of(w);
-    if c.len() != sh.base() { return 0.0; }
+    if c.len() != sh.day_len() { return 0.0; }
     let hh = l.hh;
     let held = w.households[hh.ix()].has(g);
     let q = qty.max(-held);
     let mut out = 0.0f32;
     // Each unit is put to one use: the best of the ways the house can use it (judged by what more of it would
     // give, and what less of it would cost, alike).
-    let fall = &w.codex.want_fall;
-    let f0 = days_level(fed_days(&l.food, None));
-    let by = |x: &Way, q: f32| -> f32 {
-        let days = |k: usize| q * x.y(k) / (fall[k].max(1e-3) * l.n);
-        let mut v = 0.0f32;
-        let k0 = Want::Sustenance as usize;
-        if x.y(k0) > 0.0 {
-            let more = (g, days(k0), w.codex.good(g).perish.clamp(0.0, 1.0));
-            v += c[sh.food()] * (days_level(fed_days(&l.food, Some(more))) - f0);
-        }
-        for k in 1..N_WANT { if x.y(k) > 0.0 { v += c[sh.store(k)] * (days_level(l.store[k] + days(k)) - days_level(l.store[k])); } }
-        v
-    };
+    let ways: Vec<&Way> = house_ways(w, hh, g).collect();
     let mut best: Option<(f32, &Way)> = None;
-    for x in house_ways(w, hh, g) { let v = by(x, q.abs()); if best.is_none_or(|b| v >= b.0) { best = Some((v, x)); } }
-    if let Some((_, x)) = best { out += by(x, q); }
+    if ways.len() > 1 { for x in &ways { let v = way_worth(w, c, l, g, x, q.abs()); if best.is_none_or(|b| v >= b.0) { best = Some((v, x)); } } }
+    if let Some(x) = best.map(|b| b.1).or(ways.first().copied()) { out += way_worth(w, c, l, g, x, q); }
     if let Some(i) = w.expect.value.kit.iter().position(|x| *x == g) { out += c[sh.kit(i)] * (kit_level(w, g, held + q) - kit_level(w, g, held)); }
     if out.is_finite() { out } else { 0.0 }
 }
@@ -610,7 +682,7 @@ pub fn mv_in(w: &World, p: PersonId, l: Option<&Larder>, k: Kind, extra: f32) ->
         Kind::Want(want) => {
             let sh = Shape::of(w);
             let c = coef(w, p);
-            if c.len() != sh.base() { return 0.0; }
+            if c.len() != sh.day_len() { return 0.0; }
             // A point's worth where they stand (the last point below full, at the full).
             let x = (crate::life::want_now(w, p, want) + extra).clamp(0.0, 99.0);
             let cw = &c[sh.want(want as usize)..sh.want(want as usize) + 2];
@@ -1232,7 +1304,7 @@ pub fn want_by_part(w: &World, p: PersonId, want: Want) -> String {
     let x = crate::life::want_now(w, p, want).min(99.0);
     let wt = weights(&w.persons[p.ix()].prefs);
     (0..N_PARTS).map(|j| {
-        let mut out = vec![0.0f32; sh.base()];
+        let mut out = vec![0.0f32; sh.day_len()];
         sh.fold(&v.theta[(k * N_PARTS + j) * dim..(k * N_PARTS + j + 1) * dim], &harm, &mut out);
         let cw = &out[sh.want(want as usize)..sh.want(want as usize) + 2];
         format!("{j}: w{:.2} V {:.2e} now {:.2e}", wt[j], want_value(cw, x + 1.0) - want_value(cw, x), now[j])
@@ -1243,7 +1315,7 @@ pub fn want_by_part(w: &World, p: PersonId, want: Want) -> String {
 pub fn describe(w: &World, p: PersonId) -> String {
     let sh = Shape::of(w);
     let c = coef(w, p);
-    if c.len() != sh.base() { return "no value".into(); }
+    if c.len() != sh.day_len() { return "no value".into(); }
     let f = |a: usize| c[a..a + 2].iter().map(|x| format!("{x:.2}")).collect::<Vec<_>>().join("/");
     let mut s = format!("const {:.1}; wants {}; reserve {:.2}; child {:.2} deps {:.2}; food {:.2}; stores {}", c[0],
         ALL_WANTS.iter().map(|k| format!("{} {}", k.name(), f(sh.want(*k as usize)))).collect::<Vec<_>>().join(" "), c[sh.reserve()], c[sh.child()], c[sh.child() + 1],
@@ -1261,7 +1333,11 @@ pub fn food_report(w: &World, p: PersonId) -> String {
     let Some(per) = w.get_person(p) else { return String::new() };
     let l = larder(w, per.household);
     let c = coef(w, p);
-    let mut s = format!("fed {:.0} d, food coef {:.2}:", fed_days(&l.food, None), c.get(Shape::of(w).food()).copied().unwrap_or(0.0));
+    let sh = Shape::of(w);
+    let h = |q: usize| c.get(sh.food_h(q)).copied().unwrap_or(0.0);
+    // (A day's food is worth most eaten on the day of the year where the first harmonic peaks.)
+    let peak = if sh.s > 2 { (h(2).atan2(h(1)) / std::f32::consts::TAU).rem_euclid(1.0) * DAYS_PER_YEAR as f32 } else { 0.0 };
+    let mut s = format!("fed {:.0} d, food coef {:.2} by season {:+.2}/{:+.2} (most on day {:.0}):", fed_days(&l.food, None), h(0), h(1), h(2), peak);
     for g in (0..w.codex.goods.len()).map(|g| GoodId(g as u16)) {
         let y = house_pts(w, l.hh, g)[Want::Sustenance as usize];
         if y <= 0.0 { continue; }
