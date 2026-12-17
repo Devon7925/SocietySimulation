@@ -125,6 +125,10 @@ pub struct LifeState {
     /// The same by way of eating (practice index), kept only while a diagnostic has sized it. Not saved.
     #[serde(skip)]
     pub eaten_by: Vec<f32>,
+    /// Food handed from one house to another since a report last read it (giver's house, receiver's, good,
+    /// quantity, whether asked for), kept only while a report has set it. Not saved.
+    #[serde(skip)]
+    pub gifts: Option<Vec<(HouseholdId, HouseholdId, GoodId, f32, bool)>>,
     /// Slots worked at winning things from the land for households since the counter was last cleared (a
     /// diagnostic). Not saved.
     #[serde(skip)]

@@ -145,6 +145,10 @@ pub struct Value {
     pub zz: Vec<f64>,
     /// Coefficients, by discount, part and feature.
     pub theta: Vec<f32>,
+    /// The coefficients people act on: every fit so far averaged, each older fit counting for less at the
+    /// statistics' own rate (as `n` is kept), and how much weight the average holds.
+    pub acted: Vec<f32>,
+    pub acted_n: f64,
     /// Points of each want a unit of each good gives used the best known way it is the chief good of (by good, then
     /// want).
     pub pts: Vec<f32>,
@@ -642,7 +646,8 @@ fn coef_of(w: &World, p: PersonId, harm: &[f32]) -> Vec<f32> {
         for j in 0..N_PARTS {
             let x = ak * wt[j];
             if x == 0.0 { continue; }
-            let row = &v.theta[(k * N_PARTS + j) * dim..(k * N_PARTS + j + 1) * dim];
+            let src = if v.acted.len() == v.theta.len() { &v.acted } else { &v.theta };
+            let row = &src[(k * N_PARTS + j) * dim..(k * N_PARTS + j + 1) * dim];
             for d in 0..dim { theta[d] += x * row[d]; }
         }
     }
@@ -759,6 +764,28 @@ pub fn worth_in(w: &World, p: PersonId, l: &Larder, h: Holding, qty: f32) -> f32
         }
         Holding::Coin => qty * coin_mv(w, p, l),
     }
+}
+
+/// Points of sustenance a unit of a good gives eaten the best way this house can.
+pub fn sust_pts(w: &World, hh: HouseholdId, g: GoodId) -> f32 { house_pts(w, hh, g)[Want::Sustenance as usize] }
+
+/// What eating `qty` of a good now, the best way their house can, would be worth to them, `had` points of
+/// sustenance eaten before it (as given in the same hand: each helping more is worth what it adds).
+fn eat_worth(w: &World, p: PersonId, hh: HouseholdId, g: GoodId, qty: f32, had: f32) -> f32 {
+    let y = qty * sust_pts(w, hh, g);
+    want_worth(w, p, Want::Sustenance, had + y) - want_worth(w, p, Want::Sustenance, had)
+}
+
+/// What `qty` of a good handed to this person is worth to them, by their own value function: kept in their house's
+/// larder (`worth_in`, the larder `l` as it now stands); or, when that larder holds no food, the better of that and
+/// eating it now as their body would take it (`eat_worth`: a starving body's reserve and peril with it), `had`
+/// points of sustenance already handed them in the same hand. A house with food eats from it before it eats a
+/// gift, so there the gift's worth is what it adds to the larder. (What a person's own house holds is not valued
+/// so: eating it is weighed against keeping it, `plan::score_cand`.)
+pub fn gift_worth(w: &World, p: PersonId, l: &Larder, g: GoodId, qty: f32, had: f32) -> f32 {
+    let keep = worth_in(w, p, l, Holding::Good(g), qty);
+    if crate::life::larder_days(w, l.hh) > 0.0 { return keep; }
+    keep.max(eat_worth(w, p, l.hh, g, qty, had))
 }
 
 /// What giving up `qty` of a holding costs this person (positive).
@@ -894,6 +921,8 @@ fn ensure_layout(w: &mut World) {
     v.bz = vec![0.0; k * N_PARTS * dim];
     v.zz = vec![0.0; dim];
     v.theta = vec![0.0; k * N_PARTS * dim];
+    v.acted = Vec::new();
+    v.acted_n = 0.0;
 }
 
 /// A future being watched: where each person stood as it began, what came to them since (discounted at each
@@ -1045,8 +1074,10 @@ fn fold_in(w: &mut World, win: &Window, f: &World) {
 /// them and the value of where they came to, over everything seen (`(C + l I - g E) theta = B`, g the discount
 /// over a future's days), pulled toward nothing by `l` as far as the data bear out: the ridge that would best
 /// predict an observation left out of the fit (generalized cross-validation, Golub, Heath and Wahba 1979) of the
-/// values those coefficients stood at before.
-fn refit(w: &mut World) {
+/// values those coefficients stood at before. Then what people act on (`Value::acted`): while warming up, the fit
+/// itself; after, the fits averaged (Polyak-Ruppert averaging of a stochastic approximation), the older counting
+/// for less at the statistics' own rate, so that one month's futures move it only by their share.
+fn refit(w: &mut World, average: bool) {
     let sh = Shape::of(w);
     let dim = sh.dim();
     let days = w.settings.foresight.horizon_days.max(1) as f64;
@@ -1108,6 +1139,13 @@ fn refit(w: &mut World) {
         }
     }
     v.theta = theta;
+    let keep = (1.0 - w.settings.foresight.cadence_days.max(1) as f64 / w.settings.foresight.memory_days.max(1) as f64).clamp(0.0, 1.0);
+    let v = &mut w.expect.value;
+    if !average || v.acted.len() != v.theta.len() { v.acted = v.theta.clone(); v.acted_n = 1.0; } else {
+        let old = v.acted_n * keep;
+        v.acted_n = old + 1.0;
+        for (a, t) in v.acted.iter_mut().zip(&v.theta) { *a = ((old * *a as f64 + *t as f64) / v.acted_n) as f32; }
+    }
 }
 
 /// The eigenvalues and eigenvectors (columns, row-major) of a symmetric matrix, by Jacobi rotations.
@@ -1265,7 +1303,7 @@ fn warm_up(w: &mut World) {
         for x in done {
             fold_in(w, &x, &f);
             fold_uses(w, &mut f);
-            refit(w);
+            refit(w, false);
             f.expect.value = w.expect.value.clone();
             f.expect.value.day = i32::MIN;
             morning(&mut f);
@@ -1321,7 +1359,7 @@ pub fn look(w: &mut World) {
             }
         }
     }
-    refit(w);
+    refit(w, true);
     for (h, v) in seen_rate.into_iter().enumerate() {
         let b = &mut w.households[h].belief;
         b.rate.resize(goods, (0.0, 0));

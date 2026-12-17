@@ -114,6 +114,10 @@ pub struct Year {
     /// Each death of hunger: the day, the dead's age, the people of their house left and how many of them grown,
     /// the days its larder would feed them, and the least and mean of their bodies' share of well-fed weight.
     pub starved: Vec<(i32, f32, u32, u32, f32, f32, f32)>,
+    /// Food handed between houses (`life::errands::give_while_worth`): helpings handed, of them asked for, days of
+    /// one person's need moved; for each helping, the share of their need the giving house's people and the
+    /// receiving house's ate that day (summed), and the days their larders held after; then person-days.
+    pub share: [f32; 8],
     /// Whether the town was founded as bands (no firm and no coin at the founding): judged by health, not by fed.
     pub band: bool,
 }
@@ -426,6 +430,8 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
     let mut bare: Vec<bool> = Vec::new();
     let mut bodies = Bodies::default();
     let band = w.households.iter().all(|h| h.money <= 0.0) && !w.firms.iter().any(|f| f.open && !f.is_agency());
+    w.life.gifts = Some(Vec::new());
+    let need = w.codex.want_fall[Want::Sustenance as usize].max(1e-3);
     for day in 0..days {
         if day % DAYS_PER_YEAR as u32 == 0 {
             let pop = w.present().len() as u32;
@@ -446,6 +452,7 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
                 level_sum += level_now(&w);
                 for p in w.persons.iter().filter(|p| p.present) { y.cross[2 * (eaten[p.id.ix()] >= FED_SHARE) as usize + (life::fed(&w, p.id) >= 1.0) as usize] += 1; }
                 unfed_day(&w, &eaten, &bare, &mut y.unfed);
+                share_day(&mut w, &eaten, &pts, need, &mut y.share);
                 roof_day(&w, &eaten, &mut memo, &mut y.roof, false);
             }
             engine::step(&mut w);
@@ -645,6 +652,34 @@ pub fn line(y: &Year) -> String {
 /// Grown bodies, a line a year (`Year::bmi`, `gain`, `fell`): hunger deaths; BMI by season, mean and 10th
 /// percentile; weight change over the year in percent, mean and 10th and 90th percentiles; share of person-weeks
 /// in which weight fell.
+/// One day's reading into `Year::share`: the gifts since the last, as the houses stand now.
+fn share_day(w: &mut World, eaten: &[f32], pts: &[f32], need: f32, t: &mut [f32; 8]) {
+    let gifts = w.life.gifts.as_mut().map(std::mem::take).unwrap_or_default();
+    let house = |h: HouseholdId| {
+        let m: Vec<f32> = w.households[h.ix()].members.iter().filter(|m| w.persons[m.ix()].present).map(|m| eaten.get(m.ix()).copied().unwrap_or(0.0)).collect();
+        (m.iter().sum::<f32>() / m.len().max(1) as f32, life::larder_days(w, h))
+    };
+    for (from, into, g, q, asked) in gifts {
+        let (fa, fl) = house(from);
+        let (ia, il) = house(into);
+        t[0] += 1.0;
+        t[1] += asked as u8 as f32;
+        t[2] += q * pts.get(g.ix()).copied().unwrap_or(0.0) / need;
+        t[3] += fa;
+        t[4] += ia;
+        t[5] += fl;
+        t[6] += il;
+    }
+    t[7] += w.persons.iter().filter(|p| p.present).count() as f32;
+}
+
+/// The year's food sharing (`Year::share`), a line.
+pub fn share_line(y: &Year) -> String {
+    let (s, n) = (&y.share, y.share[0].max(1.0));
+    format!("{:>4} helpings {:>6.0} (asked {:>5.0})  moved {:>7.1} days of need ({:.2}% of need)  givers ate {:.2} larder {:>5.1} d  receivers ate {:.2} larder {:>5.1} d",
+        y.year, s[0], s[1], s[2], 100.0 * s[2] / s[7].max(1.0), s[3] / n, s[5] / n, s[4] / n, s[6] / n)
+}
+
 pub fn body_line(y: &Year) -> String {
     let s: String = y.bmi.iter().enumerate().map(|(k, b)| format!("  s{k} {:.1}/{:.1}", b.0, b.1)).collect();
     format!("{:>4} hunger {:>3} of {:>3} deaths  bmi {:.1}/{:.1}{s}  lean loss {:.1}%  weight {:+.1}% (p10 {:+.1}, p90 {:+.1}, n {})  weeks fell {:.3}", y.year, y.hunger, y.deaths, y.bmi_all.0, y.bmi_all.1, y.lean, y.gain.0, y.gain.1, y.gain.2, y.gain.3, y.fell)

@@ -2636,3 +2636,272 @@ What each variant showed:
 - *Hunger deaths after year 1 fell from 20 to 2, not to zero.* That is about one per 1,600 person-years. The user's bar
   is at most about one per 2,000. Each town that has a death fails its own 2% test, because a 3-year, 120-person
   town has only about 10 deaths.
+
+## 27. Round 16: food handed between houses; steadier learned values
+
+Work from 86aa9ca. **What is committed:**
+1. **A gift is valued by the recipient's own value function, eaten or kept** (`npu::gift_worth`). Food handed
+   to a house holding none is worth to the recipient the better of two things. One is what it adds to their larder
+   (`worth_in`, as before). The other is what eating it now does for their body (`eat_worth`: the sustenance it
+   gives, with the reserve and the peril the value function puts on a wasting body). A house that still holds food
+   eats from its own larder before it eats a gift, so there the gift is worth only what it adds to the larder.
+   Each helping in the same hand is valued at the margin left by the ones before it (`had`), so the worth falls as
+   the recipient is fed.
+2. **People act on the fits averaged** (`Value::acted`, set in `npu::refit`). Each monthly look still fits the
+   coefficients (`theta`) exactly as before. What people decide by is now the running average of those fits
+   (Polyak–Ruppert averaging). Older fits count for less at the statistics' own forgetting rate,
+   `1 − cadence/memory`. While warming up, the fit is used as it stands. The average restarts whenever the layout
+   changes.
+3. **A sharing report** (`health::share_day`, `share_line`; `LifeState::gifts`, not saved). For each year it
+   gives: the helpings handed between houses and how many were asked for; the days of one person's need moved; and,
+   on the day of each gift, how fed the giving and receiving houses were and how many days their larders held.
+
+No new number enters decision code. The averaging rate is the one the statistics already forget at, derived from
+two existing `Foresight` settings. No ability was missing: giving (`give_option`) and asking (`ask_option`) already
+existed, and food could already move between houses.
+
+### 1. The gift, term by term (round-15 code)
+
+The giver weighs a gift as `feel × (worth to the recipient) − (cost to the giver's house)`, where
+`feel = w_empathy(giver) × empathy_slope(giver→recipient) / (1 − w_empathy(recipient))`. The slope is
+`aff^k / (1 + |s|)²`, where `s` is the closeness-weighted sum of how the giver's friends fare.
+
+**Reference town, L1: the girl of 8.5 (person 97, house 29, empty larder).** Her best would-be giver was 119
+(house 36, larder 10 days):
+
+| term | value |
+|---|---|
+| giver's empathy weight | 0.050 |
+| closeness 0.91, steepness k 0.62 → aff^k | 0.946 |
+| friends' summed wellbeing s | −2.26 → slope 0.0889 |
+| recipient's own empathy weight | 0.128 |
+| **feel** | **5.07e-3** |
+| recipient's worth, kept in the larder (one tull) | 2.6e-2 |
+| recipient's worth, eaten now | 0.86, rising to 4.31 as death neared |
+| giver's cost (one tull from 10 days' larder) | 3.7e-3 to 1.5e-2 |
+| **v = feel × kept − cost** | **≈ −3.5e-3** |
+| v with the eaten worth instead | +7e-4 to +5e-3 in her last days |
+
+Other neighbours (house 30, 3.4 days' larder) had feel 5e-3 to 6e-3. In her own house, 95 had closeness 0.00 to
+her and 96 had 0.07.
+
+**Seed 4, L1: an adult of 40 (person 109, house 42, larder 2.5–4 days, cause (a) of §26: 48–66 slots of toil a day,
+appetite about 3×).** Givers 45, 46 and 108 (aged 65, closeness 1.00) held 43–52 days of larder. Their feel was 3e-4
+to 3.9e-3, because their friends' summed wellbeing was −6 to −8, which makes the slope 0.01–0.02. The recipient's
+kept worth was 0.2–0.37 and the eaten worth 0.08–1.67. The giver's cost was 4–9e-2 even from 48 days of larder,
+because seed 4's lean season makes stores dear. His housemate 111 had closeness 0.00 to him.
+
+**For comparison, a parent feeding their own child** is not a gift: food in one house is one larder, and the
+child's eating is the child's own choice against that larder (`plan::score_cand`). Parents carry no closeness to
+their children in these traces, because kin closeness decays inside a house (0.98 a week in `tend_friendships`)
+and these traces show it is not renewed by living together. That is why the house members above score
+0.00–0.07.
+
+**Why the sum was negative.**
+1. **The recipient's gain was measured wrongly.** It was the gift's worth kept in the house larder, which is blind
+   to a starving body. Eating now was worth 30–100 times as much.
+2. **Feel is small.** The empathy part is bent as `s / (1 + |s|)`. Most people's own wellbeing is below zero, so
+   the sum over friends is −2 to −8, and the slope falls by `(1 + |s|)²`: 10 to 80 times.
+3. **Close kin are not close.** Closeness decays to about 0 within a house (see above).
+
+**Why nobody asked.** `kin_with_food` offers asking only when the best giver would score the gift above zero. As
+long as no one would give, no one asked. Asking is not broken; it mirrors giving.
+
+**Correction to round 15.** Gifts did happen in general, just never to the dying. On round-15 code, seed 4 year 1
+moved 26% of need between houses, with receivers holding more larder (20.5 days) than givers (9.6 days). The
+reference town moved 0.15–1.1% of need, and seed 5 moved 0.39% in year 1, then none.
+
+### 2. Why variant G made things worse
+
+Round 15's G valued a gift as `max(kept, eaten now)` for any recipient. Tracing the gift log showed two faults.
+- **The eaten worth did not fall per helping.** A gift goes into the larder, so the recipient's sustenance does
+  not change as helpings are handed over. Every helping in a hand was scored as the first one, and
+  `give_while_worth` handed up to 256 of them.
+- **It applied to anyone momentarily hungry,** including members of well-stocked houses between meals.
+
+The result was churn. Under the combined first try (G together with the other changes, g16a), 1.3 million
+helpings moved in a year, 229–342% of need. Receivers held more larder than givers. Food went back and forth
+between full houses and stopped moving with need. Fed fell to .732 and hunger deaths rose to 126.
+
+Fixed G, as committed, has two parts. It values each helping at the margin (`had`), and it uses the eaten worth only
+for a house with no food. Alone, without averaging (g16g), it gave 5 hunger deaths, 8/10, and moved up to 23% of
+need in year 1. Receivers still held more larder than givers. It also lowered year-1 fed on seeds 4 and 5
+(.761–.853), because the value function it reads still swung month to month. With averaging, both problems went
+away (§27.7).
+
+### 3. Variants tried and rejected
+
+| variant | idea | result |
+|---|---|---|
+| empathy `s / (1 + Σ aff^k)` | a friend's hardship felt in full when others fare badly too | g16gb: 8 deaths, 7/10, min fed .577 |
+| exploring thin bodies | a share `probe_share` of the futures' people start anywhere from well fed to the wasting limit, so the reserve and peril are learned from more than a handful | g16e: 213 deaths; seed 4 L1 population fell to 2 |
+| shrinking toward the previous fit | the ridge pulls toward the old θ instead of zero (v1), with GCV on the residual (v2), or only in real looks (v3) | 100–233 deaths; year-1 collapses |
+| averaging every fit, warm-up included (v1) | — | 40 deaths, 9/10 (seed 1's year 1) |
+| **averaging only real looks (v2)** | — | **13 deaths, 9/10** |
+| **v2 + fixed G** | — | **5 deaths, 10/10, 0 after year 1** |
+
+The empathy rescaling was rejected on the evidence, even though the saturation it targets is real. Shrinkage toward
+the previous fit fails because the first real looks after warm-up still need to move far. Pulling them back kept
+people acting on warm-up values that underpriced stores.
+
+### 4. Stability of the fits
+
+`run npu <seed> 120 720` prints the median adult's coefficients as they act on them, every 30 days (24 fits). The
+spread below is the median month-to-month change as a share of the median absolute value
+(`scratchpad/npu/r16/stab.py`).
+
+| coefficient | seed 5 before (range) | seed 5 after (range) | seed 4 before (range) | seed 4 after (range) |
+|---|---|---|---|---|
+| peril | 1.33 (−3379 to −6.9) | 0.32 (−578 to −42) | 2.49 (−639 to 0) | 0.08 (−367 to −148) |
+| reserve | 0.64 (0 to 5.9) | 0.07 (0.89 to 4.64) | 0.51 (0 to 10.5) | 0.05 (0.40 to 2.39) |
+| sustenance, linear | 1.33 | 0.00 | 1.00 | 0.00 |
+| sustenance, deep | 0.84 | 0.09 | 0.76 | 0.06 |
+| health | 0.38 | 0.06 | 0.65 | 0.05 |
+| food in store | 0.29 (0 to 53) | 0.05 (5.3 to 29) | 0.39 (0.25 to 126) | 0.04 (4.4 to 80) |
+| constant | 0.07 | 0.05 | 0.13 | 0.06 |
+
+What is left of seed 5's peril range is a trend, not swings. Its peril coefficient sits near −40 to −150 in year 1
+and climbs to −578 by day 720 as year-2 futures see more wasting. On seed 4 the peril is non-zero from the first
+month. Under round 15 it stayed at 0 until the lean season of year 2.
+
+### 5. Seed 4, L1
+
+Round 15 saw the median adult lose 13.7% of body weight in the year-2 lean season. With averaging, the most any
+year's median lost on seed 4 is 0.3% (0.1–0.3% in each year at both lucks), with BMI p10 21.0. This change fixes it.
+The cause was the fit, not the land. Round 15's monthly fits put the peril at 0 and the stored-food coefficient as
+low as 21 just before the lean season, so people neither stored nor ate against it. A month later they swung to
+−639 and 126, too late. The average carries what earlier futures learned through the month when a fresh fit forgets
+it.
+
+Seed 4 still has its year-1 hunger death: one at L1 (none at L2) with fixed G, against 3 and 7 under averaging
+alone. These are founding-year deaths, while the value function is still warming up.
+
+### 6. Sharing volumes, as committed (g16gv)
+
+| town, luck | year | helpings (asked) | % of need moved | givers ate / larder | receivers ate / larder |
+|---|---|---|---|---|---|
+| seed 1, L1 | 1 | 549 (134) | 0.40% | .99 / 10.6 d | .83 / 4.0 d |
+| seed 1, L2 | 1 | 604 (87) | 0.46% | .99 / 7.9 d | .76 / 6.1 d |
+| seed 1, L2 | 2 | 91 (91) | 0.07% | .99 / 21.6 d | 1.01 / 13.7 d |
+| seed 4, L1 | 1 | 6 (0) | 0.00% | 1.00 / 13.4 d | .27 / 0.0 d |
+| seed 4, L2 | 1 | 21 (0) | 0.02% | 1.00 / 13.6 d | .49 / 0.0 d |
+| seeds 5, 7 | 1–3 | 0 | 0 | — | — |
+| reference, L1 | 1 / 2 / 3 | 1363 / 1924 / 25 | 0.59 / 0.44 / 0.00% | .90–1.0 / 18–48 d | .73–1.0 / 13–31 d |
+| reference, L2 | 1 | 75,229 (33,962) | 25.3% | .98 / 13.1 d | .99 / 18.3 d |
+| reference, L2 | 2 / 3 | 2745 / 525 | 0.74 / 0.13% | 1.00 / 36–53 d | 1.00 / 21–35 d |
+
+- **Gifts now reach the hungry.** On seed 4 and seed 1 the receiving houses ate .27–.83 of need on the day and held
+  0–6 days, while givers ate .99–1.0 and held 8–14 days. No giver was stripped: in every row the givers' houses ate
+  .90 or more.
+- **The volume is small.** Where houses are fed, little moves. Real foragers share far more widely than this.
+  Nothing here values the standing or the return a gift earns (Esteem, reciprocity). The futures would carry those
+  only if the value function had a feature for them, and it has none.
+- **Reference L2 year 1 is churn,** as in round 15's seed 4. It moved 25% of need, with receivers holding more
+  larder (18.3 days) than givers (13.1). These gifts come from the kept-in-larder valuation between houses that
+  both hold food, not from the new eaten valuation. Nobody went short by it, but it costs time and run time.
+
+### 7. Numbers (reduced gate: seeds 1, 4, 5, 7 and the reference town, 2 lucks, 120 people, 3 years)
+
+| variant | mean fed | min fed | hunger deaths | health bar | fed bar | year 1 fed (mean / min) | deaths after y1, hunger / all | largest lean loss | BMI p10 min | lowest pop | mean run time |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| round 15 (Q) | .949 | .728 | 2 | 8/10 | 8/10 | .930 / .728 | 2 / 90 | 13.7% | 18.7 | 103 | 339 s |
+| averaging only (v2) | .981 | .867 | 13 | 9/10 | 9/10 | .971 / .867 | 3 / 68 | 0.1% | 21.0 | 106 | 340 s |
+| **committed (v2 + G)** | **.979** | **.932** | **5** | **10/10** | **10/10** | **.967 / .932** | **0 / 68** | **0.1%** | **21.0** | **106** | **404 s** |
+
+Per run, as committed (fed y1 / y2 / y3, hunger deaths):
+
+| run | L1 | L2 |
+|---|---|---|
+| seed 1 | .962 / .999 / .997, 1 | .966 / .994 / .998, 3 |
+| seed 4 | .957 / .953 / .964, 1 | .959 / .938 / .948, 0 |
+| seed 5 | .935 / .956 / .998, 0 | .932 / .964 / .996, 0 |
+| seed 7 | .998 / 1.000 / 1.000, 0 | .998 / 1.000 / 1.000, 0 |
+| reference | .987 / 1.000 / 1.000, 0 | .978 / 1.000 / 1.000, 0 |
+
+All 5 hunger deaths fall in year 1, and every run passes both bars. The target was 10/10 on the health bar with no
+hunger deaths after year 1, and it is met on the reduced gate. It is not met on the full gate, where seed 9 fails
+(§27.8).
+
+### 8. The full gate
+
+The reduced gate passed, so I ran the full gate once, as proposed in 16.5. Each run has 120 people, lasts 3 years,
+and runs at 2 lucks:
+- the 12 generated seeds (1, 4, 5, 7, 8, 9, 10, 12, 14, 15, 16, 17);
+- the reference town;
+- the bare shut and broke towns on seeds 1, 4 and 7.
+
+For comparison, round 15 ran on the same eight added seeds, using the round-16 binary with every change off. Held-out
+seeds 35–37 and fresh seeds 38+ were not run.
+
+| | round 15 | round 16 |
+|---|---|---|
+| health bar (26 runs) | 19 / 26 | **24 / 26** |
+| fed bar (26 runs) | 20 / 26 | 22 / 26 |
+| hunger deaths, all years | 97 | 51 |
+| hunger deaths after year 1 | 30 | 20, all on seed 9 |
+| bare shut / broke, seeds 1, 4, 7 | — | 12 / 12; identical to the plain towns, since bands already hold no coin and no firm |
+
+Per added seed (fed y1 / y3+, hunger deaths, final population; L1 then L2):
+
+| seed | round 15 | round 16 |
+|---|---|---|
+| 8 | .965/.999, 0, 119 · .964/.998, 1, 118 (health fail) | .960/.996, 2, 113 · .975/.999, 1, 115 |
+| 9 | .427/.460, 60, 53 · .455/.527, 31, 66 | **.692/.592, 18, 79 · .670/.502, 15, 78 (both fail)** |
+| 10 | .900/.939, 1, 115 · .887/.982, 2, 115 | .944/.985, 1, 117 · .922/.987, 1, 114 |
+| 12 | .995/1.0, 0, 127 · .986/1.0, 0, 127 | .996/1.0, 0, 125 · .974/1.0, 0, 121 |
+| 14 | .986/1.0, 0, 113 · .996/1.0, 0, 118 | 1.0/1.0, 0, 114 · .999/1.0, 0, 117 |
+| 15 | .997/1.0, 0, 111 · .997/.999, 0, 106 | .996/1.0, 0, 106 · .996/1.0, 0, 109 |
+| 16 | .912/.989, 0, 109 · .936/.980, 0, 113 | .975/.996, 1, 108 · .964/.995, 2, 108 |
+| 17 | .946/.777, 0, 114 · .967/.808, 0, 108 (both fail: lean loss up to 11.4%) | .939/.873, 0, 115 · .947/.891, 0, 111 (health pass, fed fail) |
+
+**Seed 9 fails at both lucks.** It is much better than round 15: hunger deaths fall from 91 to 33 and the final
+population rises from 53–66 to 78–79. Still, its median adult loses 28–30% of body weight in the year-2 lean season,
+and the population falls below 90.
+- The land is not the limit: it carries about 4,000 people a year (`carry 4021`).
+- Its year has five seasons, and two of them, s2 and s3, are lean. Mean BMI falls from 21.0 to 16 in those seasons
+  every year.
+- It looks like seed 4's lean season in round 15, but longer. People do not store enough to carry them through two
+  lean seasons.
+- I did not trace it this round.
+
+**Seed 17** fails only the fed bar: y3+ fed is .87–.89, with no hunger deaths and a lean loss of at most 4.2%. Bands
+are judged by the health bar, which it passes.
+
+**Run time:** 249–998 s a run. Seeds 12, 14 and 15 took 900–1000 s with three runs sharing the machine.
+
+**Worse than averaging alone (v2):**
+- Mean fed is .979 against .981.
+- Year-1 fed on seeds 1 and 5 is .93–.97 against .99–1.0.
+
+**Worse than round 15:**
+- The mean run takes 404 s against 339 s (+19%), which I attribute mainly to reference L2's churn of 75 thousand
+  helpings, each valued in full.
+- Year-1 fed on seed 1 is .96 against .99.
+- Seed 1 had 4 year-1 hunger deaths against none.
+
+**Line counts this round:**
+
+| module | before | after |
+|---|---|---|
+| `npu/mod.rs` | 1400 | 1438 |
+| `life/errands.rs` | 658 | 662 |
+| `life/wellbeing.rs` | 437 | 437 |
+
+`npu/mod.rs` grows by 38: the averaged coefficients and the gift's eaten worth. Report code: `health.rs` +35,
+`life/mod.rs` +4, `bin/run.rs` +2. Decision code grows by 42 lines this round.
+
+**Unsettled.**
+- *Kin closeness decays to nothing inside a house.* Parents carry 0.00–0.07 closeness to their own children. Within a
+  house it does not matter for food, since one larder feeds all. It does matter for any choice weighed through
+  empathy, including gifts to kin who have moved out.
+- *The empathy part saturates.* With most people's own wellbeing below zero, `s / (1 + |s|)` makes one more
+  friend's hardship nearly unfelt. The one alternative tried did worse. The fix may belong in how `own` wellbeing is
+  centred, not in the bend.
+- *Seed 9* (§27.8): a two-season lean, with 20 hunger deaths after year 1 across its two runs. Better than round 15,
+  but failing.
+- *Year-1 hunger deaths remain* (5 in 10 runs). They fall while the value function is warming up.
+- *Larder-to-larder churn* (reference L2, year 1). It comes from the kept valuation between two stocked houses: each
+  side values the same food differently, and both differences are measured. It is costly in run time but harms no one
+  in these runs.
+- *Sharing is thin* next to real foragers. Reciprocity and standing are not in the value function's features, so the
+  futures cannot value them.
