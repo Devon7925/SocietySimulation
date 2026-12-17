@@ -100,6 +100,70 @@ pub struct Year {
     /// (profit, rent, interest, transfers). The table shows the earned share of the two as earn%.
     pub earned: f32,
     pub unearned: f32,
+    /// Grown bodies (read weekly, people of `ADULT_AGE` or more; not judged): BMI by season of the year (by
+    /// `SeasonId`: mean, 10th percentile, readings); each grown person's change in weight from the year's first
+    /// week to its last, in percent, for those present at both (mean, 10th and 90th percentiles, people); and the
+    /// share of person-weeks in which a grown body's weight fell.
+    pub bmi: Vec<(f32, f32, u32)>,
+    pub gain: (f32, f32, f32, u32),
+    pub fell: f32,
+    /// The same pooled over the year (mean, 10th percentile); and the median grown person's greatest fall in weight
+    /// within the year from the most they weighed before it (in percent), among those present all year.
+    pub bmi_all: (f32, f32),
+    pub lean: f32,
+    /// Each death of hunger: the day, the dead's age, the people of their house left and how many of them grown,
+    /// the days its larder would feed them, and the least and mean of their bodies' share of well-fed weight.
+    pub starved: Vec<(i32, f32, u32, u32, f32, f32, f32)>,
+    /// Whether the town was founded as bands (no firm and no coin at the founding): judged by health, not by fed.
+    pub band: bool,
+}
+
+/// The bar for bands (docs/FORAGER-HEALTH.md, adopted by the user): the median grown person's lean-season loss
+/// at most `LEAN_MOST` percent of body weight; mean adult BMI within `BMI_MEAN`, its 10th percentile at least
+/// `BMI_P10`; no fall in adult weight from one year to the next at the same season beyond `DRIFT_MOST` percent;
+/// hunger deaths at most `HUNGER_SHARE` of all deaths.
+const LEAN_MOST: f32 = 6.0;
+const BMI_MEAN: (f32, f32) = (19.0, 24.0);
+const BMI_P10: f32 = 17.0;
+const DRIFT_MOST: f32 = 2.0;
+const HUNGER_SHARE: f32 = 0.02;
+
+/// BMI a grown body is taken to have well fed, as `demography::body` takes it.
+const BMI_FED: f32 = 21.0;
+
+/// What is read of grown bodies week by week over a year (see `Year::bmi`).
+#[derive(Default)]
+struct Bodies { first: Vec<Option<f32>>, last: Vec<Option<f32>>, bmi: Vec<Vec<f32>>, weeks: u32, fell: u32, peak: Vec<f32>, drop: Vec<f32> }
+impl Bodies {
+    fn read(&mut self, w: &World) {
+        let day = w.day();
+        let s = w.codex.season_on(day.max(0) as u32 % DAYS_PER_YEAR).ix();
+        if self.bmi.len() <= s { self.bmi.resize(s + 1, Vec::new()); }
+        let now: Vec<Option<f32>> = w.persons.iter().map(|p| (p.present && p.age_on(day) >= ADULT_AGE).then_some(1.0 - p.body.wasted)).collect();
+        for (i, m) in now.iter().enumerate() {
+            let Some(m) = m else { continue };
+            self.bmi[s].push(BMI_FED * m);
+            if self.peak.len() <= i { self.peak.resize(i + 1, 0.0); self.drop.resize(i + 1, 0.0); }
+            self.peak[i] = self.peak[i].max(*m);
+            self.drop[i] = self.drop[i].max(1.0 - m / self.peak[i]);
+            if let Some(Some(b)) = self.last.get(i) { self.weeks += 1; self.fell += (*m < *b) as u32; }
+        }
+        if self.first.is_empty() { self.first = now.clone(); }
+        self.last = now;
+    }
+    fn close(&mut self, y: &mut Year) {
+        let pct = |v: &mut Vec<f32>, q: f32| { v.sort_by(f32::total_cmp); v.get(((v.len() as f32 - 1.0) * q).round().max(0.0) as usize).copied().unwrap_or(0.0) };
+        y.bmi = self.bmi.iter_mut().map(|v| (v.iter().sum::<f32>() / v.len().max(1) as f32, pct(v, 0.1), v.len() as u32)).collect();
+        let mut g: Vec<f32> = self.first.iter().zip(&self.last).filter_map(|(a, b)| Some(100.0 * (b.as_ref()? / a.as_ref()? - 1.0))).collect();
+        let mean = g.iter().sum::<f32>() / g.len().max(1) as f32;
+        y.gain = (mean, pct(&mut g, 0.1), pct(&mut g, 0.9), g.len() as u32);
+        y.fell = self.fell as f32 / self.weeks.max(1) as f32;
+        let mut all: Vec<f32> = self.bmi.iter().flatten().copied().collect();
+        y.bmi_all = (all.iter().sum::<f32>() / all.len().max(1) as f32, pct(&mut all, 0.1));
+        let mut lean: Vec<f32> = (0..self.drop.len()).filter(|i| matches!((self.first.get(*i), self.last.get(*i)), (Some(Some(_)), Some(Some(_))))).map(|i| 100.0 * self.drop[i]).collect();
+        y.lean = pct(&mut lean, 0.5);
+        *self = Bodies::default();
+    }
 }
 
 /// Points of sustenance a unit of each good gives eaten the most filling known way (0 for what is not eaten).
@@ -360,6 +424,8 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
     let mut book = FedBook::new(&w);
     let mut level_sum = 0.0f32;
     let mut bare: Vec<bool> = Vec::new();
+    let mut bodies = Bodies::default();
+    let band = w.households.iter().all(|h| h.money <= 0.0) && !w.firms.iter().any(|f| f.open && !f.is_agency());
     for day in 0..days {
         if day % DAYS_PER_YEAR as u32 == 0 {
             let pop = w.present().len() as u32;
@@ -385,7 +451,15 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
             engine::step(&mut w);
         }
         n += 1;
-        y.hunger += w.chronicle.iter().rev().take_while(|c| c.slot >= start).filter(|c| c.kind == "people" && c.text.ends_with("died of hunger.")).count() as u32;
+        if day % 7 == 0 || (day + 1) % DAYS_PER_YEAR as u32 == 0 { bodies.read(&w); }
+        for c in w.chronicle.iter().rev().take_while(|c| c.slot >= start).filter(|c| c.kind == "people" && c.text.ends_with("died of hunger.")) {
+            y.hunger += 1;
+            let Some(p) = c.persons.first().and_then(|p| w.persons.get(p.ix())) else { continue };
+            let left: Vec<&Person> = w.households[p.household.ix()].members.iter().map(|m| &w.persons[m.ix()]).filter(|m| m.present).collect();
+            let mass: Vec<f32> = left.iter().map(|m| 1.0 - m.body.wasted).collect();
+            y.starved.push((w.day(), p.age_on(w.day()), left.len() as u32, left.iter().filter(|m| m.age_on(w.day()) >= ADULT_AGE).count() as u32, life::larder_days(&w, p.household),
+                mass.iter().copied().fold(1.0, f32::min), mass.iter().sum::<f32>() / mass.len().max(1) as f32));
+        }
         y.exposure += w.chronicle.iter().rev().take_while(|c| c.slot >= start).filter(|c| c.kind == "people" && c.text.ends_with("died of exposure.")).count() as u32;
         capacity_day(&w, &food, d0, &mut prev, &mut y.cap);
         let (m, h) = food_at_firms(&w, &pts);
@@ -420,6 +494,8 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
             y.held = held_sum / n.max(1) as f32;
             y.money = std::mem::take(&mut w.ledger.rows).into_iter().collect();
             y.carry = carrying(&w);
+            bodies.close(&mut y);
+            y.band = band;
             each(&y);
             out.push(y.clone());
         }
@@ -438,16 +514,37 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
 ///
 /// The land's carrying capacity (`Year::carry`) is reported, never judged: there is no limit on how many people
 /// there may be, and what the land can feed changes with what people know.
-pub fn verdict(years: &[Year], _start: u32) -> Vec<String> {
+pub fn verdict(years: &[Year], start: u32) -> Vec<String> { verdict_as(years, start, years.first().is_some_and(|y| y.band)) }
+
+/// `verdict`, by the bands' health bar (`by_health`) or by fed (the bar for towns not founded as bands, and the
+/// bands' own before the user's change; kept to set beside it). By health, in place of (c)'s fed share:
+///
+/// * the median grown person's greatest fall in weight within the year at most `LEAN_MOST` percent;
+/// * mean adult BMI within `BMI_MEAN`, its 10th percentile at least `BMI_P10`;
+/// * adult BMI, season by season, not below the year before's by more than `DRIFT_MOST` percent on the mean;
+/// * hunger deaths, over the years after the first, at most `HUNGER_SHARE` of deaths of any cause.
+pub fn verdict_as(years: &[Year], _start: u32, by_health: bool) -> Vec<String> {
     let mut fails = Vec::new();
     let Some(first) = years.first() else { return vec!["no years lived".into()] };
     let lo = first.pop0 as f32 * 0.75;
-    for y in years.iter().skip(1) {
-        if y.fed < 0.90 { fails.push(format!("year {}: fed {:.3} < 0.90", y.year, y.fed)); }
+    for (i, y) in years.iter().enumerate().skip(1) {
+        if !by_health && y.fed < 0.90 { fails.push(format!("year {}: fed {:.3} < 0.90", y.year, y.fed)); }
+        if by_health {
+            if y.lean > LEAN_MOST { fails.push(format!("year {}: median adult lost {:.1}% of body weight in the lean season > {LEAN_MOST}%", y.year, y.lean)); }
+            if y.bmi_all.0 < BMI_MEAN.0 || y.bmi_all.0 > BMI_MEAN.1 || y.bmi_all.1 < BMI_P10 { fails.push(format!("year {}: adult BMI mean {:.1}, p10 {:.1} (bar {}-{}, p10 {BMI_P10})", y.year, y.bmi_all.0, y.bmi_all.1, BMI_MEAN.0, BMI_MEAN.1)); }
+            let before = &years[i - 1];
+            let d: Vec<f32> = y.bmi.iter().zip(&before.bmi).filter(|(a, b)| a.2 > 0 && b.2 > 0 && b.0 > 0.0).map(|(a, b)| 100.0 * (a.0 / b.0 - 1.0)).collect();
+            let drift = d.iter().sum::<f32>() / d.len().max(1) as f32;
+            if drift < -DRIFT_MOST { fails.push(format!("year {}: adult BMI {:.1}% below the year before's, season by season", y.year, -drift)); }
+        }
         if (y.hunger + y.exposure) as f32 > 0.01 * y.pop0 as f32 { fails.push(format!("year {}: {} hunger and {} exposure deaths > 1% of {}", y.year, y.hunger, y.exposure, y.pop0)); }
         if (y.pop_min as f32) < lo { fails.push(format!("year {}: population fell to {} < {:.0}", y.year, y.pop_min, lo)); }
         if y.pop_max > y.pop0 + y.births + y.came { fails.push(format!("year {}: {} people, more than {} and {} born", y.year, y.pop_max, y.pop0, y.births)); }
         if y.pbe > 2.0 * first.pbe { fails.push(format!("year {}: food p/be {:.2} > twice year one's {:.2}", y.year, y.pbe, first.pbe)); }
+    }
+    if by_health {
+        let (hunger, deaths) = years.iter().skip(1).fold((0u32, 0u32), |a, y| (a.0 + y.hunger, a.1 + y.deaths));
+        if hunger as f32 > HUNGER_SHARE * deaths as f32 { fails.push(format!("{hunger} hunger deaths of {deaths} deaths after year 1 > {:.0}%", 100.0 * HUNGER_SHARE)); }
     }
     if years.len() >= 4 {
         let last = &years[years.len() - 3..];
@@ -543,6 +640,14 @@ pub fn header() -> String {
 }
 pub fn line(y: &Year) -> String {
     format!("{:>4} {:>6.3} {:>6.3} {:>6} {:>5} {:>5} {:>5} {:>6.2} {:>5} {:>4} {:>4} {:>4} {:>5} {:>3} {:>6.2} {:>5.2} {:>6.3} {:>5} {:>5} {:>5} {:>5} {:>7.0} {:>7.0} {:>7.0} {:>+7.0} {:>5.2} {:>5.2} {:>5.2} {:>5.1} {:>7.0} {:>7.0} {:>5.2}", y.year, y.fed, y.level, y.hunger, y.pop0, y.pop_min, y.pop_max, y.pbe, y.firms, y.entered, y.exited, y.grew, y.loans, y.banks, y.wage, y.idle, y.wellbeing, y.deaths, y.births, y.came, y.left, y.coin_hh, y.coin_firms, y.coin_state, y.coin_in, y.poor, y.top10, y.made, y.held, y.earned, y.unearned, y.earned / (y.earned + y.unearned).max(1e-6))
+}
+
+/// Grown bodies, a line a year (`Year::bmi`, `gain`, `fell`): hunger deaths; BMI by season, mean and 10th
+/// percentile; weight change over the year in percent, mean and 10th and 90th percentiles; share of person-weeks
+/// in which weight fell.
+pub fn body_line(y: &Year) -> String {
+    let s: String = y.bmi.iter().enumerate().map(|(k, b)| format!("  s{k} {:.1}/{:.1}", b.0, b.1)).collect();
+    format!("{:>4} hunger {:>3} of {:>3} deaths  bmi {:.1}/{:.1}{s}  lean loss {:.1}%  weight {:+.1}% (p10 {:+.1}, p90 {:+.1}, n {})  weeks fell {:.3}", y.year, y.hunger, y.deaths, y.bmi_all.0, y.bmi_all.1, y.lean, y.gain.0, y.gain.1, y.gain.2, y.gain.3, y.fell)
 }
 
 /// One line for a run: fed early (year 1) and late (years 3 on), hunger deaths, people at the end, food p/be early

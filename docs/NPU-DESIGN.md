@@ -2336,3 +2336,180 @@ people). Working the planner's larder out once per decision (`Ctx::larder`) brou
 | npu/tests.rs | 133 | 168 (the `reach` helper) |
 | life/plan.rs | 735 | 738 |
 | life/tend.rs | 172 | 173 |
+
+## 25. Round 14: holdings shared among their uses as the futures use them; the bands' health bar
+
+Work from c3d9de3, with ef7f33f (the forager health data and the band bar) merged. **What is committed:**
+1. A household's holdings of a good are shared among its uses by what the futures' houses were seen to do with it.
+   The larder features and `good_worth_in` both use this. No coefficient enters it.
+2. The gate reports grown bodies each year, and bands are judged by the user's health bar (`health::verdict_as`).
+3. `run health … --show deaths` lists each hunger death and the house the dead person leaves.
+
+The defaults stay at one imagined year and food-only chains. **This default beats round 10 on fed share and on
+hunger deaths, in year 1 and after.** It is the default because it is simply the code now: nothing else changed.
+
+### 1. Holdings attributed by observed use
+
+- **What is counted.** Each `Way` now carries `via`: the practice it begins in (eaten or used as it is), or the
+  recipe the good is first made into. In a future (`World::is_fork`), every draw from a house's stock for a use is
+  noted by good and `via` (`npu::note_use`, in `life::acts` and `life` for practices, in `produce::home` for home
+  recipes). Selling, giving and inheritance are not uses and are not counted.
+- **How it is smoothed.** After each future, the units drawn are folded into `Value::seen_use` (`fold_uses`). Older
+  futures count for less at the value function's own rate (`cadence_days / memory_days`, so about a year). This
+  smooths across days, and pooling the town's houses smooths across households. The warm-up folds in each closed
+  window in the same way. No new setting.
+- **How it is used.** `uses_of(house, good)` shares what the house holds among the uses this house can make of the
+  good (its kit and other inputs at hand), in proportion to `seen_use`. A good no house was seen to use counts toward
+  every want it could serve, as before any values existed. `larder` adds each share to the food days or the stores
+  it serves. `good_worth_in` values a change the same way, use by use. The coefficients never choose a use, so no
+  attribution can confirm itself (the round-13 failure, §24).
+- **What the reference town's houses were seen to do**, median adult, before the frost:
+  - osk: 0.60–0.67 eaten raw, 0.33–0.40 baked;
+  - tull: 0.07–0.14 eaten as it is, 0.86–0.93 cooked into tullpot, under 0.005 salve;
+  - oskloaf: 0.53 eaten, 0.41 brewed into the festive drink (company, standing, safety), 0.06 the feast.
+- **Under every recipe chain** (each recipe chain counting toward every want), the reference town's tull goes 0.96 to
+  food, 0.02 to salve (health) and 0.02 eaten. Store coefficients, median adult, days 30/60/90/120/150:
+
+  | | food | company | diversion | health | comfort | standing | safety |
+  |---|---|---|---|---|---|---|---|
+  | food-only chains | 34 / 50 / 43 / 45 / 30 | 1.8 / 1.9 / 1.8 / 3.3 / 2.5 | 1.6 / 3.9 / 2.6 / 2.4 / 1.4 | 0.4 / 1.2 / 0.9 / 0.7 / 0.5 | 2.8 / 4.8 / 3.9 / 3.1 / 2.4 | 0.1 / 0.3 / 0 / 0 / 0 | 0.3 / 0 / 0.1 / 0.1 / 0.2 |
+  | every chain | 15 / 13 / 13 / 14 / 11 | 0.4 / 0.6 / 1.6 / 1.6 / 2.4 | 0 / 0.6 / 0.7 / 1.2 / 1.3 | 0.4 / 0.4 / 0.5 / 1.1 / 1.2 | 3.5 / 4.9 / 3.7 / 3.2 / 3.0 | 2.2 / 1.4 / 1.7 / 2.0 / 2.1 | 1.6 / 1.6 / 0 / 0 / 0 |
+
+  Round 13's health store had reached 54 on seed 4; it now stays near 1.
+- **Days fed against days of tull held**, the median adult's house in the reference town (food days / osk days /
+  tull days):
+
+  | day | 28 | 56 | 91 | 126 | 154 | 182 (frost) | 196 | 217 | 238 | 259 |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | food-only chains | 39/27/38 | 64/59/37 | 84/87/40 | 94/103/38 | 98/109/39 | 96/106/36 | 83/95/14 | 64/75/0 | 42/45/0 | 18/18/0 |
+  | every chain | 34/33/10 | 52/45/35 | 79/81/39 | 94/102/45 | 100/112/50 | 104/117/55 | 91/107/17 | 70/85/0 | 41/47/0 | 27/24/12 |
+
+  Round 13 (two imagined years, every chain) read 0 days fed while 146 days of tull were held. Tull now counts as
+  food. (Fed days sum less than the two stores because tull spoils at 3% a day.)
+
+### 2. What the town holds at the frost, and the clamp
+
+- **Held.** Test 3 at the new default: osk 81,953 and tull 13,410 in larders at the frost. Round 13 held 31,218 osk.
+  Measured as food, this is **0.46 of the frost's need** (round 13: 0.48), about 85 days for the town against a
+  frost of 182 days. The land can give 13.4 times the need over the frost at the frost's yields. Through the frost,
+  0.934 are fed (the test passes).
+- **Why osk rather than tull.** The town holds the same food as before but more of it as osk: osk loses 0.5% a day
+  and tull 3%. Osk yields 0.2 of its mean in the frost and must be laid by. Tull yields 0.6 and can be lifted through
+  the frost. Counting tull as food (1 above) lets the larder show tull's real cover, and houses bridge about half the
+  frost from store and win the rest from the land as they go.
+- **This is not hoarding.** A house holding about 100 days of osk at the start of a 182-day frost holds less than
+  the frost's need. The median house is down to 18 days by day 259 and fed 0.93 through it. Round 11's
+  2,400-osk houses are gone.
+- **The clamp.** I added, for one run (not committed), a fit with no sign clamp beside the clamped one: the first
+  pass of the same solve. Reference town, median adult, days 30–180, food coefficient clamped against unclamped:
+  34 / −32, 50 / −25, 43 / −41, 45 / +56, 30 / −4, 16 / +4.
+  - Unclamped, the store terms split into large opposite-signed pairs: standing +141 to +205 against safety −117 to
+    −188, at days 30, 60, 90 and 150, flipping at day 120. Oskloaf's festive-drink use feeds both stores at once,
+    so the two are collinear.
+  - Holding the wrong-signed ones at 0 moves what they carried onto food. **So, yes: the clamped food value sits
+    above the unclamped one in 4 of 6 months, by 30–90.** But the unclamped fit is not a credible estimate either:
+    it is unidentified along the standing–safety direction.
+  - Since attribution no longer comes from the coefficients, this bias no longer confirms itself. A store is valued
+    higher, but what it is a store *of* is fixed by observed use.
+
+### 3. Seed 5's deaths after year 1 under two imagined years
+
+Seed 5, luck 1, at the round-14 code: two imagined years gave fed .781/.621/.669 and 28 hunger deaths after year 1,
+against .803/.783/.785 and 4 at the default. The hunger deaths logged (`--show deaths`) show who dies:
+- **Who they are.** Of the 28, 12 are adults who lived alone, and 12 are one of the two grown people of a house with
+  2–7 children (the house is left with one grown person and those children). The other 4 are children.
+- **Their houses were not empty.** The larder held 0.5–12 days, and the rest of the house was near well-fed weight
+  (mean 0.86–0.99 of well-fed mass). The grown person who died went without while the rest of the house ate.
+- **The unfed are sick.** 0.91 of unfed person-days fall to the sick, against 0.44 of all person-days. Most of the
+  unfed are idle (0.85).
+- **Food is not valued less under two imagined years.** The median adult's food coefficient is higher in year 2
+  (60–190, against 7–30 at the default). Births in year 1 are 9 against 4 across both lucks: no great difference.
+- **What I can say.** The deaths are adults who live alone, or who provide for many children with one other adult,
+  and who fall sick and are not fed by their house or their neighbours. Two imagined years make more of them. I did
+  not pin down which decision differs (who in the house eats first, going out to work while sick, or neighbours'
+  gifts), so **the cause is not fully found.** The same kinds of people die at the default, only fewer (2 living
+  alone and 2 providers of 3–4 children, after year 1).
+
+### 4. Gate report and the bands' health bar
+
+- **Reported for every run** (`health::body_line`, printed under the year table):
+  - hunger deaths against deaths of all causes;
+  - adult BMI pooled and by season (mean and 10th percentile, BMI = 21 × the share of well-fed mass, as
+    `demography::body` takes it);
+  - the median adult's lean-season loss: the greatest fall within the year from their highest weight before it,
+    weekly readings, adults present all year;
+  - each adult's weight change across the year (mean, 10th and 90th percentiles);
+  - the share of adult-weeks in which weight fell.
+- **The bar** (docs/FORAGER-HEALTH.md, adopted by the user). A town founded as bands (no firm and no coin at the
+  founding, which is every town the gate founds) is judged without the 90%-fed check. In its place, for every year
+  after the first:
+  - the median adult's lean-season loss is at most 6%;
+  - mean adult BMI is 19–24, with the 10th percentile at least 17;
+  - adult BMI, season by season, is no more than 2% below the year before's, on the mean (the forager data's
+    "back within ±1–2% of the previous year at the same season");
+  - over the years after the first, hunger deaths are at most 2% of all deaths.
+
+  Everything else in the gate stands, including the hunger-and-exposure ≤1% check. Towns not founded as bands keep
+  the fed bar. The SUMMARY line gives both verdicts (`fedpass`, `healthpass`).
+- **What the bodies show.** Bodies barely move. Across the 30 town-years the median adult's lean-season loss is
+  0–1% (at most 1.1%), and mean BMI stays at 20.7–21.0. A fed share of 0.8 costs the median adult almost no weight.
+  So **the new bar is decided by hunger deaths**: with 2–14 deaths a year in a town of 120, one hunger death after
+  year 1 fails it.
+
+### 5. Reduced gate, 2 lucks (year 1 apart)
+
+| variant | mean fed | min | hunger deaths | fed bar | health bar | lowest pop | year 1 fed (mean/min) | year 1 hunger deaths | years 2+: hunger / all deaths |
+|---|---|---|---|---|---|---|---|---|---|
+| round 10/11 defaults | .869 | .479 | 53 | 2/10 | — | 95 | .794 / .479 | 20 | — |
+| round 13 defaults | .864 | .415 | 57 | 3/10 | — | 98 | .779 / .415 | 32 | — |
+| **use-attributed (default)** | **.898** | **.773** | **24** | 2/10 | 2/10 | **105** | **.893 / .803** | 4 | 20 / 99 |
+| + every chain | .889 | .535 | 121 | 3/10 | 3/10 | 67 | .816 / .535 | 105 | 16 / 90 |
+| + two imagined years | .849 | .420 | 133 | 3/10 | 1/10 | 78 | .809 / .420 | 31 | 102 / 173 |
+| + both | .889 | .548 | 63 | 4/10 | 3/10 | 75 | .882 / .741 | 3 | 60 / 143 |
+
+Fed by town, year by year (luck 1 & luck 2), at the default:
+- s1 .84/.90/.94 & .89/.83/.92; s4 .90/.94/.88 & .83/.90/.99; s5 .80/.78/.79 & .83/.78/.77;
+- s7 .97/.89/.99 & .96/.89/.98; ref .98/.97/.98 & .93/.95/.97.
+
+**What this shows:**
+- The default is the best variant on fed share and hunger deaths, overall and in year 1, and its worst town-year is
+  .773 against round 10's .479. It is the default.
+- On the health bar alone, every chain and both variants pass 3 of 10 against the default's 2. That is one run,
+  bought with year-1 famines the bar does not judge (every chain: seed 1 at .54 and .63 fed, 99 hunger deaths). I
+  take the default as best on the health bar too, but on pass count alone it is behind by one run.
+- **No variant passes the reduced gate on either bar**, so the full gate was not run. Seed 5 stays below 0.8 fed
+  after year 1. Every failure on the health bar is hunger deaths after year 1 (1–5 a run).
+
+### 6. Cost
+
+Warm-up (reference town, one imagined year, 120 people): 54 s, against 59 s in round 13. The reduced gate took 1,342
+CPU-seconds of wall time over its three streams against 1,223 (+10%; other runs shared the machine part of the time).
+Two imagined years take 107–220 s to warm up.
+
+### 7. Tests and builds
+
+- Full suite (release, 3 threads): **54 min**. 137 failed, **the same set as rounds 11 and 13**. Nothing new fails
+  and nothing was changed in a test.
+- tests/town.rs passes 3 of 3, including `a_save_carries_on_as_the_town_would_have`.
+  `looks_ahead_alike_and_carries_on_after_a_save` and `a_tenfold_purse_is_valued_as_it_was` pass.
+- Key npu tests:
+  - test 3 (restated) passes: 0.46 of the frost's need held, 13.4 times it from the land, 0.934 fed through the
+    frost;
+  - test 4 passes: a unit of osk is worth 0.159 to an empty larder and 8.8e-4 to a year's; with a month in store,
+    1.58e-2 a week before the frost and 6.6e-3 a week into the long light;
+  - `the_futures_leave_persistence_and_drawdown` fails ("only 0 wants measured"), as in rounds 11 and 13.
+- tests/health.rs is `#[ignore]`d as before. Its `verdict` calls now judge bands by the health bar: this is the
+  user's change to the gate, not a loosened test.
+- The wasm build is clean, and the server tests are 7/10 as before.
+
+### 8. Lines
+
+| file | before | after | why |
+|---|---|---|---|
+| npu/mod.rs | 1,351 | 1,385 | `uses_of`, `note_use`, `fold_uses`, `via`; the coefficient-chosen use removed |
+| health.rs | 567 | 672 | the body readings and the health bar (gate, not decision code) |
+| bin/run.rs | 2,149 | 2,158 | both verdicts, the body table, `--show deaths` |
+| life/acts.rs | 429 | 430 | noting a use |
+| life/mod.rs, economy/produce.rs | 1,007, 243 | unchanged | noting a use, on the same line |
+
+Decision code grows by 35 lines this round.

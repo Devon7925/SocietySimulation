@@ -10,8 +10,9 @@
 //!  * their household's food, as the days its people would be fed eating it at their need, the food that spoils
 //!    soonest first while the rest keeps as it keeps (so a store that keeps counts for the lean days ahead and one
 //!    that rots does not); its stores of each other want, as days of need met; each kit or tool, as uses held.
-//!    Each good counts by the best way the house can use it with what it holds (`Way`: eaten or used as it is, or,
-//!    for food, first made at home into something that is - a grain baked into loaves);
+//!    Each good counts toward the ways the house can use it with what it holds (`Way`: eaten or used as it is, or,
+//!    for food, first made at home into something that is - a grain baked into loaves), shared among them as the
+//!    futures' houses were seen to share their use of it (`uses_of`);
 //!  * whether they are a child, and the share of their household that is;
 //!  * the day of the year, which the household's food is weighed by (what a store is worth before the lean season
 //!    and after the harvest differs).
@@ -110,6 +111,9 @@ pub struct ExpectState {
     pub uses: Vec<f32>,
     /// The value function.
     pub value: Value,
+    /// Units of each good a future's houses have drawn for each use (by good: the use, `Way::via`, and units), since
+    /// it was last read. Kept only in futures.
+    pub drawn: Vec<Vec<(u32, f64)>>,
 }
 
 /// The value function: its layout, what it rests on, its coefficients, and everyone's for the day.
@@ -146,6 +150,9 @@ pub struct Value {
     pub pts: Vec<f32>,
     /// The known ways a house can put each good to use itself (by good): `want_points`'s, each with what it needs.
     pub ways: Vec<Vec<Way>>,
+    /// What the futures' houses were seen to put each good to (by good: the use, `Way::via`, and units drawn for it,
+    /// older futures counting for less as in the value function's statistics).
+    pub seen_use: Vec<Vec<(u32, f64)>>,
     /// What one person's own ways would need of each good a day (`rate` before a house has seen its own), as of
     /// the morning.
     pub need: Vec<f32>,
@@ -155,10 +162,11 @@ pub struct Value {
 }
 
 /// A way a house can put a unit of a good to use: the points of each want it gives, and what the house must hold
-/// besides (kit and tools, at least `life::KIT_HELD` of each; the other goods that go into it, some of each).
+/// besides (kit and tools, at least `life::KIT_HELD` of each; the other goods that go into it, some of each); and
+/// what it begins with (`via`: the practice it is used in, or the recipe it is first made into), as uses are seen.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Way { pub yields: Vec<(u8, f32)>, pub kit: Vec<GoodId>, pub with: Vec<GoodId> }
+pub struct Way { pub yields: Vec<(u8, f32)>, pub kit: Vec<GoodId>, pub with: Vec<GoodId>, pub via: u32 }
 impl Way {
     fn y(&self, k: usize) -> f32 { self.yields.iter().filter(|x| x.0 as usize == k).map(|x| x.1).sum() }
 }
@@ -455,62 +463,89 @@ fn house_ways<'a>(w: &'a World, hh: HouseholdId, g: GoodId) -> impl Iterator<Ite
 
 /// What a household holds, as the value function reads it: its food as (good, days of its people's need, share
 /// lost a day), the food that spoils soonest first; the days of need of each other want its stores would meet;
-/// and its people. Each good counts toward the wants of one use of it: the use the house values most, by its
-/// head's coefficients of the day (the first of its people present; the values as last fitted, so that what a
-/// store is for and what it is worth are found together, a day apart). Before anything is valued, a good counts
-/// toward every want it could serve. Worked out once for as many valuations as are made of it.
+/// and its people. What it holds of a good counts toward the uses houses were seen to put that good to in the
+/// futures (`uses_of`), never by what the value function makes of those uses, so that no reading of a store can
+/// bear itself out. Worked out once for as many valuations as are made of it.
 pub struct Larder { hh: HouseholdId, food: Vec<(GoodId, f32, f32)>, fed: f32, store: [f32; N_WANT], n: f32 }
 
 /// A household's larder as it stands.
 pub fn larder(w: &World, hh: HouseholdId) -> Larder {
     let n = heads(w, hh);
     let fall = &w.codex.want_fall;
-    let held: Vec<(GoodId, f32)> = w.households[hh.ix()].stock.iter().enumerate().filter(|(_, q)| **q > 0.0).map(|(g, q)| (GoodId(g as u16), *q)).collect();
-    // First every use counted, for the uses to be weighed against.
-    let mut all = Larder { hh, food: Vec::new(), fed: 0.0, store: [0.0; N_WANT], n };
-    let add = |l: &mut Larder, g: GoodId, q: f32, ys: &[f32; N_WANT]| {
-        for k in 0..N_WANT {
-            if ys[k] <= 0.0 { continue; }
-            let days = q * ys[k] / (fall[k].max(1e-3) * n);
-            if k == Want::Sustenance as usize { l.food.push((g, days, w.codex.good(g).perish.clamp(0.0, 1.0))); } else { l.store[k] += days; }
-        }
-    };
-    for (g, q) in &held { add(&mut all, *g, *q, &house_pts(w, hh, *g)); }
-    all.food.sort_by(|a, b| b.2.total_cmp(&a.2));
-    all.fed = fed_days(&all.food, None);
-    let head = w.households[hh.ix()].members.iter().copied().find(|m| w.persons[m.ix()].present);
-    let c = head.map(|p| coef(w, p));
-    let Some(c) = c.filter(|c| c.len() == Shape::of(w).day_len()) else { return all };
-    let mut one = Larder { hh, food: Vec::new(), fed: 0.0, store: [0.0; N_WANT], n };
-    for (g, q) in &held {
-        // (A good with one way of use has nothing to choose between.)
-        let ways: Vec<&Way> = house_ways(w, hh, *g).collect();
-        let unit = use_qty(w, *g).max(1e-3);
-        let best = if ways.len() == 1 { Some((1.0, ways[0])) } else {
-            ways.iter().map(|x| (way_worth(w, &c, &all, *g, x, unit), *x)).fold(None, |b: Option<(f32, &Way)>, (v, x)| if b.is_none_or(|b| v >= b.0) { Some((v, x)) } else { b })
-        };
-        match best {
-            Some((v, x)) if v > 0.0 => { let mut ys = [0.0f32; N_WANT]; for (k, y) in &x.yields { ys[*k as usize] = *y; } add(&mut one, *g, *q, &ys); }
-            _ => add(&mut one, *g, *q, &house_pts(w, hh, *g)),
+    let mut l = Larder { hh, food: Vec::new(), fed: 0.0, store: [0.0; N_WANT], n };
+    for (g, q) in w.households[hh.ix()].stock.iter().enumerate().filter(|(_, q)| **q > 0.0) {
+        let g = GoodId(g as u16);
+        for (share, ys) in uses_of(w, hh, g) {
+            for k in 0..N_WANT {
+                if ys[k] <= 0.0 { continue; }
+                let days = share * q * ys[k] / (fall[k].max(1e-3) * n);
+                if k != Want::Sustenance as usize { l.store[k] += days; continue; }
+                match l.food.iter_mut().find(|f| f.0 == g) { Some(f) => f.1 += days, None => l.food.push((g, days, w.codex.good(g).perish.clamp(0.0, 1.0))) }
+            }
         }
     }
-    one.food.sort_by(|a, b| b.2.total_cmp(&a.2));
-    one.fed = fed_days(&one.food, None);
-    one
+    l.food.sort_by(|a, b| b.2.total_cmp(&a.2));
+    l.fed = fed_days(&l.food, None);
+    l
+}
+
+/// The uses this house would put a good to, as the futures' houses were seen to put it (`Value::seen_use`), among
+/// the ways this house can use it: each use's share of what it holds, and the points of each want a unit given to
+/// it yields. A good no house was seen to put to any of those uses counts toward every want it could serve.
+fn uses_of(w: &World, hh: HouseholdId, g: GoodId) -> Vec<(f32, [f32; N_WANT])> {
+    let seen = w.expect.value.seen_use.get(g.ix());
+    let mut out: Vec<(u32, f64, [f32; N_WANT])> = Vec::new();
+    for x in house_ways(w, hh, g) {
+        let i = match out.iter().position(|o| o.0 == x.via) {
+            Some(i) => i,
+            None => { out.push((x.via, seen.and_then(|v| v.iter().find(|s| s.0 == x.via)).map_or(0.0, |s| s.1), [0.0; N_WANT])); out.len() - 1 }
+        };
+        for (k, y) in &x.yields { let o = &mut out[i].2[*k as usize]; *o = o.max(*y); }
+    }
+    let all: f64 = out.iter().map(|o| o.1).sum();
+    if !(all > 0.0) { return vec![(1.0, house_pts(w, hh, g))]; }
+    out.into_iter().filter(|o| o.1 > 0.0).map(|o| ((o.1 / all) as f32, o.2)).collect()
+}
+
+/// A use of a good: begun in a practice, or in a recipe it is first made into.
+pub fn via_practice(id: crate::codex::PracticeId) -> u32 { id.0 as u32 }
+pub fn via_recipe(id: crate::codex::RecipeId) -> u32 { 1 << 16 | id.0 as u32 }
+
+/// In a future, a house drew `q` of a good for a use (`via_practice`, `via_recipe`): noted, to be read as the town
+/// learns what its goods are put to.
+pub fn note_use(w: &mut World, g: GoodId, via: u32, q: f32) {
+    if !w.is_fork() || !(q > 0.0) { return; }
+    let d = &mut w.expect.drawn;
+    if d.len() <= g.ix() { d.resize(g.ix() + 1, Vec::new()); }
+    match d[g.ix()].iter_mut().find(|x| x.0 == via) { Some(x) => x.1 += q as f64, None => d[g.ix()].push((via, q as f64)) }
+}
+
+/// What a future's houses were seen to draw for each use since last read, folded into what the town knows of
+/// them (older futures counting for less as in `fold_in`).
+fn fold_uses(w: &mut World, f: &mut World) {
+    let cfg = w.settings.foresight;
+    let keep = (1.0 - cfg.cadence_days.max(1) as f64 / cfg.memory_days.max(1) as f64).clamp(0.0, 1.0);
+    let drawn = std::mem::take(&mut f.expect.drawn);
+    let seen = &mut w.expect.value.seen_use;
+    for v in seen.iter_mut() { for x in v.iter_mut() { x.1 *= keep; } }
+    if seen.len() < drawn.len() { seen.resize(drawn.len(), Vec::new()); }
+    for (g, v) in drawn.into_iter().enumerate() {
+        for (via, q) in v { match seen[g].iter_mut().find(|x| x.0 == via) { Some(x) => x.1 += q, None => seen[g].push((via, q)) } }
+    }
 }
 
 /// What `q` of a good put to one use does to a house's larder, by a set of coefficients.
-fn way_worth(w: &World, c: &[f32], l: &Larder, g: GoodId, x: &Way, q: f32) -> f32 {
+fn way_worth(w: &World, c: &[f32], l: &Larder, g: GoodId, ys: &[f32; N_WANT], q: f32) -> f32 {
     let sh = Shape::of(w);
     let fall = &w.codex.want_fall;
-    let days = |k: usize| q * x.y(k) / (fall[k].max(1e-3) * l.n);
+    let days = |k: usize| q * ys[k] / (fall[k].max(1e-3) * l.n);
     let mut v = 0.0f32;
     let k0 = Want::Sustenance as usize;
-    if x.y(k0) > 0.0 {
+    if ys[k0] > 0.0 {
         let more = (g, days(k0), w.codex.good(g).perish.clamp(0.0, 1.0));
         v += food_gain(w, c, l.fed, fed_days(&l.food, Some(more)));
     }
-    for k in 1..N_WANT { if x.y(k) > 0.0 { v += c[sh.store(k)] * (days_level(l.store[k] + days(k)) - days_level(l.store[k])); } }
+    for k in 1..N_WANT { if ys[k] > 0.0 { v += c[sh.store(k)] * (days_level(l.store[k] + days(k)) - days_level(l.store[k])); } }
     v
 }
 
@@ -640,12 +675,8 @@ fn good_worth_in(w: &World, c: &[f32], l: &Larder, g: GoodId, qty: f32) -> f32 {
     let held = w.households[hh.ix()].has(g);
     let q = qty.max(-held);
     let mut out = 0.0f32;
-    // Each unit is put to one use: the best of the ways the house can use it (judged by what more of it would
-    // give, and what less of it would cost, alike).
-    let ways: Vec<&Way> = house_ways(w, hh, g).collect();
-    let mut best: Option<(f32, &Way)> = None;
-    if ways.len() > 1 { for x in &ways { let v = way_worth(w, c, l, g, x, q.abs()); if best.is_none_or(|b| v >= b.0) { best = Some((v, x)); } } }
-    if let Some(x) = best.map(|b| b.1).or(ways.first().copied()) { out += way_worth(w, c, l, g, x, q); }
+    // Shared among its uses as the larder shares what is held (`uses_of`).
+    for (share, ys) in uses_of(w, hh, g) { out += way_worth(w, c, l, g, &ys, share * q); }
     if let Some(i) = w.expect.value.kit.iter().position(|x| *x == g) { out += c[sh.kit(i)] * (kit_level(w, g, held + q) - kit_level(w, g, held)); }
     if out.is_finite() { out } else { 0.0 }
 }
@@ -774,7 +805,7 @@ fn want_points(w: &World) -> (Vec<f32>, Vec<Vec<Way>>) {
     let chief = |inputs: &[(GoodId, f32)]| inputs.iter().max_by(|a, b| (a.1 * c.good(a.0).base_price).total_cmp(&(b.1 * c.good(b.0).base_price))).copied();
     // Kept unless a way already there needs no more and gives as much.
     fn add(v: &mut Vec<Way>, x: Way) -> bool {
-        let covers = |a: &Way, b: &Way| b.yields.iter().all(|(k, y)| a.y(*k as usize) >= *y) && a.kit.iter().all(|t| b.kit.contains(t)) && a.with.iter().all(|t| b.with.contains(t));
+        let covers = |a: &Way, b: &Way| a.via == b.via && b.yields.iter().all(|(k, y)| a.y(*k as usize) >= *y) && a.kit.iter().all(|t| b.kit.contains(t)) && a.with.iter().all(|t| b.with.contains(t));
         if x.yields.is_empty() || v.iter().any(|a| covers(a, &x)) { return false; }
         v.retain(|a| !covers(&x, a));
         v.push(x);
@@ -784,7 +815,7 @@ fn want_points(w: &World) -> (Vec<f32>, Vec<Vec<Way>>) {
         let Some((g, q)) = chief(&pr.inputs) else { continue };
         let with: Vec<GoodId> = pr.inputs.iter().map(|x| x.0).filter(|x| *x != g).collect();
         let yields: Vec<(u8, f32)> = pr.yields.iter().filter(|x| x.1 > 0.0).map(|(k, y)| (*k as u8, y / q.max(1e-3))).collect();
-        add(&mut ways[g.ix()], Way { yields, kit: pr.kit.clone(), with });
+        add(&mut ways[g.ix()], Way { yields, kit: pr.kit.clone(), with, via: via_practice(pr.id) });
     }
     // Food through the recipes a house can work at home, as far as they chain (each pass one link more; no chain
     // is longer than there are goods).
@@ -801,7 +832,7 @@ fn want_points(w: &World) -> (Vec<f32>, Vec<Vec<Way>>) {
                     for t in &x.with { if !with.contains(t) && *t != g { with.push(*t); } }
                     let yields: Vec<(u8, f32)> = x.yields.iter().filter(|(k, _)| *k == Want::Sustenance as u8).map(|(k, y)| (*k, n * y / q.max(1e-3))).collect();
                     if yields.is_empty() { continue; }
-                    changed |= add(&mut ways[g.ix()], Way { yields, kit, with });
+                    changed |= add(&mut ways[g.ix()], Way { yields, kit, with, via: via_recipe(r.id) });
                 }
             }
         }
@@ -1218,6 +1249,7 @@ fn warm_up(w: &mut World) {
         open = rest;
         for x in done {
             fold_in(w, &x, &f);
+            fold_uses(w, &mut f);
             refit(w);
             f.expect.value = w.expect.value.clone();
             f.expect.value.day = i32::MIN;
@@ -1258,6 +1290,7 @@ pub fn look(w: &mut World) {
             win.tick(&f);
         }
         fold_in(w, &win, &f);
+        fold_uses(w, &mut f);
         for g in 0..goods { price_sum[g] += win.price.get(g).copied().unwrap_or(0.0); }
         price_n += win.days;
         // How fast each house went through each good while it had any to go through (a day it held none says
@@ -1342,7 +1375,8 @@ pub fn food_report(w: &World, p: PersonId) -> String {
         let y = house_pts(w, l.hh, g)[Want::Sustenance as usize];
         if y <= 0.0 { continue; }
         let held = w.households[l.hh.ix()].has(g);
-        s += &format!(" {} {:.1}pt/u p{:.3} {:.1}d +1 {:.2e} -1 {:.2e};", w.codex.good(g).name, y, w.codex.good(g).perish, held * y / (w.codex.want_fall[Want::Sustenance as usize] * l.n), good_worth_in(w, &c, &l, g, 1.0), -good_worth_in(w, &c, &l, g, -1.0));
+        let uses: String = uses_of(w, l.hh, g).iter().map(|(x, ys)| format!(" {:.2}:{}", x, (0..N_WANT).filter(|k| ys[*k] > 0.0).map(|k| format!("{:?}", ALL_WANTS[k])).collect::<Vec<_>>().join("+"))).collect();
+        s += &format!(" {} {:.1}pt/u p{:.3} {:.1}d +1 {:.2e} -1 {:.2e} uses{uses};", w.codex.good(g).name, y, w.codex.good(g).perish, held * y / (w.codex.want_fall[Want::Sustenance as usize] * l.n), good_worth_in(w, &c, &l, g, 1.0), -good_worth_in(w, &c, &l, g, -1.0));
     }
     s
 }

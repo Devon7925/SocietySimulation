@@ -156,7 +156,7 @@ pub fn home(w: &mut World, p: PersonId, rid: RecipeId, parcel: Option<ParcelId>,
     let (all, _) = batch_hours(&r);
     let begun = (rate * slots as f32).min(most).max(0.0);
     if begun <= 1e-5 { return 0.0; }
-    for (g, q) in &r.inputs { super::take_stock(w, h, *g, begun * q * w.codex.thrift(rid, *g)); }
+    for (g, q) in &r.inputs { let took = super::take_stock(w, h, *g, begun * q * w.codex.thrift(rid, *g)); crate::npu::note_use(w, *g, crate::npu::via_recipe(rid), took); }
     for (g, q) in &r.tools { super::take_stock(w, h, *g, begun * q * (all / crate::codex::gen::planner::STATION_HOURS) / w.codex.good(*g).life_days.max(1.0)); }
     if let (Some((res, per)), Some(pc)) = (r.site, parcel) {
         if let Some(d) = w.parcels[pc.ix()].resources.iter_mut().find(|d| d.res == res) { d.amount = (d.amount - begun * per).max(0.0); }

@@ -138,6 +138,7 @@ fn begin_practice(w: &mut World, p: PersonId, practice: PracticeId, firm: Option
             }
             if carried { continue; }
             let took = crate::economy::take_stock(w, hh, *g, *q);
+            crate::npu::note_use(w, *g, crate::npu::via_practice(practice), took);
             if took + 1e-4 < *q { return fizzle(w, p, "Finding the larder short"); }
         }
     }

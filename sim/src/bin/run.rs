@@ -1798,7 +1798,9 @@ fn health(args: &[String]) {
         let lok = health::verdict(&years.iter().map(|y| health::Year { fed: y.level, ..y.clone() }).collect::<Vec<_>>(), population).is_empty() as u8;
         let (p0, ex, carry) = (years.first().map_or(0, |y| y.pop0), years.iter().map(|y| y.exposure).sum::<u32>(), years.last().map_or(0.0, |y| y.carry));
         let born: u32 = years.iter().map(|y| y.births).sum();
-        println!("SUMMARY seed {seed}: fed y1 {fe:.3} y3+ {fl:.3} hunger {hu} pop {pop} p/be y1 {pe:.2} y3+ {pl:.2} fell {fall} level y1 {le:.3} y3+ {ll:.3} pass {ok} lpass {lok} pop0 {p0} born {born} exposure {ex} carry {carry:.0}");
+        let fok = health::verdict_as(years, population, false).is_empty() as u8;
+        let hok = health::verdict_as(years, population, true).is_empty() as u8;
+        println!("SUMMARY seed {seed}: fed y1 {fe:.3} y3+ {fl:.3} hunger {hu} pop {pop} p/be y1 {pe:.2} y3+ {pl:.2} fell {fall} level y1 {le:.3} y3+ {ll:.3} pass {ok} lpass {lok} fedpass {fok} healthpass {hok} pop0 {p0} born {born} exposure {ex} carry {carry:.0}");
         for f in health::verdict(years, population).iter().take(3) { eprintln!("  fail {seed}: {f}"); }
         tot.0 += fe; tot.1 += fl; tot.2 += hu; tot.3 += pop; tot.4 += pe; tot.5 += pl; lv.0 += le; lv.1 += ll;
     }
@@ -1809,12 +1811,17 @@ fn health(args: &[String]) {
         let seed = match runs[i].1 { Some(l) if lucks.len() > 1 => format!("{seed} luck {l}"), _ => seed.to_string() };
         println!("seed {seed} ({population} people, {days} days, {secs:.0} s)\n{}", health::header());
         for y in years { println!("{}", health::line(y)); }
+        println!("grown bodies, seed {seed}: year, hunger deaths, BMI by season (mean/p10), weight change over the year, share of person-weeks weight fell");
+        for y in years { println!("{}", health::body_line(y)); }
         // `--show capacity`: the food-making capacity table besides.
         if show("capacity") {
             println!("food-making capacity, seed {seed}\n{}", health::capacity_header());
             for y in years { println!("{}", health::capacity_line(y)); }
         }
         if show("money") { money_table(years); }
+        // `--show deaths`: each death of hunger (day, age, the house left: people, grown, larder days, least and
+        // mean share of well-fed weight).
+        if show("deaths") { for y in years { for d in &y.starved { println!("  starved y{} day {} age {:.1} house left {} ({} grown) larder {:.1} d, weight least {:.2} mean {:.2}", y.year, d.0, d.1, d.2, d.3, d.4, d.5, d.6); } } }
         // `--show roof`: who was without a lasting roof and why, a line a year (people a day; causes as shares of
         // the roofless; the stock a day).
         if show("roof") {
@@ -1843,6 +1850,8 @@ fn health(args: &[String]) {
         }
         let fails = health::verdict(years, population);
         if fails.is_empty() { passed += 1; println!("PASS"); } else { println!("FAIL\n  {}", fails.join("\n  ")); }
+        let other = health::verdict_as(years, population, !years.first().is_some_and(|y| y.band));
+        println!("  (by the {} bar: {})", if years.first().is_some_and(|y| y.band) { "fed" } else { "health" }, if other.is_empty() { "pass".to_string() } else { other.join("; ") });
     }
     println!("{passed} of {} seeds pass ({:.0} s)", results.len(), started.elapsed().as_secs_f64());
 }

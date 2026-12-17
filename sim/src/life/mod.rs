@@ -658,7 +658,7 @@ fn pack(w: &mut World, p: PersonId, home: PlaceId) {
     }
     let Some((_, x)) = pick else { return };
     let hh = per.household;
-    for (g, q) in w.codex.practice(x).inputs.clone() { crate::economy::take_stock(w, hh, g, q); }
+    for (g, q) in w.codex.practice(x).inputs.clone() { let took = crate::economy::take_stock(w, hh, g, q); crate::npu::note_use(w, g, crate::npu::via_practice(x), took); }
     w.persons[p.ix()].mind.carried = Some((x, home));
 }
 
