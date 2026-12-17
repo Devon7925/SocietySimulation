@@ -2513,3 +2513,126 @@ Two imagined years take 107–220 s to warm up.
 | life/mod.rs, economy/produce.rs | 1,007, 243 | unchanged | noting a use, on the same line |
 
 Decision code grows by 35 lines this round.
+
+## 26. Round 15: why people with food in the house starved; meals end at fullness; the peril of wasting
+
+Work from d8e0de7. **What is committed:**
+1. A meal ends at fullness, not at one customary helping (`plan::portion`, `plan::helping`, `acts`).
+2. The value function has a second body feature, the **peril**: how near death by want a person stands
+   (`npu::peril_level`, `body::days_left`). The round-14 reserve feature stays beside it.
+3. A fall in sustenance past the empty stomach is valued as drawn from the body (`npu::want_worth`).
+
+No new number enters decision code. The peril's shape (one over one more than days left) is a basis function. Its
+weight is fitted by the futures like every other coefficient.
+
+### 1. Correction to round 14: the "sick" were hungry, not ill
+
+The `sick` column of `--show unfed` counts `want_rate(Sustenance) > 1.05`. That is a raised appetite: the refeeding
+drive of a wasted body times the need of hard work. It is not illness. Of the 23 hunger deaths traced below, the
+dead had about 0 days of illness in their last 30 days. Their low health (H about 0–7) came from wasting, which slows
+mending (`body::nourished`). Round 14 reported that 91% of unfed person-days in seed 5 fell on "sick" people. Read
+that as 91% on people with a raised appetite.
+
+### 2. Diagnosis: the last 30 days of each hunger death
+
+The trace was a temporary `HEALTH_DYING` diagnostic, since removed. For each person it logged a daily line for their
+last 30 days and a slot trace for their last 3. It also logged, for the wasting, the planner's own ranking of options
+(`life::explain`). It ran on round-14 code: seeds 5, 1 and 4 at 2 lucks, plus the reference town at 2 lucks. It
+caught 23 deaths. Every one reached the wasting limit (0.40).
+
+| cause | deaths | what the trace shows |
+|---|---|---|
+| (a) food in the house, person not eating enough | 15 | larder 1.3–28 days; they ate 0.08–0.46 of their draw; others in the house ate 0.84–1.0 |
+| – working adults | 11 | worked 46–64 slots a day (12–16 h); appetite 2.4–3.4× plain; eat value/cost 1.1–12.6, so the larder's price did not stop them |
+| – small children, and a mother with 7 days' illness | 4 | aged 1.0, 3.1 and 8.2; house larder up to 27.6 days |
+| (b) the whole house without food | 8 | larder 0; everyone in the house ate about a third; 7 of them in one reference-town house |
+| gifts or asking, either cause | 0 of 23 | no gift received and none refused in 30 days. Every neighbour's best gift scored below zero (−3e-5 to −8e-2), even beside houses holding 10–50 days |
+
+**Why (a) happened.** Slot traces show a starving adult in a house holding 88–140 oho. They ate roasts at dawn until
+sustenance reached about 30, then committed to keeping watch (8 slots) and tending (about 50 slots). Sustenance then
+sat at 0 for about 50 slots a day while appetite ran 2.7× plain, so the unmet draw wasted the body. They ate about
+5 roasts (about 70 points) against about 133 drawn.
+
+Two faults combined:
+- **The sitting.** A sitting ate at most one helping (14 points, 2 slots) whatever the hunger. To meet a draw of 270
+  points a day would have taken 19 sittings. Re-asked mid-task, the planner ranked a roast first (1.3–3.6e-2 a slot
+  against 0.5–2.5e-2). But one helping refilled only a fraction of the deficit before the next long task began.
+- **The value.** The round-14 reserve feature, `lv(days lost)`, is steepest by a well-fed body and flat by a
+  starving one: 20 and 52 days lost look nearly the same. So a point of sustenance at 0 was worth only 5–7e-3 to the
+  dying, against about 4e-2 for a point of health. The futures do see death, but a feature that cannot tell near
+  death from moderately thin cannot carry it.
+
+The self-fulfilling loop the coordinator asked about ("they expect to die, so food is worth little") is this flatness.
+It is not low expected survival: the fitted reserve coefficient was positive throughout (6–9).
+
+### 3. What was tried
+
+Reduced gate: seeds 1, 4, 5, 7 and reference, 2 lucks each, 120 people, 1092 days. "Hunger y2+" counts hunger deaths
+of all deaths after year 1. "Lean loss" is the largest median lean-season weight loss of any town in years 2+.
+
+| variant | mean fed | min | hunger | y1 mean/min | y1 hunger | fed bar | health bar | hunger y2+ | lean loss | BMI p10 min | lowest pop |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| round 14 | .898 | .773 | 24 | .893/.803 | 4 | 2/10 | 2/10 | 20/99 | 1.1% | 20.4 | 105 |
+| A: reserve as `days_level(days_left)` | .894 | .654 | 37 | .872/.664 | 9 | 4/10 | 3/10 | 28/107 | 2.0% | 19.1 | 99 |
+| B: one reserve feature t/(1+t), t = days left + stomach | .805 | .356 | 17 | .742/.385 | 10 | 4/10 | 5/10 | 7/112 | 21.8% | 15.6 | 103 |
+| C2: round 14 + each option charged for the state its time leaves | .889 | .587 | 103 | .813/.587 | 45 | 6/10 | 5/10 | 58/130 | 3.0% | 15.5 | 72 |
+| D: reserve + peril + time charge | .877 | .529 | 9 | .866/.739 | 1 | 5/10 | 5/10 | 8/100 | 13.9% | 17.9 | 106 |
+| P: reserve + peril | .875 | .502 | 8 | .875/.687 | 3 | 5/10 | 8/10 | 5/111 | 19.7% | 16.2 | 103 |
+| M: round 14 + meals to fullness | .860 | .387 | 186 | .819/.387 | 79 | 3/10 | 2/10 | 107/172 | 16.8% | 15.8 | 36 |
+| **Q: reserve + peril + meals to fullness (kept)** | **.949** | **.728** | **2** | **.930/.728** | **0** | **8/10** | **8/10** | **2/90** | 13.7% | 18.7 | 103 |
+| G: Q + a gift valued by the recipient's body | .933 | .676 | 8 | .924/.739 | 0 | 7/10 | 9/10 | 8/124 | 32.1% | 15.1 | 100 |
+
+What each variant showed:
+- **The time charge (C2, D).** Each option was charged for the curvature of its wants' fall over its slots (a
+  semi-Markov option's value). Under the round-14 reserve it made a healthy body's first day of loss cost about
+  0.5 × the reserve coefficient. That priced long gathering trips out, and larders emptied (103 deaths). Removed.
+- **Peril alone (P).** Deaths fell, but seed 5 traded deaths for thinness: lean loss 13–20% and fed .50–.55 in year 3.
+  All the unfed there had a day or more of larder, and 81% of them ate three or more sittings. They still fell short of a 2.7× draw.
+  That is the sitting fault.
+- **Meals to fullness alone (M).** Seeds 4 and 5 starved: 151 deaths in seed 4, with 68 and 83 at its two lucks. I did
+  not trace why. With the round-14 reserve alone nothing values staying away from the limit, and larger meals empty a
+  larder faster.
+- **Both (Q).** Both faults are addressed. Seed 5 went from .785 fed in year 3 to .99, with no hunger deaths.
+- **The gift (G).** A gift was valued at the better of the recipient keeping it or eating it now (their body's reserve
+  and peril). Seed 4 at luck 1 collapsed: 8 hunger deaths and 32% lean loss in year 3. Not kept.
+
+### 4. Round 15 as committed (Q), per run
+
+| town, luck | fed y1 / y2 / y3 | hunger deaths | health bar |
+|---|---|---|---|
+| seed 1, L1 | .993 / .973 / .991 | 0 | pass |
+| seed 1, L2 | .986 / .962 / .983 | 0 | pass |
+| seed 4, L1 | .728 / .795 / .869 | 1 (y3) | **fail**: lean loss 13.7% in y2; 1 of 10 deaths after y1 |
+| seed 4, L2 | .794 / .880 / .899 | 0 | pass |
+| seed 5, L1 | .949 / .956 / .996 | 0 | pass |
+| seed 5, L2 | .969 / .979 / .993 | 0 | pass |
+| seed 7, L1 | .958 / .996 / .982 | 0 | pass |
+| seed 7, L2 | .970 / .991 / .985 | 0 | pass |
+| reference, L1 | .988 / .987 / .970 | 1 (y2) | **fail**: 1 of 11 deaths after y1 |
+| reference, L2 | .964 / .989 / .995 | 0 | pass |
+
+**The two remaining hunger deaths.**
+- **Reference, L1.** A girl of 8.5 in a house of four with an empty larder (cause b). The others in the house ate
+  about half and were wasting 0.27–0.31. A neighbour held 10–14 days of larder. Every neighbour's best gift scored
+  −1.5 to −2.8e-4, and no one asked or gave.
+- **Seed 4, L1.** Seed 4 has a scarce first year: half the unfed had a bare larder at 13:00. In years 2–3, 93–95% of
+  the unfed had a day or more of larder but worked 8 h or more. The traced run diverged, because the planner's
+  explanation calls change its state, so this death was not traced.
+
+**Worse than round 14.**
+- Minimum fed is .728 against .773; year 1 minimum is .728 against .803. Both are seed 4 at luck 1.
+- The largest lean loss is 13.7% against 1.1%, and BMI p10 minimum is 18.7 against 20.4. Both are seed 4 at luck 1,
+  year 2.
+- The lowest population is 103 against 105.
+- The mean run takes 339 s against 260 s for round 14. I did not separate the cause: populations stay larger, and the
+  runs shared the machine differently.
+
+**Unsettled.**
+- *The peril coefficient is unstable.* In P's monthly fits on seed 5 the reserve coefficient ran 0–16 and the peril
+  coefficient −0.1 to −800. Behaviour is good on average, but a fit that swings by orders of magnitude is a weak
+  basis. More futures of thin bodies, or a prior on the body terms, may be needed.
+- *Gifts and asking never rescue a starving house.* In every trace, each neighbour scored the gift below zero. Valuing
+  a gift by the recipient's body (G) did not help on balance. Cause (b) is left: the reference-town death.
+- *Hunger deaths after year 1 fell from 20 to 2, not to zero.* That is about one per 1,600 person-years. The user's bar
+  is at most about one per 2,000. Each town that has a death fails its own 2% test, because a 3-year, 120-person
+  town has only about 10 deaths.

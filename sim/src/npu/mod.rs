@@ -318,12 +318,13 @@ fn sessions_a_day(w: &World, pr: &crate::codex::Practice) -> f32 {
 struct Shape { s: usize, kit: usize }
 impl Shape {
     fn of(w: &World) -> Shape { Shape { s: 1 + 2 * w.settings.foresight.harmonics as usize, kit: w.expect.value.kit.len() } }
-    /// The day's features: the constant, each want's two terms, the reserve, child, dependants, the food, the
-    /// stores of each other want, each kit.
-    fn base(&self) -> usize { 1 + 2 * N_WANT + 1 + 2 + 1 + (N_WANT - 1) + self.kit }
+    /// The day's features: the constant, each want's two terms, the reserve and the peril, child, dependants, the
+    /// food, the stores of each other want, each kit.
+    fn base(&self) -> usize { 1 + 2 * N_WANT + 2 + 2 + 1 + (N_WANT - 1) + self.kit }
     fn want(&self, k: usize) -> usize { 1 + 2 * k }
     fn reserve(&self) -> usize { 1 + 2 * N_WANT }
-    fn child(&self) -> usize { self.reserve() + 1 }
+    fn peril(&self) -> usize { self.reserve() + 1 }
+    fn child(&self) -> usize { self.reserve() + 2 }
     fn food(&self) -> usize { self.child() + 2 }
     /// The store of a want other than sustenance (by its index, sustenance's skipped).
     fn store(&self, k: usize) -> usize { self.food() + k }
@@ -348,7 +349,7 @@ impl Shape {
         let mut out = Vec::with_capacity(self.dim());
         for i in 0..self.base() {
             let sign: i8 = if i >= self.want(0) && i < self.reserve() { if (i - self.want(0)) % 2 == 0 { 1 } else { -1 } }
-                else if i == self.reserve() || i >= self.food() { 1 } else { 0 };
+                else if i == self.reserve() || i >= self.food() { 1 } else if i == self.peril() { -1 } else { 0 };
             if self.seasonal(i) { out.push(sign); for _ in 1..self.s { out.push(0); } } else { out.push(sign); }
         }
         out
@@ -438,11 +439,23 @@ fn days_level(days: f32) -> f32 { (1.0 + days.max(0.0)).ln() / (1.0 + DAYS_PER_Y
 /// A kit held, as a level: the log of one more than the uses of it held.
 #[inline]
 fn kit_level(w: &World, g: GoodId, held: f32) -> f32 { (1.0 + held.max(0.0) / use_qty(w, g)).ln() }
-/// The body's reserve as a level: days of need lost (or laid on), bent into 0..1.
+/// The body's reserve as a level: days of need lost (or laid on), bent into 0..1; `more` points of sustenance taken
+/// into the body (or, below nothing, drawn from it) besides.
 #[inline]
-fn reserve_level(w: &World, p: PersonId) -> f32 {
-    let d = crate::demography::body::reserve(w, p) / w.codex.want_fall[Want::Sustenance as usize].max(1e-3);
+fn reserve_level(w: &World, p: PersonId, more: f32) -> f32 {
+    let d = (crate::demography::body::reserve(w, p) + more) / w.codex.want_fall[Want::Sustenance as usize].max(1e-3);
     0.5 * (1.0 + d / (1.0 + d.abs()))
+}
+/// How near death by want they stand: one over one more than the days of need they could still live on what is in
+/// them - in the stomach (the sustenance want, a day's need at full) and in the body before it could not live
+/// (`body::days_left`). The reserve's level is steepest by a well-fed body and flat by a starving one, this the
+/// other way about; between them the value function can take the shape the futures show (design notes, section
+/// 26). `more` points of sustenance eaten besides (below nothing, drawn).
+#[inline]
+fn peril_level(w: &World, p: PersonId, more: f32) -> f32 {
+    let need = w.codex.want_fall[Want::Sustenance as usize].max(1e-3);
+    let t = (crate::demography::body::days_left(w, p) + (crate::life::want_now(w, p, Want::Sustenance) + more) / need).max(0.0);
+    1.0 / (1.0 + t)
 }
 #[inline]
 fn pts(w: &World, g: GoodId, k: usize) -> f32 { w.expect.value.pts.get(g.ix() * N_WANT + k).copied().unwrap_or(0.0) }
@@ -577,7 +590,8 @@ fn features(w: &World, p: PersonId, sh: &Shape, l: &Larder, out: &mut Vec<f32>) 
     let Some(per) = w.get_person(p) else { return };
     out[0] = 1.0;
     for k in ALL_WANTS { out[sh.want(k as usize)..sh.want(k as usize) + 2].copy_from_slice(&crate::life::want_terms(crate::life::want_now(w, p, k))); }
-    out[sh.reserve()] = reserve_level(w, p);
+    out[sh.reserve()] = reserve_level(w, p, 0.0);
+    out[sh.peril()] = peril_level(w, p, 0.0);
     let day = w.day();
     out[sh.child()] = (per.age_on(day) < ADULT_AGE) as u8 as f32;
     let house = &w.households[per.household.ix()];
@@ -647,12 +661,13 @@ pub fn want_worth(w: &World, p: PersonId, want: Want, points: f32) -> f32 {
     let pts = points.min(100.0 - level).max(-level);
     let cw = &c[sh.want(want as usize)..sh.want(want as usize) + 2];
     let mut v = want_value(cw, level + pts) - want_value(cw, level);
-    let beyond = (points - pts).max(0.0).min(crate::life::room(w, p, want));
-    if beyond > 0.0 {
-        let need = w.codex.want_fall[Want::Sustenance as usize].max(1e-3);
-        let d = crate::demography::body::reserve(w, p) / need;
-        let lv = |d: f32| 0.5 * (1.0 + d / (1.0 + d.abs()));
-        v += c[sh.reserve()] * (lv(d + beyond / need) - lv(d));
+    // What is eaten moves the body's standing too: past the full, what a body making up a loss takes up
+    // (`life::room`) is in its reserve, and all of it, in the stomach or the body, puts off the end (`peril_level`).
+    // A fall past the empty stomach is drawn from the body (`demography::body::reckon`).
+    if want == Want::Sustenance {
+        let body = if points < 0.0 { points - pts } else { (points - pts).max(0.0).min(crate::life::room(w, p, want)) };
+        v += c[sh.reserve()] * (reserve_level(w, p, body) - reserve_level(w, p, 0.0));
+        v += c[sh.peril()] * (peril_level(w, p, pts + body) - peril_level(w, p, 0.0));
     }
     if v.is_finite() { v } else { 0.0 }
 }
@@ -1350,8 +1365,8 @@ pub fn describe(w: &World, p: PersonId) -> String {
     let c = coef(w, p);
     if c.len() != sh.day_len() { return "no value".into(); }
     let f = |a: usize| c[a..a + 2].iter().map(|x| format!("{x:.2}")).collect::<Vec<_>>().join("/");
-    let mut s = format!("const {:.1}; wants {}; reserve {:.2}; child {:.2} deps {:.2}; food {:.2}; stores {}", c[0],
-        ALL_WANTS.iter().map(|k| format!("{} {}", k.name(), f(sh.want(*k as usize)))).collect::<Vec<_>>().join(" "), c[sh.reserve()], c[sh.child()], c[sh.child() + 1],
+    let mut s = format!("const {:.1}; wants {}; reserve {:.2} peril {:.2}; child {:.2} deps {:.2}; food {:.2}; stores {}", c[0],
+        ALL_WANTS.iter().map(|k| format!("{} {}", k.name(), f(sh.want(*k as usize)))).collect::<Vec<_>>().join(" "), c[sh.reserve()], c[sh.peril()], c[sh.child()], c[sh.child() + 1],
         c[sh.food()],
         (1..N_WANT).map(|k| format!("{} {:.2}", ALL_WANTS[k].name(), c[sh.store(k)])).collect::<Vec<_>>().join(" "));
     let kit: Vec<String> = w.expect.value.kit.iter().enumerate().map(|(i, g)| format!("{} {:.2}", w.codex.good(*g).name, c[sh.kit(i)])).collect();

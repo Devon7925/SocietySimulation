@@ -139,16 +139,16 @@ pub fn own_night(w: &World, p: PersonId) -> (f32, f32) {
 /// clock", Sleep Medicine Reviews 11).
 const CHRONOTYPE_SD: f32 = 1.0;
 
-/// The part of a helping of a practice the household's larder holds (1 a whole one or more), for a way of eating:
-/// what is left of a meal's goods is eaten as a smaller meal, in its share of the time, for its share of what it
-/// gives (worth what it is, `score_practice`); a practice that does not feed is had whole or not at all.
+/// The helpings of a practice the household's larder holds, for a way of eating: what is left of a meal's goods is
+/// eaten as a smaller meal, in its share of the time, for its share of what it gives (worth what it is,
+/// `score_practice`); a practice that does not feed is had whole (1) or not at all.
 pub fn helping(w: &World, hh: HouseholdId, f: &super::index::Facts) -> f32 {
     let h = &w.households[hh.ix()];
-    let mut part = 1.0f32;
+    let mut part = f32::MAX;
     for (g, q) in f.goods() { part = part.min(h.has(*g) / q.max(1e-4)); }
-    if part >= 1.0 - 1e-4 { return 1.0; }
     let feeds = f.yields().iter().any(|(x, y)| *x == Want::Sustenance && *y > 0.0);
-    if feeds && part > 0.0 { part } else { 0.0 }
+    if feeds { return if part > 0.0 && part.is_finite() { part } else { 0.0 }; }
+    if part >= 1.0 - 1e-4 { 1.0 } else { 0.0 }
 }
 
 /// How much of a helping of a way of eating this person's body would take now (1 a whole one; more than 1 for a body
@@ -164,11 +164,17 @@ pub fn appetite_for(w: &World, p: PersonId, f: &super::index::Facts) -> f32 {
     if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
 
-/// The part of a helping this person eats now: what the larder holds of one (`helping`), no more than their body
-/// takes (`appetite_for`).
+/// The helpings this person eats at a sitting: what the larder holds (`helping`), no more than their body takes
+/// (`appetite_for`), and past the first no more than fills the stomach - a meal ends at fullness (satiation), not
+/// at a customary helping, so the hungry eat larger meals in the same sitting (meal size rises with the time since
+/// the last and with a deficit: de Castro 1988; the refed of the Minnesota study, Keys et al. 1950). What a body
+/// making up a loss takes beyond a full stomach it takes over more meals, as the stomach empties.
 pub fn portion(w: &World, p: PersonId, hh: HouseholdId, f: &super::index::Facts) -> f32 {
     let h = helping(w, hh, f);
-    if h <= 0.0 { 0.0 } else { h.min(appetite_for(w, p, f)) }
+    if h <= 0.0 { return 0.0; }
+    let y: f32 = f.yields().iter().filter(|(k, _)| *k == Want::Sustenance).map(|(_, y)| *y).sum();
+    let fill = if y > 0.0 { (100.0 - super::want_now(w, p, Want::Sustenance)) / y } else { 1.0 };
+    h.min(appetite_for(w, p, f)).min(fill.max(1.0))
 }
 
 pub(super) fn context(w: &World, p: PersonId) -> Ctx {
@@ -625,6 +631,8 @@ pub(super) fn score_cand(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small:
     // What it gives of each want, as they would have it (as `acts::finish` gives it): a home's quality in rest and
     // comfort, company found or not, their taste for it.
     let share = if part < 1.0 { part } else { slots as f32 / f.slots.max(1) as f32 };
+    // A larger meal feeds the more; the rest of what a sitting gives it gives once.
+    let fed_share = if part > 1.0 { part } else { share };
     let at_home = matches!(f.venue, Venue::Home);
     let q_home = if at_home { c.q_home } else { 1.0 };
     let q_company = if !f.social || f.company == Company::Partner { 1.0 } else if at_home && f.company == Company::Household { c.q_household } else { super::acts::company_factor(w, c.p, f.company, place, host, c.hh) };
@@ -632,7 +640,7 @@ pub(super) fn score_cand(w: &World, c: &Ctx, e: &menu::Entry, avail: u32, small:
     let liked = super::acts::liked(w, c.p, &pr.taste);
     let mut value = 0.0;
     for (want, y) in f.yields() {
-        let mut y = *y * share;
+        let mut y = *y * if *want == Want::Sustenance { fed_share } else { share };
         if matches!(want, Want::Rest | Want::Comfort) { y *= q_home; }
         if *want == Want::Company { y *= q_company; }
         if matches!(want, Want::Diversion | Want::Company | Want::Comfort) { y *= liked; }

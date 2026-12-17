@@ -145,6 +145,13 @@ pub fn reserve(w: &World, p: PersonId) -> f32 {
     -per.body.wasted / waste_a_day(per.age_on(w.day())) * w.codex.want_fall[Want::Sustenance as usize]
 }
 
+/// Days of plain need the body could still give of itself before it could not live (`WASTED_LIMIT`): its distance
+/// from death by want, in the units a larder's food is counted in (more for a body carrying a surplus).
+pub fn days_left(w: &World, p: PersonId) -> f32 {
+    let Some(per) = w.get_person(p) else { return 0.0 };
+    ((WASTED_LIMIT - per.body.wasted) / waste_a_day(per.age_on(w.day()))).max(0.0)
+}
+
 /// Move a body's reserve by `points` of sustenance (positive makes good some of what it lost). For the futures'
 /// probes.
 pub fn add_reserve(w: &mut World, p: PersonId, points: f32) {

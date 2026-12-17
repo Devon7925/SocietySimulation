@@ -112,11 +112,11 @@ fn begin_practice(w: &mut World, p: PersonId, practice: PracticeId, firm: Option
     // in that part, and what it gives credited so when it ends.
     // No more than their body takes (`plan::portion`): one already full eats nothing.
     let (part, full) = match w.life.index.facts.get(practice.ix()) {
-        Some(f) if f.n_goods > 0 && reps == 1 && !carried => { let h = super::plan::helping(w, hh, f); (h.min(super::plan::appetite_for(w, p, f)), h > 0.0 && super::plan::appetite_for(w, p, f) <= 0.0) }
+        Some(f) if f.n_goods > 0 && reps == 1 && !carried => { let h = super::plan::helping(w, hh, f); (super::plan::portion(w, p, hh, f), h > 0.0 && super::plan::appetite_for(w, p, f) <= 0.0) }
         _ => (1.0, false),
     };
     if full { return fizzle(w, p, "Not hungry after all"); }
-    w.persons[p.ix()].mind.portion = if part > 0.0 && part < 1.0 { part } else { 0.0 };
+    w.persons[p.ix()].mind.portion = if part > 0.0 && part != 1.0 { part } else { 0.0 };
     let part = if part > 0.0 { part } else { 1.0 };
     for (g, q) in &inputs[..ni] {
         let class = w.codex.good(*g).class;
@@ -313,7 +313,8 @@ fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<P
     let q_company = company_factor(w, p, company, loc, host, hh);
     let liked = liked(w, p, &taste);
     for (want, y) in &yields[..ny] {
-        let mut y = *y * share;
+        // A larger meal (`plan::portion`) feeds the more; the rest of what a sitting gives it gives once.
+        let mut y = *y * if *want != Want::Sustenance && portion > 1.0 { 1.0 } else { share };
         if matches!(want, Want::Rest | Want::Comfort) { y *= q_home; }
         if *want == Want::Company || company == Company::Partner { y *= q_company; }
         if matches!(want, Want::Diversion | Want::Company | Want::Comfort) { y *= liked; }
