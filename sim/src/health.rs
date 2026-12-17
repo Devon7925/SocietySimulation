@@ -118,6 +118,10 @@ pub struct Year {
     /// one person's need moved; for each helping, the share of their need the giving house's people and the
     /// receiving house's ate that day (summed), and the days their larders held after; then person-days.
     pub share: [f32; 8],
+    /// Closeness (`Person::affinity`) read weekly, summed with the count of pairs read: parent to child and child to
+    /// parent in one house, partners, housemates neither kin nor partners, and parents and children in different
+    /// houses (each direction).
+    pub close: [f32; 10],
     /// Whether the town was founded as bands (no firm and no coin at the founding): judged by health, not by fed.
     pub band: bool,
 }
@@ -459,6 +463,7 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
         }
         n += 1;
         if day % 7 == 0 || (day + 1) % DAYS_PER_YEAR as u32 == 0 { bodies.read(&w); }
+        if day % 7 == 0 { close_week(&w, &mut y.close); }
         for c in w.chronicle.iter().rev().take_while(|c| c.slot >= start).filter(|c| c.kind == "people" && c.text.ends_with("died of hunger.")) {
             y.hunger += 1;
             let Some(p) = c.persons.first().and_then(|p| w.persons.get(p.ix())) else { continue };
@@ -671,6 +676,32 @@ fn share_day(w: &mut World, eaten: &[f32], pts: &[f32], need: f32, t: &mut [f32;
         t[6] += il;
     }
     t[7] += w.persons.iter().filter(|p| p.present).count() as f32;
+}
+
+/// One week's reading into `Year::close`.
+fn close_week(w: &World, t: &mut [f32; 10]) {
+    for p in w.persons.iter().filter(|p| p.present) {
+        let parent_of = |c: &Person, q: PersonId| c.mother == Some(q) || c.father == Some(q);
+        for h in w.households.get(p.household.ix()).into_iter().flat_map(|h| h.members.iter()) {
+            let Some(o) = w.persons.get(h.ix()).filter(|o| o.present && o.id != p.id) else { continue };
+            let k = if parent_of(o, p.id) { 0 } else if parent_of(p, o.id) { 1 } else if p.spouse == Some(o.id) { 2 }
+                else if p.mother.is_some_and(|m| o.mother == Some(m)) || p.father.is_some_and(|f| o.father == Some(f)) { continue } else { 3 };
+            t[2 * k] += p.affinity(o.id);
+            t[2 * k + 1] += 1.0;
+        }
+        for q in p.children.iter().chain(p.mother.iter()).chain(p.father.iter()) {
+            let Some(o) = w.persons.get(q.ix()).filter(|o| o.present && o.household != p.household) else { continue };
+            t[8] += p.affinity(o.id);
+            t[9] += 1.0;
+        }
+    }
+}
+
+/// The year's closeness (`Year::close`), a line.
+pub fn close_line(y: &Year) -> String {
+    let c = &y.close;
+    let m = |k: usize| if c[2 * k + 1] > 0.0 { format!("{:.2} ({:.0})", c[2 * k] / c[2 * k + 1], c[2 * k + 1] / 52.0) } else { "-".into() };
+    format!("{:>4} parent to child {}  child to parent {}  partners {}  other housemates {}  parent/child in other houses {}", y.year, m(0), m(1), m(2), m(3), m(4))
 }
 
 /// The year's food sharing (`Year::share`), a line.

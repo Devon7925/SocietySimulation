@@ -2891,9 +2891,8 @@ are judged by the health bar, which it passes.
 `life/mod.rs` +4, `bin/run.rs` +2. Decision code grows by 42 lines this round.
 
 **Unsettled.**
-- *Kin closeness decays to nothing inside a house.* Parents carry 0.00–0.07 closeness to their own children. Within a
-  house it does not matter for food, since one larder feeds all. It does matter for any choice weighed through
-  empathy, including gifts to kin who have moved out.
+- *Kin closeness decays to nothing inside a house* (§27.9). Parents carry 0.00–0.07 closeness to their own children
+  by year 3. A fix through time kept together was tried and not kept, because it lost ground in year 1.
 - *The empathy part saturates.* With most people's own wellbeing below zero, `s / (1 + |s|)` makes one more
   friend's hardship nearly unfelt. The one alternative tried did worse. The fix may belong in how `own` wellbeing is
   centred, not in the bend.
@@ -2905,3 +2904,71 @@ are judged by the health bar, which it passes.
   in these runs.
 - *Sharing is thin* next to real foragers. Reciprocity and standing are not in the value function's features, so the
   futures cannot value them.
+
+### 9. Closeness inside a house (asked for during the round; not kept)
+
+**Why closeness decays inside a house.** Once a week, `life::tend_friendships` multiplies every tie by 0.98. Only
+two things renew a tie:
+- a visit to a friend at their home (`acts::end_practice`, 0.06 a visit, scaled by each side's sociability);
+- `meet`, which adds acquaintance among others present at a place. It skips the person's own house on purpose.
+
+Nothing done at home touches closeness. The codex has many practices kept "with those of the household who are
+there" (`Company::Household`): meals, the evening with the household, tales, the fire. It also has the partner's
+"lying together" (`Company::Partner`). None of these renews a tie. Food handed between houses doesn't either. Kinship
+sets a tie only at the start:
+- at birth, `demography::bond` sets parent and child to the parent's `Pref::Bond`;
+- at founding, partners start at a random fondness;
+- marriage sets no tie.
+
+So the ties inside a house fade, while ties to kin in other houses, kept up by visits, stay high. A new report
+(`health::close_week`, `close_line`) shows this. It reads mean closeness weekly over the reduced gate, as committed:
+
+| tie | year 1 | year 2 | year 3 |
+|---|---|---|---|
+| parent → child, same house | 0.29–0.31 | 0.05–0.10 | 0.00–0.03 |
+| partners | 0.25–0.34 | 0.06–0.12 | 0.01–0.05 |
+| other housemates (not kin, not partners) | 0.00–0.10 | 0.00–0.16 | 0.00–0.09 |
+| parent ↔ child in different houses | 0.58–0.96 | 0.41–0.97 | 0.31–0.81 |
+
+**The fix tried.** The decay stays, balanced by what renews a tie, with no floor:
+- time kept with the household in company renews the tie with each housemate present;
+- time with one's partner renews that tie;
+- food given or received when asked renews the tie between giver and receiver.
+
+All three use the visit's rate and the same sociability scaling (`acts::befriend`). Two forms were tried:
+- **C1:** each such sitting counts as a visit (0.06).
+- **C2:** a household sitting counts in proportion to the company it gave, as a share of a full want (the practice's
+  Company yield × the share done / 100). Partner time and food given count as a visit.
+
+| | committed | C1 | C2 |
+|---|---|---|---|
+| parent → child, year 1 (year 3) | 0.30 (0.00–0.03) | 0.97–0.99 (0.98–1.00) | 0.68–0.96 (0.91–1.00) |
+| partners, year 1 | 0.25–0.34 | 0.98–0.99 | 0.92–0.97 |
+| other housemates, year 1 | 0.00–0.10 | 0.96–0.98 | 0.65–0.86 |
+| mean fed / min | .979 / .932 | .968 / **.597** | .976 / .880 |
+| hunger deaths (after year 1) | 5 (0) | 4 (1) | 9 (0) |
+| health bar / fed bar | 10/10, 10/10 | 9/10, 9/10 | 10/10, 10/10 |
+| year 1 fed, mean / min | .967 / .932 | .943 / .597 | .958 / .880 |
+
+- **C1 saturates every tie in a house, unrelated housemates included, and seed 1 goes hungry.** Seed 1's year-1 fed
+  falls to .597, .718, .950 and .864 at lucks 2, 3, 4 and 5, against .966–.989 as committed. The unfed in it had
+  food at home: only 1% had a bare larder at 13:00, against 51% as committed. Yet 80% of them ate nothing that day.
+
+  My reading is that each member of a close house counts the house's food at what it is worth to the others. The
+  empathy part's fitted food coefficient carries the others' gain. No one's own utility gains from another member
+  being fed, though, so each holds back. I did not prove this. C2 gives closeness nearly as high and does not show
+  it.
+- **C2 holds the health bar and has no hunger deaths after year 1, but loses ground in year 1.**
+  - Seed 4's year-1 fed falls from .957/.959 to .880/.896, with 9 year-1 hunger deaths against 1. Mean fed is .976
+    against .979.
+  - Sharing changes. Seed 1 moves 2.4–2.9% of need between houses in year 1, against 0.4–0.5%, to receivers holding
+    about 1 day of food. Receivers ate .75–.84 and givers .97–1.0.
+  - The reference town's larder-to-larder churn is gone: 2,700–3,300 helpings in year 1 against 1,363 and 75,229.
+  - On seed 4 L1, givers handed over 103 helpings from 2.4 days of larder and ate .87.
+
+**Not kept.** By the round's rule a change stays only if fed is at least as good. Neither form meets it, so the
+committed code has the report but not the fix. C2 is saved as a patch (`scratchpad/npu/r16/closeness_c2.patch`,
+`life/acts.rs` and `life/errands.rs`) for the user to decide on. If it is wanted, seed 4's first year is what to look
+at next. The 0.98 weekly decay and the 0.06 visit are world mechanics fixed by hand (§16's audit lists them). Neither
+is derived from preferences. Only the steepness of caring (`Pref::Closeness`) and the start at birth (`Pref::Bond`)
+are.
