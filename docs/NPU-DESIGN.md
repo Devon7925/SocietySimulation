@@ -3811,7 +3811,16 @@ Full gate, run time and suite: §8.
 - Reduced gate: 1.44×.
 - This round asked for run time to come down. It went up.
 
-**Suite:** SUITE_RESULTS
+**Suite (2039b1e), cut short.**
+- A session restart killed the suite during `tests/life.rs`. A rerun of the remaining files was stopped by me to
+  free the machine for g19r.
+- The files that finished were lib, budget, charters, codex, demography, economy, enforce, gov_institutions,
+  health, housing and law, plus 10 of life's tests: 155 pass, 124 fail.
+- Against round 18 by name, one test newly fails and none recover:
+  `npu::tests::food_is_worth_more_to_an_empty_larder_and_before_the_lean_season`. That test found a real defect
+  in the reserve shape, fixed in 78649c7 (§9).
+- Not run: the rest of life, politics, public, research, town and worldgen.
+- `tests/housing.rs` compiles only because `housing::would_host` keeps its numeric return (below).
 
 **Wasm and server.** The wasm build is clean. The server tests give 7 pass and 3 fail, as before.
 
