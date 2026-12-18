@@ -160,7 +160,7 @@ pub fn finish(w: &mut World, p: PersonId, cut: bool) {
         Activity::Sleep => b::PAR_SLEEP,
         Activity::Practice(id) => if w.life.index.facts.get(id.ix()).is_some_and(|f| f.long_rest) { b::PAR_SLEEP } else { b::PAR_EASE },
         Activity::Travel | Activity::Shop | Activity::Seek => b::PAR_WALK,
-        Activity::Tend => match intent { Intent::Tend { parcel: Some(_), .. } | Intent::Raise { .. } => b::PAR_FIELD, _ => b::PAR_HANDWORK },
+        Activity::Tend => match intent { Intent::Tend { parcel: Some(_), .. } | Intent::Help { parcel: Some(_), .. } | Intent::Raise { .. } => b::PAR_FIELD, _ => b::PAR_HANDWORK },
         Activity::Work(_) | Activity::Gig(_) | Activity::Patrol | Activity::Corvee | Activity::Protest | Activity::Rebel | Activity::Crime => b::PAR_TRADE,
         _ => b::PAR_EASE,
     };
@@ -193,6 +193,7 @@ pub fn finish(w: &mut World, p: PersonId, cut: bool) {
         Activity::Tend => {
             match (intent, done > 0) {
                 (Intent::Tend { recipe, parcel, place }, true) => super::tend::done(w, p, recipe, parcel, place, done),
+                (Intent::Help { recipe, parcel, place, deal, slots }, _) => crate::agree::helped(w, p, deal, recipe, parcel, place, done, slots as u32),
                 (Intent::Raise { parcel }, true) => super::tend::raised(w, p, parcel, done),
                 _ => {}
             }
@@ -395,6 +396,7 @@ pub(super) fn befriend(w: &mut World, a: PersonId, b: PersonId, by: f32) {
     let (sa, sb) = (w.persons[a.ix()].prefs[Pref::Sociability], w.persons[b.ix()].prefs[Pref::Sociability]);
     w.persons[a.ix()].befriend(b, by * (0.5 + sa));
     w.persons[b.ix()].befriend(a, by * (0.5 + sb));
+    crate::agree::gossip(w, a, b);
 }
 
 /// Among whoever is at a place, they fall in with one or two (chosen without walking the crowd).

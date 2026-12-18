@@ -35,8 +35,8 @@
 //!    from "the market": an owner with most of a district's units finds out what it can charge, or does not.
 //!  * **Search is short.** A household looks at a handful of units on offer (`HousingState::to_let`), never all.
 //!  * **Guests.** A household with nowhere to go asks kin and friends; hosts decide by their regard for the
-//!    guests (`decide::regard`), how crowded they would be and how long it has been. Nobody is obliged. Hosts who
-//!    care little for those asking may take them as lodgers, for board.
+//!    guests (`decide::regard`) and how crowded they would be. Nobody is obliged. Hosts who would lose by it may
+//!    take them for board in food, promised a week at a time (`agree`).
 //!  * **What a home does for people** reaches them only through `life`: it asks `home_quality` and `crowding`
 //!    when someone rests or sleeps, and `public::effect_at(.., Amenity)` for the neighbourhood.
 //!  * **Building** is done by whoever finds it worth the cost: `build` checks the law (`law::may_build`,
@@ -60,8 +60,9 @@ mod value;
 mod works;
 
 pub use land::{asking_price, land_value_per_tile};
-pub use seek::{would_host, HomeOption};
-pub use value::{option_worth, shelter_worth};
+pub use seek::HomeOption;
+pub use crate::agree::would_host;
+pub use value::{option_worth, people_under, shelter_worth};
 pub use works::{hands, would_build, works_for, Works};
 
 /// A building going up.
@@ -222,12 +223,8 @@ pub struct HouseholdExt {
     /// The day it last looked for somewhere (else) to live.
     pub looked_day: i32,
     // housing:
-    /// Guests who pay board, and how much a day (a subset of `guests`).
-    pub lodgers: Vec<(HouseholdId, f32)>,
     /// The few units on offer it has seen and remembers (short: a handful).
     pub known: Vec<UnitId>,
-    /// Board owed to its hosts and unpaid, in coins.
-    pub owing: f32,
 }
 
 /// What it takes to put up (or keep up) so much floor of a building type.
@@ -303,11 +300,10 @@ pub fn vacate(w: &mut World, h: HouseholdId, _why: &str) {
             w.units[unit.ix()].ask = ask;
         },
         Housing::Nightly { unit } => w.housing.rooms_taken.retain(|(r, x)| !(*r == unit && *x == h)),
-        Housing::Guest { host, .. } => if let Some(x) = w.households.get_mut(host.ix()) { x.home.guests.retain(|g| *g != h); x.home.lodgers.retain(|(g, _)| *g != h); },
+        Housing::Guest { host, .. } => if let Some(x) = w.households.get_mut(host.ix()) { x.home.guests.retain(|g| *g != h); },
         Housing::Rough => {}
     }
     w.households[h.ix()].housing = Housing::Rough;
-    w.households[h.ix()].home.owing = 0.0;
 }
 
 /// A household takes another in as guests. The asking and the hosts' consent are `seek`'s. False if the host has

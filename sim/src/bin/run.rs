@@ -1817,6 +1817,10 @@ fn health(args: &[String]) {
         for y in years { println!("{}", health::share_line(y)); }
         println!("closeness, seed {seed}: year, mean closeness of each tie over the weeks (pairs a week)");
         for y in years { println!("{}", health::close_line(y)); }
+        println!("goods between houses, seed {seed}: year, why, helpings, days of one person's need moved, what the houses it went from and to ate (share of need) and held that day");
+        for y in years { for l in health::moved_lines(y) { println!("{l}"); } }
+        println!("agreements, seed {seed}: year, by kind made, fallen due, kept and broken (by the share), lapsed | promises broken | standing");
+        for y in years { println!("{}", health::deals_line(y)); }
         // `--show capacity`: the food-making capacity table besides.
         if show("capacity") {
             println!("food-making capacity, seed {seed}\n{}", health::capacity_header());

@@ -68,7 +68,13 @@ mod wellbeing;
 
 pub use index::Index;
 pub use menu::Entry;
-pub use errands::larder_days;
+pub use errands::{helpings, larder_days};
+
+/// Why goods went from one house to another (for reports): a gift brought, a gift asked for, food lent, a loan given
+/// back, pay for work, board.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Moved { Gift, Asked, Lent, Repaid, Paid, Board }
+pub const MOVED: [Moved; 6] = [Moved::Gift, Moved::Asked, Moved::Lent, Moved::Repaid, Moved::Paid, Moved::Board];
 pub use errands::principal;
 pub use plan::explain;
 pub use trace::trace;
@@ -125,10 +131,10 @@ pub struct LifeState {
     /// The same by way of eating (practice index), kept only while a diagnostic has sized it. Not saved.
     #[serde(skip)]
     pub eaten_by: Vec<f32>,
-    /// Food handed from one house to another since a report last read it (giver's house, receiver's, good,
-    /// quantity, whether asked for), kept only while a report has set it. Not saved.
+    /// Goods handed from one house to another since a report last read it (giver's house, receiver's, good,
+    /// quantity, why), kept only while a report has set it. Not saved.
     #[serde(skip)]
-    pub gifts: Option<Vec<(HouseholdId, HouseholdId, GoodId, f32, bool)>>,
+    pub gifts: Option<Vec<(HouseholdId, HouseholdId, GoodId, f32, Moved)>>,
     /// Slots worked at winning things from the land for households since the counter was last cleared (a
     /// diagnostic). Not saved.
     #[serde(skip)]
@@ -181,6 +187,9 @@ pub struct HhMind {
     pub food_pick: (i32, Option<PracticeId>),
     /// What the house could make for itself with its own hands, looked into with its shopping (`tend::weigh`).
     pub tend: Option<tend::Tend>,
+    /// The stint one of them could best work for another house, for goods, looked into with it (`agree::help_offer`).
+    #[serde(default)]
+    pub help: Option<crate::agree::Help>,
 }
 
 /// The town-wide readings wellbeing is measured against, refreshed nightly: only what everyone can know (how the
@@ -372,6 +381,8 @@ pub enum Intent {
     Give { to: PersonId },
     /// Working a recipe for the household (`tend`): at home, or on a parcel.
     Tend { recipe: RecipeId, parcel: Option<ParcelId>, place: PlaceId },
+    /// Working another house's recipe for goods (`agree::help_offer`), under agreement `deal`, for `slots`.
+    Help { recipe: RecipeId, parcel: Option<ParcelId>, place: PlaceId, deal: u32, slots: u16 },
     /// Raising or mending the house's roof with their own hands (`tend::works_option`).
     Raise { parcel: ParcelId },
 }

@@ -118,6 +118,21 @@ pub struct Year {
     /// one person's need moved; for each helping, the share of their need the giving house's people and the
     /// receiving house's ate that day (summed), and the days their larders held after; then person-days.
     pub share: [f32; 8],
+    /// Goods handed between houses by why (`life::MOVED`): helpings, days of one person's need moved, and for each
+    /// helping the share of their need the giving and the receiving house's people ate that day and the days their
+    /// larders held (summed).
+    pub moved: [[f32; 6]; 6],
+    /// Agreements by kind (`agree::KINDS`) over the year: made, fallen due, kept and broken (by the share), lapsed.
+    pub deals: [[f32; 5]; 3],
+    /// Promises broken over the year (wholly or in part): how many; the wronged one's trust in the breaker before
+    /// and after, and the breaker's standing in their circle before and after (summed); then for those thirty days
+    /// past, how many, their standing then and how many people had come to know of a broken promise of theirs
+    /// (summed).
+    pub breaks: [f32; 8],
+    /// At the year's end: how the people present are regarded in their circles (mean, least) and trusted (mean);
+    /// what anyone expects of a promise (`agree::prior`) and of a deed (`agree::prior_good`); and what a unit of
+    /// regard and of trust is worth to them (mean, `npu::standing_coefs`).
+    pub standing: [f32; 7],
     /// Closeness (`Person::affinity`) read weekly, summed with the count of pairs read: parent to child and child to
     /// parent in one house, partners, housemates neither kin nor partners, and parents and children in different
     /// houses (each direction).
@@ -436,11 +451,14 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
     let band = w.households.iter().all(|h| h.money <= 0.0) && !w.firms.iter().any(|f| f.open && !f.is_agency());
     w.life.gifts = Some(Vec::new());
     let need = w.codex.want_fall[Want::Sustenance as usize].max(1e-3);
+    let mut tally0 = w.agree.tally;
+    let mut breaks_seen = w.agree.breaks.len();
     for day in 0..days {
         if day % DAYS_PER_YEAR as u32 == 0 {
             let pop = w.present().len() as u32;
             y = Year { year: day / DAYS_PER_YEAR as u32 + 1, pop0: pop, pop_min: pop, pop_max: pop, ..Default::default() };
             (y.entered, y.exited, y.grew, y.loans) = (w.econ.founded, w.econ.closed, w.econ.expanded, w.loans.len() as u32);
+            tally0 = w.agree.tally;
             (fed_sum, level_sum, pbe_sum, pbe_n, n) = (0.0, 0.0, 0.0, 0, 0);
             net0 = w.flows.net();
             (made_sum, held_sum) = (0.0, 0.0);
@@ -456,12 +474,14 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
                 level_sum += level_now(&w);
                 for p in w.persons.iter().filter(|p| p.present) { y.cross[2 * (eaten[p.id.ix()] >= FED_SHARE) as usize + (life::fed(&w, p.id) >= 1.0) as usize] += 1; }
                 unfed_day(&w, &eaten, &bare, &mut y.unfed);
-                share_day(&mut w, &eaten, &pts, need, &mut y.share);
+                share_day(&mut w, &eaten, &pts, need, &mut y.share, &mut y.moved);
                 roof_day(&w, &eaten, &mut memo, &mut y.roof, false);
             }
             engine::step(&mut w);
         }
         n += 1;
+        break_day(&w, breaks_seen, &mut y.breaks);
+        breaks_seen = w.agree.breaks.len();
         if day % 7 == 0 || (day + 1) % DAYS_PER_YEAR as u32 == 0 { bodies.read(&w); }
         if day % 7 == 0 { close_week(&w, &mut y.close); }
         for c in w.chronicle.iter().rev().take_while(|c| c.slot >= start).filter(|c| c.kind == "people" && c.text.ends_with("died of hunger.")) {
@@ -486,6 +506,13 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
         if (day + 1) % DAYS_PER_YEAR as u32 == 0 || day + 1 == days {
             y.fed = fed_sum / n.max(1) as f32;
             y.level = level_sum / n.max(1) as f32;
+            for (k, (a, b)) in w.agree.tally.iter().zip(tally0.iter()).enumerate() { y.deals[k] = [a.made - b.made, a.due - b.due, a.kept - b.kept, a.broken - b.broken, a.lapsed - b.lapsed]; }
+            let here: Vec<&Person> = w.persons.iter().filter(|p| p.present).collect();
+            let m = here.len().max(1) as f32;
+            let c: Vec<(f32, f32)> = here.iter().map(|p| crate::npu::standing_coefs(&w, p.id)).collect();
+            y.standing = [here.iter().map(|p| p.memory.regard).sum::<f32>() / m, here.iter().map(|p| p.memory.regard).fold(f32::INFINITY, f32::min),
+                here.iter().map(|p| p.memory.trusted).sum::<f32>() / m, crate::agree::prior(&w), crate::agree::prior_good(&w),
+                c.iter().map(|x| x.0).sum::<f32>() / m, c.iter().map(|x| x.1).sum::<f32>() / m];
             y.pbe = pbe_sum / pbe_n.max(1) as f32;
             y.firms = w.firms.iter().filter(|f| f.open).count() as u32;
             y.cap[1] = prev.iter().sum();
@@ -658,24 +685,71 @@ pub fn line(y: &Year) -> String {
 /// percentile; weight change over the year in percent, mean and 10th and 90th percentiles; share of person-weeks
 /// in which weight fell.
 /// One day's reading into `Year::share`: the gifts since the last, as the houses stand now.
-fn share_day(w: &mut World, eaten: &[f32], pts: &[f32], need: f32, t: &mut [f32; 8]) {
+fn share_day(w: &mut World, eaten: &[f32], pts: &[f32], need: f32, t: &mut [f32; 8], by: &mut [[f32; 6]; 6]) {
     let gifts = w.life.gifts.as_mut().map(std::mem::take).unwrap_or_default();
     let house = |h: HouseholdId| {
         let m: Vec<f32> = w.households[h.ix()].members.iter().filter(|m| w.persons[m.ix()].present).map(|m| eaten.get(m.ix()).copied().unwrap_or(0.0)).collect();
         (m.iter().sum::<f32>() / m.len().max(1) as f32, life::larder_days(w, h))
     };
-    for (from, into, g, q, asked) in gifts {
+    for (from, into, g, q, why) in gifts {
         let (fa, fl) = house(from);
         let (ia, il) = house(into);
+        let days = q * pts.get(g.ix()).copied().unwrap_or(0.0) / need;
+        let m = &mut by[why as usize];
+        m[0] += 1.0;
+        m[1] += days;
+        m[2] += fa;
+        m[3] += ia;
+        m[4] += fl;
+        m[5] += il;
+        if !matches!(why, life::Moved::Gift | life::Moved::Asked) { continue; }
         t[0] += 1.0;
-        t[1] += asked as u8 as f32;
-        t[2] += q * pts.get(g.ix()).copied().unwrap_or(0.0) / need;
+        t[1] += (why == life::Moved::Asked) as u8 as f32;
+        t[2] += days;
         t[3] += fa;
         t[4] += ia;
         t[5] += fl;
         t[6] += il;
     }
     t[7] += w.persons.iter().filter(|p| p.present).count() as f32;
+}
+
+/// The day's promises broken into `Year::breaks`: those broken today, and those broken thirty days ago as they now
+/// stand.
+fn break_day(w: &World, from: usize, t: &mut [f32; 8]) {
+    for b in &w.agree.breaks[from.min(w.agree.breaks.len())..] {
+        t[0] += 1.0;
+        t[1] += b.trust.0;
+        t[2] += b.trust.1;
+        t[3] += b.regard.0;
+        t[4] += b.regard.1;
+    }
+    let then = w.day() - 30;
+    for b in w.agree.breaks.iter().filter(|b| b.day == then) {
+        t[5] += 1.0;
+        t[6] += w.persons[b.who.ix()].memory.regard;
+        t[7] += w.persons.iter().filter(|p| p.present && p.memory.find(b.who).is_some_and(|r| r.own[1] + r.heard[1] > 0.0)).count() as f32;
+    }
+}
+
+/// The year's goods handed between houses by why, a line each (those that moved any).
+pub fn moved_lines(y: &Year) -> Vec<String> {
+    life::MOVED.iter().enumerate().filter(|(k, _)| y.moved[*k][0] > 0.0).map(|(k, m)| {
+        let s = &y.moved[k];
+        let n = s[0].max(1.0);
+        format!("{:>4} {:<7} helpings {:>6.0}  moved {:>7.1} days of need ({:.2}% of need)  from houses that ate {:.2} larder {:>5.1} d  to houses that ate {:.2} larder {:>5.1} d",
+            y.year, format!("{m:?}").to_lowercase(), s[0], s[1], 100.0 * s[1] / y.share[7].max(1.0), s[2] / n, s[4] / n, s[3] / n, s[5] / n)
+    }).collect()
+}
+
+/// The year's agreements and broken promises, a line.
+pub fn deals_line(y: &Year) -> String {
+    let k: Vec<String> = crate::agree::KINDS.iter().enumerate().map(|(i, x)| { let d = &y.deals[i]; format!("{}: made {:.0} due {:.0} kept {:.1} broken {:.1} lapsed {:.0}", x.name(), d[0], d[1], d[2], d[3], d[4]) }).collect();
+    let b = &y.breaks;
+    let n = b[0].max(1.0);
+    let m = b[5].max(1.0);
+    format!("{:>4} {}  | broken {:.0}: wronged's trust {:.2} -> {:.2}, standing {:+.2} -> {:+.2}; 30 days on ({:.0}) standing {:+.2}, known to {:.1}  | regard mean {:+.2} least {:+.2}, trusted {:.2}; a promise kept {:.2}, a deed good {:.2}; worth of regard {:+.4}, of trust {:+.4}",
+        y.year, k.join("; "), b[0], b[1] / n, b[2] / n, b[3] / n, b[4] / n, b[5], b[6] / m, b[7] / m, y.standing[0], y.standing[1], y.standing[2], y.standing[3], y.standing[4], y.standing[5], y.standing[6])
 }
 
 /// One week's reading into `Year::close`.

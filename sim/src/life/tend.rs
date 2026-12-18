@@ -159,7 +159,15 @@ pub fn raised(w: &mut World, p: PersonId, parcel: ParcelId, slots: u32) {
 /// The stint is over: what it made goes to the larder (`economy::produce::home`); what to make next is weighed
 /// afresh.
 pub fn done(w: &mut World, p: PersonId, recipe: RecipeId, parcel: Option<ParcelId>, place: PlaceId, slots: u32) {
-    let kept = crate::economy::produce::home(w, p, recipe, parcel, place, slots);
+    let hh = w.persons[p.ix()].household;
+    made(w, p, hh, recipe, parcel, place, slots);
+    if let Some(m) = w.life.hh.get_mut(hh.ix()) { m.quiet_until = 0; }
+}
+
+/// A stint of `p`'s worked for household `hh` (their own, or another's for goods): what it made goes to that
+/// house's larder, from its larder's inputs (`economy::produce::home`). What it made of its first good.
+pub fn made(w: &mut World, p: PersonId, hh: HouseholdId, recipe: RecipeId, parcel: Option<ParcelId>, place: PlaceId, slots: u32) -> f32 {
+    let kept = crate::economy::produce::home(w, p, hh, recipe, parcel, place, slots);
     if w.codex.recipe(recipe).site.is_some() {
         w.life.gathered += slots as f32;
         if let Some(&(g, _)) = w.codex.recipe(recipe).outputs.first() {
@@ -168,6 +176,5 @@ pub fn done(w: &mut World, p: PersonId, recipe: RecipeId, parcel: Option<ParcelI
             if let Some(x) = w.life.gathered_by.get_mut(g.ix()) { *x += kept; }
         }
     }
-    let hh = w.persons[p.ix()].household;
-    if let Some(m) = w.life.hh.get_mut(hh.ix()) { m.quiet_until = 0; }
+    kept
 }

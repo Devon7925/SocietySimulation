@@ -136,7 +136,12 @@ pub const HOME_BARE: f32 = 0.5;
 /// a batch yields as a multiple (the season and the land, as for a line in `make`), and the most batches the
 /// larder's inputs and the land allow.
 pub fn home_rate(w: &World, p: PersonId, r: &crate::codex::Recipe, parcel: Option<ParcelId>, place: PlaceId) -> (f32, f32, f32) {
-    let h = &w.households[w.persons[p.ix()].household.ix()];
+    home_rate_for(w, p, w.persons[p.ix()].household, r, parcel, place)
+}
+
+/// `home_rate` with household `hh`'s tools and larder (a stint worked for another house).
+pub fn home_rate_for(w: &World, p: PersonId, hh: HouseholdId, r: &crate::codex::Recipe, parcel: Option<ParcelId>, place: PlaceId) -> (f32, f32, f32) {
+    let h = &w.households[hh.ix()];
     let hours: f32 = r.labour.iter().map(|(s, q)| q / super::book::efficiency(w, *s, w.skill_of(p, *s))).sum();
     let cover = r.tools.iter().map(|(g, q)| h.has(*g) / q.max(1e-3)).fold(1.0f32, f32::min);
     let mult = parcel.map(|pc| out_mult(w, r, pc, place)).unwrap_or_else(|| season_now(w, r) * w.codex.yield_now(r.id));
@@ -149,10 +154,9 @@ pub fn home_rate(w: &World, p: PersonId, r: &crate::codex::Recipe, parcel: Optio
 /// `home_rate`, drawing the larder's inputs, the land and the wear of the household's tools, into the larder - less
 /// the share of the crop the owner of the ground takes when it is another's (`decide::CROP_SHARE`). The worker
 /// learns its crafts as at a line. Returns units of principal output kept.
-pub fn home(w: &mut World, p: PersonId, rid: RecipeId, parcel: Option<ParcelId>, place: PlaceId, slots: u32) -> f32 {
+pub fn home(w: &mut World, p: PersonId, h: HouseholdId, rid: RecipeId, parcel: Option<ParcelId>, place: PlaceId, slots: u32) -> f32 {
     let r = w.codex.recipe(rid).clone();
-    let (rate, made, most) = home_rate(w, p, &r, parcel, place);
-    let h = w.persons[p.ix()].household;
+    let (rate, made, most) = home_rate_for(w, p, h, &r, parcel, place);
     let (all, _) = batch_hours(&r);
     let begun = (rate * slots as f32).min(most).max(0.0);
     if begun <= 1e-5 { return 0.0; }

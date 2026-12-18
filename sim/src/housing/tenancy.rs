@@ -171,7 +171,7 @@ pub(super) fn pay_owner(w: &mut World, from: Owner, to: Owner, amount: f32) -> f
 
 /// The day's close: every lease's rent falls due (within the law's bounds, less any subsidy the treasury pays the
 /// landlord), and what the tenant cannot pay is added to its arrears; arrears are paid off when there is coin.
-/// Lodgers pay their board. Walks units once and the households that keep lodgers.
+/// Walks units once.
 pub(super) fn collect_rents(w: &mut World) {
     for u in 0..w.units.len() {
         let Tenure::Lease { tenant, rent, since, arrears } = w.units[u].tenure else { continue };
@@ -200,17 +200,6 @@ pub(super) fn collect_rents(w: &mut World) {
         w.housing.landlords[i].earned += paid + sub;
         w.units[u].tenure = Tenure::Lease { tenant, rent, since, arrears: (owed - paid).max(0.0) };
         let _ = uid;
-    }
-    // Board: lodgers pay their hosts.
-    for h in 0..w.households.len() {
-        if w.households[h].home.lodgers.is_empty() { continue; }
-        let host = HouseholdId(h as u32);
-        let lodgers = w.households[h].home.lodgers.clone();
-        for (g, board) in lodgers {
-            let owed = board + w.households[g.ix()].home.owing;
-            let paid = pay_owner(w, Owner::Household(g), Owner::Household(host), owed);
-            w.households[g.ix()].home.owing = (owed - paid).max(0.0);
-        }
     }
 }
 

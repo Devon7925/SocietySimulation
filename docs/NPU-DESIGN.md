@@ -3206,3 +3206,268 @@ passes. The wasm build is clean, and the server tests give 7 pass and 3 fail, as
 - **Sharing stops after year 1** almost everywhere, including in towns with hungry years later (seed 9). Reciprocity
   and standing are still not features of the value function.
 - The decay (×0.98 a week) and the visit (0.06) are still hand-set world mechanics (§16), now with a name (`KEPT`).
+
+## 29. Round 18: one agreement, held by memory and reputation
+
+Work from 4e254d3. The user chose how agreements are held: **memory and reputation**, with no courts or built-in
+enforcement until laws create them. This round builds one general agreement and the memory that holds people to
+it, and the three uses bands need: food lent to be given back, work for goods, and a roof shared for board. Firms,
+money and law are not built. The old guest-and-board code in `housing` is deleted, not converted.
+
+### 1. What is committed
+
+`sim/src/agree.rs` (new) holds all of it.
+
+1. **One agreement.** `Agreement { kind, by, to, due, good, qty }`: `by` owes `to` so much of a good on a day.
+   Whatever the other side gave (food lent, a stint of work, a roof) was handed over when it was made. Kinds are
+   only labels for reports (`Loan`, `Work`, `Roof`). Everything one person owes another of one good on one day is
+   one promise (`owe` adds to an open one).
+2. **Making one.** Each side agrees only if it raises its own expected NPU, by its own value function and beliefs.
+   - *Food lent* (`lend_while_worth`, `best_loan`). Due at the start of the next season, a codex fact. The lender
+     asks for the least return `r` that makes the loan worth their while: what the helping costs their house,
+     against what they expect back (as far as they trust the borrower) and what they feel of the borrower's gain
+     and of what paying back costs the borrower. A loan is made only if the borrower gains by it and **would keep**
+     everything they would then owe the lender (keeping costs them no more than breaking, judged with their larder
+     now). Any food repays a food loan, as much sustenance as the lender's house would get from what was owed,
+     cheapest for the debtor first.
+   - *Work for goods* (`help_offer`, `hire`, `helped`). Another house's head offers a stint of its gathering or
+     cooking (the stint that house itself settled on) for food, handed over when the stint is done. The pay is as
+     much of a food as the head would promise and the worker count on: keeping it costs the head no more than the
+     stint is worth to them, nor more than breaking it would (the standing kept counted on both sides). The worker
+     takes the offer worth most to them a slot, as far as they trust the head and feel for them.
+   - *A roof for board* (`would_host`, `seek_host`, `roofs_morning`). A house sleeping rough asks to be taken in for
+     board a week, in sustenance points, credible by the same rule; it is free where the host would take them in
+     for nothing (then it is a gift).
+3. **Keeping or breaking.** When a promise falls due (`settle`, each morning), the one who owes it hands over all,
+   part or none of it, whichever is worth more to them: what handing it over costs their house and does for the
+   other (as far as they feel for them), and how they would stand after. Breaking has no built-in penalty.
+4. **Memory.** Each person keeps a `Record` of others: promises kept and broken (by the share) and gifts given,
+   as seen (`own`) and as heard (`heard`). When two people keep company (`acts::befriend`), each hears what the
+   other saw, taking it as far as they hold the teller close: `heard = max(heard, closeness × seen)`. What was
+   only heard is not passed on.
+5. **Trust and regard.** From a record:
+   - trust = (kept + π) / (kept + broken + 1), with π the share of promises kept in the futures (rule of
+     succession, `prior`);
+   - regard = 2 (gifts + γ) / (gifts + broken + 1) − 1, with γ the share of gifts among gifts and breaks in the
+     futures (`prior_good`).
+
+   **Keeping a promise earns trust, not regard.** An earlier form let keeping raise regard; people then borrowed to
+   farm esteem. A person's standing (`circle`) is the closeness-weighted mean of their friends' regard and trust of
+   them. Regard enters esteem (`life::wellbeing`), so standing is a real utility part.
+6. **The value function sees standing.** Two features are added to `npu`'s day features: the person's regard and
+   trust in their circle. The futures move them by chance (an "explore standing" probe: a random friend remembers
+   one more kept, broken or given) and fit their worth like any other feature. What keeping, breaking or giving is
+   worth to someone (`standing_worth`) is the change in each friend's regard and trust of them, each friend
+   weighted by closeness and seeing it as far as the wronged or helped person reaches them (gossip), valued at the
+   person's own fitted coefficients. Nothing about standing is set by hand.
+7. **Gifts carry standing.** The first helping of a gift brings the giver `gift_standing`; later helpings in the
+   same hand do not (see §2, the gift loop).
+
+The numbers in the new code are codex facts (season starts), the futures' own counts, and NaN guards.
+
+### 2. What was tried and dropped
+
+| run | design | pass | hunger deaths | town-year fed mean / min | year 1 fed mean / min, deaths | mean run |
+|---|---|---|---|---|---|---|
+| g17e | round 17 | 10/10 | 5 | .974 / .833 | .950 / .833, 5 | 327 s |
+| g18a | B: debts as features | 6/10 | 20 | .973 / .916 | — | 464 s |
+| g18b | A: standing only | 8/10 | 7 | .978 / .865 | .979 | 601 s |
+| g18c | A + standing reached by gossip | **9/10** | **1** | .972 / .879 | **.980 / .947, 0** | 724 s |
+
+(Reduced gate: seeds 1, 4, 5, 7 and the reference town, two lucks, three years, 120 people.)
+
+- **First smoke: loan churn.** 31,000 loans, 851,000 helpings lent, 96% broken. Lenders believed promises the
+  borrower would not keep. Fixed by the credibility check (2 above) and one promise per pair, good and day.
+- **Most broken loans were "short":** the borrower did not hold the very good at due. Fixed by any-food repayment.
+- **Variant B** gave the value function what a person owes and is owed (`owes`, `owed`, with debt probes), and
+  valued a loan by those. The fitted coefficients swung by an order of magnitude from look to look (owes −4.8 to
+  −31.8, owed +6.4 to +22.5 per year of need; trust 0.37 to 11.7). Loans were kept 0–12% of the time; the reference
+  town lent 173% of its need in a year. 6/10 pass, 20 deaths. Dropped: what a promise owed is worth is already the
+  goods it moves plus the standing it keeps, and the debts as features added noise without adding information.
+- **The gift loop.** A tiny helping worth no sustenance earned standing again on every pass of the 256-pass gift
+  loop, because the sustenance handed (`had`) stayed 0: 0.4–1 million gift hand-overs in the reference town, and
+  seed 1 fell to .146 fed in one run. Fixed: standing comes with the first helping of a hand only.
+- **Standing seen only by the wronged party** (g18b): seed 4 failed both lucks (y3+ fed .865, 3 and 4 deaths);
+  loans broken 74% in year 1. Spreading the event to the breaker's friends as far as gossip would reach them
+  (g18c) made a break cost what it costs in the circle, and the gate went from 8 to 9 passes.
+
+### 3. Results on the reduced gate (g18c, the committed code)
+
+**9 of 10 pass; 1 hunger death in 30 town-years; year 1 is better than round 17 (.980 against .950, no deaths
+against 5).** The one failure is seed 4 L1: a sick 58.7-year-old in house 24 died of hunger on day 501. For weeks
+that adult ate 0.1–0.25 of need while the house's children ate about 1.0. The larder was near empty and the house
+owed 246 units, having borrowed. The same death happens without the gossip change (variant A), so it is not a
+product of it. 84% of seed 4's unfed are sick people in houses with at least a day's larder: round 15's sick-eating
+problem, not an agreements one. I have not fixed it.
+
+**Agreements, summed over the 10 runs:**
+
+| | made | fell due | kept | broken | lapsed |
+|---|---|---|---|---|---|
+| year 1, food lent | 34,640 | 33,800 | 23,246 | 10,554 (31%) | 787 |
+| year 1, work for goods | 58,718 | 58,711 | 45,810 | 12,901 (22%) | 3 |
+| year 1, roof for board | 1 | 1 | 1 | 0 | 0 |
+| years 2–3, food lent | 22,077 | 21,793 | 8,307 | 13,486 (62%) | 330 |
+| years 2–3, work for goods | 13,269 | 13,272 | 7,844 | 5,428 (41%) | 1 |
+| years 2–3, roof for board | 34 | 34 | 32 | 2 (6%) | 0 |
+
+**Breaking neither always nor never pays.** A third of loans are broken in year 1 and most in years 2–3; a fifth
+to two-fifths of work pay is broken. Each break is a choice by the futures' prices, and the share moves with them.
+
+**After a break** (mean over breaks):
+
+| | breaks | wronged's trust in breaker | breaker's regard in circle, at once | 30 days on | known to |
+|---|---|---|---|---|---|
+| year 1 | 24,066 | .63 → .58 | +.71 → +.71 | +.64 | 75.7 people |
+| years 2–3 | 18,954 | .55 → .53 | +.51 → +.51 | +.48 | 99.4 people |
+
+One break moves the wronged party's trust by .02–.05 and the breaker's standing little at once. Over a month,
+as word spreads, their regard falls by .03–.07.
+
+**Standing at year end** (mean over runs; range across runs for the worths):
+
+| year | regard mean / least | trusted | π (kept) | γ (good) | worth of regard | worth of trust |
+|---|---|---|---|---|---|---|
+| 1 | +.67 / −.22 | .64 | .61 | .79 | .50 (0.004–1.83) | .86 (0.08–2.65) |
+| 2 | +.56 / −.34 | .61 | .58 | .72 | .33 (0.003–1.41) | .38 (0.02–1.18) |
+| 3 | +.50 / −.40 | .60 | .57 | .66 | .17 (0.002–0.56) | .16 (0.01–0.51) |
+
+Both worths are positive in every run and fall as the town learns that promises are often broken: the futures
+find standing worth less where it buys less. They are noisy across runs (two orders of magnitude).
+
+**Food moved between houses** (days of one person's need, summed over runs; "% of need" summed over run-years):
+
+| why | year 1 | years 2–3 | from houses that ate / larder | to houses that ate / larder |
+|---|---|---|---|---|
+| gift | 16,654 (38%) | 4,462 (10%) | .93–1.00 / 18–20 d | .94–1.00 / 13–25 d |
+| asked for | 3,246 (7.5%) | 667 (1.6%) | 1.00 / 34–46 d | .99 / 25 d |
+| lent | 110,632 (254%) | 22,662 (52%) | 1.00 / 25–27 d | .99–1.00 / 23–68 d |
+| paid for work | 182,601 (419%) | 15,926 (37%) | 1.00 / 42–53 d | 1.00 / 26–29 d |
+| repaid | 32,374 (74%) | 9,075 (21%) | 1.00 / 21–32 d | 1.00 / 23–35 d |
+| board | 0 | 12 | .98 / 30 d | .92 / 23 d |
+
+Round 17 moved 197.5 days of need between houses in years 2–3, all gifts. Round 18 moves about 52,800, about 270
+times as much, and gifts alone are 23 times round 17's. Givers, lenders, borrowers and receivers all ate about
+their need on the days food moved; most of it moves between houses that both hold weeks of food. In seed 4, gifts
+went mostly from well-stocked houses to well-stocked houses.
+
+**Concern: work pay in year 1.** Pay for work is 419% of need summed over runs in year 1 (about 42% of need a
+run), falling to about 2% a run-year later. In year 1 the boss's own gain in trust from paying is valued highly
+(worth of trust .86), which inflates what they offer. As the worth of trust falls the pay falls. This is the
+futures' price, not a rule, but it is high.
+
+### 4. Cost
+
+Mean run on the reduced gate went from 327 s (round 17) to 724 s (g18c), **2.2× slower**. Profiled by sampling:
+the extra cost is valuing standing (`standing_worth`, a third of samples: each friend's regard and trust, for each
+friend), and the planner pricing a loan from every kin and friend at every choice (`kin_with_food`).
+
+Two exact speedups are committed; neither changes behaviour (bit-identical to g18c on seed 7 L1 over 400 days):
+- `kin_with_food` bounds what each house could be worth (its best spare helping as a gift, plus the most a promise
+  kept or broken could do for the borrower's standing, `loan_slack`) and looks at houses best-bound first, stopping
+  when no bound can beat the best found;
+- `standing_worths` values kept and broken in one pass over the friends.
+
+Seed 7 L1, 400 days, three runs side by side: round 17 91 s, g18c code 208 s, committed code 186 s (2.0×).
+
+### 5. Full gate
+
+Seeds 7 (again, as a check of variance), 8, 9, 10, 12, 14–17 and the held-out 35–37; two lucks, three years, 120
+people.
+
+| seed | luck | r17 fed y1 / y3+ | r17 deaths | r17 pass | r18 fed y1 / y3+ | r18 deaths | r18 pass |
+|---|---|---|---|---|---|---|---|
+| 7 | 1 | 0.998 / 1.000 | 0 | 1 | 0.988 / 0.950 | 0 | 1 |
+| 7 | 2 | 0.998 / 1.000 | 0 | 1 | 0.994 / 0.998 | 0 | 1 |
+| 8 | 1 | 1.000 / 1.000 | 0 | 1 | 0.994 / 1.000 | 0 | 1 |
+| 8 | 2 | 1.000 / 1.000 | 0 | 0 | 0.994 / 1.000 | 0 | 1 |
+| 9 | 1 | 0.752 / 0.648 | 11 | 0 | 0.662 / 0.322 | 34 | 0 |
+| 9 | 2 | 0.776 / 0.586 | 17 | 0 | 0.624 / 0.494 | 10 | 0 |
+| 10 | 1 | 0.995 / 0.993 | 0 | 1 | 0.990 / 0.992 | 0 | 1 |
+| 10 | 2 | 0.996 / 1.000 | 0 | 1 | 0.990 / 0.982 | 1 | 0 |
+| 12 | 1 | 0.999 / 1.000 | 0 | 1 | 0.997 / 1.000 | 0 | 1 |
+| 12 | 2 | 0.998 / 1.000 | 0 | 1 | 0.997 / 1.000 | 0 | 1 |
+| 14 | 1 | 0.999 / 1.000 | 0 | 1 | 0.998 / 1.000 | 0 | 1 |
+| 14 | 2 | 0.999 / 1.000 | 0 | 1 | 0.998 / 0.998 | 0 | 1 |
+| 15 | 1 | 0.974 / 0.998 | 0 | 1 | 0.997 / 1.000 | 0 | 1 |
+| 15 | 2 | 0.987 / 1.000 | 0 | 1 | 0.997 / 1.000 | 0 | 1 |
+| 16 | 1 | 0.966 / 0.997 | 0 | 1 | 0.994 / 0.999 | 0 | 1 |
+| 16 | 2 | 0.970 / 0.993 | 1 | 1 | 0.994 / 0.998 | 0 | 1 |
+| 17 | 1 | 0.848 / 0.883 | 0 | 0 | 0.924 / 0.938 | 1 | 0 |
+| 17 | 2 | 0.897 / 0.855 | 0 | 1 | 0.954 / 0.931 | 0 | 1 |
+| 35 | 1 | 0.502 / 0.600 | 108 | 0 | 0.478 / 0.510 | 109 | 0 |
+| 35 | 2 | 0.503 / 0.657 | 103 | 0 | 0.477 / 0.527 | 113 | 0 |
+| 36 | 1 | 0.987 / 1.000 | 0 | 1 | 0.995 / 1.000 | 0 | 1 |
+| 36 | 2 | 0.975 / 1.000 | 0 | 1 | 0.995 / 1.000 | 0 | 1 |
+| 37 | 1 | 0.996 / 1.000 | 0 | 1 | 0.994 / 1.000 | 0 | 1 |
+| 37 | 2 | 0.977 / 1.000 | 0 | 1 | 0.992 / 0.992 | 0 | 1 |
+
+**18 of 24 pass, as in round 17**, but not the same 18: seed 8 L2 now passes (its population, cut by
+sickness, ends at 98 instead of 88, inside the ±25% bar), seed 10 L2 now fails (one hunger death after year 1, a 98% fed town). Seed 17 is better fed in
+both lucks (y3+ .93–.94 against .86–.88); L1 still fails, now on one hunger death. Year 1 is better fed on seeds
+15, 16, 17, 36 and 37. Hunger deaths: 268 against 240.
+
+**The harsh seeds are worse.** Seed 9: 34 and 10 deaths against 11 and 17; y3+ fed .32 and .49 against .65 and
+.59, with the median adult losing a third of their weight in the lean season. Seed 35 collapses in year 1 under
+both codes (109 and 113 deaths against 108 and 103). See §8.
+
+Held-out seeds 36 and 37 pass in both lucks, better fed in year 1 than round 17 (.992–.995 against .975–.996).
+
+Mean run time in the full gate 979 s against round 17's 418 s (2.3×; this gate ran beside a release build, so the
+ratio is rough).
+
+### 6. Suite, save and wasm
+
+Full suite (release, three threads), no test changed. The run was cut off by a session restart in
+`tests/research.rs`; research, town and worldgen were rerun on their own (results to follow in §30).
+Of the test files that finished: **168 passed, 132 failed**. Against round 17 by name, one test newly fails and none
+recover:
+
+- `guests_live_in_their_hosts_house` (`tests/life.rs`). The stand-in town founds a household as guests. On the
+  first morning `agree::roofs_morning` asks again whether the host will have them on board they would pay, and the
+  answer is no, so they sleep rough; that evening `seek_host` finds them a host again after they have lain down
+  elsewhere, so they sleep at the heart, not at the host's. The test encodes the old rule that a founded guest
+  stays; the new rule re-decides it. Listed for the user; not changed.
+- `guests_are_kept_as_long_as_the_hosts_will_have_them` (`tests/housing.rs`) failed in round 17 too; it now fails
+  at line 156 instead of 150, since `would_host` returns board in points a week rather than a yes or no.
+
+The slowest files ran 2–3 times longer than in round 17 (`tests/life.rs` 2,887 s against 1,023 s; the library's
+own tests 1,031 s against 255 s, most of it `a_session_through_the_json_door`, which fails in both). The wasm build
+is clean; the server tests give 7 pass and 3 fail, as before.
+
+### 7. Other observations
+
+- **Determinism.** Every run is deterministic, but a seed run alone (`HEALTH_LUCK=1`) and the same luck inside a
+  two-luck run can differ: seed 7 L1 gave .996 and .998 year-1 fed. Seed 4 L1 matched. The imagined first year is
+  shared between threads by a hash of the world (`imagine_year`); I did not trace whether that or something else
+  is the cause, and did not check whether round 17 does the same.
+- **Line counts** against 4e254d3: `agree.rs` +691 (new); `npu/mod.rs` +75; `life/errands.rs` +45;
+  `life/mod.rs` +11; `life/tend.rs` +7; `types.rs` +7; `economy/produce.rs` +4; `engine.rs` +4; `life/acts.rs` +2;
+  `life/plan.rs` +2; `life/wellbeing.rs` +1; `lib.rs` +1; `housing/seek.rs` −101; `housing/tenancy.rs` −11;
+  `housing/value.rs` −10; `housing/mod.rs` −4. Reports: `health.rs` +74, `bin/run.rs` +4. The decision code grows
+  by about 720 lines net: this round adds a mechanism and deletes only the old guest code.
+
+### 8. Not settled
+
+- **The bar is not met on the reduced gate**: 9 of 10, with one hunger death after year 1 (seed 4 L1, §3), a sick
+  adult in an indebted house with a bare larder. It is round 15's sick-eating problem.
+- **Seed 9 is worse.** Seed 9 L1 alone, two years, `--show unfed`, read in year 2:
+
+  | | unfed a day (of people) | of the unfed: a day's food at home | sick | no meal today |
+  |---|---|---|---|---|
+  | round 17 | 34.6 of 106.7 | 84% | 87% | 50% |
+  | round 18 | 61.1 of 103.3 | 84% | 93% | 60% |
+
+  Nearly twice as many go unfed, and as before most of them have food at home and do not eat it. My reading, not
+  tested: food held now has two more uses in the value function (lending it, and keeping one's word on what is
+  owed at the next season's start), so keeping it is worth more against eating it through a long lean stretch.
+  It needs the same trace that round 15 did for the sick.
+- **Seed 35** collapses in year 1 under both codes.
+- **Breaks are common after year 1** (62% of food loans, 41% of work pay). The futures price them as the choices
+  people would make; the worth of standing falls as the town learns promises are often broken (§3), which is
+  consistent, but whether it settles or keeps falling over a longer run is not measured.
+- **Year-1 work pay is high** (§3) while the worth of trust is high.
+- **Cost** is 2.0–2.3× round 17. The remaining extra cost is valuing standing for each friend of each friend.
+- **Not built:** firms, money and law; agreements longer than a season; a borrower choosing the due day; any
+  agreement between more than two people.
+- Open from round 17 and not touched: seed 8's sickness deaths, the hand-set closeness decay and visit rates.

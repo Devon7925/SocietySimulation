@@ -21,6 +21,7 @@ pub mod polity;
 pub mod scope;
 pub mod decide;
 pub mod npu;
+pub mod agree;
 
 pub mod worldgen;
 pub mod economy;

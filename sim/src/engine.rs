@@ -96,6 +96,9 @@ fn start_of_day(w: &mut World) {
     phase(w, PHASE + 16);
     housing::start_of_day(w);
     probe("housing::start_of_day");
+    phase(w, PHASE + 19);
+    crate::agree::start_of_day(w);
+    probe("agree::start_of_day");
     phase(w, PHASE + 17);
     life::start_of_day(w);
     probe("life::start_of_day");
@@ -123,6 +126,7 @@ fn end_of_day(w: &mut World) {
     phase(w, PHASE + 35);
     life::end_of_day(w);
     probe("life::end_of_day");
+    crate::agree::nightly(w);
     phase(w, PHASE + 36);
     if !fork { gov::end_of_day(w); }
     probe("gov::end_of_day");

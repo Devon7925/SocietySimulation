@@ -506,6 +506,10 @@ pub struct Person {
     pub legal: crate::enforce::LegalState,
     #[serde(default)]
     pub work: crate::economy::WorkState,
+    /// What they remember of how others kept their promises and gave, and how they stand in their circle. (Owner:
+    /// `agree`.)
+    #[serde(default)]
+    pub memory: crate::agree::Memory,
 }
 
 impl Person {
@@ -519,7 +523,7 @@ impl Person {
             spouse: None, mother: None, father: None, children: Vec::new(), friends: Vec::new(),
             statuses: 0, convictions: 0, jailed_until: None, sterile: false, immigrant: false,
             income: Income::default(), felt: Felt::default(), wellbeing: Wellbeing::default(), trust: 0.5, opinions: Vec::new(), diary: Vec::new(), wishes: Vec::new(), scores: Vec::new(),
-            mind: Default::default(), fiscal: Default::default(), civic: Default::default(), legal: Default::default(), work: Default::default(),
+            mind: Default::default(), fiscal: Default::default(), civic: Default::default(), legal: Default::default(), work: Default::default(), memory: Default::default(),
         }
     }
     pub fn full_name(&self) -> String { format!("{} {}", self.name, self.surname) }
@@ -1014,6 +1018,9 @@ pub struct World {
     /// What the townspeople have learned from the futures about what things are worth to them (`npu`).
     #[serde(default)]
     pub expect: crate::npu::ExpectState,
+    /// Promises between people still to be kept, and how promises have gone (`agree`).
+    #[serde(default)]
+    pub agree: crate::agree::AgreeState,
     // engine: where each person stands in their place's list in `here` (a hint kept by `set_loc`, checked before
     // it is trusted, so that moving someone out of a crowded street is not a search of it). Not saved.
     #[serde(skip)]
@@ -1061,7 +1068,7 @@ impl World {
             stats, history: Vec::new(), chronicle: Vec::new(), day_begun: -1,
             econ: Default::default(), housing: Default::default(), public: Default::default(), law: Default::default(), enforce: Default::default(), gov: Default::default(),
             life: Default::default(), demo: Default::default(), research: Default::default(), forecast: Default::default(),
-            politics: Default::default(), expect: Default::default(), here_ix: Vec::new(), place_road: Vec::new(), wish_clean: Vec::new(), ledger: Default::default(), gig_board: Default::default(),
+            politics: Default::default(), expect: Default::default(), agree: Default::default(), here_ix: Vec::new(), place_road: Vec::new(), wish_clean: Vec::new(), ledger: Default::default(), gig_board: Default::default(),
         }
     }
     /// As `new`, with an empty codex (for tests of things that need no codex).

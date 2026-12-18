@@ -340,9 +340,11 @@ pub fn choose(w: &mut World, p: PersonId) {
             let (need, offer, day) = (c.need, c.need_offer, w.day() + 1);
             let _ = pick;
             let tend = super::tend::weigh(w, &c);
+            let most = w.settings.foresight.stint_slots.max(1);
+            let help = crate::agree::help_offer(w, c.p, c.larder(w), |to| c.walk(w, to), most);
             if let (Some((g, _, _)), Some((_, _, price))) = (need, offer) { w.households[c.hh.ix()].belief.saw(g, price, day - 1); }
             let every = w.settings.foresight.reweigh_slots.max(1);
-            if let Some(h) = w.life.hh.get_mut(c.hh.ix()) { h.need = need; h.need_offer = offer; h.tend = tend; h.quiet_until = slot + every; }
+            if let Some(h) = w.life.hh.get_mut(c.hh.ix()) { h.need = need; h.need_offer = offer; h.tend = tend; h.help = help; h.quiet_until = slot + every; }
         } else if let Some(h) = w.life.hh.get(c.hh.ix()) {
             c.need = h.need;
             c.need_offer = h.need_offer;

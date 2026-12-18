@@ -8,7 +8,7 @@
 //! | empathy | how those they are close to fare: a closeness-weighted sum of their own wellbeing, bent so each more counts for less (`empathy`) |
 //! | autonomy | minus what rules stopped them doing or made them do (`Felt::constrained`) and being watched |
 //! | continuity | minus how much the rules and their own circumstances have lately changed; plus custom kept |
-//! | esteem | the standing level, wealth rank, honours |
+//! | esteem | the standing level, wealth rank, how those they are close to regard them (`agree::circle`), honours |
 //! | curiosity | what they learned today |
 //! | meaning | rites kept, and the wish for children met (`children_term`) |
 //!
@@ -175,8 +175,9 @@ fn parts_with(w: &World, pid: PersonId, day_levels: Option<[f32; N_WANT]>, extra
     // continuity: rules and circumstances changing.
     out[Pref::Continuity as usize] = (0.4 - 0.3 * t_churn(w) - p.mind.upheaval).clamp(-1.0, 1.0);
 
-    // esteem: the standing they keep among others and their rank in what they hold, and honours paid them.
-    out[Pref::Esteem as usize] = (0.5 * (lvl(levels[Want::Standing as usize]) + (h.wealth_pct - 50.0) / 50.0) + sat(f.honored)).clamp(-1.0, 1.0);
+    // esteem: the standing they keep among others, their rank in what they hold, how those they are close to
+    // regard them for promises kept and broken and gifts given, and honours paid them.
+    out[Pref::Esteem as usize] = ((lvl(levels[Want::Standing as usize]) + (h.wealth_pct - 50.0) / 50.0 + p.memory.regard) / 3.0 + sat(f.honored)).clamp(-1.0, 1.0);
 
     // curiosity: what they learned today; meaning: the rites they kept.
     out[Pref::Curiosity as usize] = 2.0 * sat(f.learned) - 1.0;

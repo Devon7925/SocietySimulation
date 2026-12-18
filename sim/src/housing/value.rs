@@ -86,16 +86,6 @@ pub fn option_worth(w: &World, h: HouseholdId, unit: Option<UnitId>, people: usi
     shelter_worth(w, h) * quality_for(w, unit, people) - cost_per_day.max(0.0) * dearness(w, h) - commute(w, h, place)
 }
 
-/// What living under another household's roof is worth against the same roof of one's own: there is no room
-/// that is theirs, no say in the house, and the hosts' patience to mind.
-pub const UNDER_ANOTHERS_ROOF: f32 = 0.6;
-
-/// As `option_worth`, for staying as guests (or lodgers) under another's roof, paying `board` a day.
-pub fn guest_worth(w: &World, h: HouseholdId, unit: UnitId, people: usize, board: f32) -> f32 {
-    let place = w.unit_place(unit);
-    shelter_worth(w, h) * quality_for(w, unit, people) * UNDER_ANOTHERS_ROOF - board.max(0.0) * dearness(w, h) - commute(w, h, place)
-}
-
 /// How many days of the future a household looks to when it weighs a cost now against coins a day later (a
 /// purchase, a move, a building): from about a year for the impatient to six for the patient.
 pub fn horizon_days(w: &World, h: HouseholdId) -> f32 {
