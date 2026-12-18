@@ -362,19 +362,35 @@ fn end_practice(w: &mut World, p: PersonId, practice: PracticeId, host: Option<P
         if let Some(h) = host.filter(|h| w.persons.get(h.ix()).is_some_and(|x| x.loc == loc && matches!(x.activity, Activity::Idle | Activity::Practice(_)))) {
             let gift: f32 = yields[..ny].iter().filter(|(x, _)| *x == Want::Company).map(|(_, y)| *y).sum::<f32>() * 0.6;
             super::add_want(w, h, Want::Company, gift);
-            befriend(w, p, h, 0.06);
+            befriend(w, p, h, KEPT);
         } else if matches!(company, Company::Friends | Company::Crowd) {
             meet(w, p, loc);
         }
     }
+    // Time kept with those they live with: those of the house who are there, if it was time in company, or their
+    // partner, grow closer as a friend visited does.
+    if !cut {
+        let social: f32 = yields[..ny].iter().filter(|(x, _)| *x == Want::Company).map(|(_, y)| *y).sum::<f32>() * share;
+        let by = if company == Company::Household { KEPT * social.clamp(0.0, 100.0) / 100.0 } else { KEPT };
+        let with: Vec<PersonId> = match company {
+            Company::Household if social > 0.0 => w.households.get(hh.ix()).map(|h| h.members.iter().take(16).copied().filter(|o| *o != p && w.persons[o.ix()].loc == loc && w.persons[o.ix()].travel.is_none()).collect()).unwrap_or_default(),
+            Company::Partner => w.persons[p.ix()].spouse.filter(|s| w.persons.get(s.ix()).is_some_and(|x| x.present && x.loc == loc && x.travel.is_none())).into_iter().collect(),
+            _ => Vec::new(),
+        };
+        for o in with { befriend(w, p, o, by); }
+    }
     if !w.is_fork() && !cut { super::voice::practice_note(w, p, practice, host); }
 }
+
+/// How much closer an hour or two of company kept with someone brings two people, before their sociability.
+pub(super) const KEPT: f32 = 0.06;
 
 /// An effect of a practice lands on the person who did it. `Heal` and the lasting effects go through `dose`;
 /// effects that work only on places do nothing to a person and are left to `public`.
 fn apply_effect(w: &mut World, p: PersonId, e: Effect) { super::dose(w, p, e); }
 
-fn befriend(w: &mut World, a: PersonId, b: PersonId, by: f32) {
+/// Two people grow closer by `by`, each as their sociability takes it.
+pub(super) fn befriend(w: &mut World, a: PersonId, b: PersonId, by: f32) {
     if a == b { return; }
     let (sa, sb) = (w.persons[a.ix()].prefs[Pref::Sociability], w.persons[b.ix()].prefs[Pref::Sociability]);
     w.persons[a.ix()].befriend(b, by * (0.5 + sa));

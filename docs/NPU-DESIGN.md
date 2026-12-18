@@ -2972,3 +2972,237 @@ committed code has the report but not the fix. C2 is saved as a patch (`scratchp
 at next. The 0.98 weekly decay and the 0.06 visit are world mechanics fixed by hand (§16's audit lists them). Neither
 is derived from preferences. Only the steepness of caring (`Pref::Closeness`) and the start at birth (`Pref::Bond`)
 are.
+
+## 28. Round 17: closeness renewed at home; eating counts the hunger it spares
+
+Work from d5cd91b. The user asked for the family closeness decay to be fixed, and §27.9's form C2 was adopted.
+This round traced the year-1 losses that came with it and seed 9's second lean season. **What is committed:**
+
+1. **Time at home renews ties** (`acts::end_practice`, form "C2a"). The weekly ×0.98 decay stays. Against it:
+   - a practice kept with the household (`Company::Household`) brings each housemate present closer by the friend
+     visit's amount (`KEPT`, the visit's 0.06 given a name), times the company the practice gave as a share of a
+     full want (Company yield × share done / 100);
+   - time with one's partner (`Company::Partner`) counts as a visit.
+
+   Both are scaled by each side's sociability, as a visit is (`acts::befriend`). §27.9's C2 also renewed the tie
+   when food was given or received between houses. That part is **dropped** (see §2 below).
+2. **Eating counts the hunger it spares before the next meal** (`npu::spared`, used in `want_worth`). When food
+   raises sustenance by `pts`, its worth now also counts the part of the fall until the person next eats that the
+   meal keeps above zero. That part would otherwise have been drawn from the body's reserve. It is valued at the
+   reserve and peril coefficients, as the body's own draw already is. The wait is how long it has been since the
+   person last ate (their own `recent` practices). The fall rate is the codex's `want_fall` scaled by the person's
+   own `want_rate`. No new number is involved.
+
+Line counts: `life/acts.rs` +16 net (18 added, 2 removed), `npu/mod.rs` +17 net (18 added, 1 removed). No test
+was changed.
+
+### 1. The hold-back reading is refuted
+
+§27.9 guessed that very close households hold back from their own food, each valuing it at its worth to the
+others (the empathy part's fitted food coefficient). I measured this directly. For every person who was wasting
+while their house held food, at 13:00, the diagnostic split the worth of eating one unit and the worth of keeping
+it by wellbeing part.
+
+| run | samples | empathy share of keep value (median / p90) | eat ÷ keep (median) | eat < keep |
+|---|---|---|---|---|
+| C1, seed 1 L2 (year-1 fed .597, reproduced) | 1168 | 4% / 7% | 1.78 | 1 in 3 |
+| C2, seed 4 L1 | — | 9% | 2.4 | — |
+
+The empathy part carries too little of the keep value to explain the losses. Most of the keep value is the
+person's own: future sustenance, reserve and peril. **So the shared larder is not over-charged, and nothing in the
+valuation was changed for it.** One person eating is still charged the house's own future need through the larder
+features, which is the right charge: the others will eat from the same food.
+
+### 2. Seed 4's first year under C2
+
+**C2, L1: 7 hunger deaths.** All seven were children aged 2.8–9.2, in houses 42, 24 and 12. The larders in those
+houses were bare (0–0.7 days) through the lean season. The adults in them were wasting too (weight .61–.88 of
+normal), so these were not houses holding food back. Of the unfed at 13:00, 71% were in houses with bare larders.
+Committed code (C0) shows the same pattern on that seed, but smaller: 5.2 unfed a day against 14.2.
+
+Year-1 hunger deaths on seed 4 across five lucks:
+
+| | L1 | L2 | L3 | L4 | L5 | year-1 fed |
+|---|---|---|---|---|---|---|
+| C0 (committed) | 1 | 0 | 2 | 2 | 3 | .940–.959 |
+| C2 | 7 | 2 | 0 | 7 | 0 | .876–.944 |
+| C2a (no gift ties), L1/L2/L4 | 3 | 5 | — | 5 | — | — |
+
+With C2, the learned value coefficients over the first six months are 2–5 times C0's:
+
+| coefficient | C2 | C0 |
+|---|---|---|
+| food | 12–32 | 4–9 |
+| reserve | about 2 | 0.5–1.2 |
+| peril | −290 to −400 | −150 to −290 |
+
+The cause is that, once housemates are close, the empathy part carries their hunger. That makes the fit noisier
+while it warms up. I could not prove the exact chain from that to more bare houses. The deaths are as variable as
+the lucks: C2 ranges from 0 to 7.
+
+**Why gift ties were dropped.** C2 + `spared` (variant F) and C2a + `spared` (variant E) differ only in whether a
+gift renews the tie. F gave 15 hunger deaths in the reduced gate, E gave 5. My reading, not proven: a gift made the
+receiving house closer to the giver, so the giver's empathy part carried the receiver's hunger, and the fits grew
+noisier as they did with C2 above. Ten runs judge noisily, but the gap is threefold. Gifts still happen. They just do not, by themselves, make two houses closer.
+
+### 3. Seed 9's second lean season
+
+Seed 9 has two lean seasons out of five. Most ways of finding food yield a sixth of the plenty season's in
+hengulu (days 73–172) and ehulu (172–232). Two ways, sele and shechar, still give 550–1200 kcal an hour. `forage 9`
+says a worker needs 4.23 hours a day at least, against an ordinary 4.
+
+A weekly trace of C2 on L1:
+- **Year 1.** The town went into the lean seasons with 36 days of need stored. In the plenty season it had gathered
+  only 4–8 slots (1–2 hours) per person-day. The larder fell to 2.6 days. A third of people had bare larders, and
+  the 90th percentile of wasting reached 0.35.
+- **Year 2.** The town went in with 43 days stored. Through both lean seasons the larder held 8–11 days, nobody's
+  larder was bare, and gathering ran 20–23 slots per person-day. **Yet median adult wasting rose to 0.25.** The
+  stores did not run out. People wasted with food in the house.
+
+The 13:00 samples show why. Of 755 people wasting with food at home, 487 had empty stomachs (sustenance below 20).
+At sustenance 0, eating beat keeping (0.21 against 0.085). By about 50, keeping beat eating (5.2e-2 against
+8.7e-2). So people stopped eating at half-full. The body only regains weight past full: below full, the fall until
+the next meal is drawn from the reserve. **The worth of eating did not count that draw.** It counted only the
+sustenance level reached, and the reserve the meal itself gave once full.
+
+`spared` adds the missing term. It is the part of the coming fall that the meal keeps off the body, valued as the
+body's draw already is.
+
+On seed 9 (full gate, two lucks) this cut hunger deaths from 18/15 (round 16) to 11/17, and raised population
+from 79/78 to 94/86. Year-3+ fed went from .592/.502 to .648/.586. Seed 9 still fails.
+
+### 4. The reduced gate
+
+Seeds 1, 4, 5, 7 and the reference town, two lucks each, 120 people, three years:
+
+| variant | mean fed | min fed | hunger deaths | after year 1 | health bar | year 1 mean / min / deaths |
+|---|---|---|---|---|---|---|
+| committed (C0) | .979 | .932 | 5 | 0 | 10/10 | .967 / .932 / 5 |
+| C2 | .976 | .880 | 9 | 0 | 10/10 | .958 / .880 / 9 |
+| **C2a + spared (E, committed now)** | .974 | .833 | **5** | **0** | **10/10** | .950 / .833 / 5 |
+| C2 + spared (F) | .946 | .675 | 15 | 0 | 9/10 | .927 / .862 / 15 |
+
+E was chosen by the round's rule. It holds 10/10 on the health bar and has no hunger deaths after year 1, with the
+fewest year-1 deaths of the forms with closeness fixed. By the fed bar it holds 9/10: seed 5 L2 year 3 is .894.
+
+Per run, E against C0 (year-1 fed / year-3+ fed, hunger deaths):
+
+| | C0 | E |
+|---|---|---|
+| seed 1 | .962/.997 h1 · .966/.998 h3 | **.833**/.994 h2 · **.839**/.950 h0 |
+| seed 4 | .957/.964 h1 · .959/.948 h0 | .929/.983 h1 · .934/.988 h2 |
+| seed 5 | .935/.998 · .932/.996 | .987/1.000 · .986/**.894** |
+| seed 7 | .998/1.000 · .998/1.000 | .998/1.000 · .998/1.000 |
+| reference | .987/1.000 · .978/1.000 | .999/1.000 · .999/1.000 |
+
+Seed 1's first year is the clearest loss, from .96 to .83. Seed 5's first year gains, as does the reference town.
+
+**Closeness by tie, year 1 (year 3), the five gate towns:**
+
+| tie | C0 | E |
+|---|---|---|
+| parent → child, same house | 0.29–0.31 (0.00–0.03) | 0.85–0.96 (0.92–1.00) |
+| child → parent | 0.29–0.31 (0.00–0.03) | 0.86–0.97 (0.92–1.00) |
+| partners | 0.25–0.34 (0.01–0.05) | 0.93–0.97 (0.88–0.98) |
+| other housemates | 0.00–0.10 (0.00–0.09) | 0.71–0.88 (0.57–0.99) |
+| parent ↔ child in other houses | 0.58–0.96 (0.31–0.82) | 0.67–0.96 (0.47–0.97) |
+
+Over the full gate, year-3 parent → child closeness is 0.56–1.00 on every seed but seed 8 (0.39 and 0.22). I did not
+trace why seed 8's ties fade.
+
+**Food moved between houses (E), by year:**
+
+| run | year 1 helpings (asked) | % of need moved | givers ate / larder | receivers ate / larder | later years |
+|---|---|---|---|---|---|
+| seed 1 L1 | 467 (235) | 0.35% | 1.00 / 2.4 d | 0.49 / 0.0 d | none |
+| seed 1 L2 | 4,899 (329) | 3.68% | 0.77 / 5.1 d | 0.70 / 6.6 d | none |
+| seed 4 L1 / L2 | 53 / 42 | 0.04% / 0.03% | 0.93 / 0.92 | 0.62 / 0.52 | none |
+| seeds 5, 7 | 0 | — | — | — | none |
+| reference L1 / L2 | 37 / 37 | 0.01% | 1.22 | 1.15 | year 2: 306 / 1,028 (0.10% / 0.33%), all fed 1.00 |
+| seed 9 L1 / L2 | 1,152 / 334 | 0.64% / 0.01% | 0.95 / 1.00 | 0.60 / 0.99 | none |
+| seed 36 L1 / L2 | 275 / 737 | 0.07% / 0.19% | 1.00 / 0.99 | 0.96 / 0.64 | L2 year 2: 265 |
+
+Gifts go mostly in year 1, from fed houses to hungrier ones, and stop once the town is fed. Seed 1 L2 is the
+exception: food moved between houses that both held some.
+
+### 5. The full gate
+
+All generated seeds, two lucks, 120 people, three years, judged by the health bar (the towns are bands). The
+held-out seeds 35–37 were run for the first time. `--bare shut|broke` was not run: a band has no firms or coin, so
+a bare town is the same town.
+
+| seed | round 15 | round 16 | round 17 (E) | pass |
+|---|---|---|---|---|
+| 8 | .965/.999 h0 · .964/.998 h1 | .960/.996 h2 · .975/.999 h1 | 1.000/1.000 h0 · 1.000/1.000 h0, **pop 88** | 1/2 |
+| 9 | .427/.460 h60 · .455/.527 h31 | .692/.592 h18 · .670/.502 h15 | .752/.648 h11 · .776/.586 h17 | 0/2 |
+| 10 | .900/.939 h1 · .887/.982 h2 | .944/.985 h1 · .922/.987 h1 | .995/.993 h0 · .996/1.000 h0 | 2/2 |
+| 12 | .995/1.000 · .986/1.000 | .996/1.000 · .974/1.000 | .999/1.000 · .998/1.000 | 2/2 |
+| 14 | .986/1.000 · .996/1.000 | 1.000/1.000 · .999/1.000 | .999/1.000 · .999/1.000 | 2/2 |
+| 15 | .997/1.000 · .997/.999 | .996/1.000 · .996/1.000 | .974/.998 · .987/1.000 | 2/2 |
+| 16 | .912/.989 · .936/.980 | .975/.996 h1 · .964/.995 h2 | .966/.997 h0 · .970/.993 h1 | 2/2 |
+| 17 | .946/.777 · .967/.808 | .939/.873 · .947/.891 | **.848**/.883 · .897/.855 | 1/2 |
+| 35 (held out) | — | — | .502/.600 h108 · .503/.657 h103 | 0/2 |
+| 36 (held out) | — | — | .987/1.000 · .975/1.000 | 2/2 |
+| 37 (held out) | — | — | .996/1.000 · .977/1.000 | 2/2 |
+
+Each cell is year-1 fed / year-3+ fed and hunger deaths, for L1 · L2. With the reduced gate, 26 of 32 runs pass: all 10 in the reduced
+gate, 12 of 16 on seeds 8–17 (round 16: 14 of 16), and 4 of 6 held out. Year-1 fed rises
+on seeds 8, 9, 10 and 12, and falls on 15 and 17.
+
+- **Seed 35 collapses on committed code too.** Main (d5cd91b) gives year-1 fed .500/.505, 89/98 hunger deaths and
+  population 27/18. The world is the harshest yet:
+  - a 65-day season of plenty, then 91 days in which one food (vuthath, spoils at 6% a day) is plentiful;
+  - then 208 days in which every way of finding food gives a fifth of plenty or less, except jelu (roast, 600–650
+    kcal an hour, spoils at 9% a day). Jelu's keeping form, kuhuju, gives only 250–300 kcal an hour;
+  - `forage 35` puts a worker's least hours at 5.72 a day, against an ordinary 4, and says the ordinary round does
+    not feed the town.
+
+  The first year loses 99 of 120 people (L1) to hunger by the lean season, under both codes. This is round 17's
+  biggest failure, and it is not this round's change.
+- **Seed 8 L2: 24 people died of a sickness (the keolot) in year 2.** It kills outright anyone whose health want
+  falls to 0.5 or less from the dose it gives (`hazards::fall_sick`). No one went hungry: fed was 1.000. Round 16
+  lost no one that year on the same seed and luck. Whether that is people's health tending under the new values
+  or a different exposure, I did not trace.
+- **Seed 17 L1 fails the health bar narrowly:** the median adult lost 6.6% of body weight in year 3's lean season,
+  against a bar of 6%. There were no hunger deaths.
+
+### 6. `food_is_worth_more_to_an_empty_larder_and_before_the_lean_season`
+
+It **passes again** with this round's code, with no change to the test. In round 16 it failed: 3.2e-4 a week
+before the frost against 7.7e-4 a week into the long light. That failure came from the warm-up fit, not from the
+seasonal shape or the test's premise. A diagnostic run (`run npu 2 120 400 --town reference`) read the same person's
+worth of a unit of osk, with a month in store, every 30 days:
+
+| fit as of day | a week before the frost | a week into the long light | ratio |
+|---|---|---|---|
+| 1 (warm-up) | 2.33e-2 | 1.39e-2 | 1.7 |
+| 31 | 1.60e-3 | 5.52e-4 | 2.9 |
+| 91 | 1.41e-2 | 4.78e-3 | 2.9 |
+| 181 | 1.14e-3 | 2.85e-4 | 4.0 |
+| 271 | 1.16e-3 | 2.73e-4 | 4.2 |
+| 391 | 5.14e-3 | 1.76e-3 | 2.9 |
+
+Read by month, the worth climbs through the long light, peaks in its last month and falls through the frost. The
+premise holds with gifts in place: a gift is valued at the recipient's margin, and it does not change what a house's
+own stock is worth across the year. Round 16's reversal was a fit that had not settled (§27.8's warm-up noise). The
+level moves by an order of magnitude from look to look while the ratio holds; that noise is the unsettled part.
+
+### 7. Suite, save and wasm
+
+Full suite (release, three threads): **175 passed, 137 failed**, against round 16's 174 and 138. No test fails that
+passed in round 16. The one that recovered is the seasonal test above. `a_save_carries_on_as_the_town_would_have`
+passes. The wasm build is clean, and the server tests give 7 pass and 3 fail, as before.
+
+### 8. Not settled
+
+- **Seed 35** collapses in year 1 under both codes (§5). It is the first harsh world among the held-out seeds, and
+  the next thing to study.
+- **Seed 9** still fails: 11 and 17 hunger deaths, year-3+ fed .59–.65, even with `spared`. The year-1 storing
+  shortfall (36 days into a 160-day lean stretch) is unchanged.
+- **Seed 1's first year falls to .83** (from .96 as committed) with closeness at home. In L2 it moves 3.7% of need
+  between houses that both hold food.
+- **Year-1 deaths are noisy across forms.** Variants E and F, which differ in one small mechanism, give 5 and 15
+  deaths. Ten runs judge coarsely, and the year-1 fit is the noisiest part (the coefficients swing 2–5×).
+- **Sharing stops after year 1** almost everywhere, including in towns with hungry years later (seed 9). Reciprocity
+  and standing are still not features of the value function.
+- The decay (×0.98 a week) and the visit (0.06) are still hand-set world mechanics (§16), now with a name (`KEPT`).

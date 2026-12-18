@@ -655,8 +655,21 @@ fn coef_of(w: &World, p: PersonId, harm: &[f32]) -> Vec<f32> {
     if out.iter().all(|x| x.is_finite()) { out } else { vec![0.0; sh.day_len()] }
 }
 
+/// Of `pts` points eaten into a stomach at `level`, those the body would otherwise give before the next sitting:
+/// what the stomach would fall short of over as long a wait as the last since they sat to eat today (none if they
+/// have not eaten today), less what it falls short of with them.
+fn spared(w: &World, p: PersonId, level: f32, pts: f32) -> f32 {
+    let Some(per) = w.get_person(p) else { return 0.0 };
+    let Some(last) = per.mind.recent.iter().rev().find(|(x, _)| w.codex.practice(*x).yields.iter().any(|(k, y)| *k == Want::Sustenance && *y > 0.0)).map(|r| r.1) else { return 0.0 };
+    let wait = w.slot.saturating_sub(last) as f32;
+    let fall = w.codex.want_fall[Want::Sustenance as usize] * per.want_rate(Want::Sustenance, w.slot) * wait / SLOTS_PER_DAY as f32;
+    let short = |at: f32| (fall - at).max(0.0);
+    (short(level) - short(level + pts)).max(0.0)
+}
+
 /// The value of `points` more of a want to this person, from where it stands now (capped at the top), and of what
-/// a body making up a loss takes up past it (`life::room`), into the body's reserve.
+/// a body making up a loss takes up past it (`life::room`), into the body's reserve, or would have given before
+/// they next eat (`spared`).
 pub fn want_worth(w: &World, p: PersonId, want: Want, points: f32) -> f32 {
     if !points.is_finite() || points == 0.0 { return 0.0; }
     let sh = Shape::of(w);
@@ -671,6 +684,10 @@ pub fn want_worth(w: &World, p: PersonId, want: Want, points: f32) -> f32 {
     // A fall past the empty stomach is drawn from the body (`demography::body::reckon`).
     if want == Want::Sustenance {
         let body = if points < 0.0 { points - pts } else { (points - pts).max(0.0).min(crate::life::room(w, p, want)) };
+        // And what the stomach would run short of before they next sit to eat, had they not eaten it, the body would
+        // have given: as long a wait as their last (the slots since they last sat to eat today), at the rate the
+        // want falls for them now.
+        let body = body + if pts > 0.0 { spared(w, p, level, pts) } else { 0.0 };
         v += c[sh.reserve()] * (reserve_level(w, p, body) - reserve_level(w, p, 0.0));
         v += c[sh.peril()] * (peril_level(w, p, pts + body) - peril_level(w, p, 0.0));
     }
