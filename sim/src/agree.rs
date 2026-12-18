@@ -2,11 +2,12 @@
 //! how promises went, which is all that holds anyone to one.
 //!
 //! One kind of thing serves every use: someone (`by`) owes someone else (`to`) so much of a good (`good`, `qty`) on
-//! a day (`due`). What the other side gave for it - food lent, a stint of work done, a roof over their heads - was
-//! handed over when the agreement was made. A food loan is food now for food (any food: as much sustenance as
-//! was promised) at the start of the next season (`lend_while_worth`); work for goods is a stint of another house's
+//! a day (`due`). What the other side gave for it - goods lent, a stint of work done, a roof over their heads - was
+//! handed over when the agreement was made. A loan is a good now for goods back (anything the borrower's house
+//! holds, as much as is worth what was promised to the lender) at the start of the next season
+//! (`lend_while_worth`); work for goods is a stint of another house's
 //! making or gathering for what its head will hand over when it is done (`help_offer`, `helped`); a roof is a
-//! household taken in for board a week (`would_host`, `seek_host`, `roofs_morning`). Each side agrees only where it
+//! household taken in for board a week (`host_terms`, `seek_host`, `roofs_morning`). Each side agrees only where it
 //! raises its own expected net present utility, by its own value function (`npu`) and its own beliefs. Nothing fixes
 //! a term, a rate or a norm: the one who asks offers what the other would just take.
 //!
@@ -19,9 +20,9 @@
 //! trust, not admiration). How a person stands in the eyes of those they are close to (`circle`: their regard and
 //! their trust) is in their value function, and their regard is part of their esteem (`life::wellbeing`), so the
 //! futures price keeping a promise, being trusted and the standing a gift brings. Nobody counts on a promise
-//! beyond what keeping it would be worth to the one who made it (`would_keep`). A person of whom nothing is
+//! beyond what keeping it would be worth to the one who made it (`Owing::cost`). A person of whom nothing is
 //! known is expected to do as promises and deeds in the futures went (`prior`, `prior_good`).
-use crate::npu::{self, Holding, Larder, Outlook};
+use crate::npu::{self, Holding, Larder};
 use crate::types::*;
 use serde::{Deserialize, Serialize};
 
@@ -38,7 +39,7 @@ pub enum Kind {
 }
 pub const KINDS: [Kind; 3] = [Kind::Loan, Kind::Work, Kind::Roof];
 impl Kind {
-    pub fn name(self) -> &'static str { match self { Kind::Loan => "food lent", Kind::Work => "work for goods", Kind::Roof => "a roof for board" } }
+    pub fn name(self) -> &'static str { match self { Kind::Loan => "goods lent", Kind::Work => "work for goods", Kind::Roof => "a roof for board" } }
 }
 
 /// A promise still to be kept: `by` owes `to` `qty` of `good` on day `due`.
@@ -72,6 +73,9 @@ pub struct AgreeState {
     pub fut_kept: f64,
     pub fut_due: f64,
     pub fut_gave: f64,
+    /// In a future only: what the promises fallen due and the gifts given there were worth to those they were made
+    /// to (`typical`): the sum of its logarithm, and how many were worth anything.
+    pub fut_value: (f64, f64),
     /// Promises broken (in the world itself, for reports; not saved).
     #[serde(skip)]
     pub breaks: Vec<Break>,
@@ -82,8 +86,8 @@ pub struct AgreeState {
 #[derive(Clone, Copy, Debug)]
 pub struct Break { pub day: i32, pub kind: Kind, pub who: PersonId, pub wronged: PersonId, pub share: f32, pub trust: (f32, f32), pub regard: (f32, f32) }
 
-/// What one person remembers of another: promises kept and broken (by the share), and gifts given (occasions), as
-/// they saw it themselves and as they heard it.
+/// What one person remembers of another: promises kept and broken, and gifts given, each by what it was worth to the
+/// one it was made to (`deed_value`), as they saw it themselves and as they heard it.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct Record { pub who: PersonId, pub own: [f32; 3], pub heard: [f32; 3] }
 const KEPT: usize = 0;
@@ -116,24 +120,44 @@ pub fn prior(w: &World) -> f32 { let (k, n, _) = w.expect.promises; ((k + 1.0) /
 /// the share that were gifts (by the rule of succession).
 pub fn prior_good(w: &World) -> f32 { let (k, n, g) = w.expect.promises; ((g + 1.0) / (g + (n - k).max(0.0) + 2.0)) as f32 }
 
-/// How far `o` expects `p` to keep a promise: what they remember of `p`'s promises, kept and broken, and `more`
-/// (kept, broken) besides, beside one promise as promises go (`prior`).
-fn trust_with(w: &World, o: PersonId, p: PersonId, more: (f32, f32)) -> f32 {
-    let pi = prior(w);
-    let (k, b) = w.get_person(o).and_then(|x| x.memory.find(p)).map(|r| (r.sum(KEPT), r.sum(BROKE))).unwrap_or((0.0, 0.0));
-    (k + more.0 + pi) / (k + more.0 + b + more.1 + 1.0)
+/// What a deed is worth as deeds go: of the futures' promises fallen due and gifts given that were worth anything,
+/// the geometric mean of what each was worth to the one it was made to (worths are of scale: a few great deeds do
+/// not make the run of them great). What anyone expects of someone they know nothing of weighs as one such deed.
+pub fn typical(w: &World) -> f32 {
+    let (l, n) = w.expect.deeds;
+    let v = (l / n).exp() as f32;
+    if v.is_finite() && v > 0.0 { v } else { f32::MIN_POSITIVE }
 }
+
+/// A future counts a deed worth `v` (`typical`).
+fn count_deed(w: &mut World, v: f32) {
+    if v > 0.0 && v.is_finite() { w.agree.fut_value.0 += (v as f64).ln(); w.agree.fut_value.1 += 1.0; }
+}
+
+/// What handing over `qty` of `good` is worth to `to` (their house's larder `l`, `had` points of sustenance already
+/// handed them): how much a promise of it, kept or broken, or a gift of it, counts for in memory.
+pub fn deed_value(w: &World, to: PersonId, l: &Larder, good: GoodId, qty: f32, had: f32) -> f32 {
+    if qty <= 0.0 { return 0.0; }
+    let v = npu::gift_worth(w, to, l, good, qty, had);
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
+/// How far `o` expects `p` to keep a promise: what they remember of `p`'s promises, kept and broken, and `more`
+/// (kept, broken) besides, beside one deed as deeds go of the share kept as promises go (`prior`, `typical`).
+fn trust_with(w: &World, o: PersonId, p: PersonId, more: (f32, f32)) -> f32 {
+    let (k, b) = w.get_person(o).and_then(|x| x.memory.find(p)).map(|r| (r.sum(KEPT), r.sum(BROKE))).unwrap_or((0.0, 0.0));
+    trust_of(k + more.0, b + more.1, prior(w), typical(w))
+}
+fn trust_of(k: f32, b: f32, pi: f32, v: f32) -> f32 { (k + pi * v) / (k + b + v) }
 pub fn trust(w: &World, o: PersonId, p: PersonId) -> f32 { trust_with(w, o, p, (0.0, 0.0)) }
 
-/// How `o` regards `p`, -1..1: the good they remember of them (gifts given) against the bad (promises broken), and
-/// `more` (given, broken) besides, beside one deed as deeds go (`prior_good`).
-fn regard_with(w: &World, o: PersonId, p: PersonId, more: (f32, f32)) -> f32 {
-    let pi = prior_good(w);
+/// How `o` regards `p`, -1..1: the good they remember of them (gifts given) against the bad (promises broken),
+/// beside one deed as deeds go of the share good as deeds go (`prior_good`, `typical`).
+pub fn regard_by(w: &World, o: PersonId, p: PersonId) -> f32 {
     let (good, bad) = w.get_person(o).and_then(|x| x.memory.find(p)).map(|r| (r.sum(GAVE), r.sum(BROKE))).unwrap_or((0.0, 0.0));
-    let (good, bad) = (good + more.0, bad + more.1);
-    2.0 * (good + pi) / (good + bad + 1.0) - 1.0
+    regard_of(good, bad, prior_good(w), typical(w))
 }
-pub fn regard_by(w: &World, o: PersonId, p: PersonId) -> f32 { regard_with(w, o, p, (0.0, 0.0)) }
+fn regard_of(good: f32, bad: f32, gamma: f32, v: f32) -> f32 { 2.0 * (good + gamma * v) / (good + bad + v) - 1.0 }
 
 /// How a person stands in the eyes of those they are close to: each one's regard of them and trust in them, weighed
 /// by how close they hold that one. With nobody close, as anyone is of whom nothing is known.
@@ -144,44 +168,57 @@ pub fn circle(w: &World, p: PersonId) -> (f32, f32) {
     if n > 0.0 { (r / n, t / n) } else { (2.0 * prior_good(w) - 1.0, prior(w)) }
 }
 
-/// What `to` coming to know of `by` - `more`: promises kept, broken, gifts given - would do to how `by` stands in
-/// their circle (regard, trust), and what that is worth to `by`: `to` sees it, and each other one `by` holds close
-/// hears of it from `to` as far as they hold `to` close (`gossip`).
-fn standing_worth(w: &World, by: PersonId, to: PersonId, more: [f32; 3]) -> f32 { standing_worths(w, by, to, [more])[0] }
-
-/// `standing_worth` for each of several things `to` might come to know, at once.
-fn standing_worths<const N: usize>(w: &World, by: PersonId, to: PersonId, more: [[f32; 3]; N]) -> [f32; N] {
-    let mut out = [0.0; N];
-    let Some(per) = w.get_person(by) else { return out };
-    let n: f32 = per.friends.iter().map(|f| f.affinity.max(0.0)).sum();
-    if n <= 0.0 { return out; }
-    let (mut dr, mut dt) = ([0.0f32; N], [0.0f32; N]);
-    for f in per.friends.iter().filter(|f| f.affinity > 0.0) {
-        let s = if f.id == to { 1.0 } else { w.get_person(f.id).map_or(0.0, |o| o.affinity(to)) };
-        if s <= 0.0 { continue; }
-        let (r0, t0) = (regard_by(w, f.id, by), trust(w, f.id, by));
-        for j in 0..N {
-            dr[j] += f.affinity / n * (regard_with(w, f.id, by, (s * more[j][GAVE], s * more[j][BROKE])) - r0);
-            dt[j] += f.affinity / n * (trust_with(w, f.id, by, (s * more[j][KEPT], s * more[j][BROKE])) - t0);
+/// Who would come to know what `by` does for or owes `to`, and what they now remember of `by`: `to` sees it, and
+/// each other one `by` holds close hears of it from `to` as far as they hold `to` close (`gossip`: what they hear of
+/// `by` from `to` is that share of all `to` has seen of `by`, where it is more than they had heard). Each with the
+/// weight `by`'s circle gives them, the share of it they would come to know, and what they remember (seen, heard;
+/// kept, broken, given); what `to` has seen of `by`; and what a unit of regard and of trust in that circle is worth
+/// to `by` (`npu::standing_coefs`).
+pub struct Reach { seen: Vec<(f32, f32, [f32; 3], [f32; 3])>, told: [f32; 3], pi: f32, gamma: f32, v: f32, cr: f32, ct: f32 }
+impl Reach {
+    pub fn of(w: &World, by: PersonId, to: PersonId) -> Reach {
+        let (pi, gamma, v) = (prior(w), prior_good(w), typical(w));
+        let (cr, ct) = npu::standing_coefs(w, by);
+        let told = w.get_person(to).and_then(|t| t.memory.find(by)).map(|r| r.own).unwrap_or([0.0; 3]);
+        let mut seen = Vec::new();
+        if let Some(per) = w.get_person(by) {
+            let n: f32 = per.friends.iter().map(|f| f.affinity.max(0.0)).sum();
+            for f in per.friends.iter().filter(|f| f.affinity > 0.0 && n > 0.0) {
+                let s = if f.id == to { 1.0 } else { w.get_person(f.id).map_or(0.0, |o| o.affinity(to)) };
+                if s <= 0.0 { continue; }
+                let (own, heard) = w.persons[f.id.ix()].memory.find(by).map(|r| (r.own, r.heard)).unwrap_or(([0.0; 3], [0.0; 3]));
+                seen.push((f.affinity / n, if f.id == to { -1.0 } else { s }, own, heard));
+            }
         }
+        Reach { seen, told, pi, gamma, v, cr, ct }
     }
-    for j in 0..N { out[j] = npu::standing_worth(w, by, dr[j], dt[j]); }
-    out
+    /// What `to` coming to know `more` of `by` - promises kept, broken, gifts given, by their worth (`deed_value`) -
+    /// would do to how `by` stands in their circle, and what that change is worth to `by`: against what each would
+    /// come to know of `by` anyway, from what `to` has already seen.
+    pub fn worth(&self, more: [f32; 3]) -> f32 {
+        let (mut dr, mut dt) = (0.0f32, 0.0f32);
+        let knows = |s: f32, own: &[f32; 3], heard: &[f32; 3], m: f32, k: usize| {
+            if s < 0.0 { own[k] + m + heard[k] } else { own[k] + heard[k].max(s * (self.told[k] + m)) }
+        };
+        for (a, s, own, heard) in &self.seen {
+            let r0 = [0, 1, 2].map(|k| knows(*s, own, heard, 0.0, k));
+            let r1 = [0, 1, 2].map(|k| knows(*s, own, heard, more[k], k));
+            dr += a * (regard_of(r1[GAVE], r1[BROKE], self.gamma, self.v) - regard_of(r0[GAVE], r0[BROKE], self.gamma, self.v));
+            dt += a * (trust_of(r1[KEPT], r1[BROKE], self.pi, self.v) - trust_of(r0[KEPT], r0[BROKE], self.pi, self.v));
+        }
+        let x = self.cr * dr + self.ct * dt;
+        if x.is_finite() { x } else { 0.0 }
+    }
+    /// A promise worth `v` to the one it is made to, kept by the share `s` (the rest broken).
+    pub fn kept(&self, v: f32, s: f32) -> f32 { self.worth([s * v, (1.0 - s) * v, 0.0]) }
+    /// A gift worth `v` to the one it is given to.
+    pub fn gift(&self, v: f32) -> f32 { self.worth([0.0, 0.0, v]) }
+    /// The most any promise, of whatever worth, kept or broken, could do for `by` (the changes grow with the worth,
+    /// to all trust or none, so their limits bound them).
+    pub fn most(&self) -> f32 { self.kept(f32::MAX.sqrt(), 1.0).max(self.kept(f32::MAX.sqrt(), 0.0)).max(0.0) }
 }
 
-/// What a promise owed to `to` is worth to `by` in standing, kept and broken (`kept_worth`).
-fn kept_and_broken(w: &World, by: PersonId, to: PersonId) -> (f32, f32) {
-    let [k, b] = standing_worths(w, by, to, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
-    (k, b)
-}
-
-/// What a promise owed to `to`, kept by the share `kept` (the rest broken), is worth to `by` in standing.
-fn kept_worth(w: &World, by: PersonId, to: PersonId, kept: f32) -> f32 { standing_worth(w, by, to, [kept, 1.0 - kept, 0.0]) }
-
-/// What `to` seeing `by` give them something is worth to `by` in standing.
-pub fn gift_standing(w: &World, by: PersonId, to: PersonId) -> f32 { standing_worth(w, by, to, [0.0, 0.0, 1.0]) }
-
-/// `o` sees `p` keep `kept`, break `broke` (shares of a promise) and give `gave` (occasions).
+/// `o` sees `p` keep `kept`, break `broke` and give `gave` (each by its worth to the one it was made to).
 pub fn note(w: &mut World, o: PersonId, p: PersonId, kept: f32, broke: f32, gave: f32) {
     if o == p || o.ix() >= w.persons.len() || p.ix() >= w.persons.len() { return; }
     let r = w.persons[o.ix()].memory.entry(p);
@@ -191,10 +228,11 @@ pub fn note(w: &mut World, o: PersonId, p: PersonId, kept: f32, broke: f32, gave
     refresh(w, p);
 }
 
-/// `giver` gave `to` something: `to` remembers it (and a future counts it, for `prior_good`).
-pub fn gave(w: &mut World, giver: PersonId, to: PersonId) {
-    if w.is_fork() { w.agree.fut_gave += 1.0; }
-    note(w, to, giver, 0.0, 0.0, 1.0);
+/// `giver` gave `to` something worth `v` to them: `to` remembers it (and a future counts it, for `prior_good` and
+/// `typical`).
+pub fn gave(w: &mut World, giver: PersonId, to: PersonId, v: f32) {
+    if w.is_fork() { w.agree.fut_gave += 1.0; count_deed(w, v); }
+    note(w, to, giver, 0.0, 0.0, v);
 }
 
 fn refresh(w: &mut World, p: PersonId) { let (r, t) = circle(w, p); let m = &mut w.persons[p.ix()].memory; m.regard = r; m.trusted = t; }
@@ -225,8 +263,8 @@ pub fn gossip(w: &mut World, a: PersonId, b: PersonId) {
 
 // ------------------------------------------------------------ what a promise is worth
 
-/// The day a food loan falls due: the start of the next season (what a year brings in, it brings in by its
-/// seasons).
+/// The day a loan falls due: the start of the next season (what a year brings in, it brings in by its seasons).
+/// (Letting the parties choose among later season starts was tried: see the design notes, section 30.)
 pub fn next_season(w: &World) -> i32 {
     let (today, y) = (w.day(), DAYS_PER_YEAR as i32);
     let doy = today.rem_euclid(y);
@@ -243,27 +281,30 @@ fn owe(w: &mut World, kind: Kind, by: PersonId, to: PersonId, due: i32, good: Go
     id
 }
 
-/// What owing `qty` of `good` to `to` on the outlook's day is expected to cost `by` now (positive): keeping it (the
-/// goods, less the standing it keeps) or breaking it (the standing lost), whichever they would do.
-fn owing_cost(w: &World, by: PersonId, to: PersonId, o: &Outlook, disc: f32, l: &Larder, good: GoodId, qty: f32) -> f32 {
-    if qty <= 0.0 { return 0.0; }
-    let (keep, broken) = keep_or_break(w, by, to, o, disc, l, good, qty);
-    keep.min(broken)
-}
-
-/// What keeping and what breaking such a promise would cost `by`, as it looks now (`owing_cost`).
-fn keep_or_break(w: &World, by: PersonId, to: PersonId, o: &Outlook, disc: f32, l: &Larder, good: GoodId, qty: f32) -> (f32, f32) {
-    let (k, b) = kept_and_broken(w, by, to);
-    let keep = -npu::worth_on(w, o, l, good, -qty) - disc * k;
-    let broken = -disc * b;
-    (keep, broken)
-}
-
-/// Would `by` keep such a promise, as it looks now? A promise is believed only as far as keeping it would be worth
-/// the promiser's while; beyond that, nobody counts on it, whatever is said.
-fn would_keep(w: &World, by: PersonId, to: PersonId, o: &Outlook, disc: f32, l: &Larder, good: GoodId, qty: f32) -> bool {
-    let (keep, broken) = keep_or_break(w, by, to, o, disc, l, good, qty);
-    keep <= broken
+/// What owing another would cost `by` (`Owing::cost`): who owes whom, by when; their houses' larders; who would hear
+/// how `by` kept their word (`Reach`); `by`'s discount to the day; and, for a day further off, how each looks to it
+/// (`npu::outlook`: `by`'s, then `to`'s).
+struct Owing { by: PersonId, to: PersonId, due: i32, lb: Larder, lt: Larder, reach: Reach, disc: f32, on: Option<(npu::Outlook, npu::Outlook)> }
+impl Owing {
+    fn of(w: &World, by: PersonId, to: PersonId, due: i32) -> Owing {
+        let (lb, lt) = (npu::larder(w, w.persons[by.ix()].household), npu::larder(w, w.persons[to.ix()].household));
+        Owing { by, to, due, lb, lt, reach: Reach::of(w, by, to), disc: npu::delta(w, by).powi((due - w.day()).max(0)), on: None }
+    }
+    /// What owing `qty` of `good` would cost `by` now (positive): keeping it - the good handed over, less the standing
+    /// it keeps - or breaking it, the standing lost, whichever they would do, on the day it falls due; and whether
+    /// they would keep it. The good is reckoned at what it is worth to each side now, or, further off, as each looks
+    /// to the day. A promise is believed only as far as keeping it would be worth the promiser's while; beyond that,
+    /// nobody counts on it, whatever is said.
+    fn cost(&self, w: &World, good: GoodId, qty: f32) -> (f32, bool) {
+        if qty <= 0.0 { return (0.0, true); }
+        let (v, goods) = match &self.on {
+            None => (deed_value(w, self.to, &self.lt, good, qty, 0.0), npu::cost_in(w, self.by, &self.lb, Holding::Good(good), qty)),
+            Some((ob, ot)) => ((npu::worth_on(w, ot, &self.lt, good, qty) / ot.disc).max(0.0), -npu::worth_on(w, ob, &self.lb, good, -qty) / ob.disc),
+        };
+        let keep = self.disc * (goods - self.reach.kept(v, 1.0));
+        let broken = -self.disc * self.reach.kept(v, 0.0);
+        (keep.min(broken), keep <= broken)
+    }
 }
 
 /// How much `giver` feels what a gift does for `to`: their weight on how those they are close to fare, how close
@@ -299,22 +340,23 @@ fn moved(w: &mut World, from: HouseholdId, into: HouseholdId, g: GoodId, q: f32,
 /// one asking offers, for each helping the host's house could spare, as little back at the next season's start as
 /// the host would take - what makes the loan worth the host's while, given how far they trust the one asking and
 /// how they feel for them - and takes the helping that leaves them best off, if any is worth their while. The host
-/// counts on nothing that repaying would not be worth the one asking's while, as it looks now (`would_keep`). All
+/// counts on nothing that repaying would not be worth the one asking's while, as it looks now (`best_loan`). All
 /// one owes another of one good on one day is one promise. What was lent.
 pub fn lend_while_worth(w: &mut World, lender: PersonId, to: PersonId) -> f32 {
-    let Some(mut ln) = lending(w, lender, to) else { return 0.0 };
     let (from, into) = (w.persons[lender.ix()].household, w.persons[to.ix()].household);
     let (mut lent, mut had) = (0.0, 0.0);
-    for _ in 0..256 {
-        let Some((net, g, q, r)) = best_loan(w, lender, to, &ln, &crate::life::helpings(w, lender), had) else { break };
+    let Some(mut ln) = lending(w, lender, to) else { return 0.0 };
+    for i in 0..256 {
+        // (Only the larders and what is owed change between helpings.)
+        if i > 0 { ln.refresh(w, lender, to); }
+        let Some((net, g, q, r)) = best_loan(w, to, &ln, &crate::life::helpings(w, lender), had) else { break };
         if net <= 0.0 { break; }
         let took = crate::economy::take_stock(w, from, g, q);
         if took <= 0.0 { break; }
         crate::economy::give_stock(w, into, g, took);
         had += took * npu::sust_pts(w, into, g);
         moved(w, from, into, g, took, crate::life::Moved::Lent);
-        owe(w, Kind::Loan, to, lender, ln.due, g, r * took / q);
-        match ln.owed.iter_mut().find(|x| x.0 == g) { Some(x) => x.1 += r * took / q, None => ln.owed.push((g, r * took / q)) }
+        owe(w, Kind::Loan, to, lender, ln.ow.due, g, r * took / q);
         lent += took;
     }
     lent
@@ -323,7 +365,7 @@ pub fn lend_while_worth(w: &mut World, lender: PersonId, to: PersonId) -> f32 {
 /// What borrowing from `lender` would be worth to `to` now, the best of the lender's `helpings` (nothing if none is
 /// worth it, or `to` cannot promise: a child).
 pub fn loan_worth(w: &World, lender: PersonId, to: PersonId, helpings: &[(GoodId, f32, f32)]) -> f32 {
-    lending(w, lender, to).and_then(|ln| best_loan(w, lender, to, &ln, helpings, 0.0)).map(|x| x.0.max(0.0)).unwrap_or(0.0)
+    lending(w, lender, to).and_then(|ln| best_loan(w, to, &ln, helpings, 0.0)).map(|x| x.0.max(0.0)).unwrap_or(0.0)
 }
 
 /// As much as owing `lender` anything could do for `to` beyond what they would get: the most that keeping or
@@ -332,57 +374,64 @@ pub fn loan_worth(w: &World, lender: PersonId, to: PersonId, helpings: &[(GoodId
 pub fn loan_slack(w: &World, lender: PersonId, to: PersonId) -> f32 {
     if !w.is_adult(to) || !w.is_adult(lender) { return 0.0; }
     let disc = npu::delta(w, to).powi((next_season(w) - w.day()).max(0));
-    let (k, b) = kept_and_broken(w, to, lender);
-    (disc * k).max(disc * b).max(0.0)
+    disc * Reach::of(w, to, lender).most()
 }
 
-/// The day a loan would fall due; how the lender and the borrower look to it (outlook, and the borrower's discount
-/// to it); how far the lender trusts the borrower and feels for them.
-/// What keeping and breaking a promise to the lender would do to the borrower's standing (`kept_worth`), and what
-/// the borrower already owes the lender on that day, by good.
-struct Lending { due: i32, ol: Outlook, ot: Outlook, disc: f32, pi: f32, fl: f32, kept: f32, broken: f32, owed: Vec<(GoodId, f32)> }
+/// How far the lender trusts the borrower and feels for them; what owing the lender on the day a loan would fall due
+/// (`next_season`) would cost the borrower (`Owing`, as each looks to the day); and what the borrower already owes
+/// the lender then, by good.
+struct Lending { pi: f32, fl: f32, ow: Owing, owed: Vec<(GoodId, f32)> }
+
+impl Lending {
+    fn refresh(&mut self, w: &World, lender: PersonId, to: PersonId) {
+        self.ow.lb = npu::larder(w, w.persons[to.ix()].household);
+        self.ow.lt = npu::larder(w, w.persons[lender.ix()].household);
+        self.owed = owed_by(w, to, lender, self.ow.due);
+    }
+}
+
+/// What `to` owes `lender` of each good on day `due`, lent.
+fn owed_by(w: &World, to: PersonId, lender: PersonId, due: i32) -> Vec<(GoodId, f32)> {
+    w.agree.open.iter().filter(|o| o.kind == Kind::Loan && o.by == to && o.to == lender && o.due == due).map(|o| (o.good, o.qty)).collect()
+}
 
 fn lending(w: &World, lender: PersonId, to: PersonId) -> Option<Lending> {
     let (a, b) = (w.get_person(lender)?, w.get_person(to)?);
     if a.household == b.household || !w.is_adult(to) || !w.is_adult(lender) { return None; }
     let due = next_season(w);
-    let disc = npu::delta(w, to).powi((due - w.day()).max(0));
-    let owed = w.agree.open.iter().filter(|o| o.kind == Kind::Loan && o.by == to && o.to == lender && o.due == due).map(|o| (o.good, o.qty)).collect();
-    let (kept, broken) = kept_and_broken(w, to, lender);
-    Some(Lending { due, ol: npu::outlook(w, lender, due), ot: npu::outlook(w, to, due), disc, pi: trust(w, lender, to), fl: feel(w, lender, to),
-        kept, broken, owed })
+    let mut ow = Owing::of(w, to, lender, due);
+    ow.on = Some((npu::outlook(w, to, due), npu::outlook(w, lender, due)));
+    Some(Lending {
+        pi: trust(w, lender, to), fl: feel(w, lender, to), ow,
+        owed: owed_by(w, to, lender, due),
+    })
 }
 
 /// The loan `to` would best take of `lender` now, `had` points of sustenance already handed them in this hand: for
 /// each helping the lender's house could spare, as little back as makes it worth the lender's while (what the
 /// helping costs their house, against what they expect back - as far as they trust `to` - and what they feel of
 /// `to`'s gain and of what paying it back costs them), if `to` would pay back all they would then owe the lender of
-/// it; and what that loan is worth to `to` (the helping, less what paying it back costs them). (net worth to `to`,
-/// good, quantity, owed for it).
-fn best_loan(w: &World, lender: PersonId, to: PersonId, ln: &Lending, helpings: &[(GoodId, f32, f32)], had: f32) -> Option<(f32, GoodId, f32, f32)> {
-    let (from, into) = (w.persons[lender.ix()].household, w.persons[to.ix()].household);
-    let (lf, lt) = (npu::larder(w, from), npu::larder(w, into));
+/// it; and what that loan is worth to `to` (the helping, less what paying it back costs them, `Owing`). (net worth
+/// to `to`, good, quantity, owed for it).
+fn best_loan(w: &World, to: PersonId, ln: &Lending, helpings: &[(GoodId, f32, f32)], had: f32) -> Option<(f32, GoodId, f32, f32)> {
+    let (lf, lt) = (&ln.ow.lt, &ln.ow.lb);
     let mut best: Option<(f32, GoodId, f32, f32)> = None;
     for &(g, q, cost) in helpings {
-        let gain = npu::gift_worth(w, to, &lt, g, q, had);
+        let gain = npu::gift_worth(w, to, lt, g, q, had);
         let base = ln.fl * gain - cost;
         // (Where giving it would be worth their while, they would give it: `life::errands`.)
         if base >= 0.0 { continue; }
-        let back = ln.pi * npu::worth_on(w, &ln.ol, &lf, g, q) / q;
-        let theirs = -npu::worth_on(w, &ln.ot, &lt, g, -q) / q;
+        let Some((ob, ot)) = &ln.ow.on else { continue };
+        let back = ln.pi * npu::worth_on(w, ot, lf, g, q) / q;
+        let theirs = -npu::worth_on(w, ob, lt, g, -q) / q;
         let per = back - ln.fl * theirs;
         if per <= 0.0 { continue; }
         let r = -base / per;
         let owed: f32 = ln.owed.iter().filter(|x| x.0 == g).map(|x| x.1).sum();
-        // What owing `x` would cost `to` (as in `owing_cost`), and whether they would pay it.
-        let cost_of = |x: f32| if x <= 0.0 { (0.0, true) } else {
-            let (keep, broken) = (-npu::worth_on(w, &ln.ot, &lt, g, -x) - ln.disc * ln.kept, -ln.disc * ln.broken);
-            (keep.min(broken), keep <= broken)
-        };
+        let cost_of = |x: f32| ln.ow.cost(w, g, x);
         let (after, kept) = cost_of(owed + r);
         if !r.is_finite() || !kept { continue; }
-        let e = after - cost_of(owed).0;
-        let net = gain - e;
+        let net = gain - (after - cost_of(owed).0);
         if net.is_finite() && best.is_none_or(|x| net > x.0) { best = Some((net, g, q, r)); }
     }
     best
@@ -407,11 +456,14 @@ fn settle(w: &mut World, a: Agreement) -> f32 {
     if !here(w, a.by) || !here(w, a.to) || a.qty <= 0.0 { w.agree.tally[a.kind as usize].lapsed += 1.0; return 0.0; }
     let (from, into) = (w.persons[a.by.ix()].household, w.persons[a.to.ix()].household);
     let (lf, lt) = (npu::larder(w, from), npu::larder(w, into));
-    let (basket, s) = if from == into { (Vec::new(), 1.0) } else { what_can_be_handed(w, &a, &lf) };
+    // What the promise is worth to the one it was made to: what keeping or breaking it counts for in memory.
+    let worth = deed_value(w, a.to, &lt, a.good, a.qty, 0.0);
+    let (basket, s) = if from == into { (Vec::new(), 1.0) } else { basket(w, &a, worth, &lf, &lt) };
     let fl = feel(w, a.by, a.to);
+    let reach = Reach::of(w, a.by, a.to);
     let value = |b: &[(GoodId, f32)], s: f32| {
         let mut had = 0.0;
-        let mut v = kept_worth(w, a.by, a.to, s);
+        let mut v = reach.kept(worth, s);
         for (g, q) in b { v += npu::worth_in(w, a.by, &lf, Holding::Good(*g), -q) + fl * npu::gift_worth(w, a.to, &lt, *g, *q, had); had += q * npu::sust_pts(w, into, *g); }
         v
     };
@@ -424,12 +476,12 @@ fn settle(w: &mut World, a: Agreement) -> f32 {
             moved(w, from, into, g, took, match a.kind { Kind::Loan => crate::life::Moved::Repaid, Kind::Work => crate::life::Moved::Paid, Kind::Roof => crate::life::Moved::Board });
         }
     }
-    note(w, a.to, a.by, s, 1.0 - s, 0.0);
+    note(w, a.to, a.by, s * worth, (1.0 - s) * worth, 0.0);
     let t = &mut w.agree.tally[a.kind as usize];
     t.due += 1.0;
     t.kept += s;
     t.broken += 1.0 - s;
-    if w.is_fork() { w.agree.fut_kept += s as f64; w.agree.fut_due += 1.0; }
+    if w.is_fork() { w.agree.fut_kept += s as f64; w.agree.fut_due += 1.0; count_deed(w, worth); }
     else if s < 1.0 {
         let after = (trust(w, a.to, a.by), w.persons[a.by.ix()].memory.regard);
         w.agree.breaks.push(Break { day: w.day(), kind: a.kind, who: a.by, wronged: a.to, share: 1.0 - s, trust: (before.0, after.0), regard: (before.1, after.1) });
@@ -439,31 +491,32 @@ fn settle(w: &mut World, a: Agreement) -> f32 {
     s
 }
 
-/// What the one who owes could hand over of a promise, and the share of it that would be: the good itself, as much
-/// as their house holds; for food lent, any food, as much sustenance (as the lender's house eats it) as was lent,
-/// what costs the house least for what it gives first.
-fn what_can_be_handed(w: &World, a: &Agreement, lf: &Larder) -> (Vec<(GoodId, f32)>, f32) {
-    let (from, into) = (w.persons[a.by.ix()].household, w.persons[a.to.ix()].household);
-    let hh = &w.households[from.ix()];
+/// What the one who owes could hand over of a promise worth `owed` to the one it was made to (`deed_value`), and the
+/// share of it that would make up: the good itself, as much as their house holds; for a loan, anything it holds (not
+/// a service), as much as is worth that to the lender, what costs the house least for what it is worth to them
+/// first. (Nothing owed of any worth to them is kept by handing nothing.) `lb`, `lt`: the larders of the one who
+/// owes and of the one owed.
+fn basket(w: &World, a: &Agreement, owed: f32, lb: &Larder, lt: &Larder) -> (Vec<(GoodId, f32)>, f32) {
+    let hh = &w.households[w.persons[a.by.ix()].household.ix()];
     if a.kind != Kind::Loan {
         let q = hh.has(a.good).min(a.qty).max(0.0);
         return (vec![(a.good, q)], q / a.qty);
     }
-    let owed = a.qty * npu::sust_pts(w, into, a.good);
-    if owed <= 0.0 { return (Vec::new(), 0.0); }
-    let mut foods: Vec<(GoodId, f32, f32)> = (0..hh.stock.len()).map(|g| GoodId(g as u16)).filter_map(|g| {
-        let (held, pts) = (hh.has(g), npu::sust_pts(w, into, g));
-        if held <= 0.0 || pts <= 0.0 { return None; }
+    if owed <= 0.0 { return (Vec::new(), 1.0); }
+    let mut goods: Vec<(GoodId, f32, f32)> = hh.stock.iter().enumerate().filter(|(_, x)| **x > 0.0).map(|(g, _)| GoodId(g as u16)).filter_map(|g| {
+        if w.codex.good(g).class == crate::codex::GoodClass::Service { return None; }
         let unit = npu::use_qty(w, g);
-        Some((g, pts, npu::cost_in(w, a.by, lf, Holding::Good(g), unit) / (unit * pts)))
+        let per = deed_value(w, a.to, lt, g, unit, 0.0) / unit;
+        if !(per > 0.0) { return None; }
+        Some((g, per, npu::cost_in(w, a.by, lb, Holding::Good(g), unit) / unit / per))
     }).collect();
-    foods.sort_by(|x, y| x.2.total_cmp(&y.2));
+    goods.sort_by(|x, y| x.2.total_cmp(&y.2));
     let (mut left, mut out) = (owed, Vec::new());
-    for (g, pts, _) in foods {
+    for (g, per, _) in goods {
         if left <= 0.0 { break; }
-        let q = hh.has(g).min(left / pts);
+        let q = hh.has(g).min(left / per);
         out.push((g, q));
-        left -= q * pts;
+        left -= q * per;
     }
     (out, ((owed - left.max(0.0)) / owed).clamp(0.0, 1.0))
 }
@@ -506,17 +559,20 @@ pub fn help_offer(w: &World, p: PersonId, mine: &Larder, walk: impl Fn(PlaceId) 
         if gain <= 0.0 { continue; }
         let pi = trust(w, p, boss);
         let fl = feel(w, p, boss);
-        let (kept, broken) = kept_and_broken(w, boss, p);
-        let broken = -broken;
-        for (g, q, cost) in crate::life::helpings(w, boss) {
-            if cost <= 0.0 { continue; }
+        // What promising pay would cost the head (`Owing`): it falls due when the stint is done.
+        let ow = Owing::of(w, boss, p, w.day());
+        for (g, _, _) in crate::life::helpings(w, boss) {
             let held = w.households[hh.ix()].has(g);
             // The most they would promise and `p` count on: as much as keeping it costs them no more than the stint
-            // is worth, nor than breaking it would.
-            let qty = ((kept + gain.min(broken)) * q / cost).min(held);
+            // is worth, and they would keep.
+            let fits = |x: f32| { let (k, kept) = ow.cost(w, g, x); kept && k <= gain };
+            let qty = if fits(held) { held } else {
+                let (mut lo, mut hi) = (0.0f32, held);
+                while hi - lo > held * f32::EPSILON.sqrt() { let m = 0.5 * (lo + hi); if fits(m) { lo = m } else { hi = m } }
+                lo
+            };
             if qty <= 0.0 { continue; }
-            let owe = npu::cost_in(w, boss, &lb, Holding::Good(g), qty) - kept;
-            let worth = pi * npu::worth_in(w, p, mine, Holding::Good(g), qty) + fl * (gain - owe.min(broken));
+            let worth = pi * npu::worth_in(w, p, mine, Holding::Good(g), qty) + fl * (gain - ow.cost(w, g, qty).0);
             let rate = worth / (slots + 2 * walk(t.place)) as f32;
             if rate > 0.0 && best.is_none_or(|b| rate > b.worth) {
                 best = Some(Help { hh, boss, recipe: t.recipe, parcel: t.parcel, place: t.place, good: t.good, slots, pay: g, qty, worth: rate });
@@ -546,11 +602,12 @@ pub fn helped(w: &mut World, p: PersonId, id: u32, recipe: RecipeId, parcel: Opt
 
 // ------------------------------------------------------------ a roof for board
 
-/// The good a household would pay board in: the food it holds most of, in days of eating.
-fn board_good(w: &World, h: HouseholdId) -> Option<GoodId> {
+/// What board would be reckoned in: of what the guests' house `h` holds (not a service), the good whose stock is worth
+/// most to the host's head `head` (their house's larder `lh`).
+fn board_good(w: &World, h: HouseholdId, head: PersonId, lh: &Larder) -> Option<GoodId> {
     let hh = w.households.get(h.ix())?;
-    (0..hh.stock.len()).map(|g| GoodId(g as u16)).filter(|g| hh.has(*g) > 0.0 && npu::sust_pts(w, h, *g) > 0.0)
-        .max_by(|a, b| (hh.has(*a) * npu::sust_pts(w, h, *a)).total_cmp(&(hh.has(*b) * npu::sust_pts(w, h, *b))))
+    (0..hh.stock.len()).map(|g| GoodId(g as u16)).filter(|g| hh.has(*g) > 0.0 && w.codex.good(*g).class != crate::codex::GoodClass::Service)
+        .map(|g| (g, deed_value(w, head, lh, g, hh.has(g), 0.0))).filter(|x| x.1 > 0.0).max_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
 }
 
 /// What a roof of home quality `q` adds to a person's wellbeing a day against none, weighed by their own
@@ -598,44 +655,44 @@ fn host_quality_less(w: &World, host: HouseholdId, less: usize) -> Option<f32> {
     Some(crate::housing::quality_of(u.quality, b.condition, now as f32 / crate::codex::gen::planner::HOUSEHOLD))
 }
 
-/// Would `host` have `guest` under its roof, and for how much board a week, in points of sustenance (0: as guests,
-/// for nothing)? Where having them is a gain to the host's head, for nothing; where a loss, for board in the food
-/// the guests hold most of that makes it up, as far as the head trusts the guests' head to pay it; where no board
-/// could, not at all.
+/// Would `host` have `guest` under its roof, and for what board a week, by its worth to the host's head (nothing: as
+/// guests, for nothing)? See `host_terms`.
 pub fn would_host(w: &World, host: HouseholdId, guest: HouseholdId) -> Option<f32> {
-    if host == guest { return None; }
-    let net = hosting_week(w, host, guest)?;
-    if net >= 0.0 { return Some(0.0); }
-    let (head, theirs) = (w.head_of(host)?, w.head_of(guest)?);
-    let g = board_good(w, guest)?;
-    let pts = npu::sust_pts(w, host, g);
-    if pts <= 0.0 { return None; }
-    let o = npu::outlook(w, head, w.day() + DAYS_PER_WEEK as i32);
-    let unit = npu::use_qty(w, g);
-    let per_pt = trust(w, head, theirs) * npu::worth_on(w, &o, &npu::larder(w, host), g, unit) / (unit * pts);
-    let board = (per_pt > 0.0).then(|| -net / per_pt).filter(|b| b.is_finite())?;
-    // The host counts on board only as far as paying it would be worth the guests' while.
-    let go = npu::outlook(w, theirs, w.day() + DAYS_PER_WEEK as i32);
-    let disc = npu::delta(w, theirs).powi(DAYS_PER_WEEK as i32);
-    would_keep(w, theirs, head, &go, disc, &npu::larder(w, guest), g, board / pts).then_some(board)
+    let terms = host_terms(w, host, guest)?;
+    let head = w.head_of(host)?;
+    Some(terms.map_or(0.0, |(g, q)| deed_value(w, head, &npu::larder(w, host), g, q, 0.0)))
 }
 
-/// What staying under `host`'s roof for `board` points a week is worth to the guests' head a week: each of them
-/// under that roof against none, as the head cares for them, less what owing the board costs them.
-fn guest_week(w: &World, guest: HouseholdId, host: HouseholdId, board: f32) -> Option<(f32, Option<(GoodId, f32)>)> {
+/// Would `host` have `guest` under its roof, and for what board a week (none: as guests, for nothing)? Where having
+/// them is a gain to the host's head, for nothing; where a loss, for board that makes it up - reckoned in what the
+/// guests' house holds that is worth most to the head (`board_good`) - as far as the head trusts the guests' head to
+/// pay it; where no board could, not at all.
+pub fn host_terms(w: &World, host: HouseholdId, guest: HouseholdId) -> Option<Option<(GoodId, f32)>> {
+    if host == guest { return None; }
+    let net = hosting_week(w, host, guest)?;
+    if net >= 0.0 { return Some(None); }
+    let (head, theirs) = (w.head_of(host)?, w.head_of(guest)?);
+    let lh = npu::larder(w, host);
+    let g = board_good(w, guest, head, &lh)?;
+    let unit = npu::use_qty(w, g);
+    let per = trust(w, head, theirs) * npu::delta(w, head).powi(DAYS_PER_WEEK as i32) * deed_value(w, head, &lh, g, unit, 0.0) / unit;
+    let qty = (per > 0.0).then(|| -net / per).filter(|b| b.is_finite())?;
+    // The host counts on board only as far as paying it would be worth the guests' while.
+    let ow = Owing::of(w, theirs, head, w.day() + DAYS_PER_WEEK as i32);
+    ow.cost(w, g, qty).1.then_some(Some((g, qty)))
+}
+
+/// What staying under `host`'s roof on `terms` (board a week, if any) is worth to the guests' head a week: each of
+/// them under that roof against none, as the head cares for them, less what owing the board costs them.
+fn guest_week(w: &World, guest: HouseholdId, host: HouseholdId, terms: Option<(GoodId, f32)>) -> Option<(f32, Option<(GoodId, f32)>)> {
     let gh = w.households.get(guest.ix())?;
     let (head, landlord) = (w.head_of(guest)?, w.head_of(host)?);
     let staying = matches!(gh.housing, Housing::Guest { host: x, .. } if x == host);
     let n = gh.members.iter().filter(|m| w.persons[m.ix()].present).count();
     let q = if staying { host_quality(w, host, 0)?.0 } else { host_quality(w, host, n)?.1 };
     let gain: f32 = DAYS_PER_WEEK as f32 * gh.members.iter().filter(|m| w.persons[m.ix()].present).map(|m| crate::decide::regard(w, head, *m) * roof_flow(w, *m, q)).sum::<f32>();
-    if board <= 0.0 { return Some((gain, None)); }
-    let g = board_good(w, guest)?;
-    let qty = board / npu::sust_pts(w, host, g).max(1e-6);
-    let due = w.day() + DAYS_PER_WEEK as i32;
-    let o = npu::outlook(w, head, due);
-    let disc = npu::delta(w, head).powi(DAYS_PER_WEEK as i32);
-    let owe = owing_cost(w, head, landlord, &o, disc, &npu::larder(w, guest), g, qty);
+    let Some((g, qty)) = terms else { return Some((gain, None)) };
+    let owe = Owing::of(w, head, landlord, w.day() + DAYS_PER_WEEK as i32).cost(w, g, qty).0;
     Some((gain - owe, Some((g, qty))))
 }
 
@@ -655,14 +712,14 @@ pub fn seek_host(w: &mut World, h: HouseholdId) -> bool {
     // Nobody is taken in under a roof in a jurisdiction one of them is banished from.
     let banished = |w: &World, u: UnitId| w.members(h).iter().filter_map(|m| w.persons[m.ix()].legal.banished).any(|j| w.polity.within(w.jur_of_place(w.unit_place(u)), j));
     hosts.retain(|x| matches!(w.households[x.ix()].housing, Housing::Unit { unit } if !banished(w, unit)));
-    let best = hosts.into_iter().filter_map(|x| { let b = would_host(w, x, h)?; let (g, terms) = guest_week(w, h, x, b)?; (g > 0.0).then_some((x, terms, g)) }).max_by(|a, b| a.2.total_cmp(&b.2));
-    let Some((host, terms, _)) = best else { return false };
+    let best = hosts.into_iter().filter_map(|x| { let b = host_terms(w, x, h)?; let (g, terms) = guest_week(w, h, x, b)?; (g > 0.0).then_some((x, terms, g)) }).max_by(|a, b| a.2.total_cmp(&b.2));
+    let Some((host, terms, gain)) = best else { return false };
     if !crate::housing::take_in(w, host, h) { return false; }
     w.housing.tally.guests_taken += 1;
     let (Some(head), Some(lord)) = (w.head_of(h), w.head_of(host)) else { return true };
     match terms {
         Some((g, qty)) => { let due = w.day() + DAYS_PER_WEEK as i32; owe(w, Kind::Roof, head, lord, due, g, qty); }
-        None => gave(w, lord, head),
+        None => gave(w, lord, head, gain),
     }
     if !w.is_fork() {
         let line = format!("We are staying with the household of {}.", w.persons[lord.ix()].name);
@@ -680,7 +737,7 @@ fn roofs_morning(w: &mut World) {
         let Housing::Guest { host, .. } = w.households[h].housing else { continue };
         let (Some(head), Some(lord)) = (w.head_of(guest), w.head_of(host)) else { crate::housing::sleep_rough(w, guest); continue };
         let owing = w.agree.open.iter().any(|a| a.kind == Kind::Roof && a.by == head && a.to == lord);
-        let Some(board) = would_host(w, host, guest) else { crate::housing::sleep_rough(w, guest); continue };
+        let Some(board) = host_terms(w, host, guest) else { crate::housing::sleep_rough(w, guest); continue };
         if owing { continue; }
         match guest_week(w, guest, host, board) {
             Some((g, Some((good, qty)))) if g > 0.0 => { let due = w.day() + DAYS_PER_WEEK as i32; owe(w, Kind::Roof, head, lord, due, good, qty); }

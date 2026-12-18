@@ -254,7 +254,7 @@ fn kin_with_food(w: &World, p: PersonId) -> Option<(f32, PlaceId)> {
     for (most, i, q, home) in asked {
         if best.is_some_and(|b| most < b.0) { break; }
         let hs = helpings(w, q);
-        let gift = best_of(w, q, p, &hs, &theirs, 0.0, true).filter(|x| x.2 > 0.0).map(|(g, n, _)| npu::gift_worth(w, p, &theirs, g, n, 0.0)).unwrap_or(0.0);
+        let gift = best_of(w, q, p, &crate::agree::Reach::of(w, q, p), &hs, &theirs, 0.0, 0.0).filter(|x| x.2 > 0.0).map(|(g, n, _)| npu::gift_worth(w, p, &theirs, g, n, 0.0)).unwrap_or(0.0);
         let worth = gift.max(crate::agree::loan_worth(w, q, p, &hs));
         if worth <= 0.0 { continue; }
         if best.is_none_or(|b| worth > b.0 || (worth == b.0 && i < b.1)) { best = Some((worth, i, home)); }
@@ -262,21 +262,17 @@ fn kin_with_food(w: &World, p: PersonId) -> Option<(f32, PlaceId)> {
     best.map(|b| (b.0, b.2))
 }
 
-/// The helpings of food a house holds (good, quantity: one use of it by a practice that feeds). Bounded by the
-/// practices that answer hunger.
+/// What a house could hand over: of each good it holds (not a service), one use of it (`npu::use_qty`).
 fn spare(w: &World, h: HouseholdId) -> Vec<(GoodId, f32)> {
-    let eats = w.life.index.by_want.get(Want::Sustenance as usize).map(|v| v.as_slice()).unwrap_or(&[]);
-    let mut out: Vec<(GoodId, f32)> = Vec::new();
-    for id in eats.iter().take(16) {
-        for (g, q) in &w.codex.practice(*id).inputs {
-            if w.codex.good(*g).class == GoodClass::Service || w.households[h.ix()].has(*g) < *q || out.iter().any(|x| x.0 == *g && x.1 == *q) { continue; }
-            out.push((*g, *q));
-        }
-    }
-    out
+    let hh = &w.households[h.ix()];
+    hh.stock.iter().enumerate().filter(|(_, x)| **x > 0.0).map(|(g, _)| GoodId(g as u16)).filter_map(|g| {
+        if w.codex.good(g).class == GoodClass::Service { return None; }
+        let q = npu::use_qty(w, g);
+        (hh.has(g) >= q).then_some((g, q))
+    }).collect()
 }
 
-/// The helpings of food the giver's house could give (`spare`), and what giving each up costs the giver.
+/// The helpings the giver's house could give (`spare`), and what giving each up costs the giver.
 pub fn helpings(w: &World, giver: PersonId) -> Vec<(GoodId, f32, f32)> {
     let h = w.persons[giver.ix()].household;
     let mine = npu::larder(w, h);
@@ -289,15 +285,18 @@ pub fn helpings(w: &World, giver: PersonId) -> Vec<(GoodId, f32, f32)> {
 /// how the rest of those they care for fare (`life::empathy_slope`), on `to`'s own wellbeing (which leaves out
 /// their own empathy) - against what giving it up costs the giver's house; and, for the `first` of a hand, the
 /// standing a gift seen brings the giver (`agree::gift_standing`).
-fn best_of(w: &World, giver: PersonId, to: PersonId, helpings: &[(GoodId, f32, f32)], theirs: &npu::Larder, had: f32, first: bool) -> Option<(GoodId, f32, f32)> {
+fn best_of(w: &World, giver: PersonId, to: PersonId, reach: &crate::agree::Reach, helpings: &[(GoodId, f32, f32)], theirs: &npu::Larder, had: f32, given: f32) -> Option<(GoodId, f32, f32)> {
     if helpings.is_empty() { return None; }
     let feel = crate::agree::feel(w, giver, to);
     if feel <= 0.0 { return None; }
-    // The first helping of a hand is a gift seen, and the giver stands the better for it.
-    let seen = if first { crate::agree::gift_standing(w, giver, to) } else { 0.0 };
+    // A gift seen: the giver stands the better for it, by what it is worth to `to` beside what this hand has given
+    // them already (`given`, by its worth to them).
+    let before = reach.gift(given);
     let mut best: Option<(GoodId, f32, f32)> = None;
     for (g, q, cost) in helpings {
-        let v = feel * npu::gift_worth(w, to, theirs, *g, *q, had) - cost + seen;
+        let gain = npu::gift_worth(w, to, theirs, *g, *q, had);
+        let seen = reach.gift(given + gain.max(0.0)) - before;
+        let v = feel * gain - cost + seen;
         let v = if v.is_finite() { v } else { 0.0 };
         if best.is_none_or(|b| v > b.2) { best = Some((*g, *q, v)); }
     }
@@ -306,15 +305,15 @@ fn best_of(w: &World, giver: PersonId, to: PersonId, helpings: &[(GoodId, f32, f
 
 /// The helping of food the giver's house could best give `to`, `had` points of sustenance already handed them in
 /// the same hand, and what giving it is worth to the giver.
-fn best_gift(w: &World, giver: PersonId, to: PersonId, had: f32, first: bool) -> Option<(GoodId, f32, f32)> {
+fn best_gift(w: &World, giver: PersonId, to: PersonId, reach: &crate::agree::Reach, had: f32, given: f32) -> Option<(GoodId, f32, f32)> {
     let hh = w.get_person(to)?.household;
-    best_of(w, giver, to, &helpings(w, giver), &npu::larder(w, hh), had, first)
+    best_of(w, giver, to, reach, &helpings(w, giver), &npu::larder(w, hh), had, given)
 }
 
 /// Taking food to someone they care for in another house: the best such gift among those they hold dear, worth its
 /// giving over the walk there and back. Bounded by their friend list and the practices that answer hunger.
 fn give_option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32, u32)> {
-    if food_in(w, c.hh) <= 0.0 { return None; }
+    if spare(w, c.hh).is_empty() { return None; }
     let per = &w.persons[c.p.ix()];
     let mut mine: Option<Vec<(GoodId, f32, f32)>> = None;
     let mut best: Option<(f32, PersonId, PlaceId, u32)> = None;
@@ -324,7 +323,7 @@ fn give_option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32, u32)> {
         let walk = c.walk(w, home);
         if 2 * walk + 1 > avail || crate::life::empathy_slope(w, per, o.id) <= 0.0 { continue; }
         let mine = mine.get_or_insert_with(|| helpings(w, c.p));
-        let Some((_, _, v)) = best_of(w, c.p, o.id, mine, &npu::larder(w, o.household), 0.0, true) else { continue };
+        let Some((_, _, v)) = best_of(w, c.p, o.id, &crate::agree::Reach::of(w, c.p, o.id), mine, &npu::larder(w, o.household), 0.0, 0.0) else { continue };
         if v <= 0.0 { continue; }
         let r = v / (2 * walk + 1) as f32;
         if best.is_none_or(|b| r > b.0) { best = Some((r, o.id, home, 2 * walk + 1)); }
@@ -332,18 +331,6 @@ fn give_option(w: &World, c: &Ctx, avail: u32) -> Option<(Errand, f32, u32)> {
     best.map(|(r, to, place, d)| (Errand::Give { to, place }, r, d))
 }
 
-/// Units of goods in a household that some known practice eats (a rough count of food in the house).
-fn food_in(w: &World, h: HouseholdId) -> f32 {
-    let hh = &w.households[h.ix()];
-    let ix = &w.life.index;
-    let eats = ix.by_want.get(Want::Sustenance as usize).map(|v| v.as_slice()).unwrap_or(&[]);
-    // Bounded by the practices that answer hunger (a dozen or so) and their inputs.
-    let mut seen = 0.0;
-    for id in eats.iter().take(16) {
-        for (g, _) in &w.codex.practice(*id).inputs { if w.codex.good(*g).class != GoodClass::Service { seen += hh.has(*g); } }
-    }
-    seen
-}
 
 
 // ------------------------------------------------------------ carrying out
@@ -605,18 +592,21 @@ pub fn give(w: &mut World, p: PersonId, to: PersonId) {
 fn give_while_worth(w: &mut World, giver: PersonId, to: PersonId, asked: bool) -> f32 {
     let (from, into) = (w.persons[giver.ix()].household, w.persons[to.ix()].household);
     if from == into { return 0.0; }
-    let (mut gave, mut had) = (0.0, 0.0);
+    let (mut gave, mut had, mut given) = (0.0, 0.0, 0.0);
+    // (What anyone remembers of the giver does not change till the hand is given.)
+    let reach = crate::agree::Reach::of(w, giver, to);
     for _ in 0..256 {
-        let Some((g, q, v)) = best_gift(w, giver, to, had, gave <= 0.0) else { break };
+        let Some((g, q, v)) = best_gift(w, giver, to, &reach, had, given) else { break };
         if v <= 0.0 { break; }
         let took = economy::take_stock(w, from, g, q);
         if took <= 0.0 { break; }
+        given += crate::agree::deed_value(w, to, &npu::larder(w, into), g, took, had);
         had += took * npu::sust_pts(w, into, g);
         economy::give_stock(w, into, g, took);
         if let Some(log) = w.life.gifts.as_mut() { log.push((from, into, g, took, if asked { super::Moved::Asked } else { super::Moved::Gift })); }
         gave += took;
     }
-    if gave > 0.0 { crate::agree::gave(w, giver, to); }
+    if gave > 0.0 { crate::agree::gave(w, giver, to, given); }
     gave
 }
 

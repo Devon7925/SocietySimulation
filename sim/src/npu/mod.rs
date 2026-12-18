@@ -115,8 +115,12 @@ pub struct ExpectState {
     /// it was last read. Kept only in futures.
     pub drawn: Vec<Vec<(u32, f64)>>,
     /// Promises the futures have seen fall due, and kept (in part, by the share handed over), each older look
-    /// counting for less: (kept, due).
+    /// counting for less: (kept, due, gifts given).
     pub promises: (f64, f64, f64),
+    /// What those promises and gifts were worth to those they were made to (the sum of its logarithm, and how many
+    /// were worth anything), summed the same way (`agree::typical`).
+    #[serde(default)]
+    pub deeds: (f64, f64),
 }
 
 /// The value function: its layout, what it rests on, its coefficients, and everyone's for the day.
@@ -165,9 +169,11 @@ pub struct Value {
     pub need: Vec<f32>,
     /// Each person's coefficients for the day (by person; empty for the absent), on the day's features (`Shape`).
     pub coef: Vec<Vec<f32>>,
-    /// The day food lent today falls due (`agree::next_season`), and each person's coefficients for it.
-    pub due_day: i32,
-    pub due_coef: Vec<Vec<f32>>,
+    /// The days a promise made today may fall due (`agree::next_season`), and each person's coefficients for each.
+    #[serde(default)]
+    pub due_days: Vec<i32>,
+    #[serde(default)]
+    pub due_coefs: Vec<Vec<Vec<f32>>>,
     pub day: i32,
 }
 
@@ -452,13 +458,19 @@ fn days_level(days: f32) -> f32 { (1.0 + days.max(0.0)).ln() / (1.0 + DAYS_PER_Y
 /// A kit held, as a level: the log of one more than the uses of it held.
 #[inline]
 fn kit_level(w: &World, g: GoodId, held: f32) -> f32 { (1.0 + held.max(0.0) / use_qty(w, g)).ln() }
-/// The body's reserve as a level: days of need lost (or laid on), bent into 0..1; `more` points of sustenance taken
-/// into the body (or, below nothing, drawn from it) besides.
+/// The body's reserve as a level: its loss (or what it has laid on) as a share of all it could give of itself before
+/// it could not live (`body::WASTED_LIMIT`, at the person's age), `more` points of sustenance taken into the body
+/// (or, below nothing, drawn from it) besides. A day of loss made up counts alike however deep the loss (the nearness
+/// of death is `peril_level`'s); what is laid on past the full counts for less the more is laid on.
 #[inline]
 fn reserve_level(w: &World, p: PersonId, more: f32) -> f32 {
-    let d = (crate::demography::body::reserve(w, p) + more) / w.codex.want_fall[Want::Sustenance as usize].max(1e-3);
-    0.5 * (1.0 + d / (1.0 + d.abs()))
+    use crate::demography::body;
+    let d = (body::reserve(w, p) + more) / w.codex.want_fall[Want::Sustenance as usize].max(1e-3);
+    let age = w.get_person(p).map(|x| x.age_on(w.day())).unwrap_or(0.0);
+    let x = d / (body::WASTED_LIMIT / body::waste_a_day(age)).max(1e-3);
+    if x < 0.0 { 0.5 * (1.0 + x) } else { 0.5 * (1.0 + x / (1.0 + x)) }
 }
+
 /// How near death by want they stand: one over one more than the days of need they could still live on what is in
 /// them - in the stomach (the sustenance want, a day's need at full) and in the body before it could not live
 /// (`body::days_left`). The reserve's level is steepest by a well-fed body and flat by a starving one, this the
@@ -822,6 +834,9 @@ pub fn cost(w: &World, p: PersonId, h: Holding, qty: f32) -> f32 { -worth(w, p, 
 /// `cost` with this person's house's larder worked out.
 pub fn cost_in(w: &World, p: PersonId, l: &Larder, h: Holding, qty: f32) -> f32 { -worth_in(w, p, l, h, -qty.max(0.0)) }
 
+/// The size of the value function: its features (with the food term's harmonics) and of them, the kits.
+pub fn value_size(w: &World) -> (usize, usize) { let sh = Shape::of(w); (sh.dim(), sh.kit) }
+
 /// What a person's regard and the trust put in them are worth to them now, a unit of each (`standing_worth`).
 pub fn standing_coefs(w: &World, p: PersonId) -> (f32, f32) {
     let sh = Shape::of(w);
@@ -840,12 +855,12 @@ pub fn standing_worth(w: &World, p: PersonId, dr: f32, dt: f32) -> f32 {
 
 /// How a person looks to a day ahead: their coefficients for that day of the year, and what waiting till then
 /// takes away at their own discount.
-pub struct Outlook { c: Vec<f32>, disc: f32 }
+pub struct Outlook { c: Vec<f32>, pub disc: f32 }
 
 pub fn outlook(w: &World, p: PersonId, day: i32) -> Outlook {
     let wait = (day - w.day()).max(0);
     let v = &w.expect.value;
-    let kept = (day == v.due_day && v.day == w.day()).then(|| v.due_coef.get(p.ix())).flatten();
+    let kept = if v.day == w.day() { v.due_days.iter().position(|d| *d == day).and_then(|k| v.due_coefs.get(k)?.get(p.ix())).filter(|c| !c.is_empty()) } else { None };
     let c = match kept { Some(c) => c.clone(), None => coef_of(w, p, &harmonics(w, day.max(0) as u32)) };
     Outlook { c, disc: delta(w, p).powi(wait) }
 }
@@ -891,16 +906,20 @@ pub fn morning(w: &mut World) {
         w.expect.value.ways = ways;
         w.expect.value.need = (0..w.codex.goods.len()).map(|g| need_rate(w, GoodId(g as u16), 0)).collect();
         w.expect.value.coef.clear();
-        w.expect.value.due_coef.clear();
-        w.expect.value.due_day = crate::agree::next_season(w);
+        w.expect.value.due_days = vec![crate::agree::next_season(w)];
+        w.expect.value.due_coefs = vec![Vec::new(); w.expect.value.due_days.len()];
     }
     let from = w.expect.value.coef.len();
     let more: Vec<Vec<f32>> = (from..w.persons.len()).map(|i| coef_of(w, PersonId(i as u32), &harm)).collect();
     w.expect.value.coef.extend(more);
-    let due = harmonics(w, w.expect.value.due_day.max(0) as u32);
-    let from = w.expect.value.due_coef.len();
-    let more: Vec<Vec<f32>> = (from..w.persons.len()).map(|i| coef_of(w, PersonId(i as u32), &due)).collect();
-    w.expect.value.due_coef.extend(more);
+    let n = w.expect.value.due_days.len();
+    w.expect.value.due_coefs.resize(n, Vec::new());
+    for k in 0..n {
+        let due = harmonics(w, w.expect.value.due_days[k].max(0) as u32);
+        let from = w.expect.value.due_coefs[k].len();
+        let more: Vec<Vec<f32>> = (from..w.persons.len()).map(|i| coef_of(w, PersonId(i as u32), &due)).collect();
+        w.expect.value.due_coefs[k].extend(more);
+    }
     w.expect.value.day = w.day();
 }
 
@@ -1014,6 +1033,7 @@ struct Window {
     slots: u32,
     /// The promises the future had seen kept (in part, by the share) and fall due as it began (`agree::AgreeState`).
     promised: (f64, f64, f64),
+    deeds: (f64, f64),
 }
 
 impl Window {
@@ -1025,7 +1045,7 @@ impl Window {
         Window {
             z: start.clone(), start, doy: f.day().max(0) as u32 % DAYS_PER_YEAR, r: vec![0.0; n * k * N_PARTS], died: vec![None; n], gone: vec![false; n], hours: 0,
             used: f.households.iter().map(|h| h.used.clone()).collect(), held_days: f.households.iter().map(|h| vec![0; h.stock.len()]).collect(),
-            price: vec![0.0; f.codex.goods.len()], days: 0, slots: 0, promised: (f.agree.fut_kept, f.agree.fut_due, f.agree.fut_gave),
+            price: vec![0.0; f.codex.goods.len()], days: 0, slots: 0, promised: (f.agree.fut_kept, f.agree.fut_due, f.agree.fut_gave), deeds: f.agree.fut_value,
         }
     }
     /// A future begun by chance moving some wants and holdings (`explore`), its instruments those moves.
@@ -1107,6 +1127,8 @@ fn fold_in(w: &mut World, win: &Window, f: &World) {
     pr.0 = keep * pr.0 + (f.agree.fut_kept - win.promised.0);
     pr.1 = keep * pr.1 + (f.agree.fut_due - win.promised.1);
     pr.2 = keep * pr.2 + (f.agree.fut_gave - win.promised.2);
+    w.expect.deeds.0 = keep * w.expect.deeds.0 + (f.agree.fut_value.0 - win.deeds.0);
+    w.expect.deeds.1 = keep * w.expect.deeds.1 + (f.agree.fut_value.1 - win.deeds.1);
     let v = &mut w.expect.value;
     let (h0, h1) = (harmonics(f, win.doy), harmonics(f, f.day().max(0) as u32));
     let (mut x0, mut x1, mut base, mut z) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -1336,7 +1358,7 @@ fn explore(f: &mut World) {
         if r.f32() >= cfg.probe_share { continue; }
         let o = f.persons[i].friends[r.index(f.persons[i].friends.len())].id;
         let mut d = [0.0f32; 3];
-        d[r.index(3)] = 1.0;
+        d[r.index(3)] = crate::agree::typical(f);
         crate::agree::note(f, o, p, d[0], d[1], d[2]);
     }
 }
@@ -1397,6 +1419,7 @@ fn warm_up(w: &mut World) {
             refit(w, false);
             f.expect.value = w.expect.value.clone();
             f.expect.promises = w.expect.promises;
+            f.expect.deeds = w.expect.deeds;
             f.expect.value.day = i32::MIN;
             morning(&mut f);
             f.expect.looks += 1;

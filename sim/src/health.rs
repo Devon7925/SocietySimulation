@@ -124,6 +124,13 @@ pub struct Year {
     pub moved: [[f32; 6]; 6],
     /// Agreements by kind (`agree::KINDS`) over the year: made, fallen due, kept and broken (by the share), lapsed.
     pub deals: [[f32; 5]; 3],
+    /// By the class of good (`CLASSES`): the agreements made by kind, of the good promised; the stints of work for
+    /// goods, of what the stint made; and the helpings handed between houses by why (`life::MOVED`).
+    pub deal_goods: [[f32; 6]; 3],
+    pub stint_goods: [f32; 6],
+    /// At the year's end: the value function's features, and of them the kits (`npu::value_size`).
+    pub features: (usize, usize),
+    pub moved_goods: [[f32; 6]; 6],
     /// Promises broken over the year (wholly or in part): how many; the wronged one's trust in the breaker before
     /// and after, and the breaker's standing in their circle before and after (summed); then for those thirty days
     /// past, how many, their standing then and how many people had come to know of a broken promise of theirs
@@ -131,8 +138,9 @@ pub struct Year {
     pub breaks: [f32; 8],
     /// At the year's end: how the people present are regarded in their circles (mean, least) and trusted (mean);
     /// what anyone expects of a promise (`agree::prior`) and of a deed (`agree::prior_good`); and what a unit of
-    /// regard and of trust is worth to them (mean, `npu::standing_coefs`).
-    pub standing: [f32; 7],
+    /// regard and of trust is worth to them (mean, `npu::standing_coefs`); and what a deed is worth as deeds go
+    /// (`agree::typical`).
+    pub standing: [f32; 8],
     /// Closeness (`Person::affinity`) read weekly, summed with the count of pairs read: parent to child and child to
     /// parent in one house, partners, housemates neither kin nor partners, and parents and children in different
     /// houses (each direction).
@@ -413,6 +421,12 @@ pub fn found(seed: u64, population: u32, reference: bool) -> World {
     if reference { worldgen::found(crate::codex::reference::land(), seed, &settings) } else { worldgen::generate(seed, &settings) }
 }
 
+/// Everything the codex holds known from the founding (`--known all`): the bands with every recipe, practice and
+/// building of their codex open to them, for seeing what they make of more than foraging (`research::discover`).
+pub fn know_all(w: &mut World) {
+    for t in 0..w.codex.techs.len() { crate::research::discover(w, TechId(t as u16), None); }
+}
+
 /// A town with no capital to start from, for the rule that survival must not need it: every private firm shut at
 /// the founding (`shut`: their stock and premises pass to their owners, as any closing does), or (`broke`) every
 /// purse and every private till emptied, the coin lost to the world.
@@ -448,6 +462,7 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
     let mut level_sum = 0.0f32;
     let mut bare: Vec<bool> = Vec::new();
     let mut bodies = Bodies::default();
+    let mut deal_next = w.agree.next;
     let band = w.households.iter().all(|h| h.money <= 0.0) && !w.firms.iter().any(|f| f.open && !f.is_agency());
     w.life.gifts = Some(Vec::new());
     let need = w.codex.want_fall[Want::Sustenance as usize].max(1e-3);
@@ -474,6 +489,14 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
                 level_sum += level_now(&w);
                 for p in w.persons.iter().filter(|p| p.present) { y.cross[2 * (eaten[p.id.ix()] >= FED_SHARE) as usize + (life::fed(&w, p.id) >= 1.0) as usize] += 1; }
                 unfed_day(&w, &eaten, &bare, &mut y.unfed);
+                for (g, why) in w.life.gifts.iter().flatten().map(|x| (x.2, x.4)) { y.moved_goods[why as usize][class_ix(&w, g)] += 1.0; }
+                for a in w.agree.open.iter().filter(|a| a.id >= deal_next) {
+                    y.deal_goods[a.kind as usize][class_ix(&w, a.good)] += 1.0;
+                    if a.kind != crate::agree::Kind::Work { continue; }
+                    let made = w.persons.iter().find_map(|p| match p.mind.intent { life::Intent::Help { recipe, deal, .. } if deal == a.id => w.codex.recipe(recipe).outputs.first().map(|o| o.0), _ => None });
+                    if let Some(g) = made { y.stint_goods[class_ix(&w, g)] += 1.0; }
+                }
+                deal_next = w.agree.next;
                 share_day(&mut w, &eaten, &pts, need, &mut y.share, &mut y.moved);
                 roof_day(&w, &eaten, &mut memo, &mut y.roof, false);
             }
@@ -512,7 +535,8 @@ pub fn run_town(mut w: World, luck: Option<u64>, days: u32, mut each: impl FnMut
             let c: Vec<(f32, f32)> = here.iter().map(|p| crate::npu::standing_coefs(&w, p.id)).collect();
             y.standing = [here.iter().map(|p| p.memory.regard).sum::<f32>() / m, here.iter().map(|p| p.memory.regard).fold(f32::INFINITY, f32::min),
                 here.iter().map(|p| p.memory.trusted).sum::<f32>() / m, crate::agree::prior(&w), crate::agree::prior_good(&w),
-                c.iter().map(|x| x.0).sum::<f32>() / m, c.iter().map(|x| x.1).sum::<f32>() / m];
+                c.iter().map(|x| x.0).sum::<f32>() / m, c.iter().map(|x| x.1).sum::<f32>() / m, crate::agree::typical(&w)];
+            y.features = crate::npu::value_size(&w);
             y.pbe = pbe_sum / pbe_n.max(1) as f32;
             y.firms = w.firms.iter().filter(|f| f.open).count() as u32;
             y.cap[1] = prev.iter().sum();
@@ -742,14 +766,26 @@ pub fn moved_lines(y: &Year) -> Vec<String> {
     }).collect()
 }
 
+/// Classes of good, in the order the reports give them.
+pub const CLASSES: [GoodClass; 6] = [GoodClass::Raw, GoodClass::Material, GoodClass::Consumable, GoodClass::Durable, GoodClass::Tool, GoodClass::Service];
+fn class_ix(w: &World, g: GoodId) -> usize { CLASSES.iter().position(|c| *c == w.codex.good(g).class).unwrap_or(0) }
+
+/// The year's agreements and goods handed between houses by the class of good, a line.
+pub fn goods_line(y: &Year) -> String {
+    let row = |r: &[f32; 6]| r.iter().map(|x| format!("{x:.0}")).collect::<Vec<_>>().join("/");
+    let deals: Vec<String> = crate::agree::KINDS.iter().enumerate().map(|(i, k)| format!("{} {}", k.name(), row(&y.deal_goods[i]))).collect();
+    let moved: Vec<String> = life::MOVED.iter().enumerate().filter(|(k, _)| y.moved_goods[*k].iter().any(|x| *x > 0.0)).map(|(k, m)| format!("{} {}", format!("{m:?}").to_lowercase(), row(&y.moved_goods[k]))).collect();
+    format!("{:>4} made: {}; stints making {} | handed: {} | value features {} ({} kits)", y.year, deals.join("; "), row(&y.stint_goods), moved.join("; "), y.features.0, y.features.1)
+}
+
 /// The year's agreements and broken promises, a line.
 pub fn deals_line(y: &Year) -> String {
     let k: Vec<String> = crate::agree::KINDS.iter().enumerate().map(|(i, x)| { let d = &y.deals[i]; format!("{}: made {:.0} due {:.0} kept {:.1} broken {:.1} lapsed {:.0}", x.name(), d[0], d[1], d[2], d[3], d[4]) }).collect();
     let b = &y.breaks;
     let n = b[0].max(1.0);
     let m = b[5].max(1.0);
-    format!("{:>4} {}  | broken {:.0}: wronged's trust {:.2} -> {:.2}, standing {:+.2} -> {:+.2}; 30 days on ({:.0}) standing {:+.2}, known to {:.1}  | regard mean {:+.2} least {:+.2}, trusted {:.2}; a promise kept {:.2}, a deed good {:.2}; worth of regard {:+.4}, of trust {:+.4}",
-        y.year, k.join("; "), b[0], b[1] / n, b[2] / n, b[3] / n, b[4] / n, b[5], b[6] / m, b[7] / m, y.standing[0], y.standing[1], y.standing[2], y.standing[3], y.standing[4], y.standing[5], y.standing[6])
+    format!("{:>4} {}  | broken {:.0}: wronged's trust {:.2} -> {:.2}, standing {:+.2} -> {:+.2}; 30 days on ({:.0}) standing {:+.2}, known to {:.1}  | regard mean {:+.2} least {:+.2}, trusted {:.2}; a promise kept {:.2}, a deed good {:.2}; worth of regard {:+.4}, of trust {:+.4}; a deed as deeds go {:.4}",
+        y.year, k.join("; "), b[0], b[1] / n, b[2] / n, b[3] / n, b[4] / n, b[5], b[6] / m, b[7] / m, y.standing[0], y.standing[1], y.standing[2], y.standing[3], y.standing[4], y.standing[5], y.standing[6], y.standing[7])
 }
 
 /// One week's reading into `Year::close`.

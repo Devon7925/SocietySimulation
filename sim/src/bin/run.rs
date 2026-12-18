@@ -28,7 +28,7 @@
 //! adds diagnostics: recipes, ways, ways-daily, fed, gigs, eat, mats, food, vacancy, good=<name> (with firms),
 //! sites, pbe, goods; on `health`, capacity, money, roof, unfed, fed.
 //!
-//! `cargo run --release --bin run -- health [days] [population] [seed ...] [--lucks n] [--town reference] [--bare shut|broke] [--show capacity,roof,unfed,fed,...]`
+//! `cargo run --release --bin run -- health [days] [population] [seed ...] [--lucks n] [--town reference] [--bare shut|broke] [--known all] [--show capacity,roof,unfed,fed,...]`
 //!
 //! The economy's acceptance test (`society::health`): each seed (1, 4 and 7 by default; 280 days, 600 people)
 //! founded and lived on its own thread, a line a year - fed by what was eaten over the last week (and, beside it,
@@ -1767,6 +1767,7 @@ fn health(args: &[String]) {
     // `--bare shut|broke`: the town stripped of capital at the founding (`health::strip`).
     let bare = opt("--bare");
     let bare = &bare;
+    let known_all = args.windows(2).any(|x| x[0] == "--known" && x[1] == "all");
     let lucks: Vec<Option<u64>> = match opt("--lucks").and_then(|n| n.parse::<u64>().ok()) { Some(n) => (1..=n).map(Some).collect(), None => vec![std::env::var("HEALTH_LUCK").ok().and_then(|s| s.parse().ok())] };
     let mut seeds: Vec<u64> = args.iter().skip(2).take_while(|s| !s.starts_with("--")).filter_map(|s| s.parse().ok()).collect();
     if seeds.is_empty() { seeds = if reference { vec![1] } else { vec![1, 4, 7] }; }
@@ -1778,6 +1779,7 @@ fn health(args: &[String]) {
             let hs: Vec<_> = chunk.iter().map(|&(seed, luck)| sc.spawn(move || {
                 let t = Instant::now();
                 let mut w = health::found(seed, population, reference);
+                if known_all { health::know_all(&mut w); }
                 if let Some(b) = &bare { health::strip(&mut w, b); }
                 w.ledger.on = show("money");
                 let years = health::run_town(w, luck, days, |y| eprintln!("seed {seed} luck {luck:?} {}", health::line(y)));
@@ -1821,6 +1823,8 @@ fn health(args: &[String]) {
         for y in years { for l in health::moved_lines(y) { println!("{l}"); } }
         println!("agreements, seed {seed}: year, by kind made, fallen due, kept and broken (by the share), lapsed | promises broken | standing");
         for y in years { println!("{}", health::deals_line(y)); }
+        println!("goods of agreements, seed {seed}: year, made by kind and stints of work by what they made, then helpings handed by why, each by class of good (raw/material/consumable/durable/tool/service)");
+        for y in years { println!("{}", health::goods_line(y)); }
         // `--show capacity`: the food-making capacity table besides.
         if show("capacity") {
             println!("food-making capacity, seed {seed}\n{}", health::capacity_header());
