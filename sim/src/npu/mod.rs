@@ -458,17 +458,19 @@ fn days_level(days: f32) -> f32 { (1.0 + days.max(0.0)).ln() / (1.0 + DAYS_PER_Y
 /// A kit held, as a level: the log of one more than the uses of it held.
 #[inline]
 fn kit_level(w: &World, g: GoodId, held: f32) -> f32 { (1.0 + held.max(0.0) / use_qty(w, g)).ln() }
-/// The body's reserve as a level: its loss (or what it has laid on) as a share of all it could give of itself before
-/// it could not live (`body::WASTED_LIMIT`, at the person's age), `more` points of sustenance taken into the body
-/// (or, below nothing, drawn from it) besides. A day of loss made up counts alike however deep the loss (the nearness
-/// of death is `peril_level`'s); what is laid on past the full counts for less the more is laid on.
+/// The body's reserve as a level, `more` points of sustenance taken into the body (or, below nothing, drawn from it)
+/// besides. A loss is counted as a share of all the body could give of itself before it could not live
+/// (`body::WASTED_LIMIT`, at the person's age), so a day of loss made up counts alike however deep the loss (the
+/// nearness of death is `peril_level`'s). What is laid on past the full is counted in days of need, and counts for
+/// less the more is laid on. (Counting the surplus too as a share of the whole store let laying on fat take the
+/// worth of food in the larder: section 30.)
 #[inline]
 fn reserve_level(w: &World, p: PersonId, more: f32) -> f32 {
     use crate::demography::body;
     let d = (body::reserve(w, p) + more) / w.codex.want_fall[Want::Sustenance as usize].max(1e-3);
+    if d >= 0.0 { return 0.5 * (1.0 + d / (1.0 + d)); }
     let age = w.get_person(p).map(|x| x.age_on(w.day())).unwrap_or(0.0);
-    let x = d / (body::WASTED_LIMIT / body::waste_a_day(age)).max(1e-3);
-    if x < 0.0 { 0.5 * (1.0 + x) } else { 0.5 * (1.0 + x / (1.0 + x)) }
+    0.5 * (1.0 + d / (body::WASTED_LIMIT / body::waste_a_day(age)).max(1e-3))
 }
 
 /// How near death by want they stand: one over one more than the days of need they could still live on what is in

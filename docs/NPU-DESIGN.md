@@ -3828,3 +3828,50 @@ Full gate, run time and suite: §8.
   - Net +70. The generalisation and the reach rule added more than the deleted debt reckonings saved.
 - Reports: `health.rs` 812 → 848; `bin/run.rs` 2166 → 2170.
 
+
+### 9. After the gate: the surplus side of the reserve
+
+**What the gate showed.** The library test `npu::tests::food_is_worth_more_to_an_empty_larder_and_before_the_lean_season`
+newly failed in the suite. With the committed reserve, a fresh reference town valued a unit of food at 0, both to
+an empty larder and to a full one.
+
+**What caused it.** I built the test with the reserve's shape switchable and ran it under four shapes:
+
+| reserve shape | food, empty larder | food, a year's larder | the test |
+|---|---|---|---|
+| committed in 2039b1e (loss and surplus both as shares of the body's store) | 0 | 0 | fails |
+| round 18's | 6.5e-2 | 2.1e-4 | passes |
+| linear in days (g19n) | 5.0e-1 | 2.4e-4 | fails on the seasonal half |
+| loss as a share; surplus in days, bending past a day | 2.7e-2 | 1.4e-4 | passes |
+
+Counting the surplus as a share of a 70-day store made laying on fat nearly linear for weeks. The fit then gave
+laying on the worth that food in the larder should have. That plausibly explains the year-1 shortfalls in seeds
+7, 16, 37 and the reference town.
+
+**What changed.** The reserve now counts a loss as a share of the body's store, linear in the loss, as before. It
+counts a surplus in days of need, bending past a day, as in round 18 (`npu::reserve_level`).
+
+The two halves have different slopes at the full: a day laid on counts about 70 times a day of loss made up, near
+nothing. That is a kink, not a principle. I kept it because it is the shape that passed the test and the runs
+below.
+
+**Single runs, same luck as the gate, against the committed shape:**
+
+| run | committed shape | this shape |
+|---|---|---|
+| seed 7 L1, 400 days | y1 .837, lean-season loss 15.6% | y1 1.000, no lean loss, larders 35–70 days |
+| reference L1, 400 days | y1 .921 | y1 .990 |
+| seed 4 L2, 3 years | .961 / .927 / .931, 1 hunger death, fails | .983 / .997 / .997, 0 deaths, passes |
+
+Seed 4 L2 with `--show unfed`, unfed a day by year:
+
+| | year 1 | year 2 | year 3 |
+|---|---|---|---|
+| this shape | 2.1 | 0.4 | 0.4 |
+| committed shape | 4.7 | 8.4 | 7.8 |
+| round 18 | 8.4 | 15.7 | 15.1 |
+
+Of those still unfed, 86–96% are sick.
+
+**Not yet run on this shape:** the reduced gate, the full gate and the suite. The numbers in §5 and §8 are for
+2039b1e.
