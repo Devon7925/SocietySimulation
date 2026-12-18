@@ -3873,5 +3873,48 @@ Seed 4 L2 with `--show unfed`, unfed a day by year:
 
 Of those still unfed, 86–96% are sick.
 
-**Not yet run on this shape:** the reduced gate, the full gate and the suite. The numbers in §5 and §8 are for
-2039b1e.
+**Reduced gate on this shape (g19r, 78649c7): 10 of 10 pass, no hunger deaths at all.**
+
+| run | pass | hunger deaths | year 1 fed mean / min | town-year fed mean / min | gate time |
+|---|---|---|---|---|---|
+| g18c, round 18 | 9/10 | 1 | .980 / .947 | .972 / .879 | 3,699 s |
+| g19p, 2039b1e | 9/10 | 1 | .942 / .837 | .972 / .837 | 5,335 s |
+| **g19r, 78649c7** | **10/10** | **0** | .978 / .908 | **.991 / .908** | 8,386 s |
+
+Per run, year 1 / year 3+ fed:
+
+| seed | L1 | L2 |
+|---|---|---|
+| 1 | .918 / 1.000 | .908 / 1.000 |
+| 4 | .983 / .997 | .983 / .997 |
+| 5 | .999 / 1.000 | .999 / 1.000 |
+| 7 | 1.000 / 1.000 | 1.000 / 1.000 |
+| ref | .990 / 1.000 | .997 / .976 |
+
+- **Seed 1's year 1 is the weak spot** (.908 and .918 against .976 and .982 in round 18). Its unfed (about 10 a day)
+  mostly ate no meal, with less than a day's food at home. Not traced.
+- **Seed 4's sick:** 0.4–2.1 unfed a day, against round 18's 8–16. Of those still unfed, 85–96% are sick.
+- **Run time is 2.3 times round 18's,** the slowest seed being seed 5 at 2,579 s. With fuller larders, every
+  lending, giving and paying decision loops over more goods held.
+
+**Goods between houses under g19r** (summed over runs, % of need summed over run-years; ate / larder from → to):
+
+| why | round 18, year 1 | g19r, year 1 | round 18, years 2–3 | g19r, years 2–3 |
+|---|---|---|---|---|
+| gift | 38% (.93/18 d → .94/13 d) | 36% (.99/38 d → .99/41 d) | 10.5% | 2.3% |
+| lent | 254% (1.00/25 d → 1.00/68 d) | 215% (1.01/14 d → 1.02/22 d) | 52% | 48% |
+| paid for work | 419% | 215% | 37% | 2.6% |
+| repaid | 74% | 61% | 21% | 4.1% |
+
+Loans are broken 84% in year 1 and 96% after.
+
+**What this says about the churn.**
+- With larders full again, year-1 churn is largely back: gifts between full houses, loans, and work pay at half
+  round 18's.
+- The worth the futures put on regard in year 1 is very high and unstable (mean 3.6, range 0.015–22). That alone
+  can drive giving between full houses.
+- After year 1, work pay and gifts mostly go. Loans do not.
+- So the reach fix (§2) removed one pump. The standing-worth estimate and the loan check (§5) are what remain.
+
+**Not run on this shape:** the full gate and the suite. Those in §8 are for 2039b1e. There, the library test above
+was the only new failure among the files that finished (lib, budget through law, part of life).
